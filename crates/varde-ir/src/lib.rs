@@ -47,16 +47,16 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
                 body.push(Inst::Call(target));
                 continue;
             }
+            if call.callee.name != "print" {
+                let msg = format!("unknown function '{}'", call.callee.name);
+                return Err(Diagnostic::new(call.callee.span, msg));
+            }
             for Expr::Str { value, .. } in &call.args {
                 let id = *interned.entry(value.as_str()).or_insert_with(|| {
                     strings.push(value.clone());
                     strings.len() - 1
                 });
                 body.push(Inst::Log(id));
-            }
-            if call.callee.name != "print" {
-                let msg = format!("unknown function '{}'", call.callee.name);
-                return Err(Diagnostic::new(call.callee.span, msg));
             }
         }
         funcs.push(Func {
@@ -72,4 +72,30 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
         funcs,
         main,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use varde_syntax::parse;
+
+    #[test]
+    fn lowers_calls_and_deduplicates_strings() {
+        let src = "fn a() { print(\"x\") print(\"y\") print(\"x\") main() }\nfn main() { a() }";
+        let module = lower(&parse(src).unwrap()).unwrap();
+        assert_eq!(module.strings, ["x", "y"]);
+        assert_eq!(module.main, 1);
+        assert_eq!(
+            module.funcs[0].body,
+            [Inst::Log(0), Inst::Log(1), Inst::Log(0), Inst::Call(1)]
+        );
+        assert_eq!(module.funcs[1].body, [Inst::Call(0)]);
+    }
+
+    #[test]
+    fn unchecked_programs_give_errors_not_panics() {
+        assert!(lower(&parse("fn a() {}").unwrap()).is_err());
+        let err = lower(&parse("fn main() { nope(\"x\") }").unwrap()).unwrap_err();
+        assert_eq!(err.message, "unknown function 'nope'");
+    }
 }

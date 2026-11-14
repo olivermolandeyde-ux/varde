@@ -7,3 +7,4 @@
 - `wasmi` 2.0.0 valgt som testverktøy (D1). Egen deterministisk fuzzer i stedet for cargo-fuzz (D2).
 - Benchmark fant en ekte feil: strenger ble internert med lineært søk, 100 000 linjer tok 2,66 s. Byttet til `HashMap`, nå 40 ms.
 - `just ci` grønn. V0 tagget.
+- Fersk underagent satte karakterer: 3 på mock-verten (4 GiB-allokering før grensesjekk) og 3 på docs (karakterer og tagg manglet). Begge rettet, nye tester lagt til. Rapporten viser både opprinnelig karakter og rettingen.

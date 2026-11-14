@@ -55,10 +55,14 @@ fn log_write(mut caller: Caller<'_, Output>, handle: i32, ptr: i32, len: i32) ->
         .and_then(|e| e.into_memory())
         .ok_or_else(|| Error::new("log_write: module exports no memory"))?;
     // `as u32` reinterprets the wasm i32 as the unsigned address it is.
-    let mut bytes = vec![0; len as u32 as usize];
-    memory
-        .read(&caller, ptr as u32 as usize, &mut bytes)
-        .map_err(|_| Error::new("log_write: text is outside memory"))?;
+    // Bounds are checked before copying, so a huge `len` cannot make the
+    // host allocate.
+    let (start, len) = (ptr as u32 as usize, len as u32 as usize);
+    let bytes = memory
+        .data(&caller)
+        .get(start..start.saturating_add(len))
+        .ok_or_else(|| Error::new("log_write: text is outside memory"))?
+        .to_vec();
     let text = String::from_utf8(bytes).map_err(|_| Error::new("log_write: text is not UTF-8"))?;
     let log = &mut caller.data_mut().log;
     log.push_str(&text);

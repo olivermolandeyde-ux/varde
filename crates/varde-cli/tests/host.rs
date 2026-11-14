@@ -36,6 +36,18 @@ fn text_outside_memory_traps() {
 }
 
 #[test]
+fn huge_length_traps_without_allocating() {
+    // Length 3 -> -1, which the host must read as 4 GiB and refuse.
+    let wasm = patch(
+        hello(),
+        &[0x41, 16, 0x41, 3, 0x10, 0],
+        &[0x41, 16, 0x41, 0x7f],
+    );
+    let err = varde_host_mock::run(&wasm).unwrap_err();
+    assert!(err.contains("outside memory"), "{err}");
+}
+
+#[test]
 fn garbage_is_rejected_not_run() {
     assert!(
         varde_host_mock::run(b"not wasm")
