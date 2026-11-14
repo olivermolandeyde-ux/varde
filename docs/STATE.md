@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** lag `docs/milestones/v2.md`, deretter første oppgave der
+- **Oppgave:** V2 oppgave 1 (`Diagnostic` med kode, to språk, forslag og utskrift med kildelinje)
 - **Sist gjort:** V1 ferdig: spec, full parser, 22 eksempler, kontrakt 0.2. Gjennomgangen ga fem treere; alle rettet (se `docs/reports/v1.md`).
-- **Neste steg:** gren `v2`. V2 krever: feilgjenoppretting i parseren (flere feil per fil), `varde fmt` (idempotent), feilmeldinger på norsk og engelsk med forslag, 150+ parsertester. Parseren og AST-et finnes; `fmt` trenger kommentarer bevart (lexeren kaster dem i dag).
+- **Neste steg:** på gren `v2`, følg `docs/milestones/v2.md` fra oppgave 1. `Diagnostic` ligger i `crates/varde-syntax/src/lib.rs`; alle meldinger lages i dag som engelske strenger i `lexer.rs`, `parser.rs` og `vapi.rs`.
 - **Blokkert:** ingenting
 
 ## Husk
