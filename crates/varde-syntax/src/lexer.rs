@@ -118,6 +118,7 @@ pub fn lex_range(src: &str, range: Span, norwegian: bool) -> Result<Lexed, Diagn
         norwegian,
         tokens: Vec::new(),
         nesting: 0,
+        seen_directive: false,
     };
     lexer.run()?;
     Ok(Lexed {
@@ -133,6 +134,7 @@ struct Lexer<'a> {
     norwegian: bool,
     tokens: Vec<Token>,
     nesting: u32,
+    seen_directive: bool,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -194,10 +196,14 @@ impl<'a> Lexer<'a> {
                 TokenKind::Sym(sym)
             } else {
                 let end = start + c.len_utf8();
-                return Err(Diagnostic::new(
-                    Span { start, end },
-                    format!("unexpected character '{c}'"),
-                ));
+                let message = if ('\u{300}'..='\u{36f}').contains(&c) {
+                    "combining accent found; write accented letters as one character \
+                     (Unicode NFC form), for example 'å' instead of 'a' + ring"
+                        .to_string()
+                } else {
+                    format!("unexpected character '{c}'")
+                };
+                return Err(Diagnostic::new(Span { start, end }, message));
             };
             let span = Span {
                 start,
@@ -252,14 +258,21 @@ impl<'a> Lexer<'a> {
     fn directive(&mut self) -> Result<(), Diagnostic> {
         let start = self.pos;
         let line_end = start + self.rest().find('\n').unwrap_or(self.rest().len());
-        let words: Vec<&str> = self.src[start + 1..line_end].split_whitespace().collect();
-        if !self.tokens.is_empty() {
+        let line = &self.src[start + 1..line_end];
+        let words: Vec<&str> = line
+            .split("//")
+            .next()
+            .unwrap_or("")
+            .split_whitespace()
+            .collect();
+        if !self.tokens.is_empty() || self.seen_directive {
             return self.err(
                 start,
                 start + 1,
-                "a '#' directive must be the first line of the file",
+                "a '#' directive must be the first line of the file, and there can be only one",
             );
         }
+        self.seen_directive = true;
         self.norwegian = match words.as_slice() {
             ["språk" | "lang", "norsk" | "no" | "nb"] => true,
             ["språk" | "lang", "engelsk" | "english" | "en"] => false,
@@ -336,10 +349,11 @@ impl<'a> Lexer<'a> {
                 float = true;
             }
         }
-        if self.peek().is_some_and(is_ident_continue) {
+        if let Some(c) = self.peek().filter(|c| is_ident_continue(*c)) {
+            let end = self.pos + c.len_utf8();
             return self.err(
                 start,
-                self.pos + 1,
+                end,
                 "a number cannot be followed directly by a letter",
             );
         }

@@ -192,6 +192,7 @@ pub enum TypeExpr {
     Tuple(Vec<Type>),
     Fn {
         is_async: bool,
+        blocking: bool,
         params: Vec<Type>,
         throws: bool,
         ret: Box<Type>,

@@ -121,7 +121,14 @@ const FRAGMENTS: &[&str] = &[
 ];
 
 fn input(rng: &mut Rng, seeds: &[String]) -> String {
-    match rng.below(3) {
+    match rng.below(4) {
+        // Long or deep: one or two fragments repeated many times.
+        3 => {
+            let a = FRAGMENTS[rng.below(FRAGMENTS.len())];
+            let b = FRAGMENTS[rng.below(FRAGMENTS.len())];
+            let body = format!("{a}{b}").repeat(1 << rng.below(13));
+            format!("fn main() {{\n x = a{body}{} }}", b.repeat(rng.below(3)))
+        }
         // Raw bytes, made valid UTF-8 the way a file reader would.
         0 => {
             let bytes: Vec<u8> = (0..rng.below(64)).map(|_| rng.next() as u8).collect();
@@ -175,10 +182,15 @@ fn parser_never_panics() {
         let _ = varde_syntax::lex(&src);
         match varde_syntax::parse(&src) {
             Ok(_) => parsed += 1,
-            Err(d) => assert!(
-                d.span.start <= d.span.end && d.span.end <= src.len(),
-                "{src:?}"
-            ),
+            Err(d) => {
+                let (start, end) = (d.span.start, d.span.end);
+                assert!(start <= end && end <= src.len(), "{src:?}");
+                // Later stages slice the source by span.
+                assert!(
+                    src.is_char_boundary(start) && src.is_char_boundary(end),
+                    "{src:?}"
+                );
+            }
         }
         match varde_cli::compile(&src) {
             Err(errors) => {

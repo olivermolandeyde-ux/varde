@@ -3,7 +3,9 @@ use varde_syntax::*;
 
 /// Message and 1-based line:column of the error `src` must produce.
 fn err(src: &str) -> (String, usize, usize) {
-    let d = parse(src).expect_err("source should not parse");
+    let Err(d) = parse(src) else {
+        panic!("source should not parse")
+    };
     let (line, col) = line_col(src, d.span.start);
     (d.message, line, col)
 }
@@ -506,5 +508,151 @@ fn render_formats_file_line_column() {
     assert_eq!(
         d.render("a.varde", src),
         "a.varde:2:5: error: unexpected character '§'"
+    );
+}
+
+// ----- regressions from the V1 review -----
+
+#[test]
+fn cast_binds_tighter_than_coalesce() {
+    assert!(matches!(
+        expr("v as? Int ?? 0"),
+        ExprKind::Binary(BinOp::Coalesce, lhs, _) if matches!(lhs.kind, ExprKind::Cast { optional: true, .. })
+    ));
+    assert!(matches!(
+        expr("v is Int? && b"),
+        ExprKind::Binary(BinOp::And, ..)
+    ));
+    // A `?` that touches the type still makes it optional.
+    let ExprKind::Cast { ty, .. } = expr("v as Int??") else {
+        panic!()
+    };
+    assert!(matches!(ty.kind, TypeExpr::Optional(_)));
+    assert!(err("fn f(a: Int?????????) {}").0.contains("too many '?'"));
+}
+
+#[test]
+fn long_chains_are_an_error_not_a_crash() {
+    let too_long = "expression is too long or too deeply nested (limit 1000); split it up";
+    for chain in ["+1", ".a", "(1)", "[1]", "!"] {
+        let src = format!("fn f() {{\n let x = a{}\n}}", chain.repeat(300_000));
+        assert_eq!(err(&src).0, too_long, "{chain}");
+    }
+    let ok = format!(
+        "fn f() {{\n let x = 1{}\n let y = a{}\n}}",
+        "+1".repeat(900),
+        ".b".repeat(900)
+    );
+    assert!(parse(&ok).is_ok());
+    // Chains in the first operand add up along the path, even though the
+    // nesting is far below its own limit.
+    let left = format!(
+        "fn f() {{ {}1{} }}",
+        "(".repeat(45),
+        ")+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1".repeat(45)
+    );
+    assert_eq!(err(&left).0, too_long);
+    // In the last operand they do not: that tree is shallow.
+    let right = format!(
+        "fn f() {{ {}1{} }}",
+        "(1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+1+".repeat(45),
+        ")".repeat(45)
+    );
+    assert!(parse(&right).is_ok());
+}
+
+#[test]
+fn else_if_chains_are_not_nesting() {
+    let chain = |n: usize| {
+        let mut src = String::from("fn f(x: Int) -> Int {\n if x == 0 { 0 }");
+        for i in 1..n {
+            src.push_str(&format!(" else if x == {i} {{ {i} }}"));
+        }
+        src + " else { -1 }\n}"
+    };
+    let ExprKind::If { els, .. } = expr("if a { 1 } else if b { 2 } else { 3 }") else {
+        panic!()
+    };
+    assert!(matches!(
+        els.unwrap().kind,
+        ExprKind::If { els: Some(_), .. }
+    ));
+    assert!(parse(&chain(150)).is_ok());
+    assert!(err(&chain(100_000)).0.starts_with("expression is too long"));
+}
+
+#[test]
+fn reserved_words_are_fine_as_member_names() {
+    assert!(matches!(expr("a.is"), ExprKind::Member(_, n) if n.name == "is"));
+    assert!(matches!(expr("a?.match"), ExprKind::OptMember(_, n) if n.name == "match"));
+    let src = "#språk norsk\nfunksjon f(klokke: Clock) {\n klokke.vent(1)\n a.er\n}";
+    let file = parse(src).unwrap_or_else(|d| panic!("{}", d.render("t", src)));
+    let ItemKind::Fn(f) = &file.items[0].kind else {
+        panic!()
+    };
+    let Stmt::Expr(Expr {
+        kind: ExprKind::Call { callee, .. },
+        ..
+    }) = &f.body.as_ref().unwrap().stmts[0]
+    else {
+        panic!()
+    };
+    assert!(matches!(&callee.kind, ExprKind::Member(_, n) if n.name == "vent"));
+}
+
+#[test]
+fn directives_generics_and_function_types() {
+    assert!(
+        parse("#språk norsk // med kommentar\nfunksjon f() {}")
+            .unwrap()
+            .norwegian
+    );
+    assert!(
+        err("#språk norsk\n#lang en\nfn f() {}")
+            .0
+            .contains("only one")
+    );
+    assert!(err("fn f<>() {}").0.contains("type parameter name"));
+    let file = parse("fn f(a: blocking (Int) -> Int, b: async () throws -> ()) {}").unwrap();
+    let ItemKind::Fn(f) = &file.items[0].kind else {
+        panic!()
+    };
+    assert!(matches!(
+        f.params[0].ty.kind,
+        TypeExpr::Fn {
+            blocking: true,
+            is_async: false,
+            ..
+        }
+    ));
+    assert!(matches!(
+        f.params[1].ty.kind,
+        TypeExpr::Fn {
+            blocking: false,
+            is_async: true,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn error_spans_end_on_character_boundaries() {
+    for src in [
+        "fn main() { let a = 1å }",
+        "fn f() { \"\\é\" }",
+        "fn f() { let a\u{30a} = 1 }",
+        "§",
+        "fn f() { 1 § }",
+    ] {
+        let d = parse(src).unwrap_err();
+        assert!(
+            src.is_char_boundary(d.span.start) && src.is_char_boundary(d.span.end),
+            "{src}"
+        );
+    }
+    assert!(
+        err("fn f() { let a\u{30a} = 1 }")
+            .0
+            .starts_with("combining accent")
     );
 }

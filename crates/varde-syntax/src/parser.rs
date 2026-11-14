@@ -10,6 +10,11 @@ type R<T> = Result<T, Diagnostic>;
 /// Nesting limit for expressions, types, patterns and blocks (spec §15).
 const MAX_DEPTH: u32 = 100;
 
+/// Limit on the height of an expression tree. Chains like `a + b + c` or
+/// `a.b.c` nest to the left without using parser stack, so they need their
+/// own limit to keep later recursive passes (and `Drop`) safe.
+const MAX_HEIGHT: u32 = 1000;
+
 /// Parses a whole source file.
 pub fn parse(src: &str) -> R<File> {
     let lexed = lex(src)?;
@@ -19,6 +24,7 @@ pub fn parse(src: &str) -> R<File> {
         pos: 0,
         norwegian: lexed.norwegian,
         depth: 0,
+        height: 0,
         ctx: Ctx::BLOCK,
     };
     p.file()
@@ -69,6 +75,8 @@ struct Parser<'a> {
     pos: usize,
     norwegian: bool,
     depth: u32,
+    /// Height of the tallest expression finished at the current level.
+    height: u32,
     ctx: Ctx,
 }
 
@@ -427,6 +435,9 @@ impl Parser<'_> {
         if !self.eat("<") {
             return Ok(Vec::new());
         }
+        if self.at(">") {
+            return self.error("expected a type parameter name between '<' and '>'");
+        }
         self.list(">", |p| {
             let name = p.ident("a type parameter name")?;
             let mut bounds = Vec::new();
@@ -581,21 +592,23 @@ impl Parser<'_> {
         self.nested(|p| {
             let start = p.start();
             let mut ty = p.type_atom()?;
-            loop {
-                let wraps = if p.at("?") {
-                    1
-                } else if p.at("??") {
+            // `?` must touch the type, so that `x as? Int ?? 0` still works.
+            let mut optionals = 0;
+            while (p.at("?") || p.at("??")) && !p.peek().space_before {
+                optionals += if p.bump().kind == TokenKind::Sym("??") {
                     2
                 } else {
-                    break;
+                    1
                 };
-                p.bump();
-                for _ in 0..wraps {
-                    ty = Type {
-                        kind: TypeExpr::Optional(Box::new(ty)),
-                        span: p.span_from(start),
-                    };
+                if optionals > 8 {
+                    return p.error("too many '?' on one type (limit 8)");
                 }
+            }
+            for _ in 0..optionals {
+                ty = Type {
+                    kind: TypeExpr::Optional(Box::new(ty)),
+                    span: p.span_from(start),
+                };
             }
             Ok(ty)
         })
@@ -612,19 +625,21 @@ impl Parser<'_> {
             };
             self.expect("]", "']'")?;
             kind
-        } else if self.at("(") || self.at("async") {
+        } else if self.at("(") || self.at("async") || self.at("blocking") {
             let is_async = self.eat("async");
-            self.expect("(", "'(' after 'async' in a function type")?;
+            let blocking = !is_async && self.eat("blocking");
+            self.expect("(", "'(' to start the parameter types of a function type")?;
             let mut params = self.list(")", Self::ty)?;
             let throws = self.eat("throws");
             if self.eat("->") {
                 TypeExpr::Fn {
                     is_async,
+                    blocking,
                     params,
                     throws,
                     ret: Box::new(self.ty()?),
                 }
-            } else if is_async || throws {
+            } else if is_async || blocking || throws {
                 return self.error("expected '->' and a result type");
             } else if params.len() == 1 {
                 return Ok(params.remove(0));
@@ -668,6 +683,16 @@ impl Parser<'_> {
 
     /// Statements up to and including the closing `}`.
     fn stmts(&mut self) -> R<Vec<Stmt>> {
+        let (stmts, built) = self.measured(|p| {
+            let stmts = p.stmts_inner()?;
+            p.grow(2)?;
+            Ok(stmts)
+        })?;
+        self.keep(built);
+        Ok(stmts)
+    }
+
+    fn stmts_inner(&mut self) -> R<Vec<Stmt>> {
         self.with(Ctx::BLOCK, |p| {
             let mut stmts = Vec::new();
             while !p.at("}") {
@@ -831,7 +856,37 @@ impl Parser<'_> {
         })
     }
 
+    /// Adds `levels` to the height of the expression being built and
+    /// refuses trees too tall for the recursive passes that follow.
+    fn grow(&mut self, levels: u32) -> R<()> {
+        self.height += levels;
+        if self.height > MAX_HEIGHT {
+            return self
+                .error("expression is too long or too deeply nested (limit 1000); split it up");
+        }
+        Ok(())
+    }
+
+    /// Runs `f` with a fresh height and returns the height it built.
+    fn measured<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<(T, u32)> {
+        let outer = std::mem::replace(&mut self.height, 0);
+        let result = f(self);
+        let built = std::mem::replace(&mut self.height, outer);
+        Ok((result?, built))
+    }
+
+    /// Records a finished subtree of height `built` next to its siblings.
+    fn keep(&mut self, built: u32) {
+        self.height = self.height.max(built);
+    }
+
     fn binary(&mut self, min: u8) -> R<Expr> {
+        let (expr, built) = self.measured(|p| p.binary_chain(min))?;
+        self.keep(built);
+        Ok(expr)
+    }
+
+    fn binary_chain(&mut self, min: u8) -> R<Expr> {
         let start = self.start();
         let mut lhs = self.unary()?;
         // Precedence of the comparison or range just parsed; these do not chain.
@@ -846,6 +901,7 @@ impl Parser<'_> {
                 self.bump();
                 let optional = self.at("?") && !self.peek().space_before && self.eat("?");
                 let ty = self.ty()?;
+                self.grow(1)?;
                 lhs = Expr {
                     kind: ExprKind::Cast {
                         expr: Box::new(lhs),
@@ -865,6 +921,7 @@ impl Parser<'_> {
                 }
                 self.bump();
                 let ty = self.ty()?;
+                self.grow(1)?;
                 lhs = Expr {
                     kind: ExprKind::Is(Box::new(lhs), ty),
                     span: self.span_from(start),
@@ -883,13 +940,14 @@ impl Parser<'_> {
             }
             self.pos += tokens;
             // `??` groups to the right, everything else to the left.
-            let rhs = self.nested(|p| {
-                p.binary(if op == BinOp::Coalesce {
-                    prec
-                } else {
-                    prec + 1
-                })
-            })?;
+            let next_min = if op == BinOp::Coalesce {
+                prec
+            } else {
+                prec + 1
+            };
+            let (rhs, rhs_height) = self.measured(|p| p.nested(|p| p.binary_chain(next_min)))?;
+            self.keep(rhs_height);
+            self.grow(1)?;
             lhs = Expr {
                 kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
                 span: self.span_from(start),
@@ -925,10 +983,28 @@ impl Parser<'_> {
         };
         self.bump();
         let operand = self.nested(Self::unary)?;
+        self.grow(1)?;
         Ok(Expr {
             kind: ExprKind::Unary(op, Box::new(operand)),
             span: self.span_from(start),
         })
+    }
+
+    /// The name after `.` or `?.`. Reserved words are fine here (`a.is`,
+    /// and in Norwegian mode `klokke.vent`), so the source text is used.
+    fn member_name(&mut self) -> R<Ident> {
+        let token = self.peek().clone();
+        let text = &self.src[token.span.start..token.span.end];
+        match token.kind {
+            TokenKind::Sym(_) if text.starts_with(|c: char| c.is_alphabetic()) => {
+                self.bump();
+                Ok(Ident {
+                    name: text.to_string(),
+                    span: token.span,
+                })
+            }
+            _ => self.ident("a name after '.'"),
+        }
     }
 
     fn postfix(&mut self) -> R<Expr> {
@@ -937,65 +1013,88 @@ impl Parser<'_> {
         loop {
             let nl = self.nl();
             let closure_ok = !nl && !self.ctx.no_closure && self.at("{");
-            let kind = if self.at("(") && !nl {
-                let args = self.call_args()?;
-                let trailing = if self.at("{") && !self.nl() && !self.ctx.no_closure {
-                    Some(Box::new(self.closure()?))
-                } else {
-                    None
-                };
-                ExprKind::Call {
-                    callee: Box::new(expr),
-                    args,
-                    trailing,
+            // Arguments and indexes are siblings of the expression so far.
+            let base = std::mem::replace(&mut self.height, 0);
+            let step = self.postfix_step(&mut expr, nl, closure_ok);
+            self.keep(base);
+            match step? {
+                Some(kind) => {
+                    self.grow(1)?;
+                    let callee = std::mem::replace(&mut expr.kind, ExprKind::Nil);
+                    let inner = Expr {
+                        kind: callee,
+                        span: expr.span,
+                    };
+                    expr = Expr {
+                        kind: kind(Box::new(inner)),
+                        span: self.span_from(start),
+                    };
                 }
-            } else if closure_ok
-                && matches!(
-                    expr.kind,
-                    ExprKind::Ident(_)
-                        | ExprKind::Member(..)
-                        | ExprKind::OptMember(..)
-                        | ExprKind::ImplicitMember(_)
-                )
-            {
-                let trailing = Some(Box::new(self.closure()?));
-                ExprKind::Call {
-                    callee: Box::new(expr),
-                    args: Vec::new(),
-                    trailing,
-                }
-            } else if self.at("[") && !nl {
-                self.bump();
-                let index = self.with(Ctx::PAREN, Self::expr)?;
-                self.expect("]", "']'")?;
-                ExprKind::Index(Box::new(expr), Box::new(index))
-            } else if (self.at(".") || self.at("?."))
-                && (!self.peek().nl_before || !self.ctx.no_dot)
-            {
-                let optional = self.bump().kind == TokenKind::Sym("?.");
-                let name = match self.peek().kind {
-                    TokenKind::Int(n) if !optional => Ident {
-                        name: n.to_string(),
-                        span: self.bump().span,
-                    },
-                    _ => self.ident("a name after '.'")?,
-                };
-                if optional {
-                    ExprKind::OptMember(Box::new(expr), name)
-                } else {
-                    ExprKind::Member(Box::new(expr), name)
-                }
-            } else if self.at("!") && !self.peek().space_before {
-                self.bump();
-                ExprKind::Force(Box::new(expr))
-            } else {
-                return Ok(expr);
-            };
-            expr = Expr {
-                kind,
-                span: self.span_from(start),
-            };
+                None => return Ok(expr),
+            }
         }
+    }
+
+    /// Parses one postfix operator, returning how to wrap the expression.
+    #[allow(clippy::type_complexity)]
+    fn postfix_step(
+        &mut self,
+        expr: &mut Expr,
+        nl: bool,
+        closure_ok: bool,
+    ) -> R<Option<Box<dyn FnOnce(Box<Expr>) -> ExprKind>>> {
+        Ok(Some(if self.at("(") && !nl {
+            let args = self.call_args()?;
+            let trailing = if self.at("{") && !self.nl() && !self.ctx.no_closure {
+                Some(Box::new(self.closure()?))
+            } else {
+                None
+            };
+            Box::new(move |callee| ExprKind::Call {
+                callee,
+                args,
+                trailing,
+            })
+        } else if closure_ok
+            && matches!(
+                expr.kind,
+                ExprKind::Ident(_)
+                    | ExprKind::Member(..)
+                    | ExprKind::OptMember(..)
+                    | ExprKind::ImplicitMember(_)
+            )
+        {
+            let trailing = Some(Box::new(self.closure()?));
+            Box::new(move |callee| ExprKind::Call {
+                callee,
+                args: Vec::new(),
+                trailing,
+            })
+        } else if self.at("[") && !nl {
+            self.bump();
+            let index = self.with(Ctx::PAREN, Self::expr)?;
+            self.expect("]", "']'")?;
+            Box::new(move |base| ExprKind::Index(base, Box::new(index)))
+        } else if (self.at(".") || self.at("?.")) && (!self.peek().nl_before || !self.ctx.no_dot) {
+            let optional = self.bump().kind == TokenKind::Sym("?.");
+            let name = match self.peek().kind {
+                TokenKind::Int(n) if !optional => Ident {
+                    name: n.to_string(),
+                    span: self.bump().span,
+                },
+                _ => self.member_name()?,
+            };
+            if optional {
+                Box::new(move |base| ExprKind::OptMember(base, name))
+            } else {
+                Box::new(move |base| ExprKind::Member(base, name))
+            }
+        } else if self.at("!") && !self.peek().space_before {
+            self.bump();
+            Box::new(ExprKind::Force)
+        } else {
+            return Ok(None);
+        }))
     }
 
     fn call_args(&mut self) -> R<Vec<Arg>> {
@@ -1018,6 +1117,16 @@ impl Parser<'_> {
     }
 
     fn primary(&mut self) -> R<Expr> {
+        let (expr, built) = self.measured(|p| {
+            let expr = p.primary_inner()?;
+            p.grow(1)?;
+            Ok(expr)
+        })?;
+        self.keep(built);
+        Ok(expr)
+    }
+
+    fn primary_inner(&mut self) -> R<Expr> {
         let start = self.start();
         let kind = match self.peek().kind.clone() {
             TokenKind::Int(n) => {
@@ -1078,7 +1187,7 @@ impl Parser<'_> {
                 self.bump();
                 ExprKind::ImplicitMember(self.ident("a name after '.'")?)
             }
-            TokenKind::Sym("if") => return self.nested(Self::if_expr),
+            TokenKind::Sym("if") => return self.if_expr(),
             TokenKind::Sym("match") => self.match_expr()?,
             TokenKind::Sym("do") => {
                 self.bump();
@@ -1151,27 +1260,44 @@ impl Parser<'_> {
     }
 
     fn if_expr(&mut self) -> R<Expr> {
-        let start = self.start();
-        self.bump();
-        let conds = self.conds()?;
-        let then = self.block()?;
-        let els = if self.eat("else") {
-            Some(Box::new(if self.at("if") {
-                self.nested(Self::if_expr)?
-            } else {
+        // `else if` chains are read in a loop and linked up afterwards, so a
+        // long chain costs height but no parser stack.
+        let mut links = Vec::new();
+        let mut last = None;
+        loop {
+            let start = self.start();
+            self.bump();
+            let conds = self.conds()?;
+            links.push((start, conds, self.block()?));
+            self.grow(1)?;
+            if !self.eat("else") {
+                break;
+            }
+            if !self.at("if") {
                 let block = self.block()?;
-                Expr {
+                last = Some(Box::new(Expr {
                     span: block.span,
                     kind: ExprKind::Block(block),
-                }
-            }))
-        } else {
-            None
-        };
-        Ok(Expr {
-            kind: ExprKind::If { conds, then, els },
-            span: self.span_from(start),
-        })
+                }));
+                break;
+            }
+        }
+        let end = self.span_from(0).end;
+        while let Some((start, conds, then)) = links.pop() {
+            let kind = ExprKind::If {
+                conds,
+                then,
+                els: last,
+            };
+            last = Some(Box::new(Expr {
+                kind,
+                span: Span { start, end },
+            }));
+        }
+        match last {
+            Some(expr) => Ok(*expr),
+            None => self.error("expected 'if'"),
+        }
     }
 
     fn match_expr(&mut self) -> R<ExprKind> {
