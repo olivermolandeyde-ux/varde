@@ -73,3 +73,26 @@ fn cli_prints_in_the_chosen_language() {
     assert_eq!(no, no_env);
     assert!(no.contains("--> "), "{no}");
 }
+
+#[test]
+fn spec_lists_every_code_in_the_catalogue() {
+    let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec.md"))
+        .unwrap();
+    let source = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../varde-syntax/src/messages.rs"
+    ))
+    .unwrap();
+    let mut codes = 0;
+    for part in source.split("\"E").skip(1) {
+        let code = format!("E{}", &part[..4]);
+        if code[1..].chars().all(|c| c.is_ascii_digit()) && code != "E0000" {
+            codes += 1;
+            assert!(
+                spec.contains(&format!("| {code} |")),
+                "{code} missing from docs/spec.md §14"
+            );
+        }
+    }
+    assert!(codes >= 60, "found only {codes} codes");
+}

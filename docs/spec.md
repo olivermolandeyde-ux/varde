@@ -566,7 +566,87 @@ funksjon sum(tall: [Int]) -> Int {
 
 **Library names.** The standard library and the UI toolkit have Norwegian names (`leggTil`, `antall`, `Kolonne`), because Tindr is a Nordic system and its own apps are written that way. Every public name also has an English alias (`append`, `count`, `Column`) that means exactly the same; the list is fixed with the standard library in V5.
 
-**Diagnostics** are produced in both Norwegian and English. Each has a stable code, a position (line and column, counted in characters), and where possible a suggested fix. The language of the output follows the user's setting, not the mode of the file.
+**Diagnostics** are produced in both Norwegian and English. Each has a stable code, a position (line and column, counted in characters), and where possible a suggested fix. The language of the output follows the user's setting (`--lang no|en` or the environment variable `VARDE_LANG`; English by default), not the mode of the file.
+
+A diagnostic looks like this:
+
+    feil[E0124]: '=' tilordner; bruk '==' for å sammenligne to verdier
+     --> notat.varde:4:10
+      |
+    4 |     if a = b {
+      |          ^
+      = forslag: skriv `==` i stedet
+
+Codes never change meaning once released. `E00xx` are lexical errors, `E01xx` syntax errors, `E02xx` semantic errors, `E03xx` code generation, `E04xx` contract files (`.vapi`) and `E05xx` the formatter. One mistake gives one diagnostic: after an error the parser skips to the next statement or declaration, and an error on a line the lexer could not read is not repeated by the parser. At most 50 errors are reported per file. An error at the end of the file is reported just after the last token.
+
+Suggestions are given for misspelled keywords, Norwegian keywords in an English-mode file, `=` used as a comparison, and missing commas, brackets, braces, quotes and separators. Applying a suggestion always gives code that parses at that point.
+
+All codes (`E0100` stands for every other message of the form "expected …"):
+
+| Code | English | Norsk |
+|---|---|---|
+| E0001 | unexpected character '…' | uventet tegn '…' |
+| E0002 | comment is never closed; add '*/' | kommentaren lukkes aldri; legg til '*/' |
+| E0003 | a '#' directive must be the first line of the file, and there can be only one | et '#'-direktiv må stå på første linje i fila, og det kan bare være ett |
+| E0004 | unknown directive; write '#språk norsk' or '#lang en' | ukjent direktiv; skriv '#språk norsk' eller '#lang en' |
+| E0005 | a number cannot be followed directly by a letter | et tall kan ikke ha en bokstav rett etter seg |
+| E0006 | number is too large for a Float | tallet er for stort for en Float |
+| E0007 | expected digits after the number prefix | forventet sifre etter tallprefikset |
+| E0008 | number is too large for a 64-bit integer | tallet er for stort for et 64-bits heltall |
+| E0009 | strings are nested too deeply | strenger er nøstet for dypt |
+| E0010 | string is missing its closing quote (") | strengen mangler avsluttende anførselstegn (") |
+| E0011 | bad \u{...} escape; write a Unicode code point in hex, like \u{1F600} | ugyldig \u{...}; skriv et Unicode-kodepunkt i hex, som \u{1F600} |
+| E0012 | unknown escape in string; use \n, \t, \r, \0, \\, \", \u{...} or \(...) | ukjent escape-tegn i strengen; bruk \n, \t, \r, \0, \\, \", \u{...} eller \(...) |
+| E0013 | interpolation is never closed; add ')' | interpolasjonen lukkes aldri; legg til ')' |
+| E0014 | combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring | løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring |
+| E0100 | expected … | forventet … |
+| E0101 | code is nested too deeply (limit 100) | koden er nøstet for dypt (grense 100) |
+| E0102 | expression is too long or too deeply nested (limit 1000); split it up | uttrykket er for langt eller for dypt nøstet (grense 1000); del det opp |
+| E0103 | too many '?' on one type (limit 8) | for mange '?' på én type (grense 8) |
+| E0104 | this modifier is written twice | denne modifikatoren står to ganger |
+| E0105 | comparison and range operators cannot be chained; use '&&' or parentheses | sammenlignings- og områdeoperatorer kan ikke kjedes; bruk '&&' eller parenteser |
+| E0106 | expected a line break or ';' before this | forventet linjeskift eller ';' før dette |
+| E0107 | expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service | forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent eller tjeneste |
+| E0108 | expected an expression | forventet et uttrykk |
+| E0109 | expected a statement or '}' | forventet en setning eller '}' |
+| E0110 | expected a type | forventet en type |
+| E0111 | expected a pattern | forventet et mønster |
+| E0112 | expected a member (let, var, fn, const, ...) or '}' | forventet et medlem (let, var, fn, const, ...) eller '}' |
+| E0113 | expected ')' to end the interpolation | forventet ')' for å avslutte interpolasjonen |
+| E0114 | expected '->' and a result type | forventet '->' og en resultattype |
+| E0115 | expected 'in' after the loop variable | forventet 'in' etter løkkevariabelen |
+| E0116 | expected 'var' or 'let' after 'weak' | forventet 'var' eller 'let' etter 'weak' |
+| E0117 | expected '{' to start the function body | forventet '{' for å starte funksjonskroppen |
+| E0118 | expected a function requirement ('fn ...') or '}' | forventet et funksjonskrav ('fn ...') eller '}' |
+| E0119 | expected a number | forventet et tall |
+| E0120 | expected a type parameter name between '<' and '>' | forventet navn på en typeparameter mellom '<' og '>' |
+| E0121 | expected 'if' | forventet 'if' |
+| E0122 | '…' is a Norwegian keyword, but this file is in English mode | '…' er et norsk nøkkelord, men denne fila er i engelsk modus |
+| E0123 | unknown word '…'; did you mean '…'? | ukjent ord '…'; mente du '…'? |
+| E0124 | '=' assigns; to compare two values use '==' | '=' tilordner; bruk '==' for å sammenligne to verdier |
+| E0126 | too many errors; stopping after 50 | for mange feil; stopper etter 50 |
+| E0201 | 'print' is built in and cannot be redefined | 'print' er innebygd og kan ikke defineres på nytt |
+| E0202 | function '…' is defined more than once | funksjonen '…' er definert mer enn én gang |
+| E0203 | no 'main' function; add: fn main() { } | ingen 'main'-funksjon; legg til: fn main() { } |
+| E0204 | 'print' takes exactly one string | 'print' tar nøyaktig én streng |
+| E0205 | unknown function '…' | ukjent funksjon '…' |
+| E0206 | function '…' takes no arguments | funksjonen '…' tar ingen argumenter |
+| E0290 | 'import' is valid Varde, but the compiler cannot generate code for it yet | 'import' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå |
+| E0291 | this declaration is valid Varde, but the compiler cannot generate code for it yet | denne deklarasjonen er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå |
+| E0292 | function '…' has a statement that is valid Varde, but the compiler cannot generate code for it yet | funksjonen '…' har en setning som er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå |
+| E0293 | this argument to 'print' is valid Varde, but the compiler cannot generate code for it yet; use a plain string | dette argumentet til 'print' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå; bruk en vanlig streng |
+| E0301 | file uses declarations that are not supported yet | fila bruker deklarasjoner som ikke er støttet ennå |
+| E0302 | statement is not supported yet | setningen er ikke støttet ennå |
+| E0303 | no 'main' function | ingen 'main'-funksjon |
+| E0401 | expected a version number like 0.2 | forventet et versjonsnummer som 0.2 |
+| E0402 | expected a line break before this declaration | forventet linjeskift før denne deklarasjonen |
+| E0403 | handle '…' is declared twice | håndtaket '…' er deklarert to ganger |
+| E0404 | '…' is declared twice | '…' er deklarert to ganger |
+| E0405 | expected 'handle', 'fn', 'async fn', 'blocking fn' or 'event' | forventet 'handle', 'fn', 'async fn', 'blocking fn' eller 'event' |
+| E0406 | host function '…' must take a handle as its first parameter | vertsfunksjonen '…' må ta et håndtak som første parameter |
+| E0407 | unknown type '…'; declare it with 'handle …' | ukjent type '…'; deklarer den med 'handle …' |
+| E0501 | formatting would change the meaning of this file; the file was left as it is (this is a bug in varde fmt) | formatering ville endret betydningen av fila; fila er ikke endret (dette er en feil i varde fmt) |
+| E0502 | '…' is a keyword in Norwegian mode; rename it before switching | '…' er et nøkkelord i norsk modus; gi det nytt navn før du bytter |
 
 ## 15. Compilation model
 
