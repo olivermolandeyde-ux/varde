@@ -458,12 +458,12 @@ impl Parser<'_> {
     fn missing_colon(&self, name_end: usize) -> R<()> {
         let next = self.peek();
         if matches!(next.kind, TokenKind::Ident(_)) && !next.nl_before {
-            let gap = Span {
+            let at = Span {
                 start: name_end,
-                end: next.span.start,
+                end: name_end,
             };
             let d = Diagnostic::new(next.span, "expected ':' between the name and its type");
-            return Err(d.suggest(gap, ": "));
+            return Err(d.suggest(at, ":"));
         }
         Ok(())
     }
