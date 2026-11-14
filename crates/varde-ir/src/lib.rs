@@ -2,7 +2,8 @@
 //! Intermediate representation between the checked AST and code generation.
 
 use std::collections::HashMap;
-use varde_syntax::{Diagnostic, Expr, Program, Stmt};
+use varde_syntax::{Diagnostic, File, Span};
+use varde_types::{PRINT, literal_text, simple_call, simple_fn};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Module {
@@ -27,36 +28,46 @@ pub enum Inst {
     Call(usize),
 }
 
-/// Lowers a program that has passed `varde_types::check`.
-/// Unresolved names are reported instead of panicking, so an unchecked
-/// program is still safe to pass in.
-pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
-    let index: HashMap<&str, usize> = program
-        .funcs
+/// Lowers a file that has passed `varde_types::check`.
+/// Anything outside the supported subset is reported instead of panicking,
+/// so an unchecked file is still safe to pass in.
+pub fn lower(file: &File) -> Result<Module, Diagnostic> {
+    let start = Span { start: 0, end: 0 };
+    let decls: Vec<_> = file.items.iter().filter_map(simple_fn).collect();
+    if decls.len() != file.items.len() || !file.imports.is_empty() {
+        return Err(Diagnostic::new(
+            start,
+            "file uses declarations that are not supported yet",
+        ));
+    }
+    let index: HashMap<&str, usize> = decls
         .iter()
         .enumerate()
         .map(|(i, f)| (f.name.name.as_str(), i))
         .collect();
     let mut strings: Vec<String> = Vec::new();
-    let mut interned: HashMap<&str, usize> = HashMap::new();
+    let mut interned: HashMap<String, usize> = HashMap::new();
     let mut funcs = Vec::new();
-    for f in &program.funcs {
+    for f in &decls {
         let mut body = Vec::new();
-        for Stmt::Call(call) in &f.body {
-            if let Some(&target) = index.get(call.callee.name.as_str()) {
+        for stmt in f.body.iter().flat_map(|b| &b.stmts) {
+            let unsupported = || Diagnostic::new(f.name.span, "statement is not supported yet");
+            let call = simple_call(stmt).ok_or_else(unsupported)?;
+            if let Some(&target) = index.get(call.name) {
                 body.push(Inst::Call(target));
-                continue;
-            }
-            if call.callee.name != "print" {
-                let msg = format!("unknown function '{}'", call.callee.name);
-                return Err(Diagnostic::new(call.callee.span, msg));
-            }
-            for Expr::Str { value, .. } in &call.args {
-                let id = *interned.entry(value.as_str()).or_insert_with(|| {
-                    strings.push(value.clone());
-                    strings.len() - 1
-                });
-                body.push(Inst::Log(id));
+            } else if call.name == PRINT {
+                for arg in call.args {
+                    let text = literal_text(arg).ok_or_else(unsupported)?;
+                    let next = strings.len();
+                    let id = *interned.entry(text).or_insert_with_key(|text| {
+                        strings.push(text.clone());
+                        next
+                    });
+                    body.push(Inst::Log(id));
+                }
+            } else {
+                let msg = format!("unknown function '{}'", call.name);
+                return Err(Diagnostic::new(call.name_span, msg));
             }
         }
         funcs.push(Func {
@@ -65,8 +76,7 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
         });
     }
     let main = index.get("main").copied();
-    let none = varde_syntax::Span { start: 0, end: 0 };
-    let main = main.ok_or_else(|| Diagnostic::new(none, "no 'main' function"))?;
+    let main = main.ok_or_else(|| Diagnostic::new(start, "no 'main' function"))?;
     Ok(Module {
         strings,
         funcs,
@@ -81,7 +91,7 @@ mod tests {
 
     #[test]
     fn lowers_calls_and_deduplicates_strings() {
-        let src = "fn a() { print(\"x\") print(\"y\") print(\"x\") main() }\nfn main() { a() }";
+        let src = "fn a() { print(\"x\"); print(\"y\"); print(\"x\"); main() }\nfn main() { a() }";
         let module = lower(&parse(src).unwrap()).unwrap();
         assert_eq!(module.strings, ["x", "y"]);
         assert_eq!(module.main, 1);

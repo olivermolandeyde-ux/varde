@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
-//! Lexer, AST and parser for Varde.
-//!
-//! V0 subset: `fn name() { ... }` declarations whose bodies are call
-//! statements with string-literal arguments. The full grammar lands in V2.
+//! Lexer, syntax tree and parser for Varde (docs/spec.md, sections 2 and 3).
 
+mod ast;
 mod lexer;
 mod parser;
 
-pub use lexer::{Token, TokenKind, lex};
+pub use ast::*;
+pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_range};
 pub use parser::parse;
 
 /// Byte range in the source text.
@@ -49,46 +48,4 @@ pub fn line_col(src: &str, offset: usize) -> (usize, usize) {
     let line = before.matches('\n').count() + 1;
     let line_start = before.rfind('\n').map_or(0, |i| i + 1);
     (line, before[line_start..].chars().count() + 1)
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Program {
-    pub funcs: Vec<FnDecl>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FnDecl {
-    pub name: Ident,
-    pub body: Vec<Stmt>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Ident {
-    pub name: String,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Stmt {
-    Call(Call),
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Call {
-    pub callee: Ident,
-    pub args: Vec<Expr>,
-    pub span: Span,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Expr {
-    Str { value: String, span: Span },
-}
-
-impl Expr {
-    pub fn span(&self) -> Span {
-        match self {
-            Expr::Str { span, .. } => *span,
-        }
-    }
 }

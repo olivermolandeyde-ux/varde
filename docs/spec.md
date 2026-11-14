@@ -547,4 +547,4 @@ funksjon sum(tall: [Int]) -> Int {
 - Tindr validates the module and translates it to machine code ahead of time (`varde-aot`). Memory access is bounds-checked and the stack is limited, so a module cannot reach outside its sandbox whatever the compiler did.
 - Compilation is designed to be fast: one pass per stage, no global inference (signatures are explicit), generics by monomorphisation, and files of a package can be parsed in parallel.
 
-**Limits** (a program that exceeds one gets an error, never a crash): nesting depth of expressions, types, patterns and blocks 256; source file size 2 GiB.
+**Limits** (a program that exceeds one gets an error, never a crash): nesting depth of expressions, types, patterns and blocks 100; source file size 2 GiB.
