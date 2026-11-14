@@ -40,6 +40,9 @@ pub struct Lexed {
     pub tokens: Vec<Token>,
     /// The file asked for Norwegian keyword aliases (`#språk norsk`).
     pub norwegian: bool,
+    /// Comments and the `#` directive, in source order. They are not tokens;
+    /// the formatter puts them back where they were.
+    pub comments: Vec<Span>,
 }
 
 /// Errors per file before reading stops (the parser uses the same limit).
@@ -146,12 +149,14 @@ fn lex_range_all(src: &str, range: Span, norwegian: bool) -> (Lexed, Vec<Diagnos
         nesting: 0,
         seen_directive: false,
         errors: Vec::new(),
+        comments: Vec::new(),
     };
     lexer.run();
     (
         Lexed {
             tokens: lexer.tokens,
             norwegian: lexer.norwegian,
+            comments: lexer.comments,
         },
         lexer.errors,
     )
@@ -166,6 +171,7 @@ struct Lexer<'a> {
     nesting: u32,
     seen_directive: bool,
     errors: Vec<Diagnostic>,
+    comments: Vec<Span>,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -209,12 +215,22 @@ impl<'a> Lexer<'a> {
             }
             if self.rest().starts_with("//") {
                 self.pos += self.rest().find('\n').unwrap_or(self.rest().len());
+                self.comments.push(Span {
+                    start,
+                    end: self.pos,
+                });
                 space = true;
                 continue;
             }
             if self.rest().starts_with("/*") {
                 match self.block_comment() {
-                    Ok(had_nl) => nl |= had_nl,
+                    Ok(had_nl) => {
+                        nl |= had_nl;
+                        self.comments.push(Span {
+                            start,
+                            end: self.pos,
+                        });
+                    }
                     Err(d) => self.errors.push(d),
                 }
                 space = true;
@@ -365,6 +381,10 @@ impl<'a> Lexer<'a> {
             }
         };
         self.pos = line_end;
+        self.comments.push(Span {
+            start,
+            end: line_end,
+        });
         Ok(())
     }
 

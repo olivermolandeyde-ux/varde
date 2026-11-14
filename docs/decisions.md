@@ -58,3 +58,8 @@ Valg: **(c)**. (a) lar én feil velte hele systemet. (b) skjuler at en melding k
 ## D16 – Stack i debug-bygg
 Parseren er rekursiv. Målt ved dybde 99: debug-bygg trengte opptil 2,3 MB stack (ca. 23 KB per nivå), release 384 KB. Testtråder har 2 MB, så debug-testene krasjet da `Diagnostic` vokste litt. Alternativer: (a) lavere dybdegrense, (b) større stack for tester (`RUST_MIN_STACK`), (c) `opt-level = 1` for `varde-syntax` i dev-profilen, (d) skrive om parseren uten rekursjon.
 Valg: **(c)**, målt til maks 448 KB. (a) svekker språket for å dekke over en byggeinnstilling. (b) skjuler problemet i tester og hjelper ikke andre debug-brukere. (d) er stort og kan vurderes senere. Testen `deepest_allowed_input_fits_in_one_mebibyte_of_stack` krever at det dypeste lovlige inndata får plass i 1 MiB, som er standardstacken i en WASM-modul (viktig for V9).
+
+## D17 – Hvordan `varde fmt` virker
+Alternativer: (a) skrive ut syntakstreet på nytt (som rustfmt), (b) skrive ut tokenene på nytt med faste regler for mellomrom og innrykk, og beholde forfatterens linjeskift (som gofmt), (c) bare rette innrykk.
+Valg: **(b)**. Kommentarer, tallskrivemåte (`1_000`, `0xff`) og strenger beholdes uten ekstra arbeid, og treet kan ikke endre seg fordi tokenene er de samme. Der mellomrom avhenger av betydning (generiske `<>` mot sammenligning, prefiks `-`, `.m` som kortform), legger parseren igjen posisjonsmerker som formatereren bruker. (a) gir automatisk linjebryting, men må flette inn kommentarer i et tre som ikke har plass til dem. (c) er for lite.
+Følge: ingen automatisk bryting av lange linjer (gofmt gjør det heller ikke); punktet «linjebrudd ved 100 tegn» i V2-planen utgår. Som sikkerhetsnett parser `fmt` resultatet og nekter å skrive hvis treet ble et annet.

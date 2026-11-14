@@ -699,3 +699,32 @@ fn deepest_allowed_input_fits_in_one_mebibyte_of_stack() {
         .unwrap();
     assert_eq!(parsed, cases.len());
 }
+
+#[test]
+fn lexer_keeps_comments_and_the_directive() {
+    let src = "#språk norsk // modus\n/// doc\nfunksjon f() { // slutt\n  /* a /* b */ c */ 1\n}\n// sist";
+    let lexed = lex(src).unwrap();
+    let texts: Vec<&str> = lexed
+        .comments
+        .iter()
+        .map(|s| &src[s.start..s.end])
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "#språk norsk // modus",
+            "/// doc",
+            "// slutt",
+            "/* a /* b */ c */",
+            "// sist"
+        ]
+    );
+    // Comments are not tokens.
+    assert_eq!(
+        lexed.tokens.len(),
+        lex("#språk norsk\nfunksjon f() {\n 1\n}")
+            .unwrap()
+            .tokens
+            .len()
+    );
+}
