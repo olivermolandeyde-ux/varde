@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V3 Typer (V0, V1, V2 er ferdige og tagget)
-- **Oppgave:** lag `docs/milestones/v3.md`, deretter første oppgave der
+- **Oppgave:** V3 oppgave 1 (typerepresentasjon, internering og typetabell)
 - **Sist gjort:** V2 ferdig og tagget `v2`. Gjennomgangen ga én treer (forslag til retting) og fire firere; alt rettet med tester (se `docs/reports/v2.md`).
-- **Neste steg:** gren `v3`. V3 krever navneoppslag, typeinferens, generics, Optional, Result, enum + `match` med dekningssjekk, capability-sjekk og sjekk mot blokkering i UI-kode, med 200+ tester (gyldige og ugyldige), inkludert «fil uten håndtak gir feil». Typesjekken i `varde-types` er i dag bare V0-delsettet og må skrives på nytt. Ta inn mutasjonsfuzzing av eksemplene (se `docs/reports/v2.md`).
+- **Neste steg:** på gren `v3`, følg `docs/milestones/v3.md`. Byggefiler ligger nå i `target.nosync` (D18); bruk `cargo run -p varde-cli --` eller `target.nosync/debug/varde`.
 - **Blokkert:** ingenting
 
 ## Husk
