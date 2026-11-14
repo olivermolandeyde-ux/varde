@@ -206,3 +206,46 @@ fn parser_never_panics() {
         "fuzzer must reach both outcomes"
     );
 }
+
+#[test]
+fn vapi_parser_never_panics() {
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+    let seeds: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    let mut rng = Rng(0x0a91_5eed_1234_5678);
+    let (mut accepted, mut rejected) = (0u64, 0u64);
+    for _ in 0..iters {
+        let src = input(&mut rng, &seeds);
+        match varde_syntax::vapi::parse_vapi(&src) {
+            Ok(api) => {
+                accepted += 1;
+                // The handle rule must hold for everything the parser accepts.
+                for f in &api.fns {
+                    let first = f.params.first().map(|p| &p.1);
+                    assert!(
+                        matches!(first, Some(varde_syntax::vapi::ApiType::Handle(_))),
+                        "{src:?}"
+                    );
+                }
+            }
+            Err(d) => {
+                rejected += 1;
+                assert!(
+                    d.span.start <= d.span.end && d.span.end <= src.len(),
+                    "{src:?}"
+                );
+            }
+        }
+    }
+    println!("fuzz vapi: {iters} inputs, {accepted} accepted, {rejected} rejected");
+    assert!(
+        accepted > 0 && rejected > 0,
+        "fuzzer must reach both outcomes"
+    );
+}

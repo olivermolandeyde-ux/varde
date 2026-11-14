@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
-// Tindr host contract 0.1 (draft). The .vapi format is defined in V1.
-contract 0.1
+// Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
+contract 0.2
 module tindr
 
+// Every app and service gets one Log handle (number 1) at start.
 handle Log
 
-// Writes one line of UTF-8 text to a log. The host appends the line break.
-// Traps if `log` is not a log handle or the text is outside memory.
+// Writes one line of UTF-8 text. The host appends the line break.
 fn log_write(log: Log, ptr: i32, len: i32)

@@ -20,7 +20,7 @@ nostd:
 
 # short fuzz run in release mode
 fuzz iters="300000":
-    VARDE_FUZZ_ITERS={{iters}} {{t}} 600 cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture
+    VARDE_FUZZ_ITERS={{iters}} {{t}} 600 cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture --test-threads 1
 
 bench:
     {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture

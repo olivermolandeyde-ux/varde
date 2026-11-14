@@ -161,6 +161,7 @@ version = "0.0.0"
 dependencies = [
  "varde-host-mock",
  "varde-ir",
+ "varde-rt",
  "varde-syntax",
  "varde-types",
  "varde-wasmgen",

@@ -4,6 +4,7 @@
 mod ast;
 mod lexer;
 mod parser;
+pub mod vapi;
 
 pub use ast::*;
 pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_range};
