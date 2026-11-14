@@ -23,3 +23,9 @@
 - Spec: skrev inn konstruktører, protokollverdier og kast, closures og sykler, hva som kan sendes i meldinger, håndtaksnummer, `print` og renhet, avbryting, blokkerende funksjonsverdier, én melding om gangen, navneoppslag, inngangspunkt, `catch`-typing, bibliotekets navn (D13), og at meldingskall alltid kan feile (D15).
 - Kamera og mikrofon lagt inn i kontrakten (`api/media.vapi`), siden mål 1 nevner dem.
 - Lærdom: en test jeg skrev selv var feil (kjede i *høyre* operand er grunn, ikke dyp). Sjekk hva treet faktisk blir før en test påstår noe om dybde.
+
+## 2026-11-14 – V2 Syntaks (del 1)
+- Feilkatalog: hver engelsk melding har kode og norsk tekst i én tabell. Meldinger lages fortsatt på engelsk der feilen oppdages; katalogen slår opp kode og oversettelse. Fuzzeren og en egen test feiler hvis en melding mangler.
+- `varde build/run` skriver nå `error[E0205]: ...` med kildelinje og `^` under feilen; `--lang no` eller `VARDE_LANG=no` gir norsk.
+- Debug-testene fikk stack overflow igjen da `Diagnostic` vokste. Målte stack per konstruksjon: opptil 2,3 MB i debug, 384 KB i release. Løst med `opt-level = 1` for `varde-syntax` i dev (maks 448 KB). Ny test parser det dypeste lovlige inndata av hver sort på en tråd med 1 MiB stack; bekreftet at den feiler uten rettingen (D16).
+- Fra nå: commit-trailer er `Claude Opus 5.5` (endret av systemet).

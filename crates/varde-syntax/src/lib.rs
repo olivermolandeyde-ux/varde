@@ -3,6 +3,7 @@
 
 mod ast;
 mod lexer;
+pub mod messages;
 mod parser;
 pub mod vapi;
 
@@ -17,11 +18,29 @@ pub struct Span {
     pub end: usize,
 }
 
+/// Language of diagnostics.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Lang {
+    English,
+    Norwegian,
+}
+
+/// A fix the user can apply: replace `span` with `replacement`. An empty
+/// span means "insert here".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suggestion {
+    pub span: Span,
+    pub replacement: String,
+}
+
 /// A compile error tied to a place in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {
     pub span: Span,
+    /// The English text. Code and Norwegian text come from `messages`.
     pub message: String,
+    /// Boxed to keep `Result<_, Diagnostic>` small: the parser is recursive.
+    pub suggestion: Option<Box<Suggestion>>,
 }
 
 impl Diagnostic {
@@ -29,6 +48,26 @@ impl Diagnostic {
         Self {
             span,
             message: message.into(),
+            suggestion: None,
+        }
+    }
+
+    /// Adds a suggested fix.
+    pub fn suggest(mut self, span: Span, replacement: impl Into<String>) -> Self {
+        let replacement = replacement.into();
+        self.suggestion = Some(Box::new(Suggestion { span, replacement }));
+        self
+    }
+
+    /// Stable code such as `E0108`.
+    pub fn code(&self) -> &'static str {
+        messages::lookup(&self.message).code
+    }
+
+    pub fn text(&self, lang: Lang) -> String {
+        match lang {
+            Lang::English => self.message.clone(),
+            Lang::Norwegian => messages::lookup(&self.message).norwegian,
         }
     }
 
@@ -36,6 +75,43 @@ impl Diagnostic {
     pub fn render(&self, file: &str, src: &str) -> String {
         let (line, col) = line_col(src, self.span.start);
         format!("{file}:{line}:{col}: error: {}", self.message)
+    }
+
+    /// The full report: code, message, position, the source line with a
+    /// marker under the problem, and the suggested fix if there is one.
+    pub fn report(&self, file: &str, src: &str, lang: Lang) -> String {
+        let (line, col) = line_col(src, self.span.start);
+        let start = self.span.start.min(src.len());
+        let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
+        let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
+        let text = &src[line_start..line_end];
+        let end = self.span.end.clamp(start, line_end);
+        let width = src[start..end].chars().count().max(1);
+        let gutter = " ".repeat(line.to_string().len());
+        let (error, help) = match lang {
+            Lang::English => ("error", "help"),
+            Lang::Norwegian => ("feil", "forslag"),
+        };
+        let mut out = format!(
+            "{error}[{}]: {}\n{gutter}--> {file}:{line}:{col}\n{gutter} |\n{line} | {text}\n{gutter} | {}{}\n",
+            self.code(),
+            self.text(lang),
+            " ".repeat(col - 1),
+            "^".repeat(width),
+        );
+        if let Some(s) = &self.suggestion {
+            let empty = s.span.start == s.span.end;
+            let advice = match (lang, empty, s.replacement.is_empty()) {
+                (Lang::English, true, _) => format!("insert `{}`", s.replacement),
+                (Lang::English, false, true) => "remove this".to_string(),
+                (Lang::English, false, false) => format!("write `{}` instead", s.replacement),
+                (Lang::Norwegian, true, _) => format!("sett inn `{}`", s.replacement),
+                (Lang::Norwegian, false, true) => "fjern dette".to_string(),
+                (Lang::Norwegian, false, false) => format!("skriv `{}` i stedet", s.replacement),
+            };
+            out.push_str(&format!("{gutter} = {help}: {advice}\n"));
+        }
+        out
     }
 }
 

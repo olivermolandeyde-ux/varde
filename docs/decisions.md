@@ -54,3 +54,7 @@ Valg: **(c)**, grense 1000. (a) virker ikke når kompilatoren selv skal kjøre s
 ## D15 – Meldinger til tjenester kan alltid feile
 Alternativer: (a) et kall til en krasjet tjeneste stopper også den som kalte, (b) kallet prøves automatisk på nytt, (c) alle meldingskall er `throws` sett fra den som kaller.
 Valg: **(c)**. (a) lar én feil velte hele systemet. (b) skjuler at en melding kan ha blitt utført to ganger. Med (c) må feilen håndteres der den oppstår (`try`), i tråd med resten av feilmodellen.
+
+## D16 – Stack i debug-bygg
+Parseren er rekursiv. Målt ved dybde 99: debug-bygg trengte opptil 2,3 MB stack (ca. 23 KB per nivå), release 384 KB. Testtråder har 2 MB, så debug-testene krasjet da `Diagnostic` vokste litt. Alternativer: (a) lavere dybdegrense, (b) større stack for tester (`RUST_MIN_STACK`), (c) `opt-level = 1` for `varde-syntax` i dev-profilen, (d) skrive om parseren uten rekursjon.
+Valg: **(c)**, målt til maks 448 KB. (a) svekker språket for å dekke over en byggeinnstilling. (b) skjuler problemet i tester og hjelper ikke andre debug-brukere. (d) er stort og kan vurderes senere. Testen `deepest_allowed_input_fits_in_one_mebibyte_of_stack` krever at det dypeste lovlige inndata får plass i 1 MiB, som er standardstacken i en WASM-modul (viktig for V9).

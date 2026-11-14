@@ -197,8 +197,7 @@ impl<'a> Lexer<'a> {
             } else {
                 let end = start + c.len_utf8();
                 let message = if ('\u{300}'..='\u{36f}').contains(&c) {
-                    "combining accent found; write accented letters as one character \
-                     (Unicode NFC form), for example 'å' instead of 'a' + ring"
+                    "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
                         .to_string()
                 } else {
                     format!("unexpected character '{c}'")

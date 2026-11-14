@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** V2 oppgave 1 (`Diagnostic` med kode, to språk, forslag og utskrift med kildelinje)
-- **Sist gjort:** V1 ferdig: spec, full parser, 22 eksempler, kontrakt 0.2. Gjennomgangen ga fem treere; alle rettet (se `docs/reports/v1.md`).
-- **Neste steg:** på gren `v2`, følg `docs/milestones/v2.md` fra oppgave 1. `Diagnostic` ligger i `crates/varde-syntax/src/lib.rs`; alle meldinger lages i dag som engelske strenger i `lexer.rs`, `parser.rs` og `vapi.rs`.
+- **Oppgave:** V2 oppgave 3 (feilgjenoppretting: `parse` gir tre + feilliste)
+- **Sist gjort:** V2 oppgave 1–2: feilkatalog med koder og norsk tekst (`varde-syntax/src/messages.rs`), `Diagnostic::report` med kildelinje og markør, `--lang no` og `VARDE_LANG`. Fuzzeren krever at alle meldinger finnes i katalogen. Stack i debug løst med `opt-level = 1` (D16).
+- **Neste steg:** gjenoppretting i `parser.rs`: samle feil i `Parser` i stedet for å returnere ved første; synkroniser på linjeskift/`}` i setninger og på deklarasjonsord i `file()`/`members()`. Maks 50 feil (E0126 finnes allerede i katalogen).
 - **Blokkert:** ingenting
 
 ## Husk

@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Diagnostics: codes, both languages and the source excerpt.
+
+use varde_syntax::{Lang, parse};
+
+#[test]
+fn report_shows_code_position_and_marker() {
+    let src = "fn main() {\n    let blåbær = 1 §\n}\n";
+    let d = parse(src).unwrap_err();
+    assert_eq!(
+        d.report("a.varde", src, Lang::English),
+        "error[E0001]: unexpected character '§'\n --> a.varde:2:20\n  |\n2 |     let blåbær = 1 §\n  |                    ^\n"
+    );
+    assert_eq!(
+        d.report("a.varde", src, Lang::Norwegian),
+        "feil[E0001]: uventet tegn '§'\n --> a.varde:2:20\n  |\n2 |     let blåbær = 1 §\n  |                    ^\n"
+    );
+}
+
+#[test]
+fn every_checker_message_is_in_the_catalogue() {
+    let programs = [
+        "",
+        "fn main() {}\nfn main() {}",
+        "fn print() {}\nfn main() {}",
+        "fn main() { print() }",
+        "fn main() { skriv(\"a\") }",
+        "fn main() { main(\"a\") }",
+        "import a\nfn main() {}",
+        "struct S {}\nfn main() {}",
+        "fn main() { let a = 1 }",
+        "fn main() { print(\"\\(1)\") }",
+    ];
+    for src in programs {
+        for d in varde_cli::compile(src).unwrap_err() {
+            let entry = varde_syntax::messages::lookup(&d.message);
+            assert!(
+                entry.complete,
+                "{src:?}: {:?} has no translation",
+                d.message
+            );
+            assert_ne!(d.text(Lang::Norwegian), d.message, "{src:?}");
+        }
+    }
+}
+
+#[test]
+fn cli_prints_in_the_chosen_language() {
+    let file = std::env::temp_dir().join(format!("varde-diag-{}.varde", std::process::id()));
+    std::fs::write(&file, "fn main() {\n    skriv(\"æ\")\n}\n").unwrap();
+    let run = |args: &[&str], env: Option<&str>| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_varde"));
+        cmd.args(args).arg(&file).env_remove("VARDE_LANG");
+        if let Some(lang) = env {
+            cmd.env("VARDE_LANG", lang);
+        }
+        let out = cmd.output().unwrap();
+        assert!(!out.status.success());
+        String::from_utf8(out.stderr).unwrap()
+    };
+    let en = run(&["run"], None);
+    let no = run(&["run", "--lang", "no"], None);
+    let no_env = run(&["run"], Some("no"));
+    std::fs::remove_file(&file).unwrap();
+    assert!(
+        en.starts_with("error[E0205]: unknown function 'skriv'\n"),
+        "{en}"
+    );
+    assert!(
+        no.starts_with("feil[E0205]: ukjent funksjon 'skriv'\n"),
+        "{no}"
+    );
+    assert_eq!(no, no_env);
+    assert!(no.contains("--> "), "{no}");
+}

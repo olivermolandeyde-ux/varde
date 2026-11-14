@@ -21,3 +21,9 @@ wasmi = "2.0.0"
 [workspace.lints.clippy]
 todo = "deny"
 unimplemented = "deny"
+
+# The parser is recursive. Unoptimised frames are about 6x larger, so debug
+# builds of the front end would need more stack than test threads get
+# (docs/decisions.md D16).
+[profile.dev.package.varde-syntax]
+opt-level = 1

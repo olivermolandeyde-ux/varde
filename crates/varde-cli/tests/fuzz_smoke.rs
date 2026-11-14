@@ -190,12 +190,18 @@ fn parser_never_panics() {
                     src.is_char_boundary(start) && src.is_char_boundary(end),
                     "{src:?}"
                 );
+                // Every message the parser can produce has a code and a translation.
+                let entry = varde_syntax::messages::lookup(&d.message);
+                assert!(entry.complete, "missing in catalogue: {:?}", d.message);
+                let _ = d.report("fuzz", &src, varde_syntax::Lang::Norwegian);
             }
         }
         match varde_cli::compile(&src) {
             Err(errors) => {
                 rejected += 1;
                 for d in &errors {
+                    let entry = varde_syntax::messages::lookup(&d.message);
+                    assert!(entry.complete, "missing in catalogue: {:?}", d.message);
                     // Rendering must cope with any span the compiler produced.
                     assert!(
                         d.span.start <= d.span.end && d.span.end <= src.len(),
@@ -252,6 +258,8 @@ fn vapi_parser_never_panics() {
                     d.span.start <= d.span.end && d.span.end <= src.len(),
                     "{src:?}"
                 );
+                let entry = varde_syntax::messages::lookup(&d.message);
+                assert!(entry.complete, "missing in catalogue: {:?}", d.message);
             }
         }
     }
