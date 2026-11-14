@@ -27,13 +27,55 @@ pub fn parse(src: &str) -> R<File> {
     }
 }
 
+/// Byte offsets of tokens whose spacing depends on what they mean. The
+/// formatter needs them; nothing else does.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Marks {
+    /// `<` and `>` that delimit generic arguments or parameters.
+    pub angles: Vec<usize>,
+    /// Prefix `-`, `!` and `~`.
+    pub prefix: Vec<usize>,
+    /// `.` that starts an implicit member or a case pattern (`.m`, `.ok(x)`).
+    pub leading_dots: Vec<usize>,
+    /// The `in` (or Norwegian `i`) of a `for` loop.
+    pub for_in: Vec<usize>,
+    /// `?` and `??` that make a type optional (they must touch the type).
+    pub type_marks: Vec<usize>,
+}
+
+impl Marks {
+    fn lens(&self) -> [usize; 5] {
+        [
+            self.angles.len(),
+            self.prefix.len(),
+            self.leading_dots.len(),
+            self.for_in.len(),
+            self.type_marks.len(),
+        ]
+    }
+
+    fn truncate(&mut self, lens: [usize; 5]) {
+        self.angles.truncate(lens[0]);
+        self.prefix.truncate(lens[1]);
+        self.leading_dots.truncate(lens[2]);
+        self.for_in.truncate(lens[3]);
+        self.type_marks.truncate(lens[4]);
+    }
+}
+
 /// Parses a whole source file and keeps going after errors. Returns the
 /// tree of everything that could be read and every error in source order.
 pub fn parse_all(src: &str) -> (File, Vec<Diagnostic>) {
+    let (file, errors, _, _) = parse_marked(src);
+    (file, errors)
+}
+
+/// `parse_all` plus the lexer's output and the formatter's marks.
+pub(crate) fn parse_marked(src: &str) -> (File, Vec<Diagnostic>, crate::Lexed, Marks) {
     let (lexed, lex_errors) = lex_all(src);
     let mut p = Parser {
         src,
-        tokens: lexed.tokens,
+        tokens: lexed.tokens.clone(),
         pos: 0,
         norwegian: lexed.norwegian,
         depth: 0,
@@ -41,6 +83,7 @@ pub fn parse_all(src: &str) -> (File, Vec<Diagnostic>) {
         ctx: Ctx::BLOCK,
         errors: Vec::new(),
         gave_up: false,
+        marks: Marks::default(),
     };
     let file = p.file();
     // A parse error on the same line as a character the lexer had to skip
@@ -61,7 +104,7 @@ pub fn parse_all(src: &str) -> (File, Vec<Diagnostic>) {
         errors.truncate(MAX_ERRORS);
         errors.push(Diagnostic::new(at, "too many errors; stopping after 50"));
     }
-    (file, errors)
+    (file, errors, lexed, p.marks)
 }
 
 /// What the surrounding syntax allows an expression to do.
@@ -115,6 +158,7 @@ struct Parser<'a> {
     errors: Vec<Diagnostic>,
     /// Set when the error limit is reached; the rest of the file is skipped.
     gave_up: bool,
+    marks: Marks,
 }
 
 impl Parser<'_> {
@@ -212,6 +256,11 @@ impl Parser<'_> {
             start,
             end: end.max(start),
         }
+    }
+
+    /// Start offset of the token just consumed.
+    fn last_start(&self) -> usize {
+        self.tokens[self.pos.saturating_sub(1)].span.start
     }
 
     // ----- error recovery -----
@@ -622,10 +671,11 @@ impl Parser<'_> {
         if !self.eat("<") {
             return Ok(Vec::new());
         }
+        self.marks.angles.push(self.last_start());
         if self.at(">") {
             return self.error("expected a type parameter name between '<' and '>'");
         }
-        self.list(">", |p| {
+        let params = self.list(">", |p| {
             let name = p.ident("a type parameter name")?;
             let mut bounds = Vec::new();
             if p.eat(":") {
@@ -635,7 +685,9 @@ impl Parser<'_> {
                 }
             }
             Ok(GenericParam { name, bounds })
-        })
+        })?;
+        self.marks.angles.push(self.last_start());
+        Ok(params)
     }
 
     fn conforms(&mut self) -> R<Vec<Type>> {
@@ -794,6 +846,7 @@ impl Parser<'_> {
             // `?` must touch the type, so that `x as? Int ?? 0` still works.
             let mut optionals = 0;
             while (p.at("?") || p.at("??")) && !p.peek().space_before {
+                p.marks.type_marks.push(p.start());
                 optionals += if p.bump().kind == TokenKind::Sym("??") {
                     2
                 } else {
@@ -852,7 +905,10 @@ impl Parser<'_> {
                 path.push(self.ident("a type name")?);
             }
             let args = if self.eat("<") {
-                self.list(">", Self::ty)?
+                self.marks.angles.push(self.last_start());
+                let args = self.list(">", Self::ty)?;
+                self.marks.angles.push(self.last_start());
+                args
             } else {
                 Vec::new()
             };
@@ -964,6 +1020,7 @@ impl Parser<'_> {
             })
         } else if self.eat("for") {
             let pattern = self.pattern()?;
+            self.marks.for_in.push(self.start());
             if !self.eat("in") {
                 if self.norwegian && self.at_word("i") {
                     self.bump();
@@ -1204,6 +1261,9 @@ impl Parser<'_> {
             }
             _ => return self.postfix(),
         };
+        if matches!(op, UnOp::Neg | UnOp::Not | UnOp::BitNot) {
+            self.marks.prefix.push(self.start());
+        }
         self.bump();
         let operand = self.nested(Self::unary)?;
         self.grow(1)?;
@@ -1411,6 +1471,7 @@ impl Parser<'_> {
                 }
             }
             TokenKind::Sym(".") => {
+                self.marks.leading_dots.push(self.start());
                 self.bump();
                 ExprKind::ImplicitMember(self.ident("a name after '.'")?)
             }
@@ -1572,11 +1633,13 @@ impl Parser<'_> {
         self.nested(|p| {
             p.expect("{", "'{'")?;
             let save = p.pos;
+            let marks = p.marks.lens();
             let (params, ret) = match p.closure_head() {
                 Ok(Some(head)) => head,
                 // Not a parameter list after all: it is the first statement.
                 _ => {
                     p.pos = save;
+                    p.marks.truncate(marks);
                     (Vec::new(), None)
                 }
             };
@@ -1644,6 +1707,9 @@ impl Parser<'_> {
     fn pattern_number(&mut self) -> R<Expr> {
         let start = self.start();
         let negative = self.eat("-");
+        if negative {
+            self.marks.prefix.push(self.last_start());
+        }
         if !matches!(self.peek().kind, TokenKind::Int(_) | TokenKind::Float(_)) {
             return self.error("expected a number");
         }
@@ -1700,6 +1766,7 @@ impl Parser<'_> {
                 })
             }
             TokenKind::Sym(".") => {
+                self.marks.leading_dots.push(self.start());
                 self.bump();
                 let name = self.ident("a case name after '.'")?;
                 Ok(PatternKind::Case {

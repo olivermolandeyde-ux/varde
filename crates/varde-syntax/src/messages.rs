@@ -184,6 +184,17 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "too many errors; stopping after 50",
         "for mange feil; stopper etter 50",
     ),
+    // Formatter
+    (
+        "E0501",
+        "formatting would change the meaning of this file; the file was left as it is (this is a bug in varde fmt)",
+        "formatering ville endret betydningen av fila; fila er ikke endret (dette er en feil i varde fmt)",
+    ),
+    (
+        "E0502",
+        "'{}' is a keyword in Norwegian mode; rename it before switching",
+        "'{}' er et nøkkelord i norsk modus; gi det nytt navn før du bytter",
+    ),
     // Contract files (.vapi)
     (
         "E0401",

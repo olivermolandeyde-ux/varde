@@ -2,6 +2,7 @@
 //! Lexer, syntax tree and parser for Varde (docs/spec.md, sections 2 and 3).
 
 mod ast;
+pub mod fmt;
 mod lexer;
 pub mod messages;
 mod parser;

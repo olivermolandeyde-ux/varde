@@ -33,3 +33,7 @@
 - Funn: når lexeren bare hoppet over et ugyldig tegn, klaget parseren på neste linje (`var x = §`). Løst med et feiltoken som parseren godtar som plassholder-uttrykk. Parserfeil på samme linje som en lexerfeil droppes som følgefeil.
 - Forslag til retting: fem typer. Testen bruker hvert forslag på kilden og krever at resultatet parses uten feil. Funn: `a b` foreslo `as` (ett tegn unna); ingen gjetting for navn under tre tegn.
 - Fuzzingen gikk fra 22 til 112 s: lexeren registrerte ubegrenset mange feil på store søppel-inndata, og hver kostet et linjeoppslag (kvadratisk). Lexeren stopper nå etter 50 feil, som parseren.
+- `varde fmt` er token-basert (D17). Parseren legger igjen merker for generiske `<>`, prefiks-operatorer, `.m`-kortform, `for`-ets `in` og `?` på typer. Etter formatering parses resultatet og sammenlignes med originalen; er treet ulikt, skrives ingenting (E0501).
+- Sikkerhetsnettet fanget to ekte feil før de nådde brukere: direktivet ble limt inn i en kommentarlinje, og `Int??` ble skrevet `Int ??` (som er `??`-operatoren). Begge rettet med tester. Fuzzeren fant den andre.
+- Fuzz-testen hadde selv en feil: den brukte `.expected`-filer som frø, og en tom fil ga deling på null. Filteret på `.varde` manglet.
+- Lang fuzzing: 2 000 000 inndata per mål, alt rent (parser, fmt, vapi).

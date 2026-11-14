@@ -48,9 +48,11 @@ fn compile_error_has_file_line_and_column() {
 fn bad_usage_fails() {
     let run = Command::new(VARDE).output().unwrap();
     assert!(!run.status.success());
-    assert!(
-        String::from_utf8(run.stderr)
-            .unwrap()
-            .contains("usage: varde build")
-    );
+    let usage = String::from_utf8(run.stderr).unwrap();
+    for command in ["build", "run", "check", "fmt"] {
+        assert!(
+            usage.contains(&format!("] {command} ")),
+            "{command} missing from:\n{usage}"
+        );
+    }
 }

@@ -299,3 +299,45 @@ fn vapi_parser_never_panics() {
         "fuzzer must reach both outcomes"
     );
 }
+
+#[test]
+fn fmt_is_idempotent() {
+    use varde_syntax::fmt::{Keywords, format};
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["tests/run", "examples"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let mut rng = Rng(0x0f0f_1234_dead_beef);
+    let mut formatted = 0u64;
+    for _ in 0..iters {
+        let src = input(&mut rng, &seeds);
+        if varde_syntax::parse(&src).is_err() {
+            continue;
+        }
+        // Anything that parses must format; an error here is the safety
+        // net catching a formatter bug.
+        let out = format(&src, Keywords::Keep).unwrap_or_else(|e| panic!("{e:?}\nsource: {src:?}"));
+        let again = format(&out, Keywords::Keep).unwrap();
+        assert_eq!(again, out, "not idempotent\nsource: {src:?}");
+        if let Ok(norsk) = format(&src, Keywords::Norwegian) {
+            let english =
+                format(&norsk, Keywords::English).unwrap_or_else(|e| panic!("{e:?}\n{norsk:?}"));
+            assert_eq!(
+                format(&english, Keywords::Norwegian).unwrap(),
+                norsk,
+                "{src:?}"
+            );
+        }
+        formatted += 1;
+    }
+    println!("fuzz fmt: {iters} inputs, {formatted} formatted");
+    assert!(formatted > 0);
+}
