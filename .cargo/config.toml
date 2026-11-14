@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: Apache-2.0
+# The repository lives in an iCloud-synced folder. iCloud skips folders
+# whose names end in ".nosync", so build output is kept out of the sync
+# (docs/decisions.md D18).
+[build]
+target-dir = "target.nosync"
