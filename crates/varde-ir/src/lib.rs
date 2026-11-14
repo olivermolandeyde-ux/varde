@@ -38,6 +38,7 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
         .map(|(i, f)| (f.name.name.as_str(), i))
         .collect();
     let mut strings: Vec<String> = Vec::new();
+    let mut interned: HashMap<&str, usize> = HashMap::new();
     let mut funcs = Vec::new();
     for f in &program.funcs {
         let mut body = Vec::new();
@@ -47,7 +48,7 @@ pub fn lower(program: &Program) -> Result<Module, Diagnostic> {
                 continue;
             }
             for Expr::Str { value, .. } in &call.args {
-                let id = strings.iter().position(|s| s == value).unwrap_or_else(|| {
+                let id = *interned.entry(value.as_str()).or_insert_with(|| {
                     strings.push(value.clone());
                     strings.len() - 1
                 });
