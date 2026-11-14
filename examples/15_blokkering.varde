@@ -33,7 +33,8 @@ app Primtall {
             Tekst("Primtall under en million: \(svar)")
             // Calling tellPrimtall(1000000) here would not compile.
             Knapp("Regn ut") {
-                svar = "\(await regner.primtall(under: 1_000_000))"
+                let antall = (try? await regner.primtall(under: 1_000_000)) ?? -1
+                svar = "\(antall)"
             }
         }
     }

@@ -36,7 +36,7 @@ app Notater {
     }
 }
 
-// Can reach exactly one folder, and only read.
+// Can reach exactly one folder and nothing outside it.
 async fn les(mappe: Dir, navn: String) throws -> String {
     let fil = try await mappe.åpne(navn)
     try await fil.lesAlt()

@@ -30,6 +30,8 @@ fn all_api_files_parse() {
         "net.vapi",
         "ui.vapi",
         "gate.vapi",
+        "core.vapi",
+        "media.vapi",
     ] {
         assert!(files.contains(needed), "missing api/{needed}");
     }

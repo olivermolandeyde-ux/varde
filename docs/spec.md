@@ -27,7 +27,7 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 
 **Comments.** `//` to the end of the line. `/* ... */` may span lines and may nest. `///` is a documentation comment for the declaration that follows.
 
-**Identifiers** start with a letter (any Unicode letter) or `_`, followed by letters, digits or `_`. `blåbær`, `größe` and `名前` are valid names. Identifiers are compared exactly; no normalisation is applied.
+**Identifiers** start with a letter (any Unicode letter) or `_`, followed by letters, digits or `_`. `blåbær`, `größe` and `名前` are valid names. Identifiers are compared exactly and no normalisation is applied, so source must use precomposed characters (Unicode NFC): `å` as one character, not `a` followed by a combining ring. A combining accent in a name is an error that says so.
 
 **Reserved words:**
 
@@ -47,10 +47,16 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 
 **Operators and punctuation:**
 
-    + - * / % == != < <= > >= && || ! ?? ? ?. . .. ..< ... = += -= *= /= %=
+    + - * / % == != < <= > >= && || ! ?? ? ?. . ..< ... = += -= *= /= %=
     & | ^ ~ << >> -> => ( ) [ ] { } , : ; @ #
 
+`>>` is read as two `>` that touch, so nested generic types need no space. `>=` is always one token: write `var s: A<B<Int>> = ...` with a space before `=`.
+
 **Attributes** are written `@name` or `@name(arguments)` before a declaration, for example `@tilstand`.
+
+**Touching tokens.** In five places a token must directly follow the previous one, with no space: the `(` of attribute arguments, of an enum case's fields and of a case pattern's arguments; a postfix `!`; and the `?` of an optional type and of `as?`, `try?`, `try!`. This is what tells `a as? Int ?? 0` (a cast, then `??`) from `Int??` (an optional optional).
+
+**Library names are not keywords.** `print`, `spawn`, `Task`, `Result`, `Error`, `Innhold` and the view names (`Kolonne`, `Tekst`, …) are ordinary names from the standard library.
 
 ## 3. Grammar
 
@@ -59,7 +65,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
 ### 3.1 Files and items
 
     file        = [ directive ] { import sep } { item sep } ;
-    directive   = "#" ident ident ;
+    directive   = "#" ident ident ;                 (* alone on the first line; at most one *)
     import      = "import" path [ "as" ident ] ;
     path        = ident { "." ident } ;
     item        = { attribute } [ "pub" ]
@@ -75,7 +81,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     fn_mod      = "async" | "blocking" | "mut" | "static" | "comptime" ;
     params      = param { "," param } [ "," ] ;
     param       = ident ":" type [ "=" expr ] ;
-    generics    = "<" gparam { "," gparam } ">" ;
+    generics    = "<" gparam { "," gparam } [ "," ] ">" ;
     gparam      = ident [ ":" type { "&" type } ] ;
 
 ### 3.3 Types and data declarations
@@ -96,9 +102,9 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     type_atom   = path [ "<" type { "," type } ">" ]
                 | "[" type "]"
                 | "[" type ":" type "]"
-                | [ "async" ] "(" [ type { "," type } ] ")" [ [ "throws" ] "->" type ] ;
+                | [ "async" | "blocking" ] "(" [ type { "," type } ] ")" [ [ "throws" ] "->" type ] ;
 
-`[T]` is an array, `[K: V]` a dictionary, `T?` an optional, `(A, B)` a tuple, `()` the empty tuple (also called `Void`), and `(A) -> B` a function type.
+`[T]` is an array, `[K: V]` a dictionary, `T?` an optional, `(A, B)` a tuple, `()` the empty tuple (also called `Void`), and `(A) -> B` a function type. A function type with `async`, `blocking` or `throws` must have a result (`-> ()` if nothing).
 
 ### 3.4 Apps, components and services
 
@@ -111,7 +117,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     view_block     = ( "vis" | "view" ) block ;
     message        = ( "message" | "melding" ) ident "(" [ params ] ")"
                      [ "throws" ] [ "->" type ] block ;
-    restart        = "restart" expr ;
+    restart        = "restart" expr ;                (* a compile-time constant, §10 *)
 
 ### 3.5 Statements
 
@@ -158,7 +164,8 @@ From lowest to highest precedence. All binary operators are left-associative exc
     expr        = binary ;                         (* by the table above *)
     unary       = prefix_op unary | postfix ;
     postfix     = primary { "(" [ args ] ")" [ closure ] | closure
-                          | "[" expr "]" | "." ident | "." integer | "?." ident | "!" } ;
+                          | "[" expr "]" | "." name | "." integer | "?." name | "!" } ;
+    name        = ident | reserved_word ;          (* `a.is` and `klokke.vent` are fine *)
     args        = arg { "," arg } [ "," ] ;
     arg         = [ ident ":" ] expr ;
     primary     = integer | float | string | "true" | "false" | "nil" | "self" | ident
@@ -172,9 +179,11 @@ From lowest to highest precedence. All binary operators are left-associative exc
     arm         = pattern { "|" pattern } [ "if" expr ] "=>" ( block | expr ) [ "," ] ;
     do_expr     = "do" block { "catch" [ pattern ] block } ;
     closure     = "{" [ closure_head "in" ] { stmt sep } "}" ;
-    closure_head = ident { "," ident } | "(" [ params ] ")" [ "->" type ] ;
+    closure_head = ident { "," ident }
+                 | "(" [ cparam { "," cparam } [ "," ] ] ")" [ "->" type ] ;
+    cparam      = ident [ ":" type ] ;
 
-A postfix `!` must touch the expression it follows (`verdi!`), which separates it from prefix `!`.
+A postfix `!` must touch the expression it follows (`verdi!`), which separates it from prefix `!`. An `else if` chain is one expression, not nesting.
 
 ### 3.7 Patterns
 
@@ -182,9 +191,10 @@ A postfix `!` must touch the expression it follows (`verdi!`), which separates i
                 | [ "-" ] ( integer | float ) [ ( "..<" | "..." ) [ "-" ] ( integer | float ) ]
                 | string | "true" | "false" | "nil"
                 | ident
-                | [ path ] "." ident [ "(" pattern { "," pattern } ")" ]
+                | [ path ] "." ident [ "(" parg { "," parg } ")" ]
                 | "(" pattern { "," pattern } ")"
                 | "is" type ;
+    parg        = [ ident ":" ] pattern ;         (* the label must match the field name *)
 
 A bare identifier in a pattern always introduces a new binding. Enum cases are written with a leading dot (`.sirkel(r)`) or with the type name (`Form.sirkel(r)`).
 
@@ -228,11 +238,15 @@ fn areal(form: Form) -> Float {
 }
 ```
 
+**Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A field with a default value may be left out. Other ways to build a value are written as `static fn`. There is no `init` and no `deinit`.
+
 **Inference.** Local types are inferred from the initial value. Function signatures are always written out. `let` is immutable, `var` is mutable.
 
 **Optionals.** `T?` is either a value or `nil`. A `T?` cannot be used as a `T`. Ways to get the value out: `if let`, `guard let`, `match`, `a ?? fallback`, `a?.felt` (optional chaining), and `a!` (traps on `nil`). After a successful `!= nil` test on a `let` binding, the binding has type `T` inside the branch (smart cast).
 
 **Result.** `Result<T, E>` is `enum Result<T, E> { ok(T), err(E) }`. See §12.
+
+**Protocol values and casts.** A value whose static type is a protocol (`let f: Form`, or the built-in `Error`) carries its real type with it. `x is T` tests the real type and `x as? T` gives a `T?`. Plain `as` is only for conversions that cannot fail (number widening, a type to a protocol it conforms to); a narrowing number conversion with `as` traps if the value does not fit.
 
 **Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation. Type arguments are never written in expressions; they are inferred, if needed from a type annotation: `var s: Stabel<Int> = Stabel()`.
 
@@ -258,13 +272,15 @@ Varde has no garbage collector and no manual free.
 
 **Value types** (`struct`, `enum`, tuples, numbers, `Bool`, `String`, arrays, dictionaries) behave as if copied on assignment and when passed. Two variables never share a visible value. `String`, arrays and dictionaries store their contents in a reference-counted buffer that is copied only when written to while shared (copy-on-write), so passing them is cheap.
 
-**Reference types** (`class`, closures, handles, running services) are shared. Each object has a reference count; the object is freed, and its `deinit`-time work done, the moment the count reaches zero. This is deterministic: there are no pauses and no finalizer queue.
+**Reference types** (`class`, closures, handles, running services) are shared. Each object has a reference count; the object is freed, and the references and handles in its fields released, the moment the count reaches zero. This is deterministic: there are no pauses and no finalizer queue.
 
 **Cycles.** A cycle of strong references is never freed. Fields that point "back" (child to parent, delegate) are declared `weak var`; a weak field has an optional type and reads as `nil` once the object is gone. The compiler warns about a class that can strongly contain itself without a `weak` field.
 
+**Closures** capture variables by reference: the closure and the enclosing code see the same variable, which lives as long as either does. A closure that is stored in a field of a class and uses `self` forms a cycle; capture a `weak` local instead.
+
 **Mutation.** A `let` binding of a value type is deeply immutable. Methods that change `self` are marked `mut fn` and can only be called through a `var`. Parameters are immutable.
 
-**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races (services share nothing; messages are copied or moved).
+**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races: services share no memory, and message arguments and results must be value types or handles. Passing a `class` instance or a closure in a message is a compile error.
 
 ```varde
 class Node {
@@ -292,7 +308,9 @@ Handle types:
 - can only be received (from `uses`, as a parameter, or in a message), stored, passed on and *narrowed* (`filer.mappe("notater")` gives a `Dir` that can reach only that folder);
 - are reference types, and the underlying right is closed when the last reference goes away.
 
-An app or service states what it needs with `uses`. These lines are the manifest: the build writes them into the `.tindrapp` package, Tindr shows them to the user, and at start Tindr hands over exactly those handles.
+An app or service states what it needs with `uses`. These lines are the manifest: the build writes them into the `.tindrapp` package (name and handle type, in source order; the file format is defined with `varde pkg` in V8), Tindr shows them to the user, and at start Tindr hands over exactly those handles. At the WebAssembly level a handle is a number: the log is 1 and the `uses` lines get 2, 3, … in source order.
+
+A `uses` line may also name a service (`uses lager: Lager`): the handle is then a Gate to that service (§10).
 
 ```varde
 app Notater {
@@ -324,19 +342,21 @@ fn tellOrd(tekst: String) -> Int {
 
 `tellOrd` takes no handle, so it provably cannot touch files or the network. `les` can reach one folder and nothing else. A function that tries to open a file without being given a `Dir` or `Files` has no way to name one, and does not compile.
 
-The one exception is the default log: `print` writes to a log handle that every program receives.
+The one exception is the default log: `print` writes to a log handle that every program receives. Writing a log line is the only thing a function without handles can do to the world.
 
-Because of this rule, a function with no handle parameters is *pure with respect to the world*, which is what makes `comptime` safe (§13).
+Because of this rule, a function with no handle parameters that does not call `print` is *pure*, which is what makes `comptime` safe (§13).
 
 ## 8. Async and blocking
 
 **Async.** `async fn` may suspend. Calling one requires `await` and an async context. Async contexts are: the body of an `async fn`, a `message` handler, and event closures in a view (the closure of a `Knapp`, for example, may `await`). Suspension points are exactly the `await` expressions; between them a task runs without interruption.
 
-**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
+**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled: it stops at its next `await`, its `defer` blocks run, and nothing after that point executes. A host operation already in flight runs to completion on the host and its result is dropped. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
 
 **Blocking.** A function that may wait without suspending (a synchronous read, a sleep, a long computation) must be declared `blocking fn`. The rule:
 
 > A `blocking fn` may be called only from another `blocking fn` or from service code (`message` handlers and the functions of a `tjeneste`). Calling it from anywhere else is a compile error.
+
+The colour is part of the type. A function value that may block has the type `blocking (A) -> B`; it cannot be passed where a plain `(A) -> B` is expected, a closure that calls a `blocking fn` is itself blocking, and a protocol requirement declared `blocking fn` can only be called from blocking code. There is no way to smuggle a blocking call into UI code as a value.
 
 App code, components, `vis` blocks and ordinary functions are therefore free of blocking calls by construction. The error message names the blocking function and suggests the async variant or moving the work into a service.
 
@@ -398,7 +418,7 @@ komponent Rad(tittel: String, verdi: Int) {
 }
 ```
 
-**Children and events.** A component whose last parameter has the type `Innhold` takes a trailing view block (`Kolonne { ... }`). A component whose last parameter is a function type takes a trailing event closure (`Knapp("Øk") { ... }`).
+**Children and events.** `Innhold` is the standard-library type of a view block: a closure whose body follows the rules of `vis`. A component whose last parameter has the type `Innhold` takes a trailing view block (`Kolonne { ... }`). A component whose last parameter is a function type takes a trailing event closure (`Knapp("Øk") { ... }`).
 
 **Rendering.** The view tree is sent to the host through the UI part of the contract. The host owns layout, drawing and input; it sends events back, the app runs the closure, state changes, and the affected part of the tree is sent again. State lives outside the view code, which is what makes hot reload possible without losing it (V8).
 
@@ -421,15 +441,17 @@ tjeneste Lager {
     restart .alltid(maks: 5, perSekunder: 60)
 }
 
-async fn bruk(lager: Lager) -> Int {
-    await lager.leggTil("skruer", 100)
-    await lager.hent("skruer")
+async fn bruk(lager: Lager) throws -> Int {
+    try await lager.leggTil("skruer", 100)
+    try await lager.hent("skruer")
 }
 ```
 
-**Messages.** `await lager.hent("skruer")` sends a message through a Tindr Gate and suspends until the reply arrives. A service handles one message at a time, so its state needs no locks. Arguments and results are copied or moved; handles can be sent, which is how rights are delegated.
+**Messages.** `try await lager.hent("skruer")` sends a message through a Tindr Gate and suspends until the reply arrives. Every message call can fail, because the service may crash or be gone, so from the caller's side every message is `async throws` whatever the handler declares; the error is the handler's own or a `TjenesteFeil`. Arguments and results are copied; handles can be sent, which is how rights are delegated.
 
-**Supervision.** If a handler traps or throws an error nobody catches, the service instance is dead: its state is dropped and waiting callers get the error `TjenesteFeil.krasjet`. The `restart` policy then decides: `.aldri`, `.alltid(maks:perSekunder:)` (start a fresh instance, give up after too many crashes in the window) or `.vedFeil` (restart after crashes, not after a normal stop). A restarted service begins from its initial state. Clients keep their reference; it points at the new instance.
+**One at a time.** A service runs one handler to completion, including all its `await`s, before it starts the next message. Handlers are never interleaved, so state needs no locks and cannot change behind a handler's back. A handler that awaits a slow operation therefore delays the queue; long work belongs in a `spawn`ed task or another service.
+
+**Supervision.** If a handler traps or throws an error nobody catches, the service instance is dead: its state is dropped and waiting callers get the error `TjenesteFeil.krasjet`. The `restart` policy, which must be a compile-time constant of type `Omstart` because it goes into the manifest, then decides: `.aldri`, `.alltid(maks:perSekunder:)` (start a fresh instance, give up after too many crashes in the window) or `.vedFeil` (restart after crashes, not after a normal stop). A restarted service begins from its initial state. Clients keep their reference; it points at the new instance.
 
 ## 11. Modules and packages
 
@@ -448,6 +470,10 @@ pub fn hils(navn: String) -> String {
 fn intern() -> Int { 42 }
 ```
 
+**Names.** `import a.b` makes the module available under its last name: `b.navn`. `import a.b as c` renames it to `c`. There is no unqualified import of single names. Two modules are always available without qualification: the standard library (`varde.std`), and `tindr.ui` in files that declare an `app` or a component.
+
+**Entry points.** A package that is a program has exactly one entry: either `fn main()` (tools and tests; it runs and the program ends) or one `app` (it starts and then reacts to events). A package may also declare any number of services; each is started by Tindr when someone who `uses` it first sends a message. A package with none of these is a library.
+
 Declarations are visible inside their package by default. `pub` makes them visible to other packages. Imports may not form cycles between packages (cycles between modules of one package are fine). Dependencies and their exact versions are fixed in `varde.lock` (V8).
 
 ## 12. Error handling
@@ -455,11 +481,11 @@ Declarations are visible inside their package by default. `pub` makes them visib
 **No exceptions, no hidden control flow.** A function that can fail says so with `throws`, and every call to it is marked with `try`.
 
 - `throws` in a signature means the function returns either its result or an error. `fn f() throws -> T` is the same as returning `Result<T, Error>`, and the two forms convert freely.
-- `throw e` returns the error `e`. Error types are enums or structs conforming to `Error`.
+- `throw e` returns the error `e`. `Error` is a built-in protocol with no requirements; error types are enums or structs that conform to it. A thrown error is carried as a protocol value (§4), so it remembers its real type.
 - `try f()` unwraps the result or returns the error from the enclosing function (which must be `throws`).
 - `try? f()` gives an optional: the value, or `nil` on error.
 - `try! f()` traps on error.
-- `do { ... } catch pattern { ... }` handles errors locally. A `catch` without a pattern catches everything and binds it to `feil`.
+- `do { ... } catch pattern { ... }` handles errors locally. A `catch` without a pattern catches everything and binds it to `feil`, of type `Error`. A case pattern in `catch` matches when the error's real type is that enum and the case fits; written with a leading dot (`.forStor(n)`) the enum is looked up among the error types the `do` body can throw, and it is a compile error if more than one has a case of that name (write `LesFeil.forStor(n)` then). Unless the last `catch` has no pattern, uncaught errors continue outward and the enclosing function must be `throws`.
 
 ```varde
 enum LesFeil: Error {
@@ -493,7 +519,7 @@ fn trygg(størrelse: Int) -> String {
 
 `comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. There are no macros.
 
-Any function may be called at compile time as long as it takes no handles (§7) and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
+Any function may be called at compile time as long as it takes no handles (§7), does not call `print`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
 
 ```varde
 fn fakultet(n: Int) -> Int {
@@ -505,7 +531,7 @@ const TABELL = comptime [fakultet(5), fakultet(10)]
 
 ## 14. Norwegian mode
 
-Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. `varde fmt` can rewrite a file from one mode to the other. The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
+Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
 
 | English | Norsk | English | Norsk | English | Norsk |
 |---|---|---|---|---|---|
@@ -538,6 +564,8 @@ funksjon sum(tall: [Int]) -> Int {
 }
 ```
 
+**Library names.** The standard library and the UI toolkit have Norwegian names (`leggTil`, `antall`, `Kolonne`), because Tindr is a Nordic system and its own apps are written that way. Every public name also has an English alias (`append`, `count`, `Column`) that means exactly the same; the list is fixed with the standard library in V5.
+
 **Diagnostics** are produced in both Norwegian and English. Each has a stable code, a position (line and column, counted in characters), and where possible a suggested fix. The language of the output follows the user's setting, not the mode of the file.
 
 ## 15. Compilation model
@@ -547,4 +575,4 @@ funksjon sum(tall: [Int]) -> Int {
 - Tindr validates the module and translates it to machine code ahead of time (`varde-aot`). Memory access is bounds-checked and the stack is limited, so a module cannot reach outside its sandbox whatever the compiler did.
 - Compilation is designed to be fast: one pass per stage, no global inference (signatures are explicit), generics by monomorphisation, and files of a package can be parsed in parallel.
 
-**Limits** (a program that exceeds one gets an error, never a crash): nesting depth of expressions, types, patterns and blocks 100; source file size 2 GiB.
+**Limits** (a program that exceeds one gets an error, never a crash): nesting depth of expressions, types, patterns and blocks 100; height of one expression tree 1000 (this is what bounds chains like `a + b + c + …`, `a.b.c.…` and `else if`); `?` marks on one type 8; strings nested in interpolations 32; source file size 2 GiB.

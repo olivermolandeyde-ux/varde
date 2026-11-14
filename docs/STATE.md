@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V1 Spesifikasjon (V0 er ferdig og tagget `v0`)
-- **Oppgave:** V1 oppgave 10 (`docs/tindr-api.md` 0.2, `api/*.vapi`, `.vapi`-parser med fuzzing), så 12 (FOR-TINDR), rapport og tagg
-- **Sist gjort:** V1 oppgave 1–9 og 11: `docs/spec.md`, full parser i `varde-syntax`, 22 eksempler som parses, fuzzer og benchmark utvidet. `just ci` grønn.
-- **Neste steg:** lag kraten `varde-vapi` (parser for `.vapi`), skriv `api/*.vapi` for logg, tid, filer, nett, UI og Gates, test `vapi::all_api_files_parse`, fuzz den
+- **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
+- **Oppgave:** lag `docs/milestones/v2.md`, deretter første oppgave der
+- **Sist gjort:** V1 ferdig: spec, full parser, 22 eksempler, kontrakt 0.2. Gjennomgangen ga fem treere; alle rettet (se `docs/reports/v1.md`).
+- **Neste steg:** gren `v2`. V2 krever: feilgjenoppretting i parseren (flere feil per fil), `varde fmt` (idempotent), feilmeldinger på norsk og engelsk med forslag, 150+ parsertester. Parseren og AST-et finnes; `fmt` trenger kommentarer bevart (lexeren kaster dem i dag).
 - **Blokkert:** ingenting
 
 ## Husk

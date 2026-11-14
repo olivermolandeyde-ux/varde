@@ -37,9 +37,9 @@ tjeneste Lager {
     restart .alltid(maks: 5, perSekunder: 60)
 }
 
-async fn bruk(lager: Lager) -> Int {
-    await lager.leggTil("skruer", 100)
+async fn bruk(lager: Lager) throws -> Int {
+    try await lager.leggTil("skruer", 100)
     let igjen = (try? await lager.ta("skruer", 30)) ?? 0
-    let (typer, uttak) = await lager.status()
+    let (typer, uttak) = try await lager.status()
     igjen + typer + uttak
 }

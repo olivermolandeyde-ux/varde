@@ -13,6 +13,8 @@ async fn gate_call(gate: Gate, ptr: i32, len: i32, reply_ptr: i32, reply_cap: i3
 fn gate_reply_read(gate: Gate, reply_ptr: i32, reply_cap: i32) -> i32
 
 // Sends a handle along with the next `gate_call`, giving the right away.
+// `handle` may be of any handle type, so it is an i32 here; the host checks
+// that it is a live handle of this module and traps otherwise.
 fn gate_attach(gate: Gate, handle: i32)
 fn gate_close(gate: Gate)
 

@@ -9,5 +9,8 @@ module tindr
 // (see docs/tindr-api.md) and `value` is 0.
 event resume(op: i32, status: i32, value: i64)
 
-// Called once after instantiation, before any other event.
+// Called once after instantiation, before any other event (from V5).
 event start()
+
+// Entry point of programs with `fn main()`. Used until `start` takes over.
+event main()

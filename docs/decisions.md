@@ -19,7 +19,7 @@ Maskinen er ARM64 macOS, og `qemu-user` finnes ikke på macOS. Avgjøres i V7. K
 Låst til Rust 1.99.1, samme som `tindr-os`, slik at krates som flyttes dit bygger likt.
 
 ## D6 – Hvor SPDX-linja står
-Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Unntak: Markdown (første linje i `STATE.md` er låst av loopen, og `AGENTS.md` skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
+Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Unntak: Markdown (første linje i `STATE.md` er låst av loopen, og `AGENTS.md` skal være ordrett), `examples/01_teller.varde` (testes tegn for tegn mot `AGENTS.md`), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
 
 ## D7 – Språk i spesifikasjonen
 `docs/spec.md` skrives på engelsk fordi den ligger tett på koden og leses av verktøy og agenter. Norsk språkguide og utviklerdokumentasjon på begge språk kommer i V9. Kontrakten (`docs/tindr-api.md`) er på norsk fordi OS-agenten leser den sammen med `FOR-TINDR.md`.
@@ -42,3 +42,15 @@ Valg: **(b)**. Regelen er lokal, rask å sjekke og lett å forklare i en feilmel
 
 ## D12 – Capabilities
 Ingen omgivende myndighet: ingen global funksjon gjør I/O. En app/tjeneste lister rettighetene sine med `uses navn: Type`, som blir manifestet. Håndtak-typer (`Files`, `Net`, `Camera`, …) har ingen konstruktør og kan ikke lages fra tall; de kan bare mottas, sendes videre og snevres inn (`filer.mappe("notater")`). Unntak: standardloggen (`print`), som alle får. Bonus: en funksjon uten håndtak-parametre kan ikke påvirke verden, og kan derfor kjøres i `comptime`.
+
+## D13 – Navn i standardbibliotek og UI
+Alternativer: (a) bare engelske navn (`append`, `Column`), (b) bare norske (`leggTil`, `Kolonne`), (c) norske navn med engelske alias for alt offentlig.
+Valg: **(c)**. Målsyntaksen i `AGENTS.md` bruker `Kolonne`, `Tekst` og `Knapp`, så norske navn må finnes. Engelske alias gjør språket brukbart for andre og koster lite (en tabell). Listen låses i V5.
+
+## D14 – Høydegrense i stedet for bare dybdegrense
+Venstreassosiative kjeder (`a + b + c`, `a.b.c`) gir et tre som er like høyt som kjeden er lang, uten at parseren bruker stack. Da hjelper ikke nøstingsgrensen (100). Alternativer: (a) større stack i en egen tråd, (b) grense per kjede, (c) måle faktisk trehøyde.
+Valg: **(c)**, grense 1000. (a) virker ikke når kompilatoren selv skal kjøre som WASM (V9). (b) stopper ikke kjeder inni kjeder. Høyden måles mens treet bygges, så alle senere rekursive pass er trygge.
+
+## D15 – Meldinger til tjenester kan alltid feile
+Alternativer: (a) et kall til en krasjet tjeneste stopper også den som kalte, (b) kallet prøves automatisk på nytt, (c) alle meldingskall er `throws` sett fra den som kaller.
+Valg: **(c)**. (a) lar én feil velte hele systemet. (b) skjuler at en melding kan ha blitt utført to ganger. Med (c) må feilen håndteres der den oppstår (`try`), i tråd med resten av feilmodellen.

@@ -33,7 +33,7 @@ fn somResult(tekst: String) -> Result<Int, ParseFeil> {
     } catch ParseFeil.tom {
         .ok(0)
     } catch {
-        .err(feil as ParseFeil)
+        .err((feil as? ParseFeil) ?? .forStort)
     }
 }
 

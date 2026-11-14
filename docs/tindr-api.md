@@ -8,8 +8,10 @@ Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og 
 1. En Varde-app eller -tjeneste er én WebAssembly-modul. Den kan bare påvirke verden ved å kalle funksjoner i importmodulen `tindr`.
 2. **Alt går via håndtak.** Hver vertsfunksjon tar et håndtak som første parameter. Parseren for `.vapi` nekter funksjoner uten.
 3. Et håndtak er et `i32` større enn 0. Tallet gjelder bare for denne modulen; verten slår det opp i modulens egen tabell og sjekker typen. Feil type eller ukjent tall stopper modulen (trap). En modul kan altså ikke gjette seg til rettigheter.
-4. Håndtakene modulen får ved start, kommer fra `uses`-linjene i kilden (manifestet i `.tindrapp`). Unntak: alle får logg-håndtaket, som alltid er nummer 1.
-5. Tekst er UTF-8 og sendes som peker + lengde inn i modulens minne. Verten sjekker grensene og at teksten er gyldig UTF-8; brudd gir trap.
+4. Håndtakene modulen får ved start, kommer fra `uses`-linjene i kilden (manifestet i `.tindrapp`). Logg-håndtaket er alltid nummer 1, og `uses`-linjene får nummer 2, 3, … i den rekkefølgen de står i manifestet. Håndtak som lages senere (en åpnet fil, en `Dir`) får tallene verten velger.
+5. Minne som sendes til en `async fn` (buffere, tekst, svarplass) må ligge urørt og gyldig til `resume` er kalt for den operasjonen. Verten leser og skriver i det i mellomtiden.
+6. En pågående asynkron operasjon kan ikke avbrytes i 0.2. Varde-koden slipper bare resultatet. Å lukke håndtaket operasjonen går på, avslutter den med status 5.
+7. Tekst er UTF-8 og sendes som peker + lengde inn i modulens minne. Verten sjekker grensene og at teksten er gyldig UTF-8; brudd gir trap.
 
 ## Modulen eksporterer
 | Navn | Type | Betydning |
@@ -46,13 +48,14 @@ En synkron funksjon som skal gi et håndtak, gir 0 hvis den feiler.
 ## Delene
 | Fil | Håndtak | Innhold |
 |---|---|---|
-| `api/core.vapi` | – | `start` og `resume`. |
+| `api/core.vapi` | – | `main`, `start` og `resume`. |
 | `api/log.vapi` | `Log` | `log_write`: én linje tekst til loggen. Verten legger til linjeskift. |
 | `api/time.vapi` | `Clock` | Klokkeslett, monoton tid, asynkron og blokkerende venting. |
 | `api/files.vapi` | `Files`, `Dir`, `File` | `Files` er appens eget lagringsområde. `Dir` er én mappe og alt under, aldri noe over. Navn med `..`, ledende `/` eller NUL avvises med kode 3. |
 | `api/net.vapi` | `Net`, `Response` | HTTP GET og lesing av svaret i biter. |
 | `api/ui.vapi` | `Ui` | Appen beskriver visningen som et tre av noder; verten eier layout, tegning og inndata. |
-| `api/gate.vapi` | `Gate` | Meldinger til og fra tjenester, og overlevering av håndtak. |
+| `api/gate.vapi` | `Gate` | Meldinger til og fra tjenester, og overlevering av håndtak. `gate_attach` tar håndtaket som rått `i32` fordi det kan være av hvilken som helst type; verten sjekker at det er et levende håndtak i modulen. |
+| `api/media.vapi` | `Camera`, `Microphone`, `VideoStream`, `AudioStream` | Opptak av bilde og lyd. Tindr viser brukeren at opptak pågår så lenge en strøm er åpen. |
 
 ### UI-treet
 Appen kaller `ui_begin`, så `ui_node` for hver node (med en `id` appen velger og holder stabil mellom oppdateringer), `ui_text`/`ui_prop`/`ui_on` for innhold, og til slutt `ui_commit`. Noder som ikke ble nevnt, fjernes. Verten sammenligner med forrige tre og tegner bare det som er endret.
