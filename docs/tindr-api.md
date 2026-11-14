@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Kontrakten mellom Varde og Tindr
 
 **Versjon 0.2.** Dette er første fullstendige utkast. Bare loggdelen er implementert (i mock-verten). Resten implementeres i V5 og kan endres fram til da; hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.

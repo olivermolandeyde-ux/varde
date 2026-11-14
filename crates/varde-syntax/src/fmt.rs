@@ -3,9 +3,9 @@
 //! and indentation, keeping the author's line breaks and every comment
 //! (docs/decisions.md D17).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use crate::lexer::{NORWEGIAN, TokenKind};
+use crate::lexer::{NORWEGIAN, StrPiece, Token, TokenKind, lex_range};
 use crate::parser::parse_marked;
 use crate::{Diagnostic, File, Span};
 
@@ -35,23 +35,26 @@ pub fn format(src: &str, keywords: Keywords) -> Result<String, Vec<Diagnostic>> 
     };
     if norwegian && !lexed.norwegian {
         let mut clashes = Vec::new();
-        for (i, t) in lexed.tokens.iter().enumerate() {
-            let TokenKind::Ident(word) = &t.kind else {
-                continue;
-            };
-            // A name after `.` stays a name in Norwegian mode (`klokke.vent`).
-            let member = i > 0 && matches!(lexed.tokens[i - 1].kind, TokenKind::Sym("." | "?."));
-            if !member && NORWEGIAN.iter().any(|(no, _)| no == word) {
-                let message =
-                    format!("'{word}' is a keyword in Norwegian mode; rename it before switching");
-                clashes.push(Diagnostic::new(t.span, message));
+        for tokens in token_lists(src, &lexed.tokens, lexed.norwegian) {
+            for (i, t) in tokens.iter().enumerate() {
+                let TokenKind::Ident(word) = &t.kind else {
+                    continue;
+                };
+                // A name after `.` stays a name in Norwegian mode (`klokke.vent`).
+                let member = i > 0 && matches!(tokens[i - 1].kind, TokenKind::Sym("." | "?."));
+                if !member && NORWEGIAN.iter().any(|(no, _)| no == word) {
+                    let message = format!(
+                        "'{word}' is a keyword in Norwegian mode; rename it before switching"
+                    );
+                    clashes.push(Diagnostic::new(t.span, message));
+                }
             }
         }
         if !clashes.is_empty() {
             return Err(clashes);
         }
     }
-    let printer = Printer {
+    let mut printer = Printer {
         src,
         marks: Sets {
             angles: marks.angles.into_iter().collect(),
@@ -62,7 +65,10 @@ pub fn format(src: &str, keywords: Keywords) -> Result<String, Vec<Diagnostic>> 
         },
         keywords,
         norwegian,
+        source_norwegian: lexed.norwegian,
+        strings: HashMap::new(),
     };
+    printer.strings = printer.translate_strings(&lexed.tokens);
     let out = printer.print(&lexed.tokens, &lexed.comments);
     let (again, errors, ..) = parse_marked(&out);
     if !errors.is_empty() || shape(&again) != shape(&file) {
@@ -103,6 +109,11 @@ struct Printer<'a> {
     marks: Sets,
     keywords: Keywords,
     norwegian: bool,
+    /// The mode the source file is in.
+    source_norwegian: bool,
+    /// Rewritten text of string literals whose interpolations contain
+    /// keywords to translate, by start offset.
+    strings: HashMap<usize, String>,
 }
 
 /// One thing to print: a token or a comment, with what the rules need.
@@ -112,6 +123,8 @@ struct Piece<'a> {
     /// Source text, or the canonical keyword for a keyword token.
     text: &'a str,
     kind: Kind,
+    /// Directly after `.` or `?.` (a member name or tuple index).
+    after_dot: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -159,8 +172,8 @@ fn is_binary(text: &str) -> bool {
 }
 
 impl<'a> Printer<'a> {
-    fn pieces(&self, tokens: &[crate::Token], comments: &[Span]) -> Vec<Piece<'a>> {
-        let mut pieces: Vec<Piece<'a>> = Vec::with_capacity(tokens.len() + comments.len());
+    fn pieces(&self, tokens: &[crate::Token], comments: &[Span]) -> Vec<Piece<'_>> {
+        let mut pieces: Vec<Piece<'_>> = Vec::with_capacity(tokens.len() + comments.len());
         let mut after_dot = false;
         for token in tokens {
             let span = token.span;
@@ -187,10 +200,20 @@ impl<'a> Printer<'a> {
                 TokenKind::Ident(_) if self.marks.for_in.contains(&span.start) => {
                     (self.keyword("in", span), Kind::Keyword)
                 }
+                TokenKind::Str(_) => {
+                    let text = self.strings.get(&span.start).map_or(source, String::as_str);
+                    (text, Kind::Word)
+                }
                 _ => (source, Kind::Word),
             };
+            let piece = Piece {
+                span,
+                text,
+                kind,
+                after_dot,
+            };
             after_dot = matches!(text, "." | "?.");
-            pieces.push(Piece { span, text, kind });
+            pieces.push(piece);
         }
         for &span in comments {
             let text = self.src[span.start..span.end].trim_end();
@@ -199,7 +222,12 @@ impl<'a> Printer<'a> {
             } else {
                 Kind::Comment
             };
-            pieces.push(Piece { span, text, kind });
+            pieces.push(Piece {
+                span,
+                text,
+                kind,
+                after_dot: false,
+            });
         }
         pieces.sort_by_key(|p| p.span.start);
         pieces
@@ -225,6 +253,69 @@ impl<'a> Printer<'a> {
             .iter()
             .find(|(_, en)| *en == english)
             .map_or(english, |(no, _)| no)
+    }
+
+    /// Rewrites every string literal that has interpolations, translating
+    /// the keywords inside them. Empty when keywords are kept.
+    fn translate_strings(&self, tokens: &[Token]) -> HashMap<usize, String> {
+        let mut out = HashMap::new();
+        if self.keywords == Keywords::Keep {
+            return out;
+        }
+        for token in tokens {
+            if let TokenKind::Str(pieces) = &token.kind
+                && pieces.iter().any(|p| matches!(p, StrPiece::Interp(_)))
+            {
+                out.insert(token.span.start, self.translate_string(token.span, pieces));
+            }
+        }
+        out
+    }
+
+    fn translate_string(&self, span: Span, pieces: &[StrPiece]) -> String {
+        let mut out = String::new();
+        let mut cursor = span.start;
+        for piece in pieces {
+            if let StrPiece::Interp(range) = piece {
+                out.push_str(&self.src[cursor..range.start]);
+                out.push_str(&self.translate_code(*range));
+                cursor = range.end;
+            }
+        }
+        out.push_str(&self.src[cursor..span.end]);
+        out
+    }
+
+    /// The code inside an interpolation with its keywords translated and
+    /// everything else, spacing included, as written.
+    fn translate_code(&self, range: Span) -> String {
+        let Ok(lexed) = lex_range(self.src, range, self.source_norwegian) else {
+            return self.src[range.start..range.end].to_string();
+        };
+        let mut out = String::new();
+        let mut cursor = range.start;
+        let mut after_dot = false;
+        for token in lexed.tokens.iter().filter(|t| t.kind != TokenKind::Eof) {
+            let span = token.span;
+            out.push_str(&self.src[cursor..span.start]);
+            let source = &self.src[span.start..span.end];
+            match &token.kind {
+                TokenKind::Sym(sym)
+                    if sym.starts_with(|c: char| c.is_alphabetic()) && !after_dot =>
+                {
+                    out.push_str(self.keyword(sym, span));
+                }
+                TokenKind::Ident(_) if self.marks.for_in.contains(&span.start) => {
+                    out.push_str(self.keyword("in", span));
+                }
+                TokenKind::Str(pieces) => out.push_str(&self.translate_string(span, pieces)),
+                _ => out.push_str(source),
+            }
+            after_dot = matches!(token.kind, TokenKind::Sym("." | "?."));
+            cursor = span.end;
+        }
+        out.push_str(&self.src[cursor..range.end]);
+        out
     }
 
     fn print(&self, tokens: &[crate::Token], comments: &[Span]) -> String {
@@ -340,7 +431,19 @@ impl<'a> Printer<'a> {
 
     /// Whether to write a space between two pieces on the same line.
     fn space(&self, a: Piece, b: Piece) -> bool {
+        if a.kind == Kind::Comment && matches!(b.text, "," | ";" | ")" | "]") {
+            return false;
+        }
         if a.kind == Kind::Comment || b.kind == Kind::Comment {
+            return true;
+        }
+        // `3 .25` is a member of 3; written `3.25` it would be a Float.
+        if a.kind == Kind::Word
+            && a.text.starts_with(|c: char| c.is_ascii_digit())
+            && !a.after_dot
+            && b.kind == Kind::Symbol
+            && b.text == "."
+        {
             return true;
         }
         let touched = a.span.end == b.span.start;
@@ -409,6 +512,30 @@ impl<'a> Printer<'a> {
 fn current_level(out: &str) -> usize {
     let line = out.rsplit('\n').next().unwrap_or("");
     (line.len() - line.trim_start_matches(' ').len()) / 4
+}
+
+/// The top-level tokens and, recursively, the tokens of every string
+/// interpolation, each as its own list.
+fn token_lists(src: &str, tokens: &[Token], norwegian: bool) -> Vec<Vec<Token>> {
+    let mut lists = vec![tokens.to_vec()];
+    let mut next = 0;
+    while next < lists.len() {
+        let mut found = Vec::new();
+        for token in &lists[next] {
+            if let TokenKind::Str(pieces) = &token.kind {
+                for piece in pieces {
+                    if let StrPiece::Interp(range) = piece
+                        && let Ok(lexed) = lex_range(src, *range, norwegian)
+                    {
+                        found.push(lexed.tokens);
+                    }
+                }
+            }
+        }
+        lists.extend(found);
+        next += 1;
+    }
+    lists
 }
 
 #[cfg(test)]
@@ -490,6 +617,48 @@ mod tests {
         assert_eq!(
             fmt(src),
             "fn f(a: Int??, b: [Int?]?) {\n    let c: S<Int?>?? = a ?? b\n}\n"
+        );
+    }
+
+    #[test]
+    fn review_cases_format_and_switch_mode() {
+        // Each must format in every mode and come back unchanged.
+        for src in [
+            "fn f() {\n    let d = 3 .25\n    let e = (3 .4)\n    let t = x.0.1\n}\n",
+            "import a.hvis.c as d\n",
+            "fn f() {\n    Kolonne(avstand: .hvis)\n    match v { .la => 1, _ => 2 }\n}\n",
+            "fn f() {\n    print(\"v \\(if i > 1 { 1 } else { 2 }) \\(\"x \\(a.la)\")\")\n}\n",
+        ] {
+            assert_eq!(fmt(src), src, "{src:?}");
+            let no = format(src, Keywords::Norwegian).unwrap_or_else(|e| panic!("{src:?}: {e:?}"));
+            assert_eq!(format(&no, Keywords::English).unwrap(), src, "{no:?}");
+        }
+        let no = format(
+            "fn f() {\n    print(\"\\(if a { 1 } else { 2 })\")\n}\n",
+            Keywords::Norwegian,
+        );
+        assert!(no.unwrap().contains("\\(hvis a { 1 } ellers { 2 })"));
+        assert_eq!(
+            fmt("fn f(a: Int /* x */, b: Int) {}\n"),
+            "fn f(a: Int /* x */, b: Int) {}\n"
+        );
+        // A member of a number keeps its space, whatever spacing it had.
+        assert_eq!(
+            fmt("fn f() {\n    g(3. 4, 2\t.0)\n}\n"),
+            "fn f() {\n    g(3 .4, 2 .0)\n}\n"
+        );
+    }
+
+    #[test]
+    fn names_inside_interpolations_are_checked_before_switching() {
+        let errs = format(
+            "fn f() {\n    print(\"\\(sann)\")\n}\n",
+            Keywords::Norwegian,
+        )
+        .unwrap_err();
+        assert_eq!(
+            errs[0].message,
+            "'sann' is a keyword in Norwegian mode; rename it before switching"
         );
     }
 

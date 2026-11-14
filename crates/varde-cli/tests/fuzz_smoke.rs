@@ -118,6 +118,14 @@ const FRAGMENTS: &[&str] = &[
     "~",
     "\\u{",
     "é",
+    "\t",
+    " .25",
+    "3 .",
+    ".hvis",
+    "la",
+    "sann",
+    "\"\\(hvis a { 1 } ellers { 2 })\"",
+    "a.vent",
 ];
 
 fn input(rng: &mut Rng, seeds: &[String]) -> String {
@@ -327,7 +335,19 @@ fn fmt_is_idempotent() {
         let out = format(&src, Keywords::Keep).unwrap_or_else(|e| panic!("{e:?}\nsource: {src:?}"));
         let again = format(&out, Keywords::Keep).unwrap();
         assert_eq!(again, out, "not idempotent\nsource: {src:?}");
-        if let Ok(norsk) = format(&src, Keywords::Norwegian) {
+        let norsk = match format(&src, Keywords::Norwegian) {
+            Ok(text) => Some(text),
+            // Refusing because a name would become a keyword is correct;
+            // anything else (such as the safety net) is a formatter bug.
+            Err(e)
+                if e.iter()
+                    .all(|d| d.message.contains("is a keyword in Norwegian mode")) =>
+            {
+                None
+            }
+            Err(e) => panic!("{e:?}\nsource: {src:?}"),
+        };
+        if let Some(norsk) = norsk {
             let english =
                 format(&norsk, Keywords::English).unwrap_or_else(|e| panic!("{e:?}\n{norsk:?}"));
             assert_eq!(

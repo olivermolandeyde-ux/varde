@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Journal
 
 ## 2026-11-14 – V0 Grunnmur

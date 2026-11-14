@@ -60,10 +60,7 @@ fn keeps_comments() {
     {
         let out = format(&src, Keywords::Keep).unwrap();
         let (before, after) = (comments(&src), comments(&out));
-        assert!(
-            !before.is_empty() || name.contains("teller"),
-            "{name} has no comments"
-        );
+        assert!(!before.is_empty(), "{name} has no comments");
         assert_eq!(before, after, "{name}");
     }
 }

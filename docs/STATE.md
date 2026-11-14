@@ -11,3 +11,5 @@ STATUS: CONTINUE
 - Ingen `origin`. Ikke opprett eksternt repo selv; Oliver gjør det om han vil.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->

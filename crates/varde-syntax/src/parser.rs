@@ -181,6 +181,18 @@ impl Parser<'_> {
         Self::is_sym(self.peek(), sym)
     }
 
+    /// The token `n` ahead is a name or a reserved word (both may follow `.`).
+    fn word_at(&self, n: usize) -> bool {
+        let token = self.peek_at(n);
+        match token.kind {
+            TokenKind::Ident(_) => true,
+            TokenKind::Sym(_) => {
+                self.src[token.span.start..token.span.end].starts_with(|c: char| c.is_alphabetic())
+            }
+            _ => false,
+        }
+    }
+
     fn at_ident(&self) -> bool {
         matches!(self.peek().kind, TokenKind::Ident(_))
     }
@@ -615,7 +627,7 @@ impl Parser<'_> {
         self.bump();
         let mut path = vec![self.ident("a module name after 'import'")?];
         while self.eat(".") {
-            path.push(self.ident("a name after '.'")?);
+            path.push(self.member_name("a name after '.'")?);
         }
         let alias = if self.eat("as") {
             Some(self.ident("a name after 'as'")?)
@@ -1068,9 +1080,9 @@ impl Parser<'_> {
             }
         } else if self.at_ident() {
             let mut path = vec![self.ident("a type")?];
-            while self.at(".") && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+            while self.at(".") && self.word_at(1) {
                 self.bump();
-                path.push(self.ident("a type name")?);
+                path.push(self.member_name("a type name")?);
             }
             let args = if self.eat("<") {
                 self.marks.angles.push(self.last_start());
@@ -1463,7 +1475,7 @@ impl Parser<'_> {
 
     /// The name after `.` or `?.`. Reserved words are fine here (`a.is`,
     /// and in Norwegian mode `klokke.vent`), so the source text is used.
-    fn member_name(&mut self) -> R<Ident> {
+    fn member_name(&mut self, what: &str) -> R<Ident> {
         let token = self.peek().clone();
         let text = &self.src[token.span.start..token.span.end];
         match token.kind {
@@ -1474,7 +1486,7 @@ impl Parser<'_> {
                     span: token.span,
                 })
             }
-            _ => self.ident("a name after '.'"),
+            _ => self.ident(what),
         }
     }
 
@@ -1553,7 +1565,7 @@ impl Parser<'_> {
                     name: n.to_string(),
                     span: self.bump().span,
                 },
-                _ => self.member_name()?,
+                _ => self.member_name("a name after '.'")?,
             };
             if optional {
                 Box::new(move |base| ExprKind::OptMember(base, name))
@@ -1661,7 +1673,7 @@ impl Parser<'_> {
             TokenKind::Sym(".") => {
                 self.marks.leading_dots.push(self.start());
                 self.bump();
-                ExprKind::ImplicitMember(self.ident("a name after '.'")?)
+                ExprKind::ImplicitMember(self.member_name("a name after '.'")?)
             }
             TokenKind::Sym("if") => return self.if_expr(),
             TokenKind::Sym("match") => self.match_expr()?,
@@ -1942,7 +1954,7 @@ impl Parser<'_> {
                 }
                 let mut path = vec![first];
                 while self.eat(".") {
-                    path.push(self.ident("a case name after '.'")?);
+                    path.push(self.member_name("a case name after '.'")?);
                 }
                 let name = path.pop().unwrap_or_else(|| Ident {
                     name,
@@ -1957,7 +1969,7 @@ impl Parser<'_> {
             TokenKind::Sym(".") => {
                 self.marks.leading_dots.push(self.start());
                 self.bump();
-                let name = self.ident("a case name after '.'")?;
+                let name = self.member_name("a case name after '.'")?;
                 Ok(PatternKind::Case {
                     path: Vec::new(),
                     name,

@@ -98,9 +98,34 @@ impl Diagnostic {
         let start = self.span.start.min(src.len());
         let line_start = src[..start].rfind('\n').map_or(0, |i| i + 1);
         let line_end = src[start..].find('\n').map_or(src.len(), |i| start + i);
-        let text = &src[line_start..line_end];
+        // Very long lines are cut to a window around the problem, and
+        // control characters are shown as '?' so they cannot disturb the
+        // terminal. Both keep one character per column.
+        let full: Vec<char> = src[line_start..line_end].chars().collect();
+        let first = (col - 1).saturating_sub(60);
+        let last = (col - 1 + 60).min(full.len());
+        let mut text: String = full[first..last]
+            .iter()
+            .map(|&c| {
+                if c == '\t' {
+                    ' '
+                } else if c.is_control() {
+                    '?'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        let mut marker_col = col - first;
+        if first > 0 {
+            text.insert(0, '…');
+            marker_col += 1;
+        }
+        if last < full.len() {
+            text.push('…');
+        }
         let end = self.span.end.clamp(start, line_end);
-        let width = src[start..end].chars().count().max(1);
+        let width = src[start..end].chars().count().clamp(1, 60);
         let gutter = " ".repeat(line.to_string().len());
         let (error, help) = match lang {
             Lang::English => ("error", "help"),
@@ -110,7 +135,7 @@ impl Diagnostic {
             "{error}[{}]: {}\n{gutter}--> {file}:{line}:{col}\n{gutter} |\n{line} | {text}\n{gutter} | {}{}\n",
             self.code(),
             self.text(lang),
-            " ".repeat(col - 1),
+            " ".repeat(marker_col - 1),
             "^".repeat(width),
         );
         if let Some(s) = &self.suggestion {

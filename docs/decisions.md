@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Beslutninger
 
 ## D1 – WASM-runtime som testverktøy i V0–V5
@@ -19,7 +20,7 @@ Maskinen er ARM64 macOS, og `qemu-user` finnes ikke på macOS. Avgjøres i V7. K
 Låst til Rust 1.99.1, samme som `tindr-os`, slik at krates som flyttes dit bygger likt.
 
 ## D6 – Hvor SPDX-linja står
-Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Unntak: Markdown (første linje i `STATE.md` er låst av loopen, og `AGENTS.md` skal være ordrett), `examples/01_teller.varde` (testes tegn for tegn mot `AGENTS.md`), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
+Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Markdown har den som HTML-kommentar på første linje (i `STATE.md` på siste linje, fordi første linje er låst av loopen). Unntak: `AGENTS.md` (skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
 
 ## D7 – Språk i spesifikasjonen
 `docs/spec.md` skrives på engelsk fordi den ligger tett på koden og leses av verktøy og agenter. Norsk språkguide og utviklerdokumentasjon på begge språk kommer i V9. Kontrakten (`docs/tindr-api.md`) er på norsk fordi OS-agenten leser den sammen med `FOR-TINDR.md`.

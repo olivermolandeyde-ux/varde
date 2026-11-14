@@ -90,10 +90,22 @@ fn fmt(args: &[&str], lang: Lang) -> Result<(), String> {
     let mut keywords = Keywords::Keep;
     let mut files = Vec::new();
     for arg in args {
+        let mode = match *arg {
+            "--norsk" => Some(Keywords::Norwegian),
+            "--english" => Some(Keywords::English),
+            _ => None,
+        };
+        if let Some(mode) = mode {
+            if keywords != Keywords::Keep && keywords != mode {
+                return Err(format!(
+                    "--norsk and --english cannot be used together\n\n{USAGE}"
+                ));
+            }
+            keywords = mode;
+            continue;
+        }
         match *arg {
             "--check" => check_only = true,
-            "--norsk" => keywords = Keywords::Norwegian,
-            "--english" => keywords = Keywords::English,
             flag if flag.starts_with('-') => return Err(USAGE.to_string()),
             file => files.push(file),
         }

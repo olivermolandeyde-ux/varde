@@ -96,3 +96,43 @@ fn spec_lists_every_code_in_the_catalogue() {
     }
     assert!(codes >= 60, "found only {codes} codes");
 }
+
+#[test]
+fn norwegian_and_english_with_suggestion() {
+    let src = "fn f() {\n    lett x = 1\n}\n";
+    let d = parse(src).unwrap_err();
+    let en = d.report("a.varde", src, Lang::English);
+    let no = d.report("a.varde", src, Lang::Norwegian);
+    assert!(
+        en.starts_with("error[E0123]: unknown word 'lett'; did you mean 'let'?\n"),
+        "{en}"
+    );
+    assert!(en.ends_with("= help: write `let` instead\n"), "{en}");
+    assert!(
+        no.starts_with("feil[E0123]: ukjent ord 'lett'; mente du 'let'?\n"),
+        "{no}"
+    );
+    assert!(no.ends_with("= forslag: skriv `let` i stedet\n"), "{no}");
+}
+
+#[test]
+fn long_lines_are_cut_and_control_characters_hidden() {
+    let src = format!("fn f() {{ {} § }}\n", "a + ".repeat(10_000));
+    let d = parse(&src).unwrap_err();
+    let report = d.report("a.varde", &src, Lang::English);
+    assert!(report.len() < 600, "{} bytes", report.len());
+    let lines: Vec<&str> = report.lines().collect();
+    // The marker still points at the '§'.
+    let marker = lines[4].find('^').unwrap();
+    let excerpt = lines[3];
+    let at = excerpt.char_indices().position(|(_, c)| c == '§').unwrap();
+    assert_eq!(lines[4][..marker].chars().count(), at, "{report}");
+    let tab_nul = "fn f() {\n\tlet a = \0 §\n}\n";
+    let report = parse(tab_nul)
+        .unwrap_err()
+        .report("a.varde", tab_nul, Lang::English);
+    assert!(
+        !report.contains('\0') && !report.contains('\t'),
+        "{report:?}"
+    );
+}

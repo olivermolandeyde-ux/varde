@@ -320,7 +320,12 @@ impl<'a> Lexer<'a> {
                 "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
                         .to_string()
             } else {
-                format!("unexpected character '{c}'")
+                if c.is_control() {
+                    // Shown as an escape so it cannot disturb the terminal.
+                    format!("unexpected character '{}'", c.escape_default())
+                } else {
+                    format!("unexpected character '{c}'")
+                }
             };
             return Err(Diagnostic::new(Span { start, end }, message));
         })
