@@ -264,6 +264,8 @@ pub struct Expr {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
+    /// Placeholder for text the lexer could not read (only in files with errors).
+    Error,
     Int(u64),
     Float(f64),
     Str(Vec<StrPart>),

@@ -11,6 +11,8 @@ pub enum TokenKind {
     Str(Vec<StrPiece>),
     /// A reserved word, operator or punctuation mark, by its English spelling.
     Sym(&'static str),
+    /// Text the lexer could not read; its error is already reported.
+    Error,
     Eof,
 }
 
@@ -99,7 +101,18 @@ const MAX_STRING_NESTING: u32 = 32;
 
 /// Splits a whole file into tokens.
 pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
-    lex_range(
+    let (lexed, mut errors) = lex_all(src);
+    if errors.is_empty() {
+        Ok(lexed)
+    } else {
+        Err(errors.swap_remove(0))
+    }
+}
+
+/// Splits a whole file into tokens, skipping past errors. Every error is
+/// returned, in source order.
+pub fn lex_all(src: &str) -> (Lexed, Vec<Diagnostic>) {
+    lex_range_all(
         src,
         Span {
             start: 0,
@@ -110,7 +123,17 @@ pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
 }
 
 /// Splits `src[range]` into tokens with spans relative to all of `src`.
+/// Stops at the first error.
 pub fn lex_range(src: &str, range: Span, norwegian: bool) -> Result<Lexed, Diagnostic> {
+    let (lexed, mut errors) = lex_range_all(src, range, norwegian);
+    if errors.is_empty() {
+        Ok(lexed)
+    } else {
+        Err(errors.swap_remove(0))
+    }
+}
+
+fn lex_range_all(src: &str, range: Span, norwegian: bool) -> (Lexed, Vec<Diagnostic>) {
     let mut lexer = Lexer {
         src,
         pos: range.start,
@@ -119,12 +142,16 @@ pub fn lex_range(src: &str, range: Span, norwegian: bool) -> Result<Lexed, Diagn
         tokens: Vec::new(),
         nesting: 0,
         seen_directive: false,
+        errors: Vec::new(),
     };
-    lexer.run()?;
-    Ok(Lexed {
-        tokens: lexer.tokens,
-        norwegian: lexer.norwegian,
-    })
+    lexer.run();
+    (
+        Lexed {
+            tokens: lexer.tokens,
+            norwegian: lexer.norwegian,
+        },
+        lexer.errors,
+    )
 }
 
 struct Lexer<'a> {
@@ -135,6 +162,7 @@ struct Lexer<'a> {
     tokens: Vec<Token>,
     nesting: u32,
     seen_directive: bool,
+    errors: Vec<Diagnostic>,
 }
 
 fn is_ident_start(c: char) -> bool {
@@ -158,7 +186,7 @@ impl<'a> Lexer<'a> {
         Err(Diagnostic::new(Span { start, end }, message))
     }
 
-    fn run(&mut self) -> Result<(), Diagnostic> {
+    fn run(&mut self) {
         if self.pos == 0 && self.rest().starts_with('\u{feff}') {
             self.pos += '\u{feff}'.len_utf8();
         }
@@ -177,32 +205,28 @@ impl<'a> Lexer<'a> {
                 continue;
             }
             if self.rest().starts_with("/*") {
-                nl |= self.block_comment()?;
+                match self.block_comment() {
+                    Ok(had_nl) => nl |= had_nl,
+                    Err(d) => self.errors.push(d),
+                }
                 space = true;
                 continue;
             }
             if c == '#' {
-                self.directive()?;
+                if let Err(d) = self.directive() {
+                    self.errors.push(d);
+                    self.pos += self.rest().find('\n').unwrap_or(self.rest().len());
+                }
                 continue;
             }
-            let kind = if is_ident_start(c) {
-                self.word()
-            } else if c.is_ascii_digit() {
-                self.number()?
-            } else if c == '"' {
-                TokenKind::Str(self.string()?)
-            } else if let Some(sym) = SYMBOLS.iter().find(|s| self.rest().starts_with(**s)) {
-                self.pos += sym.len();
-                TokenKind::Sym(sym)
-            } else {
-                let end = start + c.len_utf8();
-                let message = if ('\u{300}'..='\u{36f}').contains(&c) {
-                    "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
-                        .to_string()
-                } else {
-                    format!("unexpected character '{c}'")
-                };
-                return Err(Diagnostic::new(Span { start, end }, message));
+            let kind = match self.token(c, start) {
+                Ok(kind) => kind,
+                Err(d) => {
+                    self.errors.push(d);
+                    self.nesting = 0;
+                    self.skip_after_error(c, start);
+                    TokenKind::Error
+                }
             };
             let span = Span {
                 start,
@@ -226,7 +250,56 @@ impl<'a> Lexer<'a> {
             nl_before: nl,
             space_before: space,
         });
-        Ok(())
+    }
+
+    /// Moves past the rest of a token that could not be read, so that one
+    /// mistake gives one error.
+    fn skip_after_error(&mut self, c: char, start: usize) {
+        if c == '"' {
+            // To the closing quote on this line, or the end of the line.
+            self.pos = self.pos.max(start + 1);
+            let mut chars = self.rest().char_indices();
+            let mut end = self.rest().find('\n').unwrap_or(self.rest().len());
+            while let Some((i, ch)) = chars.next() {
+                match ch {
+                    '\\' => drop(chars.next()),
+                    '"' => {
+                        end = i + 1;
+                        break;
+                    }
+                    '\n' => break,
+                    _ => {}
+                }
+            }
+            self.pos += end;
+        } else {
+            self.pos = self.pos.max(start + c.len_utf8());
+            let rest = self.rest();
+            self.pos += rest.find(|ch| !is_ident_continue(ch)).unwrap_or(rest.len());
+        }
+    }
+
+    /// Reads one token starting with `c`.
+    fn token(&mut self, c: char, start: usize) -> Result<TokenKind, Diagnostic> {
+        Ok(if is_ident_start(c) {
+            self.word()
+        } else if c.is_ascii_digit() {
+            self.number()?
+        } else if c == '"' {
+            TokenKind::Str(self.string()?)
+        } else if let Some(sym) = SYMBOLS.iter().find(|s| self.rest().starts_with(**s)) {
+            self.pos += sym.len();
+            TokenKind::Sym(sym)
+        } else {
+            let end = start + c.len_utf8();
+            let message = if ('\u{300}'..='\u{36f}').contains(&c) {
+                "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
+                        .to_string()
+            } else {
+                format!("unexpected character '{c}'")
+            };
+            return Err(Diagnostic::new(Span { start, end }, message));
+        })
     }
 
     /// Skips a `/* ... */` comment, which may nest. Returns whether it

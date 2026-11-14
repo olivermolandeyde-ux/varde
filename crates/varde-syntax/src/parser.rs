@@ -2,13 +2,16 @@
 //! Recursive-descent parser for the grammar in docs/spec.md, section 3.
 //! Stops at the first error; recovery comes in V2.
 
-use crate::lexer::{StrPiece, Token, TokenKind, lex, lex_range};
+use crate::lexer::{StrPiece, Token, TokenKind, lex_all, lex_range};
 use crate::*;
 
 type R<T> = Result<T, Diagnostic>;
 
 /// Nesting limit for expressions, types, patterns and blocks (spec §15).
 const MAX_DEPTH: u32 = 100;
+
+/// Errors reported per file before the parser gives up.
+const MAX_ERRORS: usize = 50;
 
 /// Limit on the height of an expression tree. Chains like `a + b + c` or
 /// `a.b.c` nest to the left without using parser stack, so they need their
@@ -17,7 +20,18 @@ const MAX_HEIGHT: u32 = 1000;
 
 /// Parses a whole source file.
 pub fn parse(src: &str) -> R<File> {
-    let lexed = lex(src)?;
+    let (file, mut errors) = parse_all(src);
+    if errors.is_empty() {
+        Ok(file)
+    } else {
+        Err(errors.swap_remove(0))
+    }
+}
+
+/// Parses a whole source file and keeps going after errors. Returns the
+/// tree of everything that could be read and every error in source order.
+pub fn parse_all(src: &str) -> (File, Vec<Diagnostic>) {
+    let (lexed, lex_errors) = lex_all(src);
     let mut p = Parser {
         src,
         tokens: lexed.tokens,
@@ -26,8 +40,29 @@ pub fn parse(src: &str) -> R<File> {
         depth: 0,
         height: 0,
         ctx: Ctx::BLOCK,
+        errors: Vec::new(),
+        gave_up: false,
     };
-    p.file()
+    let file = p.file();
+    // A parse error on the same line as a character the lexer had to skip
+    // is almost always caused by it, so only the lexer's error is kept.
+    let lines: Vec<usize> = lex_errors
+        .iter()
+        .map(|d| line_col(src, d.span.start).0)
+        .collect();
+    let mut errors = lex_errors;
+    errors.extend(
+        p.errors
+            .into_iter()
+            .filter(|d| !lines.contains(&line_col(src, d.span.start).0)),
+    );
+    errors.sort_by_key(|d| d.span.start);
+    if errors.len() > MAX_ERRORS {
+        let at = errors[MAX_ERRORS].span;
+        errors.truncate(MAX_ERRORS);
+        errors.push(Diagnostic::new(at, "too many errors; stopping after 50"));
+    }
+    (file, errors)
 }
 
 /// What the surrounding syntax allows an expression to do.
@@ -78,6 +113,9 @@ struct Parser<'a> {
     /// Height of the tallest expression finished at the current level.
     height: u32,
     ctx: Ctx,
+    errors: Vec<Diagnostic>,
+    /// Set when the error limit is reached; the rest of the file is skipped.
+    gave_up: bool,
 }
 
 impl Parser<'_> {
@@ -177,6 +215,75 @@ impl Parser<'_> {
         }
     }
 
+    // ----- error recovery -----
+
+    fn record(&mut self, d: Diagnostic) {
+        if self.gave_up
+            || self
+                .errors
+                .last()
+                .is_some_and(|e| e.span.start == d.span.start)
+        {
+            return;
+        }
+        self.errors.push(d);
+        if self.errors.len() > MAX_ERRORS {
+            self.gave_up = true;
+            self.pos = self.tokens.len() - 1;
+        }
+    }
+
+    /// After an error in a statement or member that began at token `from`:
+    /// skips to the next line at the same bracket level, a `;`, or the `}`
+    /// that ends the block. Always moves past the token at `from`, so the
+    /// caller cannot loop on the same error.
+    fn skip_statement(&mut self, from: usize) {
+        let mut depth = 0u32;
+        while !self.at_eof() {
+            let token = self.peek();
+            if depth == 0 && self.pos > from && token.nl_before {
+                return;
+            }
+            match token.kind {
+                TokenKind::Sym("{" | "(" | "[") => depth += 1,
+                TokenKind::Sym("}") if depth == 0 => return,
+                TokenKind::Sym("}" | ")" | "]") => depth = depth.saturating_sub(1),
+                TokenKind::Sym(";") if depth == 0 => {
+                    self.bump();
+                    return;
+                }
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    /// After an error in a declaration that began at token `from`: skips to
+    /// the next line that starts a declaration at the outermost level.
+    fn skip_item(&mut self, from: usize) {
+        let mut depth = 0u32;
+        while !self.at_eof() {
+            if depth == 0 && self.pos > from && self.peek().nl_before && self.at_item_start() {
+                return;
+            }
+            match self.peek().kind {
+                TokenKind::Sym("{" | "(" | "[") => depth += 1,
+                TokenKind::Sym("}" | ")" | "]") => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            self.bump();
+        }
+    }
+
+    fn at_item_start(&self) -> bool {
+        const WORDS: &[&str] = &[
+            "struct", "class", "enum", "protocol", "extend", "const", "import", "pub", "@",
+        ];
+        self.at_fn()
+            || WORDS.iter().any(|w| self.at(w))
+            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+    }
+
     /// Requires the end of a statement or declaration.
     fn sep(&mut self) -> R<()> {
         if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
@@ -221,31 +328,56 @@ impl Parser<'_> {
 
     // ----- files and items -----
 
-    fn file(&mut self) -> R<File> {
+    fn file(&mut self) -> File {
         let mut imports = Vec::new();
-        while self.eat("import") {
-            let mut path = vec![self.ident("a module name after 'import'")?];
-            while self.eat(".") {
-                path.push(self.ident("a name after '.'")?);
+        while self.at("import") {
+            let from = self.pos;
+            match self.import() {
+                Ok(import) => imports.push(import),
+                Err(d) => {
+                    self.record(d);
+                    self.skip_item(from);
+                    continue;
+                }
             }
-            let alias = if self.eat("as") {
-                Some(self.ident("a name after 'as'")?)
-            } else {
-                None
-            };
-            imports.push(Import { path, alias });
-            self.sep()?;
+            if let Err(d) = self.sep() {
+                self.record(d);
+            }
         }
         let mut items = Vec::new();
         while !self.at_eof() {
-            items.push(self.item()?);
-            self.sep()?;
+            let from = self.pos;
+            match self.item() {
+                Ok(item) => items.push(item),
+                Err(d) => {
+                    self.record(d);
+                    self.skip_item(from);
+                    continue;
+                }
+            }
+            if let Err(d) = self.sep() {
+                self.record(d);
+            }
         }
-        Ok(File {
+        File {
             norwegian: self.norwegian,
             imports,
             items,
-        })
+        }
+    }
+
+    fn import(&mut self) -> R<Import> {
+        self.bump();
+        let mut path = vec![self.ident("a module name after 'import'")?];
+        while self.eat(".") {
+            path.push(self.ident("a name after '.'")?);
+        }
+        let alias = if self.eat("as") {
+            Some(self.ident("a name after 'as'")?)
+        } else {
+            None
+        };
+        Ok(Import { path, alias })
     }
 
     fn attrs(&mut self) -> R<Vec<Attr>> {
@@ -487,10 +619,22 @@ impl Parser<'_> {
         self.with(Ctx::BLOCK, |p| {
             let (mut cases, mut members) = (Vec::new(), Vec::new());
             while !p.at("}") {
-                if let Some(member) = p.member(body, &mut cases)? {
-                    members.push(member);
+                if p.at_eof() {
+                    return p.error("expected a member (let, var, fn, const, ...) or '}'");
                 }
-                p.sep()?;
+                let from = p.pos;
+                match p.member(body, &mut cases) {
+                    Ok(Some(member)) => members.push(member),
+                    Ok(None) => {}
+                    Err(d) => {
+                        p.record(d);
+                        p.skip_statement(from);
+                        continue;
+                    }
+                }
+                if let Err(d) = p.sep() {
+                    p.record(d);
+                }
             }
             p.bump();
             Ok((cases, members))
@@ -697,10 +841,28 @@ impl Parser<'_> {
             let mut stmts = Vec::new();
             while !p.at("}") {
                 if p.at_eof() {
-                    return p.error("expected a statement or '}'");
+                    let end = p.peek().span;
+                    let missing = Diagnostic::new(end, "expected a statement or '}'");
+                    return Err(missing.suggest(
+                        Span {
+                            start: end.start,
+                            end: end.start,
+                        },
+                        "}",
+                    ));
                 }
-                stmts.push(p.stmt()?);
-                p.sep()?;
+                let from = p.pos;
+                match p.stmt() {
+                    Ok(stmt) => stmts.push(stmt),
+                    Err(d) => {
+                        p.record(d);
+                        p.skip_statement(from);
+                        continue;
+                    }
+                }
+                if let Err(d) = p.sep() {
+                    p.record(d);
+                }
             }
             p.bump();
             Ok(stmts)
@@ -1154,6 +1316,10 @@ impl Parser<'_> {
             }
             TokenKind::Sym("true") | TokenKind::Sym("false") => {
                 ExprKind::Bool(self.bump().kind == TokenKind::Sym("true"))
+            }
+            TokenKind::Error => {
+                self.bump();
+                ExprKind::Error
             }
             TokenKind::Sym("nil") => {
                 self.bump();

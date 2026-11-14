@@ -8,8 +8,8 @@ mod parser;
 pub mod vapi;
 
 pub use ast::*;
-pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_range};
-pub use parser::parse;
+pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_all, lex_range};
+pub use parser::{parse, parse_all};
 
 /// Byte range in the source text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

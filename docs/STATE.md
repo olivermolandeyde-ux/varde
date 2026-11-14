@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** V2 oppgave 3 (feilgjenoppretting: `parse` gir tre + feilliste)
-- **Sist gjort:** V2 oppgave 1–2: feilkatalog med koder og norsk tekst (`varde-syntax/src/messages.rs`), `Diagnostic::report` med kildelinje og markør, `--lang no` og `VARDE_LANG`. Fuzzeren krever at alle meldinger finnes i katalogen. Stack i debug løst med `opt-level = 1` (D16).
-- **Neste steg:** gjenoppretting i `parser.rs`: samle feil i `Parser` i stedet for å returnere ved første; synkroniser på linjeskift/`}` i setninger og på deklarasjonsord i `file()`/`members()`. Maks 50 feil (E0126 finnes allerede i katalogen).
+- **Oppgave:** V2 oppgave 4 (forslag til retting for de fem feiltypene)
+- **Sist gjort:** V2 oppgave 1–3: feilkatalog, norsk/engelsk utskrift, og feilgjenoppretting (`parse_all` gir tre + alle feil, maks 50). Lexeren lager `TokenKind::Error`/`ExprKind::Error` som plassholder så én feil gir én melding.
+- **Neste steg:** forslag (`Diagnostic::suggest`) for: feilstavet nøkkelord (E0123), norsk nøkkelord uten `#språk norsk` (E0122), `=` i betingelse (E0124), manglende `)`/`}`/`"` (E0125 eller innsetting), og `;` mellom setninger. Manglende `}` på slutten har allerede forslag.
 - **Blokkert:** ingenting
 
 ## Husk

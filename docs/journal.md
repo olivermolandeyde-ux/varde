@@ -29,3 +29,5 @@
 - `varde build/run` skriver nå `error[E0205]: ...` med kildelinje og `^` under feilen; `--lang no` eller `VARDE_LANG=no` gir norsk.
 - Debug-testene fikk stack overflow igjen da `Diagnostic` vokste. Målte stack per konstruksjon: opptil 2,3 MB i debug, 384 KB i release. Løst med `opt-level = 1` for `varde-syntax` i dev (maks 448 KB). Ny test parser det dypeste lovlige inndata av hver sort på en tråd med 1 MiB stack; bekreftet at den feiler uten rettingen (D16).
 - Fra nå: commit-trailer er `Claude Opus 5.5` (endret av systemet).
+- Feilgjenoppretting: setning eller medlem med feil hoppes over til neste linje på samme parentesnivå; deklarasjon med feil til neste linje som starter en deklarasjon. Alltid minst ett token fram, så løkka kan ikke henge. Fuzzeren sjekker at `parse_all` avslutter, holder grensen og er enig med `parse` om første feil.
+- Funn: når lexeren bare hoppet over et ugyldig tegn, klaget parseren på neste linje (`var x = §`). Løst med et feiltoken som parseren godtar som plassholder-uttrykk. Parserfeil på samme linje som en lexerfeil droppes som følgefeil.

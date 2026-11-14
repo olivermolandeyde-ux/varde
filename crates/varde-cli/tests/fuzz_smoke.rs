@@ -180,6 +180,27 @@ fn parser_never_panics() {
     for i in 0..iters {
         let src = input(&mut rng, &seeds);
         let _ = varde_syntax::lex(&src);
+        // Recovery must finish, stay within the error limit, and agree with
+        // the first-error parser about the first error.
+        let (_, all) = varde_syntax::parse_all(&src);
+        assert!(all.len() <= 51, "{src:?}");
+        for d in &all {
+            assert!(
+                d.span.start <= d.span.end && d.span.end <= src.len(),
+                "{src:?}"
+            );
+            assert!(src.is_char_boundary(d.span.start) && src.is_char_boundary(d.span.end));
+            assert!(
+                varde_syntax::messages::lookup(&d.message).complete,
+                "{:?}",
+                d.message
+            );
+        }
+        assert_eq!(
+            all.first(),
+            varde_syntax::parse(&src).err().as_ref(),
+            "{src:?}"
+        );
         match varde_syntax::parse(&src) {
             Ok(_) => parsed += 1,
             Err(d) => {
