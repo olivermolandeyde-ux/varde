@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** V2 rapport: karakterer fra fersk underagent, rette alt under 4, merge og tagg `v2`
-- **Sist gjort:** Alle V2-oppgaver krysset av, `just ci` grønn, rapportutkast i `docs/reports/v2.md`.
-- **Neste steg:** la en fersk underagent sette karakterer (se hvordan V0/V1 ble gjort i rapportene), rett alt under 4, fyll inn karakterene, merge `v2` til `main` og tagg `v2`. Deretter `docs/milestones/v3.md`.
+- **Milepæl:** V3 Typer (V0, V1, V2 er ferdige og tagget)
+- **Oppgave:** lag `docs/milestones/v3.md`, deretter første oppgave der
+- **Sist gjort:** V2 ferdig og tagget `v2`. Gjennomgangen ga én treer (forslag til retting) og fire firere; alt rettet med tester (se `docs/reports/v2.md`).
+- **Neste steg:** gren `v3`. V3 krever navneoppslag, typeinferens, generics, Optional, Result, enum + `match` med dekningssjekk, capability-sjekk og sjekk mot blokkering i UI-kode, med 200+ tester (gyldige og ugyldige), inkludert «fil uten håndtak gir feil». Typesjekken i `varde-types` er i dag bare V0-delsettet og må skrives på nytt. Ta inn mutasjonsfuzzing av eksemplene (se `docs/reports/v2.md`).
 - **Blokkert:** ingenting
 
 ## Husk

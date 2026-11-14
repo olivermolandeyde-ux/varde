@@ -43,3 +43,5 @@
 - 181 parsertilfeller som filer; forventet feil og posisjon skrevet for hånd. 173 stemte første gang. Av de åtte avvikene var tre mine tellefeil, fem var svakheter i parseren (feil ved filslutt pekte på tom linje; for mange `?` pekte på feil sted). Rettet.
 - Spec §14 har nå kodelisten, generert fra katalogen; en test sjekker at de er like.
 - Demo med tre feil viste en følgefeil: uavsluttet `(` i en overhoppet setning slukte blokken. Rettet med parentes-stabel.
+- V2-gjennomgang (fersk underagent): 3 på forslag til retting, 4 på gjenoppretting, norsk modus og fuzzing. Rettet alt; underagentens egen mutasjonsfuzzing fant `3 .25` og norsk-modus-feil som min fuzzer ikke fant. Lærdom: fuzz-testen må ikke svelge feil (`if let Ok`), og muterte eksempler er et godt frø.
+- V2 tagget.
