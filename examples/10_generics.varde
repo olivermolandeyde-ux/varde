@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: Apache-2.0
+// Generic types and functions with protocol bounds.
+protocol Tegnbar {
+    fn tegn() -> String
+    fn dobbel() -> String {
+        tegn() + tegn()
+    }
+}
+
+struct Stabel<T> {
+    var elementer: [T] = []
+
+    mut fn dytt(verdi: T) {
+        elementer.leggTil(verdi)
+    }
+
+    mut fn pop() -> T? {
+        elementer.fjernSiste()
+    }
+
+    fn topp() -> T? { elementer.siste }
+}
+
+struct Navn: Tegnbar {
+    let verdi: String
+    fn tegn() -> String { verdi }
+}
+
+extend Int: Tegnbar {
+    fn tegn() -> String { "#\(self)" }
+}
+
+fn størst<T: Comparable>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+
+fn tegnAlle<T: Tegnbar & Equatable>(ting: [T]) -> [String] {
+    ting.map { t in t.tegn() }
+}
+
+fn bytt<A, B>(par: (A, B)) -> (B, A) {
+    (par.1, par.0)
+}
+
+fn main() {
+    var s: Stabel<Int> = Stabel()
+    s.dytt(1)
+    s.dytt(2)
+    print("\(s.pop() ?? 0) \(s.topp() ?? 0)")
+    print("\(størst(3, 9)) \(størst("a", "b"))")
+    print(Navn(verdi: "x").dobbel())
+    print("\(tegnAlle([1, 2, 3]))")
+    print("\(bytt((1, "en")))")
+}

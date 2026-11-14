@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+// A service with messages and supervision.
+enum LagerFeil: Error {
+    forLite(ønsket: Int, finnes: Int)
+    ukjentVare(String)
+}
+
+tjeneste Lager {
+    uses logg: Log
+
+    var varer: [String: Int] = [:]
+    var uttak = 0
+
+    melding leggTil(navn: String, antall: Int) {
+        varer[navn] = (varer[navn] ?? 0) + antall
+        logg.skriv("la til \(antall) \(navn)")
+    }
+
+    melding ta(navn: String, antall: Int) throws -> Int {
+        guard let finnes = varer[navn] else { throw LagerFeil.ukjentVare(navn) }
+        guard finnes >= antall else {
+            throw LagerFeil.forLite(ønsket: antall, finnes: finnes)
+        }
+        varer[navn] = finnes - antall
+        uttak += 1
+        finnes - antall
+    }
+
+    melding status() -> (Int, Int) {
+        (varer.antall, uttak)
+    }
+
+    fn total() -> Int {
+        varer.verdier.fold(0) { a, b in a + b }
+    }
+
+    restart .alltid(maks: 5, perSekunder: 60)
+}
+
+async fn bruk(lager: Lager) -> Int {
+    await lager.leggTil("skruer", 100)
+    let igjen = (try? await lager.ta("skruer", 30)) ?? 0
+    let (typer, uttak) = await lager.status()
+    igjen + typer + uttak
+}

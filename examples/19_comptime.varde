@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Compile-time evaluation instead of macros.
+fn fakultet(n: Int) -> Int {
+    if n <= 1 { 1 } else { n * fakultet(n - 1) }
+}
+
+fn fibonacci(antall: Int) -> [Int] {
+    var tall = [0, 1]
+    while tall.antall < antall {
+        tall.leggTil(tall[tall.antall - 1] + tall[tall.antall - 2])
+    }
+    tall
+}
+
+const FAKULTETER = comptime [fakultet(5), fakultet(10), fakultet(15)]
+const FIB = comptime fibonacci(20)
+const BYGGET_MED = comptime "Varde " + "1.0"
+
+comptime fn felter(T: Type) -> [String] {
+    T.felter.map { f in f.navn }
+}
+
+struct Bruker {
+    let navn: String
+    let alder: Int
+}
+
+fn main() {
+    print("\(FAKULTETER) \(FIB[19]) \(BYGGET_MED)")
+    let navn = comptime felter(Bruker)
+    print("\(navn)")
+    let tabell = comptime fakultet(12) / 2
+    print("\(tabell)")
+}

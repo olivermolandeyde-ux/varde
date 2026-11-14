@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+#språk norsk
+// The same language with Norwegian keywords.
+importer tindr.ui
+
+struktur Konto {
+    var saldo: Int = 0
+
+    endrer funksjon sett_inn(beløp: Int) {
+        saldo += beløp
+    }
+
+    endrer funksjon ta_ut(beløp: Int) kaster {
+        vokt beløp <= saldo ellers { kast KontoFeil.ikkeDekning }
+        saldo -= beløp
+    }
+}
+
+enum KontoFeil: Error { ikkeDekning }
+
+funksjon sum(tall: [Int]) -> Int {
+    var total = 0
+    for t i tall {
+        hvis t < 0 {
+            fortsett
+        } ellers hvis t > 1000 {
+            bryt
+        }
+        total += t
+    }
+    returner total
+}
+
+funksjon beskriv(konto: Konto?) -> String {
+    velg konto {
+        ingen => "ingen konto"
+        .some(k) => "saldo \(k.saldo)"
+    }
+}
+
+asynk funksjon hent(nett: Net) kaster -> String {
+    la svar = prøv vent nett.hent("https://tindr.example")
+    returner prøv vent svar.tekst()
+}
+
+funksjon main() {
+    var k = Konto()
+    k.sett_inn(500)
+    gjør {
+        prøv k.ta_ut(900)
+    } fang {
+        print("ikke dekning")
+    }
+    la ok = sann && !usann
+    hvis ok { print(beskriv(k)) }
+    print("\(sum([1, 2, -3, 4]))")
+}

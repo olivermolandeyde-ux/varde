@@ -1,0 +1,102 @@
+// SPDX-License-Identifier: Apache-2.0
+//! V1 acceptance tests: the examples and the specification agree with the
+//! parser.
+
+use std::path::{Path, PathBuf};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+fn examples() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = std::fs::read_dir(root().join("examples"))
+        .expect("examples/ exists")
+        .map(|e| e.expect("readable entry").path())
+        .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+        .map(|p| {
+            let name = p.file_name().expect("name").to_string_lossy().into_owned();
+            (name, std::fs::read_to_string(&p).expect("readable example"))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+#[test]
+fn all_examples_parse() {
+    let examples = examples();
+    assert!(examples.len() >= 20, "only {} examples", examples.len());
+    let errors: Vec<String> = examples
+        .iter()
+        .filter_map(|(name, src)| varde_syntax::parse(src).err().map(|d| d.render(name, src)))
+        .collect();
+    assert!(errors.is_empty(), "{}", errors.join("\n"));
+    // Every example must contain real declarations, not just comments.
+    for (name, src) in &examples {
+        let file = varde_syntax::parse(src).expect("parsed above");
+        assert!(!file.items.is_empty(), "{name} is empty");
+    }
+}
+
+/// The code block under "Mål for syntaksen" in AGENTS.md, without its
+/// four-space indentation.
+fn agents_example() -> String {
+    let agents = std::fs::read_to_string(root().join("AGENTS.md")).expect("AGENTS.md exists");
+    let block: Vec<&str> = agents
+        .lines()
+        .skip_while(|l| !l.starts_with("Mål for syntaksen"))
+        .skip(1)
+        .take_while(|l| l.starts_with("    "))
+        .map(|l| &l[4..])
+        .collect();
+    assert_eq!(block.first(), Some(&"app Teller {"));
+    block.join("\n") + "\n"
+}
+
+#[test]
+fn teller_is_the_agents_example() {
+    let teller = std::fs::read_to_string(root().join("examples/01_teller.varde")).unwrap();
+    assert_eq!(teller, agents_example());
+    let file = varde_syntax::parse(&teller).unwrap();
+    let varde_syntax::ItemKind::App(app) = &file.items[0].kind else {
+        panic!("not an app")
+    };
+    assert_eq!(app.name.name, "Teller");
+    assert_eq!(app.members.len(), 2);
+}
+
+#[test]
+fn spec_snippets_parse() {
+    let spec = std::fs::read_to_string(root().join("docs/spec.md")).unwrap();
+    let mut snippets = Vec::new();
+    let mut current: Option<(usize, String)> = None;
+    for (index, line) in spec.lines().enumerate() {
+        match &mut current {
+            None if line == "```varde" => current = Some((index + 2, String::new())),
+            None => {}
+            Some(_) if line == "```" => snippets.extend(current.take()),
+            Some((_, text)) => {
+                text.push_str(line);
+                text.push('\n');
+            }
+        }
+    }
+    assert!(current.is_none(), "unclosed code block in spec");
+    assert!(snippets.len() >= 10, "only {} snippets", snippets.len());
+    for (line, src) in snippets {
+        if let Err(d) = varde_syntax::parse(&src) {
+            panic!(
+                "docs/spec.md, block starting at line {line}: {}",
+                d.render("snippet", &src)
+            );
+        }
+    }
+}
+
+#[test]
+fn compilable_examples_run() {
+    // Examples inside the subset the back end supports must really run.
+    let src = std::fs::read_to_string(root().join("examples/02_hei.varde")).unwrap();
+    let wasm = varde_cli::compile(&src).unwrap();
+    assert_eq!(varde_host_mock::run(&wasm).unwrap().log, "Hei, verden!\n");
+}

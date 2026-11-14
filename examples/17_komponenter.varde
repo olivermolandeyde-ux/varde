@@ -1,0 +1,66 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reusable components and conditional views.
+struct Oppgave {
+    let id: Int
+    var tittel: String
+    var ferdig: Bool = false
+}
+
+komponent OppgaveRad(oppgave: Oppgave, vedTrykk: () -> Void) {
+    vis {
+        Rekke(avstand: .s) {
+            Avkrysning(oppgave.ferdig) { vedTrykk() }
+            if oppgave.ferdig {
+                Tekst(oppgave.tittel).stil(.dempet)
+            } else {
+                Tekst(oppgave.tittel)
+            }
+        }
+    }
+}
+
+component Tom(melding: String = "Ingenting her") {
+    view {
+        Tekst(melding)
+            .stil(.dempet)
+            .utfylling(.l)
+    }
+}
+
+app Gjøremål {
+    @tilstand var oppgaver: [Oppgave] = []
+    @tilstand var ny = ""
+    var nesteId = 1
+
+    vis {
+        Kolonne(avstand: .m) {
+            Rekke {
+                Tekstfelt(ny, hint: "Ny oppgave") { tekst in ny = tekst }
+                Knapp("Legg til") { leggTil() }
+            }
+            if oppgaver.erTom {
+                Tom()
+            } else {
+                for oppgave in oppgaver {
+                    OppgaveRad(oppgave) { veksle(oppgave.id) }
+                }
+            }
+            Tekst("\(oppgaver.filter { o in !o.ferdig }.antall) igjen")
+        }
+    }
+
+    fn leggTil() {
+        guard !ny.erTom else { return }
+        oppgaver.leggTil(Oppgave(id: nesteId, tittel: ny))
+        nesteId += 1
+        ny = ""
+    }
+
+    fn veksle(id: Int) {
+        for i in 0..<oppgaver.antall {
+            if oppgaver[i].id == id {
+                oppgaver[i].ferdig = !oppgaver[i].ferdig
+            }
+        }
+    }
+}

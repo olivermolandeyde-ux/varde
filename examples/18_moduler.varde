@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Imports, visibility and constants.
+import tindr.ui
+import tindr.tid as tid
+import geometri.former
+
+pub const VERSJON = "1.0"
+const INTERN_GRENSE = 64
+
+pub struct Innstillinger {
+    pub var tema: Tema = .lyst
+    pub var skriftstørrelse: Int = 14
+    var intern: Int = INTERN_GRENSE
+}
+
+pub enum Tema { lyst, mørkt, auto }
+
+pub fn standard() -> Innstillinger {
+    Innstillinger()
+}
+
+fn hjelper(x: Int) -> Int { x * 2 }
+
+pub fn areal(f: former.Form) -> Float {
+    former.areal(f)
+}
+
+pub fn iDag(klokke: tid.Clock) -> String {
+    klokke.nå().dato()
+}

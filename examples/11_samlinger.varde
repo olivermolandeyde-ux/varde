@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// Arrays, dictionaries and ranges.
+fn main() {
+    var tall = [5, 3, 8, 1]
+    tall.leggTil(13)
+    tall[0] = 4
+    let partall = tall.filter { n in n % 2 == 0 }
+    let kvadrat = tall.map { n in n * n }
+    let sum = tall.fold(0) { acc, n in acc + n }
+    print("\(tall.antall) \(partall) \(kvadrat) \(sum)")
+
+    var aldre: [String: Int] = ["Kari": 41, "Ola": 39]
+    aldre["Per"] = 12
+    aldre["Kari"] = (aldre["Kari"] ?? 0) + 1
+    for (navn, alder) in aldre.sortert() {
+        print("\(navn) er \(alder)")
+    }
+    let tomListe: [Int] = []
+    let tomOrdbok: [String: [Int]] = [:]
+    print("\(tomListe.erTom) \(tomOrdbok.antall)")
+
+    let nøstet = [[1, 2], [3], []]
+    let flat = nøstet.flatMap { rad in rad }
+    let rekke = (0..<5).map { i in i * 10 }
+    print("\(flat) \(rekke) \(tall.sortert().første ?? 0)")
+    let kopi = tall
+    tall.fjernAlle()
+    // `kopi` is unaffected: arrays are values.
+    print("\(kopi.antall) \(tall.antall)")
+}

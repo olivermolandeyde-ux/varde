@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// Functions, default values, named arguments and closures.
+fn legg(a: Int, b: Int) -> Int {
+    a + b
+}
+
+fn hils(navn: String, hilsen: String = "Hei", utrop: Bool = false) -> String {
+    let slutt = if utrop { "!" } else { "." }
+    "\(hilsen), \(navn)\(slutt)"
+}
+
+fn bruk(f: (Int) -> Int, på: Int) -> Int {
+    f(på)
+}
+
+fn lagTeller() -> () -> Int {
+    var n = 0
+    return {
+        n += 1
+        n
+    }
+}
+
+fn main() {
+    print(hils("Ola"))
+    print(hils("Ola", utrop: true))
+    print(hils("Ola", hilsen: "Morn", utrop: true))
+    let dobbel = { (x: Int) -> Int in x * 2 }
+    print("\(bruk(dobbel, 21))")
+    print("\(bruk({ x in x + 1 }, på: 41))")
+    let neste = lagTeller()
+    neste()
+    print("\(neste())")
+    print("\(legg(1, 2))")
+}

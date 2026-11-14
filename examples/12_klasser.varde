@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Reference types, reference counting and weak references.
+class Node {
+    var navn: String
+    var barn: [Node] = []
+    weak var forelder: Node?
+
+    fn leggTil(barnet: Node) {
+        barnet.forelder = self
+        barn.leggTil(barnet)
+    }
+
+    fn sti() -> String {
+        if let f = forelder {
+            f.sti() + "/" + navn
+        } else {
+            navn
+        }
+    }
+
+    fn dybde() -> Int {
+        var d = 0
+        var denne = forelder
+        while let f = denne {
+            d += 1
+            denne = f.forelder
+        }
+        d
+    }
+}
+
+fn main() {
+    let rot = Node(navn: "rot")
+    let blad = Node(navn: "blad")
+    rot.leggTil(blad)
+    let samme = rot
+    samme.navn = "topp"
+    // `rot` and `samme` are the same object.
+    print(blad.sti())
+    print("\(blad.dybde())")
+}

@@ -1,0 +1,40 @@
+// SPDX-License-Identifier: Apache-2.0
+// Value types with methods.
+struct Punkt {
+    var x: Float
+    var y: Float
+
+    static fn origo() -> Punkt {
+        Punkt(x: 0.0, y: 0.0)
+    }
+
+    fn avstand(til: Punkt) -> Float {
+        let dx = x - til.x
+        let dy = y - til.y
+        (dx * dx + dy * dy).sqrt()
+    }
+
+    mut fn flytt(dx: Float, dy: Float) {
+        x += dx
+        y += dy
+    }
+}
+
+struct Rektangel {
+    let hjørne: Punkt
+    let bredde: Float
+    let høyde: Float
+    const KANTER = 4
+
+    fn areal() -> Float { bredde * høyde }
+}
+
+fn main() {
+    var a = Punkt(x: 1.0, y: 2.0)
+    let b = a
+    a.flytt(dx: 3.0, dy: 4.0)
+    // b is a copy and has not moved.
+    print("\(a.avstand(til: b))")
+    let r = Rektangel(hjørne: Punkt.origo(), bredde: 2.0, høyde: 3.5)
+    print("\(r.areal()) \(Rektangel.KANTER)")
+}

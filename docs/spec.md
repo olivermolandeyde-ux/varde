@@ -234,7 +234,7 @@ fn areal(form: Form) -> Float {
 
 **Result.** `Result<T, E>` is `enum Result<T, E> { ok(T), err(E) }`. See §12.
 
-**Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation.
+**Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation. Type arguments are never written in expressions; they are inferred, if needed from a type annotation: `var s: Stabel<Int> = Stabel()`.
 
 **Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block.
 

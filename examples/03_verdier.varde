@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bindings, numbers and strings.
+const MAKS = 10
+const HILSEN: String = "God dag"
+
+fn main() {
+    let navn = "Kari"
+    var alder = 41
+    alder += 1
+    let høyde = 1.68
+    let stor = 1_000_000
+    let hex = 0xff
+    let biter = 0b1010 | 0o17
+    let sann = true && !false
+    let (x, y) = (3, 4)
+    let avstand = ((x * x + y * y) as Float).sqrt()
+    print("\(HILSEN), \(navn)! Du er \(alder) år og \(høyde) m.")
+    print("stor=\(stor) hex=\(hex) biter=\(biter) sann=\(sann) avstand=\(avstand)")
+    print("Unicode: \u{1F600} og \"anførsel\" og \\ og tab\tslutt")
+    if alder < MAKS {
+        print("ung")
+    }
+}

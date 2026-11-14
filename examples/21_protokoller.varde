@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Protocols, extensions and dynamic values.
+protocol Form {
+    fn areal() -> Float
+    fn navn() -> String
+}
+
+protocol Skalerbar: Form {
+    mut fn skaler(faktor: Float)
+}
+
+struct Sirkel: Skalerbar {
+    var radius: Float
+    fn areal() -> Float { 3.14159 * radius * radius }
+    fn navn() -> String { "sirkel" }
+    mut fn skaler(faktor: Float) { radius *= faktor }
+}
+
+struct Kvadrat: Form, Equatable {
+    var side: Float
+    fn areal() -> Float { side * side }
+    fn navn() -> String { "kvadrat" }
+}
+
+extend String {
+    fn gjenta(ganger: Int) -> String {
+        var ut = ""
+        for _ in 0..<ganger { ut += self }
+        ut
+    }
+}
+
+extend [Int] {
+    fn sum() -> Int {
+        var s = 0
+        for n in self { s += n }
+        s
+    }
+}
+
+fn beskriv(form: Form) -> String {
+    let ekstra = if form is Skalerbar { " (kan skaleres)" } else { "" }
+    let side = (form as? Kvadrat)?.side ?? 0.0
+    "\(form.navn()): \(form.areal())\(ekstra) \(side)"
+}
+
+fn main() {
+    let former: [Form] = [Sirkel(radius: 1.0), Kvadrat(side: 2.0)]
+    for f in former {
+        print(beskriv(f))
+    }
+    print("ab".gjenta(ganger: 3))
+    print("\([1, 2, 3].sum())")
+    match former[0] {
+        is Sirkel => print("rund")
+        _ => print("kantete")
+    }
+}
