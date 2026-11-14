@@ -68,4 +68,4 @@ Følge: ingen automatisk bryting av lange linjer (gofmt gjør det heller ikke); 
 ## D18 – Repoet ligger i en iCloud-synket mappe
 `~/Desktop` synkes med iCloud Drive. Det ga 108 konfliktkopier av testfiler («navn 2.varde», alle byte-like originalene) og to kopier inne i `.git`. Kopiene er flyttet ut (ikke slettet). `git fsck` var rent.
 Alternativer: (a) flytte repoet ut av Skrivebordet, (b) la byggefilene ligge i `target.nosync` (iCloud hopper over mapper med det navnet), (c) ingenting.
-Valg nå: **(b)**, fordi det kan gjøres inne i repoet. Byggemappen er 1,4 GB og endres hele tiden, så den bør ikke synkes. (a) er bedre for `.git`, men flytting utenfor denne mappen er Olivers valg; det er nevnt for ham. Testen `parse_cases` ville telt konfliktkopier som ekte tilfeller, så nye «* 2.varde»-filer viser seg som feil tall.
+Først ble (b) valgt, fordi det kunne gjøres inne i repoet. Oliver sa ja til (a) 2026-11-15: repoet ligger nå i `~/Developer/varde`, som ikke synkes. `target.nosync` er fjernet igjen; byggefilene ligger i vanlig `target/`. Testen `parse_cases` ville telt konfliktkopier som ekte tilfeller, så nye «* 2.varde»-filer viser seg som feil tall.
