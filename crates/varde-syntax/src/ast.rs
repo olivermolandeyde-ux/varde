@@ -119,6 +119,8 @@ pub struct ProtocolDecl {
     pub generics: Vec<GenericParam>,
     pub conforms: Vec<Type>,
     pub fns: Vec<FnDecl>,
+    /// The attributes of each function in `fns`, in the same order.
+    pub fn_attrs: Vec<Vec<Attr>>,
 }
 
 #[derive(Debug, Clone, PartialEq)]

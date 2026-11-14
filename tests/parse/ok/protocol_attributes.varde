@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocol_decl, attribute
+protocol Visning {
+    @alias("style") fn stil(s: Int) -> Int
+    @a @b(1)
+    fn f()
+}

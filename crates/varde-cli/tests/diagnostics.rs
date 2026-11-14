@@ -63,13 +63,10 @@ fn cli_prints_in_the_chosen_language() {
     let no_env = run(&["run"], Some("no"));
     std::fs::remove_file(&file).unwrap();
     assert!(
-        en.starts_with("error[E0205]: unknown function 'skriv'\n"),
+        en.starts_with("error[E1042]: unknown name 'skriv'\n"),
         "{en}"
     );
-    assert!(
-        no.starts_with("feil[E0205]: ukjent funksjon 'skriv'\n"),
-        "{no}"
-    );
+    assert!(no.starts_with("feil[E1042]: ukjent navn 'skriv'\n"), "{no}");
     assert_eq!(no, no_env);
     assert!(no.contains("--> "), "{no}");
 }

@@ -1,0 +1,315 @@
+// SPDX-License-Identifier: Apache-2.0
+//! The whole-program check: standard library plus one user file.
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+use varde_syntax::{Diagnostic, File, Span};
+
+use crate::body::{Body, Ctx, ExprTypes};
+use crate::env::{Decl, Env, FileId, Kind, STD};
+use crate::ty::{DeclId, Ty, TyId, Types};
+
+/// The user's file. The standard library is file 0.
+pub const USER: FileId = 1;
+
+/// The standard library sources, joined into one file.
+const STD_SOURCES: &[&str] = &[
+    include_str!("../../../std/prelude.varde"),
+    include_str!("../../../std/tindr.varde"),
+];
+
+/// Library declarations the checker refers to by name.
+const KNOWN: &[&str] = &[
+    "Int",
+    "Int8",
+    "Int16",
+    "Int32",
+    "Int64",
+    "UInt8",
+    "UInt16",
+    "UInt32",
+    "UInt64",
+    "Float",
+    "Float32",
+    "Bool",
+    "Char",
+    "String",
+    "Array",
+    "Dictionary",
+    "Optional",
+    "Range",
+    "Error",
+    "Tekstbar",
+    "Hashable",
+    "Equatable",
+    "Comparable",
+    "Visning",
+    "Innhold",
+    "Omstart",
+    "Type",
+];
+
+/// The parsed standard library. A syntax error in it is a compiler bug.
+pub fn std_file() -> &'static File {
+    static STD_FILE: OnceLock<File> = OnceLock::new();
+    STD_FILE.get_or_init(|| {
+        let src = STD_SOURCES.concat();
+        varde_syntax::parse(&src)
+            .unwrap_or_else(|d| panic!("standard library: {}", d.render("std", &src)))
+    })
+}
+
+/// The result of checking a program.
+pub struct Checked<'a> {
+    pub env: Env<'a>,
+    pub types: ExprTypes,
+    /// Errors in the user's file, in source order.
+    pub errors: Vec<Diagnostic>,
+    /// Errors in the standard library (always a compiler bug).
+    pub std_errors: Vec<Diagnostic>,
+}
+
+/// Checks `user` against the standard library.
+pub fn check_program(user: &File) -> Checked<'_> {
+    let mut env = Env::new();
+    let std_pending = env.declare(STD, std_file());
+    for name in KNOWN {
+        if let Some(&id) = env.globals.get(*name) {
+            env.known.insert(name, id);
+        }
+    }
+    let user_pending = env.declare(USER, user);
+    env.resolve(STD, std_pending);
+    env.resolve(USER, user_pending);
+    let mut table = ExprTypes::new();
+    initialisers(&mut env, &mut table);
+    bodies(&mut env, &mut table);
+    let (mut errors, mut std_errors) = (Vec::new(), Vec::new());
+    for e in std::mem::take(&mut env.errors) {
+        if e.file == USER {
+            errors.push(e.diagnostic)
+        } else {
+            std_errors.push(e.diagnostic)
+        }
+    }
+    errors.sort_by_key(|d| d.span.start);
+    Checked {
+        env,
+        types: table,
+        errors,
+        std_errors,
+    }
+}
+
+/// `self` inside a type: the type with its own generic parameters.
+fn self_type(env: &mut Env, owner: DeclId) -> TyId {
+    let generics = env
+        .ty_info(owner)
+        .map(|t| t.generics.clone())
+        .unwrap_or_default();
+    let args: Vec<TyId> = generics
+        .iter()
+        .map(|g| env.types.intern(Ty::Param(*g)))
+        .collect();
+    // The library declarations behind built-in types stand for those types.
+    let name = env.name_of(owner);
+    if env.known.get(name.as_str()) == Some(&owner) {
+        if let Some(p) = crate::ty::Prim::ALL.iter().find(|p| p.name() == name) {
+            return Types::prim(*p);
+        }
+        match (name.as_str(), args.as_slice()) {
+            ("Array", [e]) => return env.types.array(*e),
+            ("Optional", [w]) => return env.types.optional(*w),
+            ("Dictionary", [k, v]) => return env.types.intern(Ty::Dict(*k, *v)),
+            _ => {}
+        }
+    }
+    env.types.intern(Ty::Named(owner, args))
+}
+
+/// Field initialisers and constants. A field or constant without a written
+/// type takes the type of its value.
+fn initialisers(env: &mut Env, table: &mut ExprTypes) {
+    for i in 0..env.decls.len() {
+        let id = DeclId(i as u32);
+        match env.decl(id).clone() {
+            Decl::Type(info) => {
+                env.file = info.file;
+                let scope = info.generics.clone();
+                for (f_index, field) in info.fields.iter().enumerate() {
+                    let Some(init) = field.init else { continue };
+                    let mut body = Body::new(env, table, Ctx::plain(Types::VOID));
+                    body.generic_scope = scope.clone();
+                    let declared = (field.ty != Types::ERROR).then_some(field.ty);
+                    let t = body.expr(init, declared);
+                    let t = match declared {
+                        Some(d) => body.expect(t, d, init.span),
+                        None => body.resolve(t),
+                    };
+                    body.finish();
+                    let unsolved = env.types.has_vars(t);
+                    if unsolved {
+                        env.error(
+                            field.span,
+                            format!(
+                                "cannot tell the type of field '{}'; write it: var {}: Type",
+                                field.name, field.name
+                            ),
+                        );
+                    }
+                    if declared.is_none()
+                        && let Some(info) = env.ty_info_mut(id)
+                    {
+                        info.fields[f_index].ty = if unsolved { Types::ERROR } else { t };
+                    }
+                }
+            }
+            Decl::Const(c) => {
+                env.file = c.file;
+                let mut body = Body::new(env, table, Ctx::plain(Types::VOID));
+                let t = body.expr(c.value, c.ty);
+                let t = match c.ty {
+                    Some(d) => body.expect(t, d, c.value.span),
+                    None => body.resolve(t),
+                };
+                body.finish();
+                if let Decl::Const(info) = &mut env.decls[i] {
+                    info.ty = Some(t);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+fn bodies(env: &mut Env, table: &mut ExprTypes) {
+    for i in 0..env.decls.len() {
+        let id = DeclId(i as u32);
+        match env.decl(id).clone() {
+            Decl::Fn(f) => {
+                let Some(block) = f.body.filter(|_| !f.builtin) else {
+                    continue;
+                };
+                env.file = f.file;
+                let owner_kind = f.owner.and_then(|o| env.ty_info(o).map(|t| t.kind));
+                let self_ty = match f.owner {
+                    Some(_) if f.receiver.is_some() => f.receiver,
+                    Some(o) if !f.is_static => Some(self_type(env, o)),
+                    _ => None,
+                };
+                let mut generic_scope = f
+                    .owner
+                    .and_then(|o| env.ty_info(o).map(|t| t.generics.clone()))
+                    .unwrap_or_default();
+                generic_scope.extend(&f.generics);
+                let service = owner_kind == Some(Kind::Service);
+                let reference = matches!(owner_kind, Some(Kind::Class | Kind::App | Kind::Service));
+                let ctx = Ctx {
+                    ret: f.ret,
+                    is_async: f.is_async || f.message,
+                    can_block: f.blocking || service,
+                    can_throw: f.throws,
+                    in_view: false,
+                    self_ty,
+                    self_mut: f.mutating || reference,
+                    loops: 0,
+                    closure_blocks: None,
+                };
+                if f.message {
+                    sendable(env, &f, f.span);
+                }
+                let mut body = Body::new(env, table, ctx);
+                body.generic_scope = generic_scope;
+                for p in &f.params {
+                    body.bind(&p.name, p.ty, false);
+                    if let Some(d) = p.default {
+                        let t = body.expr(d, Some(p.ty));
+                        body.expect(t, p.ty, d.span);
+                    }
+                }
+                let value = body.block(block, Some(f.ret));
+                let ret = body.resolve(f.ret);
+                let value = body.resolve(value);
+                if ret != Types::VOID && value != Types::NEVER {
+                    if value == Types::VOID {
+                        let shown = body.show(ret);
+                        body.error(block.span, format!("'{}' must return a value of type '{shown}'; its last statement gives none", f.name));
+                    } else {
+                        body.expect(value, ret, block.span);
+                    }
+                }
+                body.finish();
+            }
+            Decl::Type(info) => {
+                env.file = info.file;
+                for (name, ty, span) in &info.uses {
+                    let kind = env
+                        .decl_of(*ty)
+                        .and_then(|(d, _)| env.ty_info(d).map(|t| t.kind));
+                    if *ty != Types::ERROR && !matches!(kind, Some(Kind::Handle | Kind::Service)) {
+                        let shown = env.show(*ty);
+                        env.error(*span, format!("'uses {name}' needs a capability handle or a service, not '{shown}'"));
+                    }
+                }
+                for field in &info.fields {
+                    if field.state && !matches!(info.kind, Kind::App | Kind::Component) {
+                        env.error(
+                            field.span,
+                            "'@tilstand' is only for the fields of an app or a component",
+                        );
+                    }
+                }
+                let self_ty = self_type(env, id);
+                for view in info.views.clone() {
+                    let mut ctx = Ctx::plain(Types::VOID);
+                    ctx.in_view = true;
+                    ctx.self_ty = Some(self_ty);
+                    let mut body = Body::new(env, table, ctx);
+                    body.generic_scope = info.generics.clone();
+                    body.block(view, None);
+                    body.finish();
+                }
+                if let Some(r) = info.restart
+                    && let Some(&omstart) = env.known.get("Omstart")
+                {
+                    let want = env.types.intern(Ty::Named(omstart, vec![]));
+                    let mut body = Body::new(env, table, Ctx::plain(Types::VOID));
+                    let t = body.expr(r, Some(want));
+                    body.expect(t, want, r.span);
+                    body.finish();
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Message arguments and results cross between services, so they must be
+/// values or handles: no class instances and no closures (§6).
+fn sendable(env: &mut Env, f: &crate::env::FnInfo, span: Span) {
+    let mut bad = Vec::new();
+    for t in f.params.iter().map(|p| p.ty).chain([f.ret]) {
+        let mut stack = vec![t];
+        while let Some(t) = stack.pop() {
+            match env.types.get(t).clone() {
+                Ty::Fn(_) => bad.push(t),
+                Ty::Optional(x) | Ty::Array(x) => stack.push(x),
+                Ty::Dict(k, v) => stack.extend([k, v]),
+                Ty::Tuple(items) => stack.extend(items),
+                Ty::Named(d, args) => {
+                    if env.ty_info(d).is_some_and(|i| i.kind == Kind::Class) {
+                        bad.push(t);
+                    }
+                    stack.extend(args);
+                }
+                _ => {}
+            }
+        }
+    }
+    for t in bad {
+        let shown = env.show(t);
+        env.error(span, format!("message '{}' cannot send '{shown}'; messages carry values and handles, not class instances or closures", f.name));
+    }
+    let _: HashMap<(), ()> = HashMap::new();
+}

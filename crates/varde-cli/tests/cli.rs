@@ -38,7 +38,7 @@ fn compile_error_has_file_line_and_column() {
     assert!(!run.status.success());
     let stderr = String::from_utf8(run.stderr).unwrap();
     assert!(
-        stderr.starts_with("error[E0205]: unknown function 'skriv'\n"),
+        stderr.starts_with("error[E1042]: unknown name 'skriv'\n"),
         "{stderr}"
     );
     assert!(stderr.contains(":2:5\n"), "{stderr}");

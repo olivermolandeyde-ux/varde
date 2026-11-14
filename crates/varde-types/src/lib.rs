@@ -5,6 +5,15 @@
 //! V0 subset (functions without parameters, calls, `print("text")`) and
 //! reports everything else as not supported yet. The real checker is V3.
 
+pub mod body;
+mod check;
+pub mod env;
+mod exhaust;
+mod expr;
+pub mod ty;
+
+pub use check::{Checked, USER, check_program, std_file};
+
 use std::collections::HashMap;
 use varde_syntax::{
     Arg, Diagnostic, Expr, ExprKind, File, FnDecl, FnMods, Item, ItemKind, Span, Stmt, StrPart,

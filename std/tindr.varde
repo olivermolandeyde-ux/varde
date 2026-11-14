@@ -1,0 +1,125 @@
+// SPDX-License-Identifier: Apache-2.0
+// The Tindr part of the standard library: the UI toolkit and the
+// capability handles of the host contract (docs/tindr-api.md). Every
+// handle type in api/*.vapi has a @handle class here with the same name;
+// the test `capabilities::every_contract_handle_has_a_type` keeps them in
+// step. Handles have no constructor (docs/spec.md §7).
+
+// ----- UI -----
+
+/// Anything that can appear in a `vis` block.
+protocol Visning {
+    @alias("style") fn stil(stil: Stil) -> Pyntet
+    @alias("padding") fn utfylling(avstand: Avstand) -> Pyntet
+}
+
+/// A view block: `Kolonne { Tekst("a") }`.
+@builtin struct Innhold {}
+
+/// A view with a modifier applied.
+@builtin struct Pyntet: Visning {}
+
+/// Spacing steps; Tindr decides what they mean on screen.
+enum Avstand { ingen, xs, s, m, l, xl }
+
+enum Stil { normal, dempet, uthevet }
+
+@builtin @alias("Column") struct Kolonne: Visning {
+    var avstand: Avstand = .ingen
+    var innhold: Innhold
+}
+
+@builtin @alias("Row") struct Rekke: Visning {
+    var avstand: Avstand = .ingen
+    var innhold: Innhold
+}
+
+@builtin @alias("Text") struct Tekst: Visning {
+    var tekst: String
+}
+
+@builtin @alias("Button") struct Knapp: Visning {
+    var tittel: String
+    var handling: async () -> ()
+}
+
+@builtin @alias("TextField") struct Tekstfelt: Visning {
+    var verdi: String
+    var hint: String = ""
+    var vedEndring: async (String) -> ()
+}
+
+@builtin @alias("Checkbox") struct Avkrysning: Visning {
+    var på: Bool
+    var vedTrykk: async () -> ()
+}
+
+// ----- capability handles -----
+
+@handle class Log {
+    @builtin @alias("write") fn skriv(tekst: String) {}
+}
+
+struct Tidspunkt {
+    let millisekunder: Int
+    @builtin @property @alias("hours") fn timer() -> Int {}
+    @builtin @alias("date") fn dato() -> String {}
+}
+
+@handle class Clock {
+    @builtin @alias("now") fn nå() -> Tidspunkt {}
+    @builtin @alias("wait") async fn vent(millisekunder: Int) {}
+    /// Services only: waits without suspending.
+    @builtin @alias("sleep") blocking fn sov(millisekunder: Int) {}
+}
+
+@handle class Files {
+    @builtin @alias("folder") fn mappe(navn: String) -> Dir {}
+}
+
+@handle class Dir {
+    @builtin @alias("folder") fn mappe(navn: String) -> Dir {}
+    @builtin @alias("open") async fn åpne(navn: String) throws -> File {}
+    @builtin @alias("create") async fn opprett(navn: String) throws -> File {}
+    @builtin @alias("remove") async fn fjern(navn: String) throws {}
+}
+
+@handle class File {
+    @builtin @alias("readAll") async fn lesAlt() throws -> String {}
+    @builtin @alias("write") async fn skriv(tekst: String) throws {}
+    @builtin @alias("size") async fn størrelse() throws -> Int {}
+    /// Services only: reads without suspending.
+    @builtin @alias("readAllNow") blocking fn lesAltNå() throws -> String {}
+}
+
+@handle class Net {
+    @builtin @alias("get") async fn hent(adresse: String) throws -> Response {}
+}
+
+@handle class Response {
+    @builtin @property fn status() -> Int {}
+    @builtin @alias("text") async fn tekst() throws -> String {}
+}
+
+@handle class Camera {
+    @builtin @alias("open") async fn åpne(bredde: Int, høyde: Int) throws -> VideoStream {}
+}
+
+@handle class VideoStream {
+    @builtin @alias("nextFrame") async fn nesteBilde() throws -> [UInt8] {}
+}
+
+@handle class Microphone {
+    @builtin @alias("open") async fn åpne(frekvens: Int) throws -> AudioStream {}
+}
+
+@handle class AudioStream {
+    @builtin @alias("read") async fn les() throws -> [UInt8] {}
+}
+
+/// The raw end of a message channel. Services are usually reached through
+/// their own type instead (`uses lager: Lager`).
+@handle class Gate {}
+
+/// The right to show one window.
+@handle class Ui {}

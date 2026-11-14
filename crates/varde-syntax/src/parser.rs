@@ -680,7 +680,9 @@ impl Parser<'_> {
             let conforms = self.conforms()?;
             self.expect("{", "'{' to start the protocol body")?;
             let mut fns = Vec::new();
+            let mut fn_attrs = Vec::new();
             while !self.at("}") {
+                fn_attrs.push(self.attrs()?);
                 if !self.at_fn() {
                     return self.error("expected a function requirement ('fn ...') or '}'");
                 }
@@ -693,6 +695,7 @@ impl Parser<'_> {
                 generics,
                 conforms,
                 fns,
+                fn_attrs,
             })
         } else if self.eat("extend") {
             let target = self.ty()?;
@@ -2018,7 +2021,7 @@ impl Parser<'_> {
 
 /// Edit distance between two short words, counted in characters, where
 /// swapping two neighbouring letters (`whiel`, `enmu`) costs one edit.
-fn edit_distance(a: &str, b: &str) -> usize {
+pub fn edit_distance(a: &str, b: &str) -> usize {
     let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
     let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
     for (i, row) in d.iter_mut().enumerate() {
