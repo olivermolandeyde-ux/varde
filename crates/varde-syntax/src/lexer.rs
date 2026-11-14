@@ -42,6 +42,9 @@ pub struct Lexed {
     pub norwegian: bool,
 }
 
+/// Errors per file before reading stops (the parser uses the same limit).
+pub(crate) const MAX_ERRORS: usize = 50;
+
 pub(crate) const KEYWORDS: &[&str] = &[
     "as", "async", "await", "blocking", "break", "catch", "class", "comptime", "const", "continue",
     "defer", "do", "else", "enum", "extend", "false", "fn", "for", "guard", "if", "import", "in",
@@ -192,6 +195,11 @@ impl<'a> Lexer<'a> {
         }
         let (mut nl, mut space) = (false, false);
         while let Some(c) = self.peek() {
+            // The parser reports at most 50 errors; reading on after that
+            // only costs time on files that are not source code at all.
+            if self.errors.len() > MAX_ERRORS {
+                break;
+            }
             let start = self.pos;
             if c.is_whitespace() {
                 nl |= c == '\n';

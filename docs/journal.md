@@ -31,3 +31,5 @@
 - Fra nå: commit-trailer er `Claude Opus 5.5` (endret av systemet).
 - Feilgjenoppretting: setning eller medlem med feil hoppes over til neste linje på samme parentesnivå; deklarasjon med feil til neste linje som starter en deklarasjon. Alltid minst ett token fram, så løkka kan ikke henge. Fuzzeren sjekker at `parse_all` avslutter, holder grensen og er enig med `parse` om første feil.
 - Funn: når lexeren bare hoppet over et ugyldig tegn, klaget parseren på neste linje (`var x = §`). Løst med et feiltoken som parseren godtar som plassholder-uttrykk. Parserfeil på samme linje som en lexerfeil droppes som følgefeil.
+- Forslag til retting: fem typer. Testen bruker hvert forslag på kilden og krever at resultatet parses uten feil. Funn: `a b` foreslo `as` (ett tegn unna); ingen gjetting for navn under tre tegn.
+- Fuzzingen gikk fra 22 til 112 s: lexeren registrerte ubegrenset mange feil på store søppel-inndata, og hver kostet et linjeoppslag (kvadratisk). Lexeren stopper nå etter 50 feil, som parseren.

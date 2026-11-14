@@ -195,6 +195,15 @@ fn parser_never_panics() {
                 "{:?}",
                 d.message
             );
+            if let Some(fix) = &d.suggestion {
+                let (start, end) = (fix.span.start, fix.span.end);
+                assert!(start <= end && end <= src.len(), "{src:?}");
+                assert!(
+                    src.is_char_boundary(start) && src.is_char_boundary(end),
+                    "{src:?}"
+                );
+                let _ = fix.apply(&src);
+            }
         }
         assert_eq!(
             all.first(),

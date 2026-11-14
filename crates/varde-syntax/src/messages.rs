@@ -180,11 +180,6 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'=' tilordner; bruk '==' for å sammenligne to verdier",
     ),
     (
-        "E0125",
-        "this '{}' is never closed",
-        "denne '{}' lukkes aldri",
-    ),
-    (
         "E0126",
         "too many errors; stopping after 50",
         "for mange feil; stopper etter 50",

@@ -10,8 +10,7 @@ type R<T> = Result<T, Diagnostic>;
 /// Nesting limit for expressions, types, patterns and blocks (spec §15).
 const MAX_DEPTH: u32 = 100;
 
-/// Errors reported per file before the parser gives up.
-const MAX_ERRORS: usize = 50;
+use crate::lexer::MAX_ERRORS;
 
 /// Limit on the height of an expression tree. Chains like `a + b + c` or
 /// `a.b.c` nest to the left without using parser stack, so they need their

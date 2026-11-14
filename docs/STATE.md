@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** V2 oppgave 4 (forslag til retting for de fem feiltypene)
-- **Sist gjort:** V2 oppgave 1–3: feilkatalog, norsk/engelsk utskrift, og feilgjenoppretting (`parse_all` gir tre + alle feil, maks 50). Lexeren lager `TokenKind::Error`/`ExprKind::Error` som plassholder så én feil gir én melding.
-- **Neste steg:** forslag (`Diagnostic::suggest`) for: feilstavet nøkkelord (E0123), norsk nøkkelord uten `#språk norsk` (E0122), `=` i betingelse (E0124), manglende `)`/`}`/`"` (E0125 eller innsetting), og `;` mellom setninger. Manglende `}` på slutten har allerede forslag.
+- **Oppgave:** V2 oppgave 5 (lexeren bevarer kommentarer), så 6 (`varde fmt`)
+- **Sist gjort:** V2 oppgave 1–4: feilkatalog, norsk/engelsk, gjenoppretting, og forslag til retting (feilstavet og norsk nøkkelord, `=` i betingelse, manglende `)`/`]`/`}`/`"`/`,`/`;`). Hvert forslag testes ved å bruke det og parse på nytt.
+- **Neste steg:** la `Lexed` få en liste `comments: Vec<(Span, String)>` (linje- og blokkommentarer, også `///`), uten å endre tokens. Så en ny modul `varde-syntax/src/fmt.rs` som skriver ut AST-et og fletter inn kommentarene etter posisjon.
 - **Blokkert:** ingenting
 
 ## Husk
