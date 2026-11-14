@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: Apache-2.0
+// Capabilities: no handle, no access.
+import tindr.fil
+
+app Notater {
+    uses filer: Files
+    uses klokke: Clock
+
+    @tilstand var tekst = ""
+    @tilstand var status = "Klar"
+
+    vis {
+        Kolonne(avstand: .s) {
+            Tekst(status)
+            Tekstfelt(tekst) { ny in tekst = ny }
+            Rekke {
+                Knapp("Last") { await last() }
+                Knapp("Lagre") { await lagre() }
+            }
+        }
+    }
+
+    async fn last() {
+        let mappe = filer.mappe("notater")
+        tekst = (try? await les(mappe, "idag.txt")) ?? ""
+        status = "Lastet \(tellOrd(tekst)) ord"
+    }
+
+    async fn lagre() {
+        do {
+            try await skriv(filer.mappe("notater"), "idag.txt", tekst)
+            status = "Lagret kl. \(klokke.nå().timer)"
+        } catch {
+            status = "Kunne ikke lagre: \(feil)"
+        }
+    }
+}
+
+// Can reach exactly one folder and nothing outside it.
+async fn les(mappe: Dir, navn: String) throws -> String {
+    let fil = try await mappe.åpne(navn)
+    try await fil.lesAlt()
+}
+
+async fn skriv(mappe: Dir, navn: String, innhold: String) throws {
+    let fil = try await mappe.opprett(navn)
+    try await fil.skriv(innhold)
+}
+
+// Takes no handle, so it cannot touch files, network or clock.
+fn tellOrd(tekst: String) -> Int {
+    tekst.splitt(" ").filter { ord in !ord.erTom }.antall
+}

@@ -1,0 +1,51 @@
+// SPDX-License-Identifier: Apache-2.0
+// if, while, for, break, continue, guard and defer.
+fn klassifiser(n: Int) -> String {
+    if n < 0 {
+        "negativ"
+    } else if n == 0 {
+        "null"
+    } else {
+        "positiv"
+    }
+}
+
+fn sumOddetall(opp: Int) -> Int {
+    var sum = 0
+    for i in 1...opp {
+        if i % 2 == 0 { continue }
+        sum += i
+    }
+    sum
+}
+
+fn førsteOver(grense: Int, tall: [Int]) -> Int? {
+    var i = 0
+    while i < tall.antall {
+        if tall[i] > grense {
+            return tall[i]
+        }
+        i += 1
+    }
+    return nil
+}
+
+fn del(a: Int, b: Int) -> Int {
+    guard b != 0 else { return 0 }
+    defer { print("ferdig med deling") }
+    return a / b
+}
+
+fn main() {
+    print(klassifiser(-3))
+    print("\(sumOddetall(9))")
+    print("\(førsteOver(10, [3, 8, 12, 20]) ?? -1)")
+    print("\(del(10, 2))")
+    for bokstav in "æøå" {
+        print("\(bokstav)")
+    }
+    for (i, navn) in ["a", "b"].nummerert() {
+        if i > 5 { break }
+        print("\(i): \(navn)")
+    }
+}

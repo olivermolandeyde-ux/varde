@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Blocking work lives in services, never in UI code.
+blocking fn tellPrimtall(grense: Int) -> Int {
+    var antall = 0
+    for n in 2..<grense {
+        var erPrim = true
+        var d = 2
+        while d * d <= n {
+            if n % d == 0 {
+                erPrim = false
+                break
+            }
+            d += 1
+        }
+        if erPrim { antall += 1 }
+    }
+    antall
+}
+
+tjeneste Regner {
+    melding primtall(under: Int) -> Int {
+        tellPrimtall(under)
+    }
+}
+
+app Primtall {
+    uses regner: Regner
+
+    @tilstand var svar = "?"
+
+    vis {
+        Kolonne {
+            Tekst("Primtall under en million: \(svar)")
+            // Calling tellPrimtall(1000000) here would not compile.
+            Knapp("Regn ut") {
+                let antall = (try? await regner.primtall(under: 1_000_000)) ?? -1
+                svar = "\(antall)"
+            }
+        }
+    }
+}

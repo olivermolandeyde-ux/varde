@@ -11,7 +11,7 @@ fn errors(src: &str) -> Vec<String> {
 
 #[test]
 fn valid_programs_pass() {
-    assert!(errors("fn main() { print(\"a\") hjelp() }\nfn hjelp() { main() }").is_empty());
+    assert!(errors("fn main() { print(\"a\"); hjelp() }\nfn hjelp() { main() }").is_empty());
 }
 
 #[test]
@@ -38,7 +38,7 @@ fn duplicate_function() {
 #[test]
 fn print_is_reserved_and_takes_one_string() {
     assert_eq!(
-        errors("fn main() { print() print(\"a\", \"b\") }\nfn print() {}"),
+        errors("fn main() { print(); print(\"a\", \"b\") }\nfn print() {}"),
         [
             "'print' is built in and cannot be redefined",
             "'print' takes exactly one string",
@@ -57,5 +57,24 @@ fn own_functions_take_no_arguments() {
 
 #[test]
 fn all_errors_are_reported_at_once() {
-    assert_eq!(errors("fn a() { b() c() }").len(), 3);
+    assert_eq!(errors("fn a() { b(); c() }").len(), 3);
+}
+
+#[test]
+fn the_rest_of_the_language_is_reported_as_unsupported_not_miscompiled() {
+    let yet = "the compiler cannot generate code for it yet";
+    for src in [
+        "struct S {}\nfn main() {}",
+        "fn main() { let a = 1 }",
+        "fn main() { print(\"a \\(1)\") }",
+        "fn main() { f(tekst: \"a\") }\nfn f(tekst: String) {}",
+        "import a\nfn main() {}",
+        "pub fn main() {}",
+        "async fn main() {}",
+        "fn main() -> Int { 1 }",
+        "fn main() { print(\"a\") { } }",
+    ] {
+        let found = errors(src);
+        assert!(found.iter().any(|m| m.contains(yet)), "{src}: {found:?}");
+    }
 }

@@ -1,0 +1,49 @@
+// SPDX-License-Identifier: Apache-2.0
+// Optionals: no null pointer errors.
+struct Adresse {
+    var gate: String
+    var postnummer: String?
+}
+
+struct Person {
+    var navn: String
+    var adresse: Adresse?
+}
+
+fn postnummer(p: Person) -> String {
+    p.adresse?.postnummer ?? "ukjent"
+}
+
+fn lengde(tekst: String?) -> Int {
+    if let t = tekst {
+        t.antall
+    } else {
+        0
+    }
+}
+
+fn første(tall: [Int]) -> Int {
+    guard let f = tall.første else { return -1 }
+    f
+}
+
+fn smart(verdi: Int?) -> Int {
+    if verdi != nil {
+        // Inside this branch `verdi` is an Int.
+        return verdi + 1
+    }
+    0
+}
+
+fn main() {
+    let kari = Person(navn: "Kari", adresse: Adresse(gate: "Storgata 1", postnummer: nil))
+    print(postnummer(kari))
+    print("\(lengde("blåbær")) \(lengde(nil))")
+    print("\(første([])) \(smart(41))")
+    let sikker: Int? = 5
+    print("\(sikker!)")
+    match sikker {
+        nil => print("ingenting")
+        .some(n) => print("har \(n)")
+    }
+}

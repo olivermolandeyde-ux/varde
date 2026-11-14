@@ -1,0 +1,58 @@
+// SPDX-License-Identifier: Apache-2.0
+// Enums with data and exhaustive match.
+enum Form {
+    sirkel(radius: Float)
+    rektangel(bredde: Float, høyde: Float)
+    punkt
+}
+
+enum Retning { nord, sør, øst, vest }
+
+fn areal(form: Form) -> Float {
+    match form {
+        .sirkel(r) => 3.14159 * r * r
+        .rektangel(b, h) => b * h
+        .punkt => 0.0
+    }
+}
+
+fn snu(r: Retning) -> Retning {
+    match r {
+        .nord => .sør
+        .sør => .nord
+        .øst => .vest
+        .vest => .øst
+    }
+}
+
+fn beskriv(n: Int) -> String {
+    match n {
+        0 => "null"
+        1 | 2 | 3 => "få"
+        4...9 => "noen"
+        -9..<0 => "under null"
+        x if x % 2 == 0 => "mange (partall)"
+        _ => "mange"
+    }
+}
+
+fn par(p: (Int, Int)) -> String {
+    match p {
+        (0, 0) => "origo"
+        (x, 0) => "på x-aksen ved \(x)"
+        (0, y) => "på y-aksen ved \(y)"
+        (x, y) => {
+            let sum = x + y
+            "sum \(sum)"
+        }
+    }
+}
+
+fn main() {
+    print("\(areal(.sirkel(radius: 1.0)))")
+    print("\(areal(Form.rektangel(bredde: 2.0, høyde: 3.0)))")
+    print(beskriv(7))
+    print(par((3, 0)))
+    let r = snu(.nord)
+    if r == .sør { print("sør") }
+}

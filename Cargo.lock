@@ -161,6 +161,7 @@ version = "0.0.0"
 dependencies = [
  "varde-host-mock",
  "varde-ir",
+ "varde-rt",
  "varde-syntax",
  "varde-types",
  "varde-wasmgen",
@@ -179,6 +180,7 @@ name = "varde-ir"
 version = "0.0.0"
 dependencies = [
  "varde-syntax",
+ "varde-types",
 ]
 
 [[package]]

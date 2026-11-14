@@ -1,0 +1,35 @@
+// SPDX-License-Identifier: Apache-2.0
+// async/await and tasks.
+async fn hent(nett: Net, adresse: String) throws -> String {
+    let svar = try await nett.hent(adresse)
+    guard svar.status == 200 else { throw NettFeil.status(svar.status) }
+    try await svar.tekst()
+}
+
+enum NettFeil: Error {
+    status(Int)
+    tidsavbrudd
+}
+
+async fn hentAlle(nett: Net, adresser: [String]) -> [String] {
+    var oppgaver: [Task<String?>] = []
+    for adresse in adresser {
+        oppgaver.leggTil(spawn { try? await hent(nett, adresse) })
+    }
+    var resultater: [String] = []
+    for oppgave in oppgaver {
+        if let tekst = await oppgave.verdi() {
+            resultater.leggTil(tekst)
+        }
+    }
+    resultater
+}
+
+async fn medFrist(klokke: Clock, nett: Net) -> String {
+    let jobb = spawn { try? await hent(nett, "https://tindr.example/nytt") }
+    let frist = spawn { await klokke.vent(millisekunder: 500) }
+    match await første(jobb, frist) {
+        .venstre(tekst) => tekst ?? "feil"
+        .høyre(_) => "for treg"
+    }
+}

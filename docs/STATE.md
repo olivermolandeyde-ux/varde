@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V1 Spesifikasjon (V0 er ferdig og tagget `v0`)
-- **Oppgave:** lag `docs/milestones/v1.md`, deretter første oppgave der
-- **Sist gjort:** V0 ferdig: hele kjeden fra `.varde` til kjørt WASM for et lite delsett, `just ci` grønn, rapport i `docs/reports/v0.md`
-- **Neste steg:** gren `v1`; skriv milepælsplanen; begynn på `docs/spec.md` (grammatikk i EBNF først)
+- **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
+- **Oppgave:** lag `docs/milestones/v2.md`, deretter første oppgave der
+- **Sist gjort:** V1 ferdig: spec, full parser, 22 eksempler, kontrakt 0.2. Gjennomgangen ga fem treere; alle rettet (se `docs/reports/v1.md`).
+- **Neste steg:** gren `v2`. V2 krever: feilgjenoppretting i parseren (flere feil per fil), `varde fmt` (idempotent), feilmeldinger på norsk og engelsk med forslag, 150+ parsertester. Parseren og AST-et finnes; `fmt` trenger kommentarer bevart (lexeren kaster dem i dag).
 - **Blokkert:** ingenting
 
 ## Husk

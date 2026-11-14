@@ -44,10 +44,91 @@ const FRAGMENTS: &[&str] = &[
     "\0",
     "\u{feff}",
     "/",
+    "let",
+    "var",
+    "if",
+    "else",
+    "match",
+    "=>",
+    "->",
+    "..<",
+    "...",
+    "?",
+    "??",
+    "?.",
+    "!",
+    ".",
+    ":",
+    ";",
+    "[",
+    "]",
+    "<",
+    ">",
+    "=",
+    "+=",
+    "&&",
+    "|",
+    "@tilstand",
+    "app",
+    "vis",
+    "tjeneste",
+    "melding",
+    "uses",
+    "restart",
+    "struct",
+    "enum",
+    "protocol",
+    "extend",
+    "const",
+    "async",
+    "await",
+    "try",
+    "throws",
+    "catch",
+    "do",
+    "guard",
+    "defer",
+    "for",
+    "in",
+    "while",
+    "return",
+    "is",
+    "as",
+    "nil",
+    "self",
+    "1",
+    "0x",
+    "1.5",
+    "1e",
+    "\"\\(",
+    "\\(a)\"",
+    "/*",
+    "*/",
+    "#språk norsk\n",
+    "hvis",
+    "Int",
+    "{ x in",
+    "(a: Int)",
+    "comptime",
+    "weak",
+    "pub",
+    "import a.b",
+    "-",
+    "*",
+    "~",
+    "\\u{",
+    "é",
 ];
 
 fn input(rng: &mut Rng, seeds: &[String]) -> String {
-    match rng.below(3) {
+    match rng.below(4) {
+        // Long or deep: one or two fragments repeated many times.
+        3 => {
+            let a = FRAGMENTS[rng.below(FRAGMENTS.len())];
+            let b = FRAGMENTS[rng.below(FRAGMENTS.len())];
+            let body = format!("{a}{b}").repeat(1 << rng.below(13));
+            format!("fn main() {{\n x = a{body}{} }}", b.repeat(rng.below(3)))
+        }
         // Raw bytes, made valid UTF-8 the way a file reader would.
         0 => {
             let bytes: Vec<u8> = (0..rng.below(64)).map(|_| rng.next() as u8).collect();
@@ -85,18 +166,32 @@ fn parser_never_panics() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3000);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
-    let seeds: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["tests/run", "examples"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "varde"))
         .map(|p| std::fs::read_to_string(p).unwrap())
         .collect();
+    assert!(seeds.len() >= 24, "seed corpus is missing files");
     let mut rng = Rng(0x5eed_0f7a_2de5);
-    let (mut accepted, mut rejected) = (0u64, 0u64);
+    let (mut accepted, mut rejected, mut parsed) = (0u64, 0u64, 0u64);
     for i in 0..iters {
         let src = input(&mut rng, &seeds);
         let _ = varde_syntax::lex(&src);
+        match varde_syntax::parse(&src) {
+            Ok(_) => parsed += 1,
+            Err(d) => {
+                let (start, end) = (d.span.start, d.span.end);
+                assert!(start <= end && end <= src.len(), "{src:?}");
+                // Later stages slice the source by span.
+                assert!(
+                    src.is_char_boundary(start) && src.is_char_boundary(end),
+                    "{src:?}"
+                );
+            }
+        }
         match varde_cli::compile(&src) {
             Err(errors) => {
                 rejected += 1;
@@ -117,7 +212,50 @@ fn parser_never_panics() {
             }
         }
     }
-    println!("fuzz: {iters} inputs, {accepted} accepted, {rejected} rejected");
+    println!("fuzz: {iters} inputs, {parsed} parsed, {accepted} compiled, {rejected} rejected");
+    assert!(
+        accepted > 0 && rejected > 0,
+        "fuzzer must reach both outcomes"
+    );
+}
+
+#[test]
+fn vapi_parser_never_panics() {
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../api");
+    let seeds: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap())
+        .collect();
+    let mut rng = Rng(0x0a91_5eed_1234_5678);
+    let (mut accepted, mut rejected) = (0u64, 0u64);
+    for _ in 0..iters {
+        let src = input(&mut rng, &seeds);
+        match varde_syntax::vapi::parse_vapi(&src) {
+            Ok(api) => {
+                accepted += 1;
+                // The handle rule must hold for everything the parser accepts.
+                for f in &api.fns {
+                    let first = f.params.first().map(|p| &p.1);
+                    assert!(
+                        matches!(first, Some(varde_syntax::vapi::ApiType::Handle(_))),
+                        "{src:?}"
+                    );
+                }
+            }
+            Err(d) => {
+                rejected += 1;
+                assert!(
+                    d.span.start <= d.span.end && d.span.end <= src.len(),
+                    "{src:?}"
+                );
+            }
+        }
+    }
+    println!("fuzz vapi: {iters} inputs, {accepted} accepted, {rejected} rejected");
     assert!(
         accepted > 0 && rejected > 0,
         "fuzzer must reach both outcomes"

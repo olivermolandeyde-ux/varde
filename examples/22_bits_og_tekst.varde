@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bit operations, conversions and text.
+fn hash(tekst: String) -> UInt32 {
+    var h: UInt32 = 2166136261
+    for byte in tekst.bytes {
+        h = h ^ (byte as UInt32)
+        h = h.wrappingMul(16777619)
+    }
+    h
+}
+
+fn flagg(verdi: Int) -> String {
+    let lese = verdi & 0b001 != 0
+    let skrive = verdi & 0b010 != 0
+    let kjøre = (verdi >> 2) & 1 == 1
+    let maske = ~0 << 3
+    "\(lese) \(skrive) \(kjøre) \(verdi & maske)"
+}
+
+fn main() {
+    let tekst = "Blåbærsyltetøy"
+    print("\(tekst.antall) tegn, \(tekst.bytes.antall) bytes")
+    print(tekst.store() + " " + tekst.små())
+    print("\(tekst.inneholder("bær")) \(tekst.starterMed("Blå"))")
+    let deler = "a,b,,c".splitt(",")
+    print("\(deler.antall) \(deler.sammen("-"))")
+    let tall = Int("42") ?? 0
+    let desimal = Float("3.5") ?? 0.0
+    print("\(tall + 1) \(desimal * 2.0) \(7 / 2) \(7 % 2) \(-7 / 2)")
+    print("\(hash("varde")) \(flagg(0b1101))")
+    let stor: Int64 = 9_000_000_000
+    let liten = stor as? Int32
+    print("\(liten == nil)")
+}

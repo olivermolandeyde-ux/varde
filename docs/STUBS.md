@@ -6,7 +6,7 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 |---|---|---|
 | Parseren stopper ved første feil (ingen gjenoppretting) | `varde-syntax` | V2 |
 | Feilmeldinger kun på engelsk, uten rettingsforslag | alle | V2 |
-| Språket er bare `fn`, kall og `print("...")` | alle | V2–V4 |
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
 | `wasmi` kjører testene | `varde-host-mock` | V6 |
-| Mock-verten har bare logg (ingen UI, filer, nett, tid) | `varde-host-mock` | V1/V5 |
+| Mock-verten har bare logg; tid, filer, nett, UI og Gates fra kontrakt 0.2 mangler | `varde-host-mock` | V5 |
+| Typesjekk og kodegenerering dekker bare V0-delsettet; resten gir «cannot generate code for it yet» | `varde-types`, `varde-ir` | V3–V4 |

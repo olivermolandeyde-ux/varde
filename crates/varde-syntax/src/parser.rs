@@ -1,31 +1,124 @@
 // SPDX-License-Identifier: Apache-2.0
-use crate::{Call, Diagnostic, Expr, FnDecl, Ident, Program, Span, Stmt, Token, TokenKind, lex};
+//! Recursive-descent parser for the grammar in docs/spec.md, section 3.
+//! Stops at the first error; recovery comes in V2.
+
+use crate::lexer::{StrPiece, Token, TokenKind, lex, lex_range};
+use crate::*;
+
+type R<T> = Result<T, Diagnostic>;
+
+/// Nesting limit for expressions, types, patterns and blocks (spec §15).
+const MAX_DEPTH: u32 = 100;
+
+/// Limit on the height of an expression tree. Chains like `a + b + c` or
+/// `a.b.c` nest to the left without using parser stack, so they need their
+/// own limit to keep later recursive passes (and `Drop`) safe.
+const MAX_HEIGHT: u32 = 1000;
 
 /// Parses a whole source file.
-pub fn parse(src: &str) -> Result<Program, Diagnostic> {
+pub fn parse(src: &str) -> R<File> {
+    let lexed = lex(src)?;
     let mut p = Parser {
-        tokens: lex(src)?,
+        src,
+        tokens: lexed.tokens,
         pos: 0,
+        norwegian: lexed.norwegian,
+        depth: 0,
+        height: 0,
+        ctx: Ctx::BLOCK,
     };
-    let mut funcs = Vec::new();
-    while p.peek().kind != TokenKind::Eof {
-        funcs.push(p.fn_decl()?);
-    }
-    Ok(Program { funcs })
+    p.file()
 }
 
-struct Parser {
+/// What the surrounding syntax allows an expression to do.
+#[derive(Clone, Copy)]
+struct Ctx {
+    /// A `{` starts a body here, not a trailing closure (conditions).
+    no_closure: bool,
+    /// A line starting with `.` does not continue the expression (match arms).
+    no_dot: bool,
+    /// Line breaks do not end the expression (inside parentheses).
+    ignore_nl: bool,
+}
+
+impl Ctx {
+    const BLOCK: Ctx = Ctx {
+        no_closure: false,
+        no_dot: false,
+        ignore_nl: false,
+    };
+    const PAREN: Ctx = Ctx {
+        no_closure: false,
+        no_dot: false,
+        ignore_nl: true,
+    };
+    const ARM: Ctx = Ctx {
+        no_closure: false,
+        no_dot: true,
+        ignore_nl: false,
+    };
+}
+
+/// Which members a `{ ... }` body may contain.
+#[derive(Clone, Copy, PartialEq)]
+enum Body {
+    Data,
+    Enum,
+    App,
+    Component,
+    Service,
+}
+
+struct Parser<'a> {
+    src: &'a str,
     tokens: Vec<Token>,
     pos: usize,
+    norwegian: bool,
+    depth: u32,
+    /// Height of the tallest expression finished at the current level.
+    height: u32,
+    ctx: Ctx,
 }
 
-impl Parser {
+impl Parser<'_> {
+    // ----- token helpers -----
+
     fn peek(&self) -> &Token {
-        // `lex` always ends with Eof and `next` never moves past it.
+        // The token list always ends with Eof and `bump` never passes it.
         &self.tokens[self.pos]
     }
 
-    fn next(&mut self) -> Token {
+    fn peek_at(&self, n: usize) -> &Token {
+        &self.tokens[(self.pos + n).min(self.tokens.len() - 1)]
+    }
+
+    fn is_sym(token: &Token, sym: &str) -> bool {
+        matches!(token.kind, TokenKind::Sym(s) if s == sym)
+    }
+
+    fn at(&self, sym: &str) -> bool {
+        Self::is_sym(self.peek(), sym)
+    }
+
+    fn at_ident(&self) -> bool {
+        matches!(self.peek().kind, TokenKind::Ident(_))
+    }
+
+    /// The next token is the contextual word `word`.
+    fn at_word(&self, word: &str) -> bool {
+        matches!(&self.peek().kind, TokenKind::Ident(w) if w == word)
+    }
+
+    fn at_eof(&self) -> bool {
+        self.peek().kind == TokenKind::Eof
+    }
+
+    /// A line break before the next token ends the current expression.
+    fn nl(&self) -> bool {
+        self.peek().nl_before && !self.ctx.ignore_nl
+    }
+
+    fn bump(&mut self) -> Token {
         let token = self.tokens[self.pos].clone();
         if token.kind != TokenKind::Eof {
             self.pos += 1;
@@ -33,65 +126,1397 @@ impl Parser {
         token
     }
 
-    fn expect(&mut self, kind: TokenKind, what: &str) -> Result<Span, Diagnostic> {
-        let token = self.next();
-        if token.kind == kind {
-            Ok(token.span)
+    fn eat(&mut self, sym: &str) -> bool {
+        let hit = self.at(sym);
+        if hit {
+            self.pos += 1;
+        }
+        hit
+    }
+
+    fn error<T>(&self, message: impl Into<String>) -> R<T> {
+        Err(Diagnostic::new(self.peek().span, message))
+    }
+
+    fn expect(&mut self, sym: &str, what: &str) -> R<Span> {
+        if self.at(sym) {
+            Ok(self.bump().span)
         } else {
-            Err(Diagnostic::new(token.span, format!("expected {what}")))
+            self.error(format!("expected {what}"))
         }
     }
 
-    fn ident(&mut self, what: &str) -> Result<Ident, Diagnostic> {
-        let token = self.next();
-        match token.kind {
-            TokenKind::Ident(name) => Ok(Ident {
+    fn ident(&mut self, what: &str) -> R<Ident> {
+        match &self.peek().kind {
+            TokenKind::Ident(name) => {
+                let ident = Ident {
+                    name: name.clone(),
+                    span: self.peek().span,
+                };
+                self.pos += 1;
+                Ok(ident)
+            }
+            _ => self.error(format!("expected {what}")),
+        }
+    }
+
+    fn start(&self) -> usize {
+        self.peek().span.start
+    }
+
+    /// Span from `start` to the end of the last consumed token.
+    fn span_from(&self, start: usize) -> Span {
+        let end = if self.pos == 0 {
+            start
+        } else {
+            self.tokens[self.pos - 1].span.end
+        };
+        Span {
+            start,
+            end: end.max(start),
+        }
+    }
+
+    /// Requires the end of a statement or declaration.
+    fn sep(&mut self) -> R<()> {
+        if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
+            Ok(())
+        } else {
+            self.error("expected a line break or ';' before this")
+        }
+    }
+
+    fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        if self.depth >= MAX_DEPTH {
+            return self.error("code is nested too deeply (limit 100)");
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+
+    fn with<T>(&mut self, ctx: Ctx, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let saved = std::mem::replace(&mut self.ctx, ctx);
+        let result = f(self);
+        self.ctx = saved;
+        result
+    }
+
+    /// Comma-separated list up to `close`, which is consumed. A trailing
+    /// comma is allowed.
+    fn list<T>(&mut self, close: &str, mut item: impl FnMut(&mut Self) -> R<T>) -> R<Vec<T>> {
+        self.with(Ctx::PAREN, |p| {
+            let mut items = Vec::new();
+            while !p.at(close) {
+                items.push(item(p)?);
+                if !p.eat(",") {
+                    break;
+                }
+            }
+            p.expect(close, &format!("',' or '{close}'"))?;
+            Ok(items)
+        })
+    }
+
+    // ----- files and items -----
+
+    fn file(&mut self) -> R<File> {
+        let mut imports = Vec::new();
+        while self.eat("import") {
+            let mut path = vec![self.ident("a module name after 'import'")?];
+            while self.eat(".") {
+                path.push(self.ident("a name after '.'")?);
+            }
+            let alias = if self.eat("as") {
+                Some(self.ident("a name after 'as'")?)
+            } else {
+                None
+            };
+            imports.push(Import { path, alias });
+            self.sep()?;
+        }
+        let mut items = Vec::new();
+        while !self.at_eof() {
+            items.push(self.item()?);
+            self.sep()?;
+        }
+        Ok(File {
+            norwegian: self.norwegian,
+            imports,
+            items,
+        })
+    }
+
+    fn attrs(&mut self) -> R<Vec<Attr>> {
+        let mut attrs = Vec::new();
+        while self.eat("@") {
+            let name = self.ident("an attribute name after '@'")?;
+            let args = if self.at("(") && !self.peek().space_before {
+                self.call_args()?
+            } else {
+                vec![]
+            };
+            attrs.push(Attr { name, args });
+        }
+        Ok(attrs)
+    }
+
+    fn at_fn(&self) -> bool {
+        ["fn", "async", "blocking", "mut", "static", "comptime"]
+            .iter()
+            .any(|s| self.at(s))
+    }
+
+    /// A contextual declaration word followed by a name, like `app Teller`.
+    fn at_unit(&self, words: &[&str]) -> bool {
+        words.iter().any(|w| self.at_word(w)) && matches!(self.peek_at(1).kind, TokenKind::Ident(_))
+    }
+
+    fn item(&mut self) -> R<Item> {
+        let start = self.start();
+        let attrs = self.attrs()?;
+        let public = self.eat("pub");
+        let kind = if self.at_fn() {
+            ItemKind::Fn(self.fn_decl(true)?)
+        } else if self.eat("struct") {
+            ItemKind::Type(self.type_decl(TypeKind::Struct)?)
+        } else if self.eat("class") {
+            ItemKind::Type(self.type_decl(TypeKind::Class)?)
+        } else if self.eat("enum") {
+            ItemKind::Type(self.type_decl(TypeKind::Enum)?)
+        } else if self.eat("protocol") {
+            let name = self.ident("a protocol name")?;
+            let generics = self.generics()?;
+            let conforms = self.conforms()?;
+            self.expect("{", "'{' to start the protocol body")?;
+            let mut fns = Vec::new();
+            while !self.at("}") {
+                if !self.at_fn() {
+                    return self.error("expected a function requirement ('fn ...') or '}'");
+                }
+                fns.push(self.fn_decl(false)?);
+                self.sep()?;
+            }
+            self.bump();
+            ItemKind::Protocol(ProtocolDecl {
                 name,
-                span: token.span,
-            }),
-            _ => Err(Diagnostic::new(token.span, format!("expected {what}"))),
-        }
+                generics,
+                conforms,
+                fns,
+            })
+        } else if self.eat("extend") {
+            let target = self.ty()?;
+            let conforms = self.conforms()?;
+            let (_, members) = self.members(Body::Data)?;
+            ItemKind::Extend(ExtendDecl {
+                target,
+                conforms,
+                members,
+            })
+        } else if self.at("const") {
+            ItemKind::Const(self.const_decl()?)
+        } else if self.at_unit(&["app"]) {
+            ItemKind::App(self.unit(Body::App)?)
+        } else if self.at_unit(&["component", "komponent"]) {
+            ItemKind::Component(self.unit(Body::Component)?)
+        } else if self.at_unit(&["service", "tjeneste"]) {
+            ItemKind::Service(self.unit(Body::Service)?)
+        } else {
+            return self.error(
+                "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service",
+            );
+        };
+        Ok(Item {
+            attrs,
+            public,
+            kind,
+            span: self.span_from(start),
+        })
     }
 
-    fn fn_decl(&mut self) -> Result<FnDecl, Diagnostic> {
-        self.expect(TokenKind::Fn, "'fn' to start a function")?;
+    fn unit(&mut self, body: Body) -> R<UnitDecl> {
+        self.bump();
+        let name = self.ident("a name")?;
+        let (mut generics, mut params) = (Vec::new(), Vec::new());
+        if body == Body::Component {
+            generics = self.generics()?;
+            self.expect("(", "'(' to start the component's parameters")?;
+            params = self.list(")", Self::param)?;
+        }
+        let (_, members) = self.members(body)?;
+        Ok(UnitDecl {
+            name,
+            generics,
+            params,
+            members,
+        })
+    }
+
+    fn const_decl(&mut self) -> R<ConstDecl> {
+        self.bump();
+        let name = self.ident("a constant name after 'const'")?;
+        let ty = if self.eat(":") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        self.expect("=", "'=' and a value; a constant must have a value")?;
+        Ok(ConstDecl {
+            name,
+            ty,
+            value: self.expr()?,
+        })
+    }
+
+    fn fn_decl(&mut self, body_required: bool) -> R<FnDecl> {
+        let mut mods = FnMods::default();
+        loop {
+            let slot = match self.peek().kind {
+                TokenKind::Sym("async") => &mut mods.is_async,
+                TokenKind::Sym("blocking") => &mut mods.blocking,
+                TokenKind::Sym("mut") => &mut mods.mutating,
+                TokenKind::Sym("static") => &mut mods.is_static,
+                TokenKind::Sym("comptime") => &mut mods.comptime,
+                _ => break,
+            };
+            if std::mem::replace(slot, true) {
+                return self.error("this modifier is written twice");
+            }
+            self.bump();
+        }
+        self.expect("fn", "'fn'")?;
         let name = self.ident("a function name after 'fn'")?;
-        self.expect(TokenKind::LParen, "'(' after the function name")?;
-        self.expect(TokenKind::RParen, "')'")?;
-        self.expect(TokenKind::LBrace, "'{' to start the function body")?;
-        let mut body = Vec::new();
-        while self.peek().kind != TokenKind::RBrace {
-            body.push(Stmt::Call(self.call()?));
-        }
-        self.next();
-        Ok(FnDecl { name, body })
+        self.signature(mods, name, body_required)
     }
 
-    fn call(&mut self) -> Result<Call, Diagnostic> {
-        let callee = self.ident("a statement or '}'")?;
-        self.expect(TokenKind::LParen, "'(' after the name to call it")?;
-        let mut args = Vec::new();
-        while self.peek().kind != TokenKind::RParen {
-            if !args.is_empty() {
-                self.expect(TokenKind::Comma, "',' or ')'")?;
+    /// Everything after the name: generics, parameters, result and body.
+    fn signature(&mut self, mods: FnMods, name: Ident, body_required: bool) -> R<FnDecl> {
+        let generics = self.generics()?;
+        self.expect("(", "'(' after the function name")?;
+        let params = self.list(")", Self::param)?;
+        let throws = self.eat("throws");
+        let ret = if self.eat("->") {
+            Some(self.ty()?)
+        } else {
+            None
+        };
+        let body = if self.at("{") {
+            Some(self.block()?)
+        } else if body_required {
+            return self.error("expected '{' to start the function body");
+        } else {
+            None
+        };
+        Ok(FnDecl {
+            mods,
+            name,
+            generics,
+            params,
+            throws,
+            ret,
+            body,
+        })
+    }
+
+    fn param(&mut self) -> R<Param> {
+        let name = self.ident("a parameter name")?;
+        self.expect(":", "':' and a type after the parameter name")?;
+        let ty = self.ty()?;
+        let default = if self.eat("=") {
+            Some(self.expr()?)
+        } else {
+            None
+        };
+        Ok(Param { name, ty, default })
+    }
+
+    fn generics(&mut self) -> R<Vec<GenericParam>> {
+        if !self.eat("<") {
+            return Ok(Vec::new());
+        }
+        if self.at(">") {
+            return self.error("expected a type parameter name between '<' and '>'");
+        }
+        self.list(">", |p| {
+            let name = p.ident("a type parameter name")?;
+            let mut bounds = Vec::new();
+            if p.eat(":") {
+                bounds.push(p.ty()?);
+                while p.eat("&") {
+                    bounds.push(p.ty()?);
+                }
             }
-            let token = self.next();
-            match token.kind {
-                TokenKind::Str(value) => args.push(Expr::Str {
-                    value,
-                    span: token.span,
-                }),
-                _ => return Err(Diagnostic::new(token.span, "expected a string literal")),
+            Ok(GenericParam { name, bounds })
+        })
+    }
+
+    fn conforms(&mut self) -> R<Vec<Type>> {
+        let mut types = Vec::new();
+        if self.eat(":") {
+            types.push(self.ty()?);
+            while self.eat(",") {
+                types.push(self.ty()?);
             }
         }
-        let end = self.next().span.end;
-        Ok(Call {
-            span: Span {
-                start: callee.span.start,
-                end,
+        Ok(types)
+    }
+
+    fn type_decl(&mut self, kind: TypeKind) -> R<TypeDecl> {
+        let name = self.ident("a type name")?;
+        let generics = self.generics()?;
+        let conforms = self.conforms()?;
+        let body = if kind == TypeKind::Enum {
+            Body::Enum
+        } else {
+            Body::Data
+        };
+        let (cases, members) = self.members(body)?;
+        Ok(TypeDecl {
+            kind,
+            name,
+            generics,
+            conforms,
+            cases,
+            members,
+        })
+    }
+
+    fn members(&mut self, body: Body) -> R<(Vec<Case>, Vec<Member>)> {
+        self.expect("{", "'{' to start the body")?;
+        self.with(Ctx::BLOCK, |p| {
+            let (mut cases, mut members) = (Vec::new(), Vec::new());
+            while !p.at("}") {
+                if let Some(member) = p.member(body, &mut cases)? {
+                    members.push(member);
+                }
+                p.sep()?;
+            }
+            p.bump();
+            Ok((cases, members))
+        })
+    }
+
+    /// Parses one member, or one line of enum cases (which go into `cases`).
+    fn member(&mut self, body: Body, cases: &mut Vec<Case>) -> R<Option<Member>> {
+        let attrs = self.attrs()?;
+        let public = self.eat("pub");
+        let next_ident = matches!(self.peek_at(1).kind, TokenKind::Ident(_));
+        let app_or_service = body == Body::App || body == Body::Service;
+        let kind = if self.at_fn() {
+            MemberKind::Fn(self.fn_decl(true)?)
+        } else if self.at("let") || self.at("var") || self.at("weak") {
+            let weak = self.eat("weak");
+            let mutable = self.at("var");
+            if !self.eat("var") && !self.eat("let") {
+                return self.error("expected 'var' or 'let' after 'weak'");
+            }
+            let name = self.ident("a field name")?;
+            let ty = if self.eat(":") {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            let init = if self.eat("=") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            MemberKind::Field(Field {
+                weak,
+                mutable,
+                name,
+                ty,
+                init,
+            })
+        } else if self.at("const") {
+            MemberKind::Const(self.const_decl()?)
+        } else if app_or_service && self.at_word("uses") && next_ident {
+            self.bump();
+            let name = self.ident("a name")?;
+            self.expect(":", "':' and a handle type after the name")?;
+            MemberKind::Uses(name, self.ty()?)
+        } else if (body == Body::App || body == Body::Component)
+            && (self.at_word("vis") || self.at_word("view"))
+            && Self::is_sym(self.peek_at(1), "{")
+        {
+            self.bump();
+            MemberKind::View(self.block()?)
+        } else if body == Body::Service
+            && (self.at_word("melding") || self.at_word("message"))
+            && next_ident
+        {
+            self.bump();
+            let name = self.ident("a message name")?;
+            MemberKind::Message(self.signature(FnMods::default(), name, true)?)
+        } else if body == Body::Service && self.at_word("restart") {
+            self.bump();
+            MemberKind::Restart(self.expr()?)
+        } else if body == Body::Enum && self.at_ident() && attrs.is_empty() && !public {
+            loop {
+                let name = self.ident("a case name")?;
+                let mut fields = Vec::new();
+                if self.at("(") && !self.peek().space_before {
+                    self.bump();
+                    fields = self.list(")", |p| {
+                        let named = p.at_ident() && Self::is_sym(p.peek_at(1), ":");
+                        let name = if named {
+                            Some(p.ident("a name")?)
+                        } else {
+                            None
+                        };
+                        if named {
+                            p.bump();
+                        }
+                        Ok(CaseField { name, ty: p.ty()? })
+                    })?;
+                }
+                cases.push(Case { name, fields });
+                if !self.eat(",") {
+                    return Ok(None);
+                }
+            }
+        } else {
+            return self.error("expected a member (let, var, fn, const, ...) or '}'");
+        };
+        Ok(Some(Member {
+            attrs,
+            public,
+            kind,
+        }))
+    }
+
+    // ----- types -----
+
+    fn ty(&mut self) -> R<Type> {
+        self.nested(|p| {
+            let start = p.start();
+            let mut ty = p.type_atom()?;
+            // `?` must touch the type, so that `x as? Int ?? 0` still works.
+            let mut optionals = 0;
+            while (p.at("?") || p.at("??")) && !p.peek().space_before {
+                optionals += if p.bump().kind == TokenKind::Sym("??") {
+                    2
+                } else {
+                    1
+                };
+                if optionals > 8 {
+                    return p.error("too many '?' on one type (limit 8)");
+                }
+            }
+            for _ in 0..optionals {
+                ty = Type {
+                    kind: TypeExpr::Optional(Box::new(ty)),
+                    span: p.span_from(start),
+                };
+            }
+            Ok(ty)
+        })
+    }
+
+    fn type_atom(&mut self) -> R<Type> {
+        let start = self.start();
+        let kind = if self.eat("[") {
+            let first = self.ty()?;
+            let kind = if self.eat(":") {
+                TypeExpr::Dict(Box::new(first), Box::new(self.ty()?))
+            } else {
+                TypeExpr::Array(Box::new(first))
+            };
+            self.expect("]", "']'")?;
+            kind
+        } else if self.at("(") || self.at("async") || self.at("blocking") {
+            let is_async = self.eat("async");
+            let blocking = !is_async && self.eat("blocking");
+            self.expect("(", "'(' to start the parameter types of a function type")?;
+            let mut params = self.list(")", Self::ty)?;
+            let throws = self.eat("throws");
+            if self.eat("->") {
+                TypeExpr::Fn {
+                    is_async,
+                    blocking,
+                    params,
+                    throws,
+                    ret: Box::new(self.ty()?),
+                }
+            } else if is_async || blocking || throws {
+                return self.error("expected '->' and a result type");
+            } else if params.len() == 1 {
+                return Ok(params.remove(0));
+            } else {
+                TypeExpr::Tuple(params)
+            }
+        } else if self.at_ident() {
+            let mut path = vec![self.ident("a type")?];
+            while self.at(".") && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+                self.bump();
+                path.push(self.ident("a type name")?);
+            }
+            let args = if self.eat("<") {
+                self.list(">", Self::ty)?
+            } else {
+                Vec::new()
+            };
+            TypeExpr::Named { path, args }
+        } else {
+            return self.error("expected a type");
+        };
+        Ok(Type {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    // ----- statements -----
+
+    fn block(&mut self) -> R<Block> {
+        self.nested(|p| {
+            let start = p.start();
+            p.expect("{", "'{'")?;
+            let stmts = p.stmts()?;
+            Ok(Block {
+                stmts,
+                span: p.span_from(start),
+            })
+        })
+    }
+
+    /// Statements up to and including the closing `}`.
+    fn stmts(&mut self) -> R<Vec<Stmt>> {
+        let (stmts, built) = self.measured(|p| {
+            let stmts = p.stmts_inner()?;
+            p.grow(2)?;
+            Ok(stmts)
+        })?;
+        self.keep(built);
+        Ok(stmts)
+    }
+
+    fn stmts_inner(&mut self) -> R<Vec<Stmt>> {
+        self.with(Ctx::BLOCK, |p| {
+            let mut stmts = Vec::new();
+            while !p.at("}") {
+                if p.at_eof() {
+                    return p.error("expected a statement or '}'");
+                }
+                stmts.push(p.stmt()?);
+                p.sep()?;
+            }
+            p.bump();
+            Ok(stmts)
+        })
+    }
+
+    fn stmt(&mut self) -> R<Stmt> {
+        let span = self.peek().span;
+        if self.at("let") || self.at("var") {
+            let mutable = self.bump().kind == TokenKind::Sym("var");
+            let pattern = self.pattern()?;
+            let ty = if self.eat(":") {
+                Some(self.ty()?)
+            } else {
+                None
+            };
+            let init = if self.eat("=") {
+                Some(self.expr()?)
+            } else {
+                None
+            };
+            Ok(Stmt::Let {
+                mutable,
+                pattern,
+                ty,
+                init,
+            })
+        } else if self.eat("return") {
+            let done = self.peek().nl_before || self.at("}") || self.at(";") || self.at_eof();
+            Ok(Stmt::Return(
+                if done { None } else { Some(self.expr()?) },
+                span,
+            ))
+        } else if self.eat("break") {
+            Ok(Stmt::Break(span))
+        } else if self.eat("continue") {
+            Ok(Stmt::Continue(span))
+        } else if self.eat("throw") {
+            Ok(Stmt::Throw(self.expr()?))
+        } else if self.eat("while") {
+            Ok(Stmt::While {
+                conds: self.conds()?,
+                body: self.block()?,
+            })
+        } else if self.eat("for") {
+            let pattern = self.pattern()?;
+            if !self.eat("in") {
+                if self.norwegian && self.at_word("i") {
+                    self.bump();
+                } else {
+                    return self.error("expected 'in' after the loop variable");
+                }
+            }
+            let seq = self.cond_expr()?;
+            Ok(Stmt::For {
+                pattern,
+                seq,
+                body: self.block()?,
+            })
+        } else if self.eat("guard") {
+            let conds = self.conds()?;
+            self.expect("else", "'else' after the guard condition")?;
+            Ok(Stmt::Guard {
+                conds,
+                body: self.block()?,
+            })
+        } else if self.eat("defer") {
+            Ok(Stmt::Defer(self.block()?))
+        } else {
+            let target = self.expr()?;
+            let op = match self.peek().kind {
+                _ if self.nl() => return Ok(Stmt::Expr(target)),
+                TokenKind::Sym("=") => AssignOp::Set,
+                TokenKind::Sym("+=") => AssignOp::Add,
+                TokenKind::Sym("-=") => AssignOp::Sub,
+                TokenKind::Sym("*=") => AssignOp::Mul,
+                TokenKind::Sym("/=") => AssignOp::Div,
+                TokenKind::Sym("%=") => AssignOp::Rem,
+                _ => return Ok(Stmt::Expr(target)),
+            };
+            self.bump();
+            Ok(Stmt::Assign {
+                target,
+                op,
+                value: self.expr()?,
+            })
+        }
+    }
+
+    /// An expression where `{` starts the body that follows.
+    fn cond_expr(&mut self) -> R<Expr> {
+        self.with(
+            Ctx {
+                no_closure: true,
+                ..Ctx::BLOCK
             },
-            callee,
-            args,
+            Self::expr,
+        )
+    }
+
+    fn conds(&mut self) -> R<Vec<Cond>> {
+        let mut conds = Vec::new();
+        loop {
+            conds.push(if self.eat("let") {
+                let pattern = self.pattern()?;
+                self.expect("=", "'=' after the pattern in 'let'")?;
+                Cond::Let(pattern, self.cond_expr()?)
+            } else {
+                Cond::Expr(self.cond_expr()?)
+            });
+            if !self.eat(",") {
+                return Ok(conds);
+            }
+        }
+    }
+
+    // ----- expressions -----
+
+    fn expr(&mut self) -> R<Expr> {
+        self.nested(|p| p.binary(1))
+    }
+
+    /// The binary operator at the cursor: precedence, operator, token count.
+    fn binop(&self) -> Option<(u8, BinOp, usize)> {
+        let TokenKind::Sym(sym) = self.peek().kind else {
+            return None;
+        };
+        let next = self.peek_at(1);
+        Some(match sym {
+            "??" => (1, BinOp::Coalesce, 1),
+            "||" => (2, BinOp::Or, 1),
+            "&&" => (3, BinOp::And, 1),
+            "==" => (4, BinOp::Eq, 1),
+            "!=" => (4, BinOp::Ne, 1),
+            "<" => (4, BinOp::Lt, 1),
+            "<=" => (4, BinOp::Le, 1),
+            // `>>` is lexed as two `>` so that `[[Int]>>` style types work.
+            ">" if Self::is_sym(next, ">") && !next.space_before => (8, BinOp::Shr, 2),
+            ">" => (4, BinOp::Gt, 1),
+            ">=" => (4, BinOp::Ge, 1),
+            "..<" => (5, BinOp::RangeExcl, 1),
+            "..." => (5, BinOp::RangeIncl, 1),
+            "|" => (6, BinOp::BitOr, 1),
+            "^" => (6, BinOp::BitXor, 1),
+            "&" => (7, BinOp::BitAnd, 1),
+            "<<" => (8, BinOp::Shl, 1),
+            "+" => (9, BinOp::Add, 1),
+            "-" => (9, BinOp::Sub, 1),
+            "*" => (10, BinOp::Mul, 1),
+            "/" => (10, BinOp::Div, 1),
+            "%" => (10, BinOp::Rem, 1),
+            _ => return None,
+        })
+    }
+
+    /// Adds `levels` to the height of the expression being built and
+    /// refuses trees too tall for the recursive passes that follow.
+    fn grow(&mut self, levels: u32) -> R<()> {
+        self.height += levels;
+        if self.height > MAX_HEIGHT {
+            return self
+                .error("expression is too long or too deeply nested (limit 1000); split it up");
+        }
+        Ok(())
+    }
+
+    /// Runs `f` with a fresh height and returns the height it built.
+    fn measured<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<(T, u32)> {
+        let outer = std::mem::replace(&mut self.height, 0);
+        let result = f(self);
+        let built = std::mem::replace(&mut self.height, outer);
+        Ok((result?, built))
+    }
+
+    /// Records a finished subtree of height `built` next to its siblings.
+    fn keep(&mut self, built: u32) {
+        self.height = self.height.max(built);
+    }
+
+    fn binary(&mut self, min: u8) -> R<Expr> {
+        let (expr, built) = self.measured(|p| p.binary_chain(min))?;
+        self.keep(built);
+        Ok(expr)
+    }
+
+    fn binary_chain(&mut self, min: u8) -> R<Expr> {
+        let start = self.start();
+        let mut lhs = self.unary()?;
+        // Precedence of the comparison or range just parsed; these do not chain.
+        let mut unchained = 0;
+        let chain_error =
+            "comparison and range operators cannot be chained; use '&&' or parentheses";
+        while !self.nl() {
+            if self.at("as") {
+                if min > 11 {
+                    break;
+                }
+                self.bump();
+                let optional = self.at("?") && !self.peek().space_before && self.eat("?");
+                let ty = self.ty()?;
+                self.grow(1)?;
+                lhs = Expr {
+                    kind: ExprKind::Cast {
+                        expr: Box::new(lhs),
+                        ty,
+                        optional,
+                    },
+                    span: self.span_from(start),
+                };
+                continue;
+            }
+            if self.at("is") {
+                if min > 4 {
+                    break;
+                }
+                if unchained == 4 {
+                    return self.error(chain_error);
+                }
+                self.bump();
+                let ty = self.ty()?;
+                self.grow(1)?;
+                lhs = Expr {
+                    kind: ExprKind::Is(Box::new(lhs), ty),
+                    span: self.span_from(start),
+                };
+                unchained = 4;
+                continue;
+            }
+            let Some((prec, op, tokens)) = self.binop() else {
+                break;
+            };
+            if prec < min {
+                break;
+            }
+            if prec == unchained {
+                return self.error(chain_error);
+            }
+            self.pos += tokens;
+            // `??` groups to the right, everything else to the left.
+            let next_min = if op == BinOp::Coalesce {
+                prec
+            } else {
+                prec + 1
+            };
+            let (rhs, rhs_height) = self.measured(|p| p.nested(|p| p.binary_chain(next_min)))?;
+            self.keep(rhs_height);
+            self.grow(1)?;
+            lhs = Expr {
+                kind: ExprKind::Binary(op, Box::new(lhs), Box::new(rhs)),
+                span: self.span_from(start),
+            };
+            unchained = if prec == 4 || prec == 5 { prec } else { 0 };
+        }
+        Ok(lhs)
+    }
+
+    fn unary(&mut self) -> R<Expr> {
+        let start = self.start();
+        let op = match self.peek().kind {
+            TokenKind::Sym("-") => UnOp::Neg,
+            TokenKind::Sym("!") => UnOp::Not,
+            TokenKind::Sym("~") => UnOp::BitNot,
+            TokenKind::Sym("await") => UnOp::Await,
+            TokenKind::Sym("comptime") => UnOp::Comptime,
+            TokenKind::Sym("try") => {
+                let next = self.peek_at(1);
+                if next.space_before {
+                    UnOp::Try
+                } else if Self::is_sym(next, "?") {
+                    self.bump();
+                    UnOp::TryOpt
+                } else if Self::is_sym(next, "!") {
+                    self.bump();
+                    UnOp::TryForce
+                } else {
+                    UnOp::Try
+                }
+            }
+            _ => return self.postfix(),
+        };
+        self.bump();
+        let operand = self.nested(Self::unary)?;
+        self.grow(1)?;
+        Ok(Expr {
+            kind: ExprKind::Unary(op, Box::new(operand)),
+            span: self.span_from(start),
+        })
+    }
+
+    /// The name after `.` or `?.`. Reserved words are fine here (`a.is`,
+    /// and in Norwegian mode `klokke.vent`), so the source text is used.
+    fn member_name(&mut self) -> R<Ident> {
+        let token = self.peek().clone();
+        let text = &self.src[token.span.start..token.span.end];
+        match token.kind {
+            TokenKind::Sym(_) if text.starts_with(|c: char| c.is_alphabetic()) => {
+                self.bump();
+                Ok(Ident {
+                    name: text.to_string(),
+                    span: token.span,
+                })
+            }
+            _ => self.ident("a name after '.'"),
+        }
+    }
+
+    fn postfix(&mut self) -> R<Expr> {
+        let start = self.start();
+        let mut expr = self.primary()?;
+        loop {
+            let nl = self.nl();
+            let closure_ok = !nl && !self.ctx.no_closure && self.at("{");
+            // Arguments and indexes are siblings of the expression so far.
+            let base = std::mem::replace(&mut self.height, 0);
+            let step = self.postfix_step(&mut expr, nl, closure_ok);
+            self.keep(base);
+            match step? {
+                Some(kind) => {
+                    self.grow(1)?;
+                    let callee = std::mem::replace(&mut expr.kind, ExprKind::Nil);
+                    let inner = Expr {
+                        kind: callee,
+                        span: expr.span,
+                    };
+                    expr = Expr {
+                        kind: kind(Box::new(inner)),
+                        span: self.span_from(start),
+                    };
+                }
+                None => return Ok(expr),
+            }
+        }
+    }
+
+    /// Parses one postfix operator, returning how to wrap the expression.
+    #[allow(clippy::type_complexity)]
+    fn postfix_step(
+        &mut self,
+        expr: &mut Expr,
+        nl: bool,
+        closure_ok: bool,
+    ) -> R<Option<Box<dyn FnOnce(Box<Expr>) -> ExprKind>>> {
+        Ok(Some(if self.at("(") && !nl {
+            let args = self.call_args()?;
+            let trailing = if self.at("{") && !self.nl() && !self.ctx.no_closure {
+                Some(Box::new(self.closure()?))
+            } else {
+                None
+            };
+            Box::new(move |callee| ExprKind::Call {
+                callee,
+                args,
+                trailing,
+            })
+        } else if closure_ok
+            && matches!(
+                expr.kind,
+                ExprKind::Ident(_)
+                    | ExprKind::Member(..)
+                    | ExprKind::OptMember(..)
+                    | ExprKind::ImplicitMember(_)
+            )
+        {
+            let trailing = Some(Box::new(self.closure()?));
+            Box::new(move |callee| ExprKind::Call {
+                callee,
+                args: Vec::new(),
+                trailing,
+            })
+        } else if self.at("[") && !nl {
+            self.bump();
+            let index = self.with(Ctx::PAREN, Self::expr)?;
+            self.expect("]", "']'")?;
+            Box::new(move |base| ExprKind::Index(base, Box::new(index)))
+        } else if (self.at(".") || self.at("?.")) && (!self.peek().nl_before || !self.ctx.no_dot) {
+            let optional = self.bump().kind == TokenKind::Sym("?.");
+            let name = match self.peek().kind {
+                TokenKind::Int(n) if !optional => Ident {
+                    name: n.to_string(),
+                    span: self.bump().span,
+                },
+                _ => self.member_name()?,
+            };
+            if optional {
+                Box::new(move |base| ExprKind::OptMember(base, name))
+            } else {
+                Box::new(move |base| ExprKind::Member(base, name))
+            }
+        } else if self.at("!") && !self.peek().space_before {
+            self.bump();
+            Box::new(ExprKind::Force)
+        } else {
+            return Ok(None);
+        }))
+    }
+
+    fn call_args(&mut self) -> R<Vec<Arg>> {
+        self.expect("(", "'('")?;
+        self.list(")", |p| {
+            let named = p.at_ident() && Self::is_sym(p.peek_at(1), ":");
+            let name = if named {
+                Some(p.ident("a name")?)
+            } else {
+                None
+            };
+            if named {
+                p.bump();
+            }
+            Ok(Arg {
+                name,
+                value: p.expr()?,
+            })
+        })
+    }
+
+    fn primary(&mut self) -> R<Expr> {
+        let (expr, built) = self.measured(|p| {
+            let expr = p.primary_inner()?;
+            p.grow(1)?;
+            Ok(expr)
+        })?;
+        self.keep(built);
+        Ok(expr)
+    }
+
+    fn primary_inner(&mut self) -> R<Expr> {
+        let start = self.start();
+        let kind = match self.peek().kind.clone() {
+            TokenKind::Int(n) => {
+                self.bump();
+                ExprKind::Int(n)
+            }
+            TokenKind::Float(x) => {
+                self.bump();
+                ExprKind::Float(x)
+            }
+            TokenKind::Str(pieces) => {
+                self.bump();
+                let mut parts = Vec::new();
+                for piece in pieces {
+                    parts.push(match piece {
+                        StrPiece::Text(text) => StrPart::Text(text),
+                        StrPiece::Interp(span) => StrPart::Expr(self.interpolation(span)?),
+                    });
+                }
+                ExprKind::Str(parts)
+            }
+            TokenKind::Ident(name) => {
+                self.bump();
+                ExprKind::Ident(name)
+            }
+            TokenKind::Sym("true") | TokenKind::Sym("false") => {
+                ExprKind::Bool(self.bump().kind == TokenKind::Sym("true"))
+            }
+            TokenKind::Sym("nil") => {
+                self.bump();
+                ExprKind::Nil
+            }
+            TokenKind::Sym("self") => {
+                self.bump();
+                ExprKind::SelfRef
+            }
+            TokenKind::Sym("(") => {
+                self.bump();
+                let mut items = self.list(")", Self::expr)?;
+                // `(a)` is grouping; `()`, `(a,)` and `(a, b)` are tuples.
+                let grouping = items.len() == 1 && !Self::is_sym(&self.tokens[self.pos - 2], ",");
+                if grouping {
+                    ExprKind::Paren(Box::new(items.remove(0)))
+                } else {
+                    ExprKind::Tuple(items)
+                }
+            }
+            TokenKind::Sym("[") => {
+                self.bump();
+                if self.at(":") && Self::is_sym(self.peek_at(1), "]") {
+                    self.pos += 2;
+                    ExprKind::Dict(Vec::new())
+                } else {
+                    self.array_or_dict()?
+                }
+            }
+            TokenKind::Sym(".") => {
+                self.bump();
+                ExprKind::ImplicitMember(self.ident("a name after '.'")?)
+            }
+            TokenKind::Sym("if") => return self.if_expr(),
+            TokenKind::Sym("match") => self.match_expr()?,
+            TokenKind::Sym("do") => {
+                self.bump();
+                let body = self.block()?;
+                let mut catches = Vec::new();
+                while self.eat("catch") {
+                    let pattern = if self.at("{") {
+                        None
+                    } else {
+                        Some(self.pattern()?)
+                    };
+                    catches.push((pattern, self.block()?));
+                }
+                ExprKind::Do { body, catches }
+            }
+            TokenKind::Sym("{") => ExprKind::Closure(Box::new(self.closure()?)),
+            _ => return self.error("expected an expression"),
+        };
+        Ok(Expr {
+            kind,
+            span: self.span_from(start),
+        })
+    }
+
+    fn array_or_dict(&mut self) -> R<ExprKind> {
+        self.with(Ctx::PAREN, |p| {
+            if p.eat("]") {
+                return Ok(ExprKind::Array(Vec::new()));
+            }
+            let first = p.expr()?;
+            if !p.eat(":") {
+                let mut items = vec![first];
+                if p.eat(",") {
+                    items.extend(p.list("]", Self::expr)?);
+                } else {
+                    p.expect("]", "',' or ']'")?;
+                }
+                return Ok(ExprKind::Array(items));
+            }
+            let mut pairs = vec![(first, p.expr()?)];
+            if p.eat(",") {
+                pairs.extend(p.list("]", |p| {
+                    let key = p.expr()?;
+                    p.expect(":", "':' between key and value")?;
+                    Ok((key, p.expr()?))
+                })?);
+            } else {
+                p.expect("]", "',' or ']'")?;
+            }
+            Ok(ExprKind::Dict(pairs))
+        })
+    }
+
+    /// Parses the expression inside `\( ... )` from its source range.
+    fn interpolation(&mut self, range: Span) -> R<Expr> {
+        let lexed = lex_range(self.src, range, self.norwegian)?;
+        let tokens = std::mem::replace(&mut self.tokens, lexed.tokens);
+        let pos = std::mem::replace(&mut self.pos, 0);
+        let result = self.with(Ctx::PAREN, |p| {
+            let expr = p.expr()?;
+            if p.at_eof() {
+                Ok(expr)
+            } else {
+                p.error("expected ')' to end the interpolation")
+            }
+        });
+        self.tokens = tokens;
+        self.pos = pos;
+        result
+    }
+
+    fn if_expr(&mut self) -> R<Expr> {
+        // `else if` chains are read in a loop and linked up afterwards, so a
+        // long chain costs height but no parser stack.
+        let mut links = Vec::new();
+        let mut last = None;
+        loop {
+            let start = self.start();
+            self.bump();
+            let conds = self.conds()?;
+            links.push((start, conds, self.block()?));
+            self.grow(1)?;
+            if !self.eat("else") {
+                break;
+            }
+            if !self.at("if") {
+                let block = self.block()?;
+                last = Some(Box::new(Expr {
+                    span: block.span,
+                    kind: ExprKind::Block(block),
+                }));
+                break;
+            }
+        }
+        let end = self.span_from(0).end;
+        while let Some((start, conds, then)) = links.pop() {
+            let kind = ExprKind::If {
+                conds,
+                then,
+                els: last,
+            };
+            last = Some(Box::new(Expr {
+                kind,
+                span: Span { start, end },
+            }));
+        }
+        match last {
+            Some(expr) => Ok(*expr),
+            None => self.error("expected 'if'"),
+        }
+    }
+
+    fn match_expr(&mut self) -> R<ExprKind> {
+        self.bump();
+        let subject = Box::new(self.cond_expr()?);
+        self.expect("{", "'{' after the value to match on")?;
+        let arms = self.with(Ctx::BLOCK, |p| {
+            let mut arms = Vec::new();
+            while !p.at("}") {
+                let mut patterns = vec![p.pattern()?];
+                while p.eat("|") {
+                    patterns.push(p.pattern()?);
+                }
+                let guard = if p.eat("if") {
+                    Some(p.cond_expr()?)
+                } else {
+                    None
+                };
+                p.expect("=>", "'=>' after the pattern")?;
+                let body = if p.at("{") {
+                    let block = p.block()?;
+                    Expr {
+                        span: block.span,
+                        kind: ExprKind::Block(block),
+                    }
+                } else {
+                    p.with(Ctx::ARM, Self::expr)?
+                };
+                arms.push(Arm {
+                    patterns,
+                    guard,
+                    body,
+                });
+                if !p.eat(",") {
+                    p.sep()?;
+                }
+            }
+            p.bump();
+            Ok(arms)
+        })?;
+        Ok(ExprKind::Match { subject, arms })
+    }
+
+    fn closure(&mut self) -> R<Closure> {
+        self.nested(|p| {
+            p.expect("{", "'{'")?;
+            let save = p.pos;
+            let (params, ret) = match p.closure_head() {
+                Ok(Some(head)) => head,
+                // Not a parameter list after all: it is the first statement.
+                _ => {
+                    p.pos = save;
+                    (Vec::new(), None)
+                }
+            };
+            let start = p.tokens[save - 1].span.start;
+            let stmts = p.stmts()?;
+            Ok(Closure {
+                params,
+                ret,
+                body: Block {
+                    stmts,
+                    span: p.span_from(start),
+                },
+            })
+        })
+    }
+
+    /// `a, b in` or `(a: Int, b: Int) -> Int in`, if that is what follows.
+    #[allow(clippy::type_complexity)]
+    fn closure_head(&mut self) -> R<Option<(Vec<ClosureParam>, Option<Type>)>> {
+        let mut params = Vec::new();
+        let mut ret = None;
+        if self.eat("(") {
+            params = self.list(")", |p| {
+                let name = p.ident("a parameter name")?;
+                let ty = if p.eat(":") { Some(p.ty()?) } else { None };
+                Ok(ClosureParam { name, ty })
+            })?;
+            if self.eat("->") {
+                ret = Some(self.ty()?);
+            }
+        } else if self.at_ident() {
+            params.push(ClosureParam {
+                name: self.ident("a name")?,
+                ty: None,
+            });
+            while self.eat(",") {
+                params.push(ClosureParam {
+                    name: self.ident("a name")?,
+                    ty: None,
+                });
+            }
+        } else {
+            return Ok(None);
+        }
+        Ok(if self.eat("in") {
+            Some((params, ret))
+        } else {
+            None
+        })
+    }
+
+    // ----- patterns -----
+
+    fn pattern(&mut self) -> R<Pattern> {
+        self.nested(|p| {
+            let start = p.start();
+            let kind = p.pattern_kind()?;
+            Ok(Pattern {
+                kind,
+                span: p.span_from(start),
+            })
+        })
+    }
+
+    fn pattern_number(&mut self) -> R<Expr> {
+        let start = self.start();
+        let negative = self.eat("-");
+        if !matches!(self.peek().kind, TokenKind::Int(_) | TokenKind::Float(_)) {
+            return self.error("expected a number");
+        }
+        let number = self.primary()?;
+        Ok(if negative {
+            Expr {
+                kind: ExprKind::Unary(UnOp::Neg, Box::new(number)),
+                span: self.span_from(start),
+            }
+        } else {
+            number
+        })
+    }
+
+    fn pattern_kind(&mut self) -> R<PatternKind> {
+        match self.peek().kind.clone() {
+            TokenKind::Ident(name) if name == "_" => {
+                self.bump();
+                Ok(PatternKind::Wildcard)
+            }
+            TokenKind::Sym("-") | TokenKind::Int(_) | TokenKind::Float(_) => {
+                let low = Box::new(self.pattern_number()?);
+                let inclusive = self.at("...");
+                if self.eat("..<") || self.eat("...") {
+                    Ok(PatternKind::Range {
+                        low,
+                        high: Box::new(self.pattern_number()?),
+                        inclusive,
+                    })
+                } else {
+                    Ok(PatternKind::Literal(low))
+                }
+            }
+            TokenKind::Str(_) | TokenKind::Sym("true" | "false" | "nil") => {
+                Ok(PatternKind::Literal(Box::new(self.primary()?)))
+            }
+            TokenKind::Ident(name) => {
+                let first = self.ident("a name")?;
+                if !self.at(".") || self.peek().nl_before {
+                    return Ok(PatternKind::Bind(name));
+                }
+                let mut path = vec![first];
+                while self.eat(".") {
+                    path.push(self.ident("a case name after '.'")?);
+                }
+                let name = path.pop().unwrap_or_else(|| Ident {
+                    name,
+                    span: self.peek().span,
+                });
+                Ok(PatternKind::Case {
+                    path,
+                    name,
+                    args: self.pattern_args()?,
+                })
+            }
+            TokenKind::Sym(".") => {
+                self.bump();
+                let name = self.ident("a case name after '.'")?;
+                Ok(PatternKind::Case {
+                    path: Vec::new(),
+                    name,
+                    args: self.pattern_args()?,
+                })
+            }
+            TokenKind::Sym("(") => {
+                self.bump();
+                let mut items = self.list(")", Self::pattern)?;
+                if items.len() == 1 {
+                    Ok(items.remove(0).kind)
+                } else {
+                    Ok(PatternKind::Tuple(items))
+                }
+            }
+            TokenKind::Sym("is") => {
+                self.bump();
+                Ok(PatternKind::Is(self.ty()?))
+            }
+            _ => self.error("expected a pattern"),
+        }
+    }
+
+    fn pattern_args(&mut self) -> R<Vec<PatArg>> {
+        if !self.at("(") || self.peek().space_before {
+            return Ok(Vec::new());
+        }
+        self.bump();
+        self.list(")", |p| {
+            let labelled = p.at_ident() && Self::is_sym(p.peek_at(1), ":");
+            let label = if labelled {
+                Some(p.ident("a name")?)
+            } else {
+                None
+            };
+            if labelled {
+                p.bump();
+            }
+            Ok(PatArg {
+                label,
+                pattern: p.pattern()?,
+            })
         })
     }
 }

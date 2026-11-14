@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: Apache-2.0
+// Errors are values: throws, try, catch and Result.
+enum ParseFeil: Error {
+    tom
+    ugyldigTegn(tegn: Char, posisjon: Int)
+    forStort
+}
+
+fn tilTall(tekst: String) throws -> Int {
+    guard !tekst.erTom else { throw ParseFeil.tom }
+    var verdi = 0
+    var pos = 0
+    for tegn in tekst {
+        guard let siffer = tegn.siffer else {
+            throw ParseFeil.ugyldigTegn(tegn: tegn, posisjon: pos)
+        }
+        verdi = verdi * 10 + siffer
+        if verdi > 1_000_000 { throw ParseFeil.forStort }
+        pos += 1
+    }
+    verdi
+}
+
+fn sum(a: String, b: String) throws -> Int {
+    let x = try tilTall(a)
+    let y = try tilTall(b)
+    x + y
+}
+
+fn somResult(tekst: String) -> Result<Int, ParseFeil> {
+    do {
+        .ok(try tilTall(tekst))
+    } catch ParseFeil.tom {
+        .ok(0)
+    } catch {
+        .err((feil as? ParseFeil) ?? .forStort)
+    }
+}
+
+fn main() {
+    print("\((try? sum("20", "22")) ?? -1)")
+    print("\((try? sum("20", "x2")) ?? -1)")
+    do {
+        let n = try sum("1", "")
+        print("\(n)")
+    } catch .ugyldigTegn(tegn, posisjon) {
+        print("ugyldig tegn \(tegn) på plass \(posisjon)")
+    } catch {
+        print("feil: \(feil)")
+    }
+    match somResult("12a") {
+        .ok(n) => print("ok \(n)")
+        .err(e) => print("err \(e)")
+    }
+    let sikker = try! tilTall("7")
+    print("\(sikker)")
+}
