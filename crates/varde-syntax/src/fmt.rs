@@ -329,6 +329,7 @@ impl<'a> Printer<'a> {
         let mut prev: Option<Piece> = None;
         let mut prev_token: Option<Piece> = None;
         let mut line_start = true;
+        let mut line_level = 0;
         for piece in pieces {
             if piece.kind == Kind::Directive {
                 // Replaced by the mode's own directive (or none).
@@ -375,8 +376,7 @@ impl<'a> Printer<'a> {
                     open.pop();
                 }
                 out.push_str(piece.text);
-                // A bracket opened later on this line belongs to this line.
-                self.track(&mut open, piece, level, true);
+                line_level = level;
             } else {
                 if let Some(p) = prev
                     && self.space(p, piece)
@@ -384,8 +384,7 @@ impl<'a> Printer<'a> {
                     out.push(' ');
                 }
                 out.push_str(piece.text);
-                let level = current_level(&out);
-                self.track(&mut open, piece, level, false);
+                self.track(&mut open, piece, &mut line_level);
             }
             prev = Some(piece);
             if piece.kind != Kind::Comment {
@@ -403,13 +402,21 @@ impl<'a> Printer<'a> {
     }
 
     /// Updates the bracket stack for a piece that was not first on its line.
-    fn track(&self, open: &mut Vec<usize>, piece: Piece, level: usize, first: bool) {
-        if first || piece.kind != Kind::Symbol {
+    /// A bracket opened later on a line belongs to that line's level; once
+    /// the line has closed a bracket from an earlier line, it belongs to the
+    /// level that bracket was opened on (so `b: Int) {` after a long
+    /// parameter list gives the body one indent, not two).
+    fn track(&self, open: &mut Vec<usize>, piece: Piece, line_level: &mut usize) {
+        if piece.kind != Kind::Symbol {
             return;
         }
         match piece.text {
-            "{" | "(" | "[" => open.push(level),
-            "}" | ")" | "]" => drop(open.pop()),
+            "{" | "(" | "[" => open.push(*line_level),
+            "}" | ")" | "]" => {
+                if let Some(level) = open.pop() {
+                    *line_level = (*line_level).min(level);
+                }
+            }
             _ => {}
         }
     }
@@ -508,12 +515,6 @@ impl<'a> Printer<'a> {
     }
 }
 
-/// Indentation level of the last line written, in steps of four spaces.
-fn current_level(out: &str) -> usize {
-    let line = out.rsplit('\n').next().unwrap_or("");
-    (line.len() - line.trim_start_matches(' ').len()) / 4
-}
-
 /// The top-level tokens and, recursively, the tokens of every string
 /// interpolation, each as its own list.
 fn token_lists(src: &str, tokens: &[Token], norwegian: bool) -> Vec<Vec<Token>> {
@@ -561,6 +562,15 @@ mod tests {
         assert_eq!(
             fmt(src),
             "struct S {\n    var a = 1\n\n    fn f() {\n        if a {\n            g(1,\n                2)\n        }\n    }\n}\n"
+        );
+    }
+
+    #[test]
+    fn body_after_a_long_parameter_list_is_indented_once() {
+        let src = "fn f(a: Int /* x */, // y\nb: Int) {\ng(a)\n}\n";
+        assert_eq!(
+            fmt(src),
+            "fn f(a: Int /* x */, // y\n    b: Int) {\n    g(a)\n}\n"
         );
     }
 
