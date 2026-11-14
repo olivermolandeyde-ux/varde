@@ -297,21 +297,20 @@ impl Parser<'_> {
     /// that ends the block. Always moves past the token at `from`, so the
     /// caller cannot loop on the same error.
     fn skip_statement(&mut self, from: usize) {
-        let mut depth = 0u32;
+        let mut open = Vec::new();
         while !self.at_eof() {
             let token = self.peek();
-            if depth == 0 && self.pos > from && token.nl_before {
+            if open.is_empty() && self.pos > from && token.nl_before {
                 return;
             }
-            match token.kind {
-                TokenKind::Sym("{" | "(" | "[") => depth += 1,
-                TokenKind::Sym("}") if depth == 0 => return,
-                TokenKind::Sym("}" | ")" | "]") => depth = depth.saturating_sub(1),
-                TokenKind::Sym(";") if depth == 0 => {
+            match &token.kind {
+                // A `}` with no `{` of ours open ends the enclosing block.
+                TokenKind::Sym("}") if !open.contains(&"{") => return,
+                TokenKind::Sym(";") if open.is_empty() => {
                     self.bump();
                     return;
                 }
-                _ => {}
+                kind => track_bracket(&mut open, kind),
             }
             self.bump();
         }
@@ -320,16 +319,13 @@ impl Parser<'_> {
     /// After an error in a declaration that began at token `from`: skips to
     /// the next line that starts a declaration at the outermost level.
     fn skip_item(&mut self, from: usize) {
-        let mut depth = 0u32;
+        let mut open = Vec::new();
         while !self.at_eof() {
-            if depth == 0 && self.pos > from && self.peek().nl_before && self.at_item_start() {
+            if open.is_empty() && self.pos > from && self.peek().nl_before && self.at_item_start() {
                 return;
             }
-            match self.peek().kind {
-                TokenKind::Sym("{" | "(" | "[") => depth += 1,
-                TokenKind::Sym("}" | ")" | "]") => depth = depth.saturating_sub(1),
-                _ => {}
-            }
+            let kind = self.peek().kind.clone();
+            track_bracket(&mut open, &kind);
             self.bump();
         }
     }
@@ -1845,4 +1841,21 @@ fn edit_distance(a: &str, b: &str) -> usize {
         }
     }
     row[b.len()]
+}
+
+/// Keeps a stack of open brackets while skipping after an error. A `}`
+/// closes the nearest `{` and abandons any `(` or `[` left open inside it,
+/// so a missing `)` cannot swallow the rest of the file.
+fn track_bracket(open: &mut Vec<&'static str>, kind: &TokenKind) {
+    match kind {
+        TokenKind::Sym(sym @ ("{" | "(" | "[")) => open.push(sym),
+        TokenKind::Sym("}") => {
+            if open.contains(&"{") {
+                while open.pop().is_some_and(|b| b != "{") {}
+            }
+        }
+        TokenKind::Sym(")") if open.last() == Some(&"(") => drop(open.pop()),
+        TokenKind::Sym("]") if open.last() == Some(&"[") => drop(open.pop()),
+        _ => {}
+    }
 }

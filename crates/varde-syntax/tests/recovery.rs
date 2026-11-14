@@ -123,3 +123,14 @@ fn recovery_always_terminates() {
         assert!(!errs.is_empty() && errs.len() <= 51, "{src:?}: {errs:?}");
     }
 }
+
+#[test]
+fn an_unclosed_paren_in_a_skipped_statement_does_not_swallow_the_block() {
+    // The first error is the '='; the statement is skipped. Its unclosed
+    // '(' must not make the parser eat main's '}' and then complain about
+    // the end of the file.
+    let src = "fn main() {\n    if x = 2 {\n        print(\"a\"\n    }\n}\nfn g() {}\n";
+    let (file, errs) = parse_all(src);
+    assert_eq!(errs.len(), 1, "{errs:?}");
+    assert_eq!(file.items.len(), 2);
+}
