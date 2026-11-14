@@ -287,10 +287,46 @@ impl Parser<'_> {
     /// Requires the end of a statement or declaration.
     fn sep(&mut self) -> R<()> {
         if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
-            Ok(())
-        } else {
-            self.error("expected a line break or ';' before this")
+            return Ok(());
         }
+        // `retrun x` or `hvis x { }` read as a name followed by more code.
+        let prev = self.tokens[self.pos.saturating_sub(1)].clone();
+        if let TokenKind::Ident(word) = &prev.kind
+            && let Some(hint) = self.keyword_hint(word, prev.span)
+        {
+            return Err(hint);
+        }
+        let at = Span {
+            start: prev.span.end,
+            end: prev.span.end,
+        };
+        let d = Diagnostic::new(self.peek().span, "expected a line break or ';' before this");
+        Err(d.suggest(at, ";"))
+    }
+
+    /// An error for a name that looks like a mistyped or Norwegian keyword.
+    fn keyword_hint(&self, word: &str, span: Span) -> Option<Diagnostic> {
+        if !self.norwegian
+            && let Some((_, english)) = crate::lexer::NORWEGIAN.iter().find(|(no, _)| *no == word)
+        {
+            let message =
+                format!("'{word}' is a Norwegian keyword, but this file is in English mode");
+            return Some(Diagnostic::new(span, message).suggest(span, *english));
+        }
+        // Very short names are one edit away from many keywords; no guess.
+        let len = word.chars().count();
+        if len < 3 {
+            return None;
+        }
+        let limit = if len <= 4 { 1 } else { 2 };
+        let (best, distance) = crate::lexer::KEYWORDS
+            .iter()
+            .map(|k| (*k, edit_distance(word, k)))
+            .min_by_key(|(_, d)| *d)?;
+        (distance > 0 && distance <= limit).then(|| {
+            let message = format!("unknown word '{word}'; did you mean '{best}'?");
+            Diagnostic::new(span, message).suggest(span, best)
+        })
     }
 
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -321,7 +357,21 @@ impl Parser<'_> {
                     break;
                 }
             }
-            p.expect(close, &format!("',' or '{close}'"))?;
+            if !p.eat(close) {
+                // Same line: probably a missing comma. New line or another
+                // closer: probably a missing closing bracket.
+                let next = p.peek();
+                let closer = matches!(next.kind, TokenKind::Sym(")" | "]" | "}" | ">"));
+                let fix = if next.nl_before || closer || p.at_eof() {
+                    close
+                } else {
+                    ","
+                };
+                let at = p.tokens[p.pos.saturating_sub(1)].span.end;
+                let message = format!("expected ',' or '{close}'");
+                let d = Diagnostic::new(next.span, message);
+                return Err(d.suggest(Span { start: at, end: at }, fix));
+            }
             Ok(items)
         })
     }
@@ -455,6 +505,12 @@ impl Parser<'_> {
         } else if self.at_unit(&["service", "tjeneste"]) {
             ItemKind::Service(self.unit(Body::Service)?)
         } else {
+            let token = self.peek().clone();
+            if let TokenKind::Ident(word) = &token.kind
+                && let Some(hint) = self.keyword_hint(word, token.span)
+            {
+                return Err(hint);
+            }
             return self.error(
                 "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service",
             );
@@ -971,7 +1027,13 @@ impl Parser<'_> {
                 self.expect("=", "'=' after the pattern in 'let'")?;
                 Cond::Let(pattern, self.cond_expr()?)
             } else {
-                Cond::Expr(self.cond_expr()?)
+                let cond = self.cond_expr()?;
+                if self.at("=") && !self.nl() {
+                    let span = self.peek().span;
+                    let d = Diagnostic::new(span, "'=' assigns; to compare two values use '=='");
+                    return Err(d.suggest(span, "=="));
+                }
+                Cond::Expr(cond)
             });
             if !self.eat(",") {
                 return Ok(conds);
@@ -1685,4 +1747,22 @@ impl Parser<'_> {
             })
         })
     }
+}
+
+/// Levenshtein distance between two short words, counted in characters.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.chars().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, cb) in b.iter().enumerate() {
+            let next = (diagonal + usize::from(ca != *cb))
+                .min(row[j] + 1)
+                .min(row[j + 1] + 1);
+            diagonal = row[j + 1];
+            row[j + 1] = next;
+        }
+    }
+    row[b.len()]
 }

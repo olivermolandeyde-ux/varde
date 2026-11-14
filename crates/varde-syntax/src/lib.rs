@@ -33,6 +33,19 @@ pub struct Suggestion {
     pub replacement: String,
 }
 
+impl Suggestion {
+    /// `src` with the fix applied.
+    pub fn apply(&self, src: &str) -> String {
+        let (start, end) = (self.span.start.min(src.len()), self.span.end.min(src.len()));
+        format!(
+            "{}{}{}",
+            &src[..start],
+            self.replacement,
+            &src[end.max(start)..]
+        )
+    }
+}
+
 /// A compile error tied to a place in the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Diagnostic {

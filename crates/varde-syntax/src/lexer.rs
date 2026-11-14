@@ -42,7 +42,7 @@ pub struct Lexed {
     pub norwegian: bool,
 }
 
-const KEYWORDS: &[&str] = &[
+pub(crate) const KEYWORDS: &[&str] = &[
     "as", "async", "await", "blocking", "break", "catch", "class", "comptime", "const", "continue",
     "defer", "do", "else", "enum", "extend", "false", "fn", "for", "guard", "if", "import", "in",
     "is", "let", "match", "mut", "nil", "protocol", "pub", "return", "self", "static", "struct",
@@ -51,7 +51,7 @@ const KEYWORDS: &[&str] = &[
 
 /// Norwegian aliases (docs/spec.md, section 14). `i` for `in` is handled by
 /// the parser because it is only a keyword inside `for`.
-const NORWEGIAN: &[(&str, &str)] = &[
+pub(crate) const NORWEGIAN: &[(&str, &str)] = &[
     ("funksjon", "fn"),
     ("la", "let"),
     ("hvis", "if"),
@@ -457,7 +457,19 @@ impl<'a> Lexer<'a> {
         loop {
             let at = self.pos;
             let Some(c) = self.peek().filter(|c| *c != '\n') else {
-                return self.err(start, start + 1, "string is missing its closing quote (\")");
+                let message = "string is missing its closing quote (\")";
+                let end_of_line = Span {
+                    start: self.pos,
+                    end: self.pos,
+                };
+                let d = Diagnostic::new(
+                    Span {
+                        start,
+                        end: start + 1,
+                    },
+                    message,
+                );
+                return Err(d.suggest(end_of_line, "\""));
             };
             self.pos += c.len_utf8();
             match c {
