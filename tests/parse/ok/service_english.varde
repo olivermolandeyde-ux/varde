@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: service_decl, message
+service S {
+    message ping() -> Int { 1 }
+}

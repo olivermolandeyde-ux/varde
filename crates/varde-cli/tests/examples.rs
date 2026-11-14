@@ -56,7 +56,12 @@ fn agents_example() -> String {
 #[test]
 fn teller_is_the_agents_example() {
     let teller = std::fs::read_to_string(root().join("examples/01_teller.varde")).unwrap();
-    assert_eq!(teller, agents_example());
+    // The licence line comes first; everything after it is the example
+    // from AGENTS.md character for character.
+    let code = teller
+        .strip_prefix("// SPDX-License-Identifier: Apache-2.0\n")
+        .expect("01_teller.varde starts with its SPDX line");
+    assert_eq!(code, agents_example());
     let file = varde_syntax::parse(&teller).unwrap();
     let varde_syntax::ItemKind::App(app) = &file.items[0].kind else {
         panic!("not an app")

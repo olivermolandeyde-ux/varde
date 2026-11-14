@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: type, type_atom
+fn f(a: [Int], b: [String: [Int]]) {}

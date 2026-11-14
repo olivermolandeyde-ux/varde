@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: expected a type parameter name between '<' and '>'
+// at: 1:6
+fn f<>() {}

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: app_decl, view_block, args, closure
+app Teller {
+    @tilstand var antall = 0
+    vis {
+        Kolonne(avstand: .m) {
+            Tekst("Trykk: \(antall)")
+            Knapp("Øk") { antall += 1 }
+        }
+    }
+}

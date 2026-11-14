@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Journal
 
 ## 2026-11-14 – V0 Grunnmur
@@ -23,3 +24,24 @@
 - Spec: skrev inn konstruktører, protokollverdier og kast, closures og sykler, hva som kan sendes i meldinger, håndtaksnummer, `print` og renhet, avbryting, blokkerende funksjonsverdier, én melding om gangen, navneoppslag, inngangspunkt, `catch`-typing, bibliotekets navn (D13), og at meldingskall alltid kan feile (D15).
 - Kamera og mikrofon lagt inn i kontrakten (`api/media.vapi`), siden mål 1 nevner dem.
 - Lærdom: en test jeg skrev selv var feil (kjede i *høyre* operand er grunn, ikke dyp). Sjekk hva treet faktisk blir før en test påstår noe om dybde.
+
+## 2026-11-14 – V2 Syntaks (del 1)
+- Feilkatalog: hver engelsk melding har kode og norsk tekst i én tabell. Meldinger lages fortsatt på engelsk der feilen oppdages; katalogen slår opp kode og oversettelse. Fuzzeren og en egen test feiler hvis en melding mangler.
+- `varde build/run` skriver nå `error[E0205]: ...` med kildelinje og `^` under feilen; `--lang no` eller `VARDE_LANG=no` gir norsk.
+- Debug-testene fikk stack overflow igjen da `Diagnostic` vokste. Målte stack per konstruksjon: opptil 2,3 MB i debug, 384 KB i release. Løst med `opt-level = 1` for `varde-syntax` i dev (maks 448 KB). Ny test parser det dypeste lovlige inndata av hver sort på en tråd med 1 MiB stack; bekreftet at den feiler uten rettingen (D16).
+- Fra nå: commit-trailer er `Claude Opus 5.5` (endret av systemet).
+- Feilgjenoppretting: setning eller medlem med feil hoppes over til neste linje på samme parentesnivå; deklarasjon med feil til neste linje som starter en deklarasjon. Alltid minst ett token fram, så løkka kan ikke henge. Fuzzeren sjekker at `parse_all` avslutter, holder grensen og er enig med `parse` om første feil.
+- Funn: når lexeren bare hoppet over et ugyldig tegn, klaget parseren på neste linje (`var x = §`). Løst med et feiltoken som parseren godtar som plassholder-uttrykk. Parserfeil på samme linje som en lexerfeil droppes som følgefeil.
+- Forslag til retting: fem typer. Testen bruker hvert forslag på kilden og krever at resultatet parses uten feil. Funn: `a b` foreslo `as` (ett tegn unna); ingen gjetting for navn under tre tegn.
+- Fuzzingen gikk fra 22 til 112 s: lexeren registrerte ubegrenset mange feil på store søppel-inndata, og hver kostet et linjeoppslag (kvadratisk). Lexeren stopper nå etter 50 feil, som parseren.
+- `varde fmt` er token-basert (D17). Parseren legger igjen merker for generiske `<>`, prefiks-operatorer, `.m`-kortform, `for`-ets `in` og `?` på typer. Etter formatering parses resultatet og sammenlignes med originalen; er treet ulikt, skrives ingenting (E0501).
+- Sikkerhetsnettet fanget to ekte feil før de nådde brukere: direktivet ble limt inn i en kommentarlinje, og `Int??` ble skrevet `Int ??` (som er `??`-operatoren). Begge rettet med tester. Fuzzeren fant den andre.
+- Fuzz-testen hadde selv en feil: den brukte `.expected`-filer som frø, og en tom fil ga deling på null. Filteret på `.varde` manglet.
+- Lang fuzzing: 2 000 000 inndata per mål, alt rent (parser, fmt, vapi).
+
+## 2026-11-15 – V2 Syntaks (del 2)
+- 181 parsertilfeller som filer; forventet feil og posisjon skrevet for hånd. 173 stemte første gang. Av de åtte avvikene var tre mine tellefeil, fem var svakheter i parseren (feil ved filslutt pekte på tom linje; for mange `?` pekte på feil sted). Rettet.
+- Spec §14 har nå kodelisten, generert fra katalogen; en test sjekker at de er like.
+- Demo med tre feil viste en følgefeil: uavsluttet `(` i en overhoppet setning slukte blokken. Rettet med parentes-stabel.
+- V2-gjennomgang (fersk underagent): 3 på forslag til retting, 4 på gjenoppretting, norsk modus og fuzzing. Rettet alt; underagentens egen mutasjonsfuzzing fant `3 .25` og norsk-modus-feil som min fuzzer ikke fant. Lærdom: fuzz-testen må ikke svelge feil (`if let Ok`), og muterte eksempler er et godt frø.
+- V2 tagget.

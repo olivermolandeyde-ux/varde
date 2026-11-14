@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: param
+// error: expected ':' and a type after the parameter name
+// at: 1:7
+fn f(a) {}

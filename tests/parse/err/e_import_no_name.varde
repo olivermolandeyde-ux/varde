@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: import
+// error: expected a module name after 'import'
+// at: 2:1
+import
+fn f() {}

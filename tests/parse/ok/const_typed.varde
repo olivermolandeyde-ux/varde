@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: const_decl
+const MAKS: Int = 10
+pub const NAVN = "Varde"

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+fn f() {
+    let a = "tekst \n \t \" \\ \u{1F600}"
+    let b = "Trykk: \(antall + 1)"
+    let c = "nøstet \(f("x \(y)"))"
+}

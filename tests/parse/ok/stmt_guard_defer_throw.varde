@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: stmt
+fn f() throws {
+    guard let a = b, a > 0 else { return }
+    defer { rydd() }
+    throw Feil.tom
+}

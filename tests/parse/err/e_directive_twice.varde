@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive
+// error: a '#' directive must be the first line of the file, and there can be only one
+// at: 2:1
+#språk norsk
+#lang en

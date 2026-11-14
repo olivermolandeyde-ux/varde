@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: conds, closure
+fn f() {
+    if (liste.alle { x in x > 0 }) { }
+}

@@ -8,6 +8,7 @@ default: check
 check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
+    cargo run -q -p varde-cli -- fmt --check examples/*.varde tests/run/*.varde
     {{t}} 300 cargo test --workspace -q
 
 # everything: all tests plus the bare-metal builds

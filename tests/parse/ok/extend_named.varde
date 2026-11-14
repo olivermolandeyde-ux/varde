@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: extend_decl
+extend String {
+    fn gjenta(n: Int) -> String { self }
+}

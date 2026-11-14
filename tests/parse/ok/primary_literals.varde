@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+fn f() {
+    let a = 42
+    let b = 1_000
+    let c = 0xff + 0b101 + 0o17
+    let d = 3.25 + 1e3 + 2.5e-3
+    let e = true
+    let g = nil
+    let h = self
+}

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: app_decl, uses, view_block, member
+app Teller {
+    uses logg: Log
+    @tilstand var antall = 0
+    vis {
+        Tekst("\(antall)")
+    }
+    fn øk() { antall += 1 }
+}

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: do_expr
+fn f() {
+    do {
+        try g()
+    } catch .tom {
+        a()
+    } catch Feil.full(n) {
+        b(n)
+    } catch {
+        c(feil)
+    }
+}

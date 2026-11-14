@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: arm
+// error: expected '=>' after the pattern
+// at: 1:22
+fn f() { match a { 1 2 } }

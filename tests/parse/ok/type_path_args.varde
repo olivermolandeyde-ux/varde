@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: type_atom, path
+fn f(a: tindr.fil.Dir, b: Result<[Int], a.Feil>) {}

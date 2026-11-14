@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closure, closure_head, cparam
+fn f() {
+    let a = { 1 }
+    let b = { x in x }
+    let c = { x, y in x + y }
+    let d = { (x: Int, y) -> Int in x + y }
+    let e = { () in 1 }
+}

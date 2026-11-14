@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+// error: number is too large for a 64-bit integer
+// at: 1:10
+fn f() { 99999999999999999999 }

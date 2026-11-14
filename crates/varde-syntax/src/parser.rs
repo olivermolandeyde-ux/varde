@@ -2,13 +2,15 @@
 //! Recursive-descent parser for the grammar in docs/spec.md, section 3.
 //! Stops at the first error; recovery comes in V2.
 
-use crate::lexer::{StrPiece, Token, TokenKind, lex, lex_range};
+use crate::lexer::{StrPiece, Token, TokenKind, lex_all, lex_range};
 use crate::*;
 
 type R<T> = Result<T, Diagnostic>;
 
 /// Nesting limit for expressions, types, patterns and blocks (spec §15).
 const MAX_DEPTH: u32 = 100;
+
+use crate::lexer::MAX_ERRORS;
 
 /// Limit on the height of an expression tree. Chains like `a + b + c` or
 /// `a.b.c` nest to the left without using parser stack, so they need their
@@ -17,17 +19,92 @@ const MAX_HEIGHT: u32 = 1000;
 
 /// Parses a whole source file.
 pub fn parse(src: &str) -> R<File> {
-    let lexed = lex(src)?;
+    let (file, mut errors) = parse_all(src);
+    if errors.is_empty() {
+        Ok(file)
+    } else {
+        Err(errors.swap_remove(0))
+    }
+}
+
+/// Byte offsets of tokens whose spacing depends on what they mean. The
+/// formatter needs them; nothing else does.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Marks {
+    /// `<` and `>` that delimit generic arguments or parameters.
+    pub angles: Vec<usize>,
+    /// Prefix `-`, `!` and `~`.
+    pub prefix: Vec<usize>,
+    /// `.` that starts an implicit member or a case pattern (`.m`, `.ok(x)`).
+    pub leading_dots: Vec<usize>,
+    /// The `in` (or Norwegian `i`) of a `for` loop.
+    pub for_in: Vec<usize>,
+    /// `?` and `??` that make a type optional (they must touch the type).
+    pub type_marks: Vec<usize>,
+}
+
+impl Marks {
+    fn lens(&self) -> [usize; 5] {
+        [
+            self.angles.len(),
+            self.prefix.len(),
+            self.leading_dots.len(),
+            self.for_in.len(),
+            self.type_marks.len(),
+        ]
+    }
+
+    fn truncate(&mut self, lens: [usize; 5]) {
+        self.angles.truncate(lens[0]);
+        self.prefix.truncate(lens[1]);
+        self.leading_dots.truncate(lens[2]);
+        self.for_in.truncate(lens[3]);
+        self.type_marks.truncate(lens[4]);
+    }
+}
+
+/// Parses a whole source file and keeps going after errors. Returns the
+/// tree of everything that could be read and every error in source order.
+pub fn parse_all(src: &str) -> (File, Vec<Diagnostic>) {
+    let (file, errors, _, _) = parse_marked(src);
+    (file, errors)
+}
+
+/// `parse_all` plus the lexer's output and the formatter's marks.
+pub(crate) fn parse_marked(src: &str) -> (File, Vec<Diagnostic>, crate::Lexed, Marks) {
+    let (lexed, lex_errors) = lex_all(src);
     let mut p = Parser {
         src,
-        tokens: lexed.tokens,
+        tokens: lexed.tokens.clone(),
         pos: 0,
         norwegian: lexed.norwegian,
         depth: 0,
         height: 0,
         ctx: Ctx::BLOCK,
+        errors: Vec::new(),
+        gave_up: false,
+        marks: Marks::default(),
     };
-    p.file()
+    let file = p.file();
+    // A parse error on the same line as a character the lexer had to skip
+    // is almost always caused by it, so only the lexer's error is kept.
+    let lines: Vec<usize> = lex_errors
+        .iter()
+        .map(|d| line_col(src, d.span.start).0)
+        .collect();
+    let mut errors = lex_errors;
+    errors.extend(
+        p.errors
+            .into_iter()
+            .filter(|d| !lines.contains(&line_col(src, d.span.start).0)),
+    );
+    errors.sort_by_key(|d| d.span.start);
+    if errors.len() > MAX_ERRORS {
+        let at = errors[MAX_ERRORS].span;
+        errors.truncate(MAX_ERRORS);
+        errors.push(Diagnostic::new(at, "too many errors; stopping after 50"));
+    }
+    (file, errors, lexed, p.marks)
 }
 
 /// What the surrounding syntax allows an expression to do.
@@ -78,6 +155,10 @@ struct Parser<'a> {
     /// Height of the tallest expression finished at the current level.
     height: u32,
     ctx: Ctx,
+    errors: Vec<Diagnostic>,
+    /// Set when the error limit is reached; the rest of the file is skipped.
+    gave_up: bool,
+    marks: Marks,
 }
 
 impl Parser<'_> {
@@ -98,6 +179,18 @@ impl Parser<'_> {
 
     fn at(&self, sym: &str) -> bool {
         Self::is_sym(self.peek(), sym)
+    }
+
+    /// The token `n` ahead is a name or a reserved word (both may follow `.`).
+    fn word_at(&self, n: usize) -> bool {
+        let token = self.peek_at(n);
+        match token.kind {
+            TokenKind::Ident(_) => true,
+            TokenKind::Sym(_) => {
+                self.src[token.span.start..token.span.end].starts_with(|c: char| c.is_alphabetic())
+            }
+            _ => false,
+        }
     }
 
     fn at_ident(&self) -> bool {
@@ -135,7 +228,18 @@ impl Parser<'_> {
     }
 
     fn error<T>(&self, message: impl Into<String>) -> R<T> {
-        Err(Diagnostic::new(self.peek().span, message))
+        Err(Diagnostic::new(self.here(), message))
+    }
+
+    /// Where an error at the cursor is reported. At the end of the file
+    /// that is just after the last token, not on an empty line below it.
+    fn here(&self) -> Span {
+        let token = self.peek();
+        if token.kind == TokenKind::Eof && self.pos > 0 {
+            let end = self.tokens[self.pos - 1].span.end;
+            return Span { start: end, end };
+        }
+        token.span
     }
 
     fn expect(&mut self, sym: &str, what: &str) -> R<Span> {
@@ -177,13 +281,231 @@ impl Parser<'_> {
         }
     }
 
-    /// Requires the end of a statement or declaration.
-    fn sep(&mut self) -> R<()> {
-        if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
-            Ok(())
-        } else {
-            self.error("expected a line break or ';' before this")
+    /// Start offset of the token just consumed.
+    fn last_start(&self) -> usize {
+        self.tokens[self.pos.saturating_sub(1)].span.start
+    }
+
+    // ----- error recovery -----
+
+    fn record(&mut self, d: Diagnostic) {
+        if self.gave_up
+            || self
+                .errors
+                .last()
+                .is_some_and(|e| e.span.start == d.span.start)
+        {
+            return;
         }
+        self.errors.push(d);
+        if self.errors.len() > MAX_ERRORS {
+            self.gave_up = true;
+            self.pos = self.tokens.len() - 1;
+        }
+    }
+
+    /// After an error in a statement or member that began at token `from`:
+    /// skips to the next line at the same bracket level, a `;`, or the `}`
+    /// that ends the block. Always moves past the token at `from`, so the
+    /// caller cannot loop on the same error.
+    fn skip_statement(&mut self, from: usize) {
+        let mut open = Vec::new();
+        while !self.at_eof() {
+            let token = self.peek();
+            if open.is_empty() && self.pos > from && token.nl_before {
+                return;
+            }
+            match &token.kind {
+                // A `}` with no `{` of ours open ends the enclosing block.
+                TokenKind::Sym("}") if !open.contains(&"{") => return,
+                TokenKind::Sym(";") if open.is_empty() => {
+                    self.bump();
+                    return;
+                }
+                kind => track_bracket(&mut open, kind),
+            }
+            self.bump();
+        }
+    }
+
+    /// After an error in a declaration that began at token `from`: skips to
+    /// the next line that starts a declaration at the outermost level.
+    fn skip_item(&mut self, from: usize) {
+        let mut open = Vec::new();
+        while !self.at_eof() {
+            // A `(` or `[` left open on an earlier line does not hide a line
+            // that starts a declaration; only an open `{` does.
+            if !open.contains(&"{")
+                && self.pos > from
+                && self.peek().nl_before
+                && (self.at_item_start() || self.at_mistyped_declaration())
+            {
+                return;
+            }
+            let kind = self.peek().kind.clone();
+            track_bracket(&mut open, &kind);
+            self.bump();
+        }
+    }
+
+    /// `enmu E {`: a word one typo away from a declaration keyword.
+    fn at_mistyped_declaration(&self) -> bool {
+        const DECLARATIONS: &[&str] = &[
+            "fn", "struct", "class", "enum", "protocol", "extend", "const", "import",
+        ];
+        let token = self.peek();
+        let TokenKind::Ident(word) = &token.kind else {
+            return false;
+        };
+        self.keyword_hint(word, token.span)
+            .and_then(|d| d.suggestion)
+            .is_some_and(|s| DECLARATIONS.contains(&s.replacement.as_str()))
+    }
+
+    fn at_item_start(&self) -> bool {
+        const WORDS: &[&str] = &[
+            "struct", "class", "enum", "protocol", "extend", "const", "import", "pub", "@",
+        ];
+        self.at_fn()
+            || WORDS.iter().any(|w| self.at(w))
+            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+    }
+
+    /// Requires the end of a statement or declaration. In a block
+    /// (`statement` is true) a missing `;` between two complete statements
+    /// gets a suggestion; elsewhere a `;` would not be the fix.
+    fn sep(&mut self, statement: bool) -> R<()> {
+        if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
+            return Ok(());
+        }
+        // `retrun x` or `hvis x { }` read as a name followed by more code.
+        let prev = self.tokens[self.pos.saturating_sub(1)].clone();
+        if let TokenKind::Ident(word) = &prev.kind
+            && let Some(hint) = self.keyword_hint(word, prev.span)
+        {
+            return Err(hint);
+        }
+        let d = Diagnostic::new(self.peek().span, "expected a line break or ';' before this");
+        let ends = matches!(
+            prev.kind,
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::Sym(")" | "]" | "}" | "self" | "true" | "false" | "nil")
+        );
+        let starts = matches!(
+            self.peek().kind,
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::Sym(
+                    "let"
+                        | "var"
+                        | "return"
+                        | "break"
+                        | "continue"
+                        | "throw"
+                        | "while"
+                        | "for"
+                        | "guard"
+                        | "defer"
+                        | "if"
+                        | "match"
+                        | "do"
+                        | "self"
+                        | "await"
+                        | "try"
+                )
+        );
+        if statement && ends && starts {
+            let at = Span {
+                start: prev.span.end,
+                end: prev.span.end,
+            };
+            return Err(d.suggest(at, ";"));
+        }
+        Err(d)
+    }
+
+    /// The error came from a name that looks like a keyword, so the rest of
+    /// the line was probably meant as part of that keyword's construct.
+    fn is_keyword_hint(d: &Diagnostic) -> bool {
+        d.message.starts_with("unknown word") || d.message.contains("is a Norwegian keyword")
+    }
+
+    /// A declaration starts here: `fn` (after any modifiers), `struct`, ...
+    fn at_declaration(&self) -> bool {
+        let mut i = 0;
+        while matches!(
+            self.peek_at(i).kind,
+            TokenKind::Sym("async" | "blocking" | "mut" | "static" | "comptime")
+        ) {
+            i += 1;
+        }
+        if Self::is_sym(self.peek_at(i), "fn") {
+            return true;
+        }
+        const WORDS: &[&str] = &[
+            "struct", "class", "enum", "protocol", "extend", "import", "pub", "@",
+        ];
+        WORDS.iter().any(|w| self.at(w))
+            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+    }
+
+    /// `var a Int`: a type name right after the name means a missing `:`.
+    fn missing_colon(&self, name_end: usize) -> R<()> {
+        let next = self.peek();
+        if matches!(next.kind, TokenKind::Ident(_)) && !next.nl_before {
+            let at = Span {
+                start: name_end,
+                end: name_end,
+            };
+            let d = Diagnostic::new(next.span, "expected ':' between the name and its type");
+            return Err(d.suggest(at, ":"));
+        }
+        Ok(())
+    }
+
+    /// An error for a name that looks like a mistyped or Norwegian keyword.
+    fn keyword_hint(&self, word: &str, span: Span) -> Option<Diagnostic> {
+        if !self.norwegian
+            && let Some((_, english)) = crate::lexer::NORWEGIAN.iter().find(|(no, _)| *no == word)
+        {
+            let message =
+                format!("'{word}' is a Norwegian keyword, but this file is in English mode");
+            return Some(Diagnostic::new(span, message).suggest(span, *english));
+        }
+        // Contextual words are real words, just in the wrong place.
+        const CONTEXTUAL: &[&str] = &[
+            "app",
+            "vis",
+            "view",
+            "component",
+            "komponent",
+            "service",
+            "tjeneste",
+            "message",
+            "melding",
+            "uses",
+            "restart",
+            "case",
+        ];
+        // Very short names are one edit away from many keywords; no guess.
+        let len = word.chars().count();
+        if len < 3 || CONTEXTUAL.contains(&word) {
+            return None;
+        }
+        let limit = if len <= 4 { 1 } else { 2 };
+        let (best, distance) = crate::lexer::KEYWORDS
+            .iter()
+            .map(|k| (*k, edit_distance(word, k)))
+            .min_by_key(|(_, d)| *d)?;
+        (distance > 0 && distance <= limit).then(|| {
+            let message = format!("unknown word '{word}'; did you mean '{best}'?");
+            Diagnostic::new(span, message).suggest(span, best)
+        })
     }
 
     fn nested<T>(&mut self, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -214,38 +536,105 @@ impl Parser<'_> {
                     break;
                 }
             }
-            p.expect(close, &format!("',' or '{close}'"))?;
+            if !p.eat(close) {
+                // Same line: probably a missing comma. New line or another
+                // closer: probably a missing closing bracket.
+                let next = p.peek();
+                let closer = matches!(next.kind, TokenKind::Sym(")" | "]" | "}" | ">"));
+                if Self::is_sym(next, "=") {
+                    let span = next.span;
+                    let d = Diagnostic::new(span, "'=' assigns; to compare two values use '=='");
+                    return Err(d.suggest(span, "=="));
+                }
+                let value_follows = matches!(
+                    next.kind,
+                    TokenKind::Ident(_)
+                        | TokenKind::Int(_)
+                        | TokenKind::Float(_)
+                        | TokenKind::Str(_)
+                        | TokenKind::Sym(
+                            "(" | "[" | "." | "-" | "!" | "self" | "true" | "false" | "nil"
+                        )
+                );
+                let fix = if next.nl_before || closer || p.at_eof() {
+                    Some(close)
+                } else if value_follows {
+                    Some(",")
+                } else {
+                    None
+                };
+                let at = p.tokens[p.pos.saturating_sub(1)].span.end;
+                let message = format!("expected ',' or '{close}'");
+                let d = Diagnostic::new(next.span, message);
+                return Err(match fix {
+                    Some(fix) => d.suggest(Span { start: at, end: at }, fix),
+                    None => d,
+                });
+            }
             Ok(items)
         })
     }
 
     // ----- files and items -----
 
-    fn file(&mut self) -> R<File> {
+    fn file(&mut self) -> File {
         let mut imports = Vec::new();
-        while self.eat("import") {
-            let mut path = vec![self.ident("a module name after 'import'")?];
-            while self.eat(".") {
-                path.push(self.ident("a name after '.'")?);
+        while self.at("import") {
+            let from = self.pos;
+            match self.import() {
+                Ok(import) => imports.push(import),
+                Err(d) => {
+                    self.record(d);
+                    self.skip_item(from);
+                    continue;
+                }
             }
-            let alias = if self.eat("as") {
-                Some(self.ident("a name after 'as'")?)
-            } else {
-                None
-            };
-            imports.push(Import { path, alias });
-            self.sep()?;
+            if let Err(d) = self.sep(false) {
+                let hint = Self::is_keyword_hint(&d);
+                self.record(d);
+                if hint {
+                    self.skip_item(self.pos);
+                }
+            }
         }
         let mut items = Vec::new();
         while !self.at_eof() {
-            items.push(self.item()?);
-            self.sep()?;
+            let from = self.pos;
+            match self.item() {
+                Ok(item) => items.push(item),
+                Err(d) => {
+                    self.record(d);
+                    self.skip_item(from);
+                    continue;
+                }
+            }
+            if let Err(d) = self.sep(false) {
+                let hint = Self::is_keyword_hint(&d);
+                self.record(d);
+                if hint {
+                    self.skip_item(self.pos);
+                }
+            }
         }
-        Ok(File {
+        File {
             norwegian: self.norwegian,
             imports,
             items,
-        })
+        }
+    }
+
+    fn import(&mut self) -> R<Import> {
+        self.bump();
+        let mut path = vec![self.ident("a module name after 'import'")?];
+        while self.eat(".") {
+            path.push(self.member_name("a name after '.'")?);
+        }
+        let alias = if self.eat("as") {
+            Some(self.ident("a name after 'as'")?)
+        } else {
+            None
+        };
+        Ok(Import { path, alias })
     }
 
     fn attrs(&mut self) -> R<Vec<Attr>> {
@@ -296,7 +685,7 @@ impl Parser<'_> {
                     return self.error("expected a function requirement ('fn ...') or '}'");
                 }
                 fns.push(self.fn_decl(false)?);
-                self.sep()?;
+                self.sep(false)?;
             }
             self.bump();
             ItemKind::Protocol(ProtocolDecl {
@@ -323,6 +712,12 @@ impl Parser<'_> {
         } else if self.at_unit(&["service", "tjeneste"]) {
             ItemKind::Service(self.unit(Body::Service)?)
         } else {
+            let token = self.peek().clone();
+            if let TokenKind::Ident(word) = &token.kind
+                && let Some(hint) = self.keyword_hint(word, token.span)
+            {
+                return Err(hint);
+            }
             return self.error(
                 "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service",
             );
@@ -435,10 +830,11 @@ impl Parser<'_> {
         if !self.eat("<") {
             return Ok(Vec::new());
         }
+        self.marks.angles.push(self.last_start());
         if self.at(">") {
             return self.error("expected a type parameter name between '<' and '>'");
         }
-        self.list(">", |p| {
+        let params = self.list(">", |p| {
             let name = p.ident("a type parameter name")?;
             let mut bounds = Vec::new();
             if p.eat(":") {
@@ -448,7 +844,9 @@ impl Parser<'_> {
                 }
             }
             Ok(GenericParam { name, bounds })
-        })
+        })?;
+        self.marks.angles.push(self.last_start());
+        Ok(params)
     }
 
     fn conforms(&mut self) -> R<Vec<Type>> {
@@ -487,10 +885,26 @@ impl Parser<'_> {
         self.with(Ctx::BLOCK, |p| {
             let (mut cases, mut members) = (Vec::new(), Vec::new());
             while !p.at("}") {
-                if let Some(member) = p.member(body, &mut cases)? {
-                    members.push(member);
+                if p.at_eof() {
+                    return p.error("expected a member (let, var, fn, const, ...) or '}'");
                 }
-                p.sep()?;
+                let from = p.pos;
+                match p.member(body, &mut cases) {
+                    Ok(Some(member)) => members.push(member),
+                    Ok(None) => {}
+                    Err(d) => {
+                        p.record(d);
+                        p.skip_statement(from);
+                        continue;
+                    }
+                }
+                if let Err(d) = p.sep(false) {
+                    let hint = Self::is_keyword_hint(&d);
+                    p.record(d);
+                    if hint {
+                        p.skip_statement(p.pos);
+                    }
+                }
             }
             p.bump();
             Ok((cases, members))
@@ -512,6 +926,7 @@ impl Parser<'_> {
                 return self.error("expected 'var' or 'let' after 'weak'");
             }
             let name = self.ident("a field name")?;
+            self.missing_colon(name.span.end)?;
             let ty = if self.eat(":") {
                 Some(self.ty()?)
             } else {
@@ -553,6 +968,15 @@ impl Parser<'_> {
             self.bump();
             MemberKind::Restart(self.expr()?)
         } else if body == Body::Enum && self.at_ident() && attrs.is_empty() && !public {
+            if self.at_word("case") && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+                let span = self.peek().span;
+                let whole = Span {
+                    start: span.start,
+                    end: self.peek_at(1).span.start,
+                };
+                let message = "enum cases are written without 'case'";
+                return Err(Diagnostic::new(span, message).suggest(whole, ""));
+            }
             loop {
                 let name = self.ident("a case name")?;
                 let mut fields = Vec::new();
@@ -577,6 +1001,12 @@ impl Parser<'_> {
                 }
             }
         } else {
+            let token = self.peek().clone();
+            if let TokenKind::Ident(word) = &token.kind
+                && let Some(hint) = self.keyword_hint(word, token.span)
+            {
+                return Err(hint);
+            }
             return self.error("expected a member (let, var, fn, const, ...) or '}'");
         };
         Ok(Some(Member {
@@ -595,13 +1025,15 @@ impl Parser<'_> {
             // `?` must touch the type, so that `x as? Int ?? 0` still works.
             let mut optionals = 0;
             while (p.at("?") || p.at("??")) && !p.peek().space_before {
+                p.marks.type_marks.push(p.start());
                 optionals += if p.bump().kind == TokenKind::Sym("??") {
                     2
                 } else {
                     1
                 };
                 if optionals > 8 {
-                    return p.error("too many '?' on one type (limit 8)");
+                    let at = p.tokens[p.pos - 1].span;
+                    return Err(Diagnostic::new(at, "too many '?' on one type (limit 8)"));
                 }
             }
             for _ in 0..optionals {
@@ -648,12 +1080,15 @@ impl Parser<'_> {
             }
         } else if self.at_ident() {
             let mut path = vec![self.ident("a type")?];
-            while self.at(".") && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+            while self.at(".") && self.word_at(1) {
                 self.bump();
-                path.push(self.ident("a type name")?);
+                path.push(self.member_name("a type name")?);
             }
             let args = if self.eat("<") {
-                self.list(">", Self::ty)?
+                self.marks.angles.push(self.last_start());
+                let args = self.list(">", Self::ty)?;
+                self.marks.angles.push(self.last_start());
+                args
             } else {
                 Vec::new()
             };
@@ -672,8 +1107,8 @@ impl Parser<'_> {
     fn block(&mut self) -> R<Block> {
         self.nested(|p| {
             let start = p.start();
-            p.expect("{", "'{'")?;
-            let stmts = p.stmts()?;
+            let open = p.expect("{", "'{'")?;
+            let stmts = p.stmts(open)?;
             Ok(Block {
                 stmts,
                 span: p.span_from(start),
@@ -682,9 +1117,9 @@ impl Parser<'_> {
     }
 
     /// Statements up to and including the closing `}`.
-    fn stmts(&mut self) -> R<Vec<Stmt>> {
+    fn stmts(&mut self, open: Span) -> R<Vec<Stmt>> {
         let (stmts, built) = self.measured(|p| {
-            let stmts = p.stmts_inner()?;
+            let stmts = p.stmts_inner(open)?;
             p.grow(2)?;
             Ok(stmts)
         })?;
@@ -692,15 +1127,52 @@ impl Parser<'_> {
         Ok(stmts)
     }
 
-    fn stmts_inner(&mut self) -> R<Vec<Stmt>> {
+    fn stmts_inner(&mut self, open: Span) -> R<Vec<Stmt>> {
         self.with(Ctx::BLOCK, |p| {
             let mut stmts = Vec::new();
             while !p.at("}") {
-                if p.at_eof() {
-                    return p.error("expected a statement or '}'");
+                // A declaration cannot appear in a block: the `}` that should
+                // have ended this block is missing. One error, and the block
+                // ends here so the declaration is read normally.
+                if p.peek().nl_before && p.at_declaration() {
+                    let line_start = p.peek().span.start;
+                    let message = "this '{' is never closed; add '}' before the next declaration";
+                    let fix = Span {
+                        start: line_start,
+                        end: line_start,
+                    };
+                    p.record(Diagnostic::new(open, message).suggest(fix, "}\n"));
+                    return Ok(stmts);
                 }
-                stmts.push(p.stmt()?);
-                p.sep()?;
+                if p.at_eof() {
+                    // Reported after the last token; the brace goes at the
+                    // very end of the file.
+                    let end = p.peek().span;
+                    let missing = Diagnostic::new(p.here(), "expected a statement or '}'");
+                    return Err(missing.suggest(
+                        Span {
+                            start: end.start,
+                            end: end.start,
+                        },
+                        "}",
+                    ));
+                }
+                let from = p.pos;
+                match p.stmt() {
+                    Ok(stmt) => stmts.push(stmt),
+                    Err(d) => {
+                        p.record(d);
+                        p.skip_statement(from);
+                        continue;
+                    }
+                }
+                if let Err(d) = p.sep(true) {
+                    let hint = Self::is_keyword_hint(&d);
+                    p.record(d);
+                    if hint {
+                        p.skip_statement(p.pos);
+                    }
+                }
             }
             p.bump();
             Ok(stmts)
@@ -712,6 +1184,7 @@ impl Parser<'_> {
         if self.at("let") || self.at("var") {
             let mutable = self.bump().kind == TokenKind::Sym("var");
             let pattern = self.pattern()?;
+            self.missing_colon(pattern.span.end)?;
             let ty = if self.eat(":") {
                 Some(self.ty()?)
             } else {
@@ -747,6 +1220,7 @@ impl Parser<'_> {
             })
         } else if self.eat("for") {
             let pattern = self.pattern()?;
+            self.marks.for_in.push(self.start());
             if !self.eat("in") {
                 if self.norwegian && self.at_word("i") {
                     self.bump();
@@ -809,7 +1283,13 @@ impl Parser<'_> {
                 self.expect("=", "'=' after the pattern in 'let'")?;
                 Cond::Let(pattern, self.cond_expr()?)
             } else {
-                Cond::Expr(self.cond_expr()?)
+                let cond = self.cond_expr()?;
+                if self.at("=") && !self.nl() {
+                    let span = self.peek().span;
+                    let d = Diagnostic::new(span, "'=' assigns; to compare two values use '=='");
+                    return Err(d.suggest(span, "=="));
+                }
+                Cond::Expr(cond)
             });
             if !self.eat(",") {
                 return Ok(conds);
@@ -981,6 +1461,9 @@ impl Parser<'_> {
             }
             _ => return self.postfix(),
         };
+        if matches!(op, UnOp::Neg | UnOp::Not | UnOp::BitNot) {
+            self.marks.prefix.push(self.start());
+        }
         self.bump();
         let operand = self.nested(Self::unary)?;
         self.grow(1)?;
@@ -992,7 +1475,7 @@ impl Parser<'_> {
 
     /// The name after `.` or `?.`. Reserved words are fine here (`a.is`,
     /// and in Norwegian mode `klokke.vent`), so the source text is used.
-    fn member_name(&mut self) -> R<Ident> {
+    fn member_name(&mut self, what: &str) -> R<Ident> {
         let token = self.peek().clone();
         let text = &self.src[token.span.start..token.span.end];
         match token.kind {
@@ -1003,7 +1486,7 @@ impl Parser<'_> {
                     span: token.span,
                 })
             }
-            _ => self.ident("a name after '.'"),
+            _ => self.ident(what),
         }
     }
 
@@ -1082,7 +1565,7 @@ impl Parser<'_> {
                     name: n.to_string(),
                     span: self.bump().span,
                 },
-                _ => self.member_name()?,
+                _ => self.member_name("a name after '.'")?,
             };
             if optional {
                 Box::new(move |base| ExprKind::OptMember(base, name))
@@ -1155,6 +1638,10 @@ impl Parser<'_> {
             TokenKind::Sym("true") | TokenKind::Sym("false") => {
                 ExprKind::Bool(self.bump().kind == TokenKind::Sym("true"))
             }
+            TokenKind::Error => {
+                self.bump();
+                ExprKind::Error
+            }
             TokenKind::Sym("nil") => {
                 self.bump();
                 ExprKind::Nil
@@ -1184,8 +1671,9 @@ impl Parser<'_> {
                 }
             }
             TokenKind::Sym(".") => {
+                self.marks.leading_dots.push(self.start());
                 self.bump();
-                ExprKind::ImplicitMember(self.ident("a name after '.'")?)
+                ExprKind::ImplicitMember(self.member_name("a name after '.'")?)
             }
             TokenKind::Sym("if") => return self.if_expr(),
             TokenKind::Sym("match") => self.match_expr()?,
@@ -1332,7 +1820,7 @@ impl Parser<'_> {
                     body,
                 });
                 if !p.eat(",") {
-                    p.sep()?;
+                    p.sep(false)?;
                 }
             }
             p.bump();
@@ -1345,16 +1833,19 @@ impl Parser<'_> {
         self.nested(|p| {
             p.expect("{", "'{'")?;
             let save = p.pos;
+            let marks = p.marks.lens();
             let (params, ret) = match p.closure_head() {
                 Ok(Some(head)) => head,
                 // Not a parameter list after all: it is the first statement.
                 _ => {
                     p.pos = save;
+                    p.marks.truncate(marks);
                     (Vec::new(), None)
                 }
             };
-            let start = p.tokens[save - 1].span.start;
-            let stmts = p.stmts()?;
+            let open = p.tokens[save - 1].span;
+            let start = open.start;
+            let stmts = p.stmts(open)?;
             Ok(Closure {
                 params,
                 ret,
@@ -1417,6 +1908,9 @@ impl Parser<'_> {
     fn pattern_number(&mut self) -> R<Expr> {
         let start = self.start();
         let negative = self.eat("-");
+        if negative {
+            self.marks.prefix.push(self.last_start());
+        }
         if !matches!(self.peek().kind, TokenKind::Int(_) | TokenKind::Float(_)) {
             return self.error("expected a number");
         }
@@ -1460,7 +1954,7 @@ impl Parser<'_> {
                 }
                 let mut path = vec![first];
                 while self.eat(".") {
-                    path.push(self.ident("a case name after '.'")?);
+                    path.push(self.member_name("a case name after '.'")?);
                 }
                 let name = path.pop().unwrap_or_else(|| Ident {
                     name,
@@ -1473,8 +1967,9 @@ impl Parser<'_> {
                 })
             }
             TokenKind::Sym(".") => {
+                self.marks.leading_dots.push(self.start());
                 self.bump();
-                let name = self.ident("a case name after '.'")?;
+                let name = self.member_name("a case name after '.'")?;
                 Ok(PatternKind::Case {
                     path: Vec::new(),
                     name,
@@ -1518,5 +2013,48 @@ impl Parser<'_> {
                 pattern: p.pattern()?,
             })
         })
+    }
+}
+
+/// Edit distance between two short words, counted in characters, where
+/// swapping two neighbouring letters (`whiel`, `enmu`) costs one edit.
+fn edit_distance(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
+        }
+    }
+    d[a.len()][b.len()]
+}
+
+/// Keeps a stack of open brackets while skipping after an error. A `}`
+/// closes the nearest `{` and abandons any `(` or `[` left open inside it,
+/// so a missing `)` cannot swallow the rest of the file.
+fn track_bracket(open: &mut Vec<&'static str>, kind: &TokenKind) {
+    match kind {
+        TokenKind::Sym(sym @ ("{" | "(" | "[")) => open.push(sym),
+        TokenKind::Sym("}") => {
+            if open.contains(&"{") {
+                while open.pop().is_some_and(|b| b != "{") {}
+            }
+        }
+        TokenKind::Sym(")") if open.last() == Some(&"(") => drop(open.pop()),
+        TokenKind::Sym("]") if open.last() == Some(&"[") => drop(open.pop()),
+        _ => {}
     }
 }

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closure
+// error: expected a statement or '}'
+// at: 1:26
+fn f() { let a = { x in x

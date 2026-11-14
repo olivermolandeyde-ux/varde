@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: component_decl
+// error: expected '(' to start the component's parameters
+// at: 1:13
+komponent K { }

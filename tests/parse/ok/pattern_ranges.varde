@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: pattern
+fn f() {
+    match v {
+        0..<10 => 1
+        10...20 => 2
+        -5..<0 => 3
+    }
+}

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive
+// error: 'funksjon' is a Norwegian keyword, but this file is in English mode
+// at: 1:1
+funksjon f() {}

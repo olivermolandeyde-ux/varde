@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocol_decl
+// error: expected a function requirement ('fn ...') or '}'
+// at: 1:14
+protocol P { var a: Int }

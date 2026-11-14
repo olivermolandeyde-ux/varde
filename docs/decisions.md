@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Beslutninger
 
 ## D1 – WASM-runtime som testverktøy i V0–V5
@@ -19,7 +20,7 @@ Maskinen er ARM64 macOS, og `qemu-user` finnes ikke på macOS. Avgjøres i V7. K
 Låst til Rust 1.99.1, samme som `tindr-os`, slik at krates som flyttes dit bygger likt.
 
 ## D6 – Hvor SPDX-linja står
-Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Unntak: Markdown (første linje i `STATE.md` er låst av loopen, og `AGENTS.md` skal være ordrett), `examples/01_teller.varde` (testes tegn for tegn mot `AGENTS.md`), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
+Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Markdown har den som HTML-kommentar på første linje (i `STATE.md` på siste linje, fordi første linje er låst av loopen). Unntak: `AGENTS.md` (skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
 
 ## D7 – Språk i spesifikasjonen
 `docs/spec.md` skrives på engelsk fordi den ligger tett på koden og leses av verktøy og agenter. Norsk språkguide og utviklerdokumentasjon på begge språk kommer i V9. Kontrakten (`docs/tindr-api.md`) er på norsk fordi OS-agenten leser den sammen med `FOR-TINDR.md`.
@@ -54,3 +55,12 @@ Valg: **(c)**, grense 1000. (a) virker ikke når kompilatoren selv skal kjøre s
 ## D15 – Meldinger til tjenester kan alltid feile
 Alternativer: (a) et kall til en krasjet tjeneste stopper også den som kalte, (b) kallet prøves automatisk på nytt, (c) alle meldingskall er `throws` sett fra den som kaller.
 Valg: **(c)**. (a) lar én feil velte hele systemet. (b) skjuler at en melding kan ha blitt utført to ganger. Med (c) må feilen håndteres der den oppstår (`try`), i tråd med resten av feilmodellen.
+
+## D16 – Stack i debug-bygg
+Parseren er rekursiv. Målt ved dybde 99: debug-bygg trengte opptil 2,3 MB stack (ca. 23 KB per nivå), release 384 KB. Testtråder har 2 MB, så debug-testene krasjet da `Diagnostic` vokste litt. Alternativer: (a) lavere dybdegrense, (b) større stack for tester (`RUST_MIN_STACK`), (c) `opt-level = 1` for `varde-syntax` i dev-profilen, (d) skrive om parseren uten rekursjon.
+Valg: **(c)**, målt til maks 448 KB. (a) svekker språket for å dekke over en byggeinnstilling. (b) skjuler problemet i tester og hjelper ikke andre debug-brukere. (d) er stort og kan vurderes senere. Testen `deepest_allowed_input_fits_in_one_mebibyte_of_stack` krever at det dypeste lovlige inndata får plass i 1 MiB, som er standardstacken i en WASM-modul (viktig for V9).
+
+## D17 – Hvordan `varde fmt` virker
+Alternativer: (a) skrive ut syntakstreet på nytt (som rustfmt), (b) skrive ut tokenene på nytt med faste regler for mellomrom og innrykk, og beholde forfatterens linjeskift (som gofmt), (c) bare rette innrykk.
+Valg: **(b)**. Kommentarer, tallskrivemåte (`1_000`, `0xff`) og strenger beholdes uten ekstra arbeid, og treet kan ikke endre seg fordi tokenene er de samme. Der mellomrom avhenger av betydning (generiske `<>` mot sammenligning, prefiks `-`, `.m` som kortform), legger parseren igjen posisjonsmerker som formatereren bruker. (a) gir automatisk linjebryting, men må flette inn kommentarer i et tre som ikke har plass til dem. (c) er for lite.
+Følge: ingen automatisk bryting av lange linjer (gofmt gjør det heller ikke); punktet «linjebrudd ved 100 tegn» i V2-planen utgår. Som sikkerhetsnett parser `fmt` resultatet og nekter å skrive hvis treet ble et annet. Utdata har alltid LF-linjeskift (CRLF gjøres om), fire mellomrom innrykk og ingen tabulatorer.

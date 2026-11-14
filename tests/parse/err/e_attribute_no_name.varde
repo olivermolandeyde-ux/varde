@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: attribute
+// error: expected an attribute name after '@'
+// at: 1:3
+@ fn f() {}

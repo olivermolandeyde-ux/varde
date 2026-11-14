@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: pattern, parg
+fn f() {
+    match v {
+        .ok(x) => x
+        Resultat.feil(kode: k, melding: _) => k
+        a.b.C.d => 0
+    }
+}

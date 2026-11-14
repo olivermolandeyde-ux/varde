@@ -118,6 +118,14 @@ const FRAGMENTS: &[&str] = &[
     "~",
     "\\u{",
     "é",
+    "\t",
+    " .25",
+    "3 .",
+    ".hvis",
+    "la",
+    "sann",
+    "\"\\(hvis a { 1 } ellers { 2 })\"",
+    "a.vent",
 ];
 
 fn input(rng: &mut Rng, seeds: &[String]) -> String {
@@ -180,6 +188,36 @@ fn parser_never_panics() {
     for i in 0..iters {
         let src = input(&mut rng, &seeds);
         let _ = varde_syntax::lex(&src);
+        // Recovery must finish, stay within the error limit, and agree with
+        // the first-error parser about the first error.
+        let (_, all) = varde_syntax::parse_all(&src);
+        assert!(all.len() <= 51, "{src:?}");
+        for d in &all {
+            assert!(
+                d.span.start <= d.span.end && d.span.end <= src.len(),
+                "{src:?}"
+            );
+            assert!(src.is_char_boundary(d.span.start) && src.is_char_boundary(d.span.end));
+            assert!(
+                varde_syntax::messages::lookup(&d.message).complete,
+                "{:?}",
+                d.message
+            );
+            if let Some(fix) = &d.suggestion {
+                let (start, end) = (fix.span.start, fix.span.end);
+                assert!(start <= end && end <= src.len(), "{src:?}");
+                assert!(
+                    src.is_char_boundary(start) && src.is_char_boundary(end),
+                    "{src:?}"
+                );
+                let _ = fix.apply(&src);
+            }
+        }
+        assert_eq!(
+            all.first(),
+            varde_syntax::parse(&src).err().as_ref(),
+            "{src:?}"
+        );
         match varde_syntax::parse(&src) {
             Ok(_) => parsed += 1,
             Err(d) => {
@@ -190,12 +228,18 @@ fn parser_never_panics() {
                     src.is_char_boundary(start) && src.is_char_boundary(end),
                     "{src:?}"
                 );
+                // Every message the parser can produce has a code and a translation.
+                let entry = varde_syntax::messages::lookup(&d.message);
+                assert!(entry.complete, "missing in catalogue: {:?}", d.message);
+                let _ = d.report("fuzz", &src, varde_syntax::Lang::Norwegian);
             }
         }
         match varde_cli::compile(&src) {
             Err(errors) => {
                 rejected += 1;
                 for d in &errors {
+                    let entry = varde_syntax::messages::lookup(&d.message);
+                    assert!(entry.complete, "missing in catalogue: {:?}", d.message);
                     // Rendering must cope with any span the compiler produced.
                     assert!(
                         d.span.start <= d.span.end && d.span.end <= src.len(),
@@ -252,6 +296,8 @@ fn vapi_parser_never_panics() {
                     d.span.start <= d.span.end && d.span.end <= src.len(),
                     "{src:?}"
                 );
+                let entry = varde_syntax::messages::lookup(&d.message);
+                assert!(entry.complete, "missing in catalogue: {:?}", d.message);
             }
         }
     }
@@ -260,4 +306,58 @@ fn vapi_parser_never_panics() {
         accepted > 0 && rejected > 0,
         "fuzzer must reach both outcomes"
     );
+}
+
+#[test]
+fn fmt_is_idempotent() {
+    use varde_syntax::fmt::{Keywords, format};
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["tests/run", "examples"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let mut rng = Rng(0x0f0f_1234_dead_beef);
+    let mut formatted = 0u64;
+    for _ in 0..iters {
+        let src = input(&mut rng, &seeds);
+        if varde_syntax::parse(&src).is_err() {
+            continue;
+        }
+        // Anything that parses must format; an error here is the safety
+        // net catching a formatter bug.
+        let out = format(&src, Keywords::Keep).unwrap_or_else(|e| panic!("{e:?}\nsource: {src:?}"));
+        let again = format(&out, Keywords::Keep).unwrap();
+        assert_eq!(again, out, "not idempotent\nsource: {src:?}");
+        let norsk = match format(&src, Keywords::Norwegian) {
+            Ok(text) => Some(text),
+            // Refusing because a name would become a keyword is correct;
+            // anything else (such as the safety net) is a formatter bug.
+            Err(e)
+                if e.iter()
+                    .all(|d| d.message.contains("is a keyword in Norwegian mode")) =>
+            {
+                None
+            }
+            Err(e) => panic!("{e:?}\nsource: {src:?}"),
+        };
+        if let Some(norsk) = norsk {
+            let english =
+                format(&norsk, Keywords::English).unwrap_or_else(|e| panic!("{e:?}\n{norsk:?}"));
+            assert_eq!(
+                format(&english, Keywords::Norwegian).unwrap(),
+                norsk,
+                "{src:?}"
+            );
+        }
+        formatted += 1;
+    }
+    println!("fuzz fmt: {iters} inputs, {formatted} formatted");
+    assert!(formatted > 0);
 }

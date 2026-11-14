@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: restart
+// error: expected an expression
+// at: 1:22
+tjeneste T { restart }

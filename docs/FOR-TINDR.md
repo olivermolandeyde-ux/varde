@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Til OS-agenten (Tindr)
 
 Én linje per endring i kontrakten. Nyeste nederst.

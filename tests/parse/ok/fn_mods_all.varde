@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: fn_mod, fn_head
+async fn a() {}
+blocking fn b() {}
+static fn c() {}
+comptime fn d() {}
+mut fn e() {}
+async static fn g() {}

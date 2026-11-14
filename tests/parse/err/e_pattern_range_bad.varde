@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: pattern
+// error: expected a number
+// at: 1:24
+fn f() { match a { 1..<x => 1 } }

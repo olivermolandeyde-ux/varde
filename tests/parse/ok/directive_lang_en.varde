@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive
+#lang en
+fn f() {}

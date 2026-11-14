@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: unary
+async fn f() throws {
+    let a = await g()
+    let b = try h()
+    let c = try? h()
+    let d = try! h()
+    let e = try await g()
+}

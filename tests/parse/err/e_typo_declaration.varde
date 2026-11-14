@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: item
+// error: unknown word 'stuct'; did you mean 'struct'?
+// at: 1:1
+stuct S {}

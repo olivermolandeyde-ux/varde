@@ -1,3 +1,4 @@
+<!-- SPDX-License-Identifier: Apache-2.0 -->
 # Tredjeparts kode
 
 Ingen tredjeparts kode er kopiert inn i repoet. Avhengigheter hentes av Cargo og er låst i `Cargo.lock`.

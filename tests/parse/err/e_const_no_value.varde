@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: const_decl
+// error: expected '=' and a value; a constant must have a value
+// at: 1:13
+const A: Int

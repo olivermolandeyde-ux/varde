@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match_expr, arm
+fn f() {
+    match form {
+        .sirkel(r) => r
+        .rektangel(b, h) => b * h
+        .punkt => 0
+    }
+}

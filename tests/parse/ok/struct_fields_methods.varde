@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: struct_decl, member, field
+struct P {
+    var x: Float
+    let y = 2.0
+    const K = 4
+    fn len() -> Float { x }
+}

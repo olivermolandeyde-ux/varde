@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: struct_decl
+// error: expected a member (let, var, fn, const, ...) or '}'
+// at: 2:14
+struct S {
+    var a = 1

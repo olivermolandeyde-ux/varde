@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: parg
+// error: expected a pattern
+// at: 1:23
+fn f() { match a { .x(=) => 1 } }

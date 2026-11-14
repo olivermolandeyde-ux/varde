@@ -656,3 +656,75 @@ fn error_spans_end_on_character_boundaries() {
             .starts_with("combining accent")
     );
 }
+
+/// The deepest input the limits allow must parse within 1 MiB of stack,
+/// the default stack of a WebAssembly module (docs/decisions.md D16).
+/// An overflow aborts the test binary, which fails the run.
+#[test]
+fn deepest_allowed_input_fits_in_one_mebibyte_of_stack() {
+    let cases = [
+        ("fn f() { ", "(", "1", ")", " }"),
+        ("fn f() { ", "[", "1", "]", " }"),
+        ("fn f() { ", "-", "1", "", " }"),
+        ("fn f() { ", "{", "1", "}", " }"),
+        ("fn f() { ", "f(", "1", ")", " }"),
+        ("fn f() { ", "if a {", "1", "}", " }"),
+        ("fn f() { ", "g { ", "1", " }", " }"),
+        ("fn f() { ", "match a { _ => ", "1", " }", " }"),
+        ("fn f() { ", "a[", "1", "]", " }"),
+        ("fn f() { ", "\"\\(", "1", ")\"", " }"),
+        ("fn f(a: ", "[", "Int", "]", ") {}"),
+        ("fn f() { ", "(", "a.b.c.d.e.f.g.h.i.j.k.l", ")", " }"),
+    ];
+    let build = |c: &(&str, &str, &str, &str, &str), n: usize| {
+        format!("{}{}{}{}{}", c.0, c.1.repeat(n), c.2, c.3.repeat(n), c.4)
+    };
+    // The largest depth each construct may reach.
+    let deepest: Vec<String> = cases
+        .iter()
+        .map(|c| {
+            let n = (1..200)
+                .take_while(|&n| parse(&build(c, n)).is_ok())
+                .last()
+                .unwrap_or(0);
+            assert!(n >= 15, "{:?} parses only to depth {n}", c.1);
+            build(c, n)
+        })
+        .collect();
+    let parsed = std::thread::Builder::new()
+        .stack_size(1024 * 1024)
+        .spawn(move || deepest.iter().filter(|s| parse(s).is_ok()).count())
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(parsed, cases.len());
+}
+
+#[test]
+fn lexer_keeps_comments_and_the_directive() {
+    let src = "#språk norsk // modus\n/// doc\nfunksjon f() { // slutt\n  /* a /* b */ c */ 1\n}\n// sist";
+    let lexed = lex(src).unwrap();
+    let texts: Vec<&str> = lexed
+        .comments
+        .iter()
+        .map(|s| &src[s.start..s.end])
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            "#språk norsk // modus",
+            "/// doc",
+            "// slutt",
+            "/* a /* b */ c */",
+            "// sist"
+        ]
+    );
+    // Comments are not tokens.
+    assert_eq!(
+        lexed.tokens.len(),
+        lex("#språk norsk\nfunksjon f() {\n 1\n}")
+            .unwrap()
+            .tokens
+            .len()
+    );
+}

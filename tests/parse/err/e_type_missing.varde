@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: type
+// error: expected a type
+// at: 1:11
+fn f() -> {}

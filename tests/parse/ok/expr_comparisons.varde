@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: expr
+fn f() {
+    let a = x == y
+    let b = x != y && x < y && x <= y && x > y && x >= y
+}
