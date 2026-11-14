@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: params, param
+fn f(a: Int, b: String = "x", c: Bool = true,) {}

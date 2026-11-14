@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+// error: expected ':' between key and value
+// at: 1:31
+fn f() { let d = ["a": 1, "b" 2] }

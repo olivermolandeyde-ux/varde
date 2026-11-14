@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+// error: unknown escape in string; use \n, \t, \r, \0, \\, \", \u{...} or \(...)
+// at: 1:12
+fn f() { "a\q" }

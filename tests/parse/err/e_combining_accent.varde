@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: param
+// error: combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring
+// at: 1:15
+fn f() { let å = 1 }

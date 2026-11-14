@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enum_decl, case, case_field
+enum Form {
+    sirkel(radius: Float)
+    rektangel(Float, høyde: Float)
+    punkt, linje
+    fn navn() -> String { "form" }
+}

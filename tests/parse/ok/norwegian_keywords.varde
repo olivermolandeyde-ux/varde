@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive, stmt, if_expr
+#språk norsk
+funksjon f(tall: [Int]) -> Int {
+    var s = 0
+    for t i tall {
+        hvis t < 0 { fortsett } ellers hvis t > 9 { bryt }
+        s += t
+    }
+    returner s
+}

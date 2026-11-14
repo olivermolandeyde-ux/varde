@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: fn_mod
+// error: this modifier is written twice
+// at: 1:7
+async async fn f() {}

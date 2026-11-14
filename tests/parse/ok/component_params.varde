@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: component_decl, params
+komponent Rad(tittel: String, verdi: Int = 0) {
+    vis { Tekst(tittel) }
+}

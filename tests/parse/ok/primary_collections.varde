@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+fn f() {
+    let a = []
+    let b = [1, 2, 3,]
+    let c = [:]
+    let d = ["a": 1, "b": 2]
+}

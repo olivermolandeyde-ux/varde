@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: pattern
+// error: expected a line break or ';' before this
+// at: 1:16
+fn f() { let 1 + = 2 }

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: component_decl, generics
+component Liste<T>(ting: [T]) {
+    view { Tekst("liste") }
+}

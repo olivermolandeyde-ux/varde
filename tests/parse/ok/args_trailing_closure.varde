@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: args, closure
+fn f() {
+    Knapp("Øk") { antall += 1 }
+    liste.map { x in x * 2 }
+    Kolonne { Tekst("a") }
+}

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: pattern
+fn f() {
+    match v {
+        (0, _) => 1
+        ((a, b), c) => 2
+        is Int => 3
+    }
+}

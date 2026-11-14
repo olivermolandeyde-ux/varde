@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: cond
+// error: expected '=' after the pattern in 'let'
+// at: 1:19
+fn f() { if let a b { } }

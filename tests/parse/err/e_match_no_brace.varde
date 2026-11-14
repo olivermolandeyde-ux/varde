@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match_expr
+// error: expected '{' after the value to match on
+// at: 1:18
+fn f() { match a }

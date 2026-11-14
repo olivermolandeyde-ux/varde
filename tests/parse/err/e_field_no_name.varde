@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: field
+// error: expected a field name
+// at: 1:16
+struct S { var = 1 }

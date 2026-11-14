@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: if_expr
+fn f() {
+    if a {
+        b()
+    }
+    else {
+        c()
+    }
+}

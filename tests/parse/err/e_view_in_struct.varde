@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: view_block
+// error: expected a member (let, var, fn, const, ...) or '}'
+// at: 1:12
+struct S { vis { } }

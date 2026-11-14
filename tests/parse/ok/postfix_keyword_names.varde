@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: name, postfix
+fn f() {
+    a.is(b)
+    a?.match
+    klokke.vent(1)
+}

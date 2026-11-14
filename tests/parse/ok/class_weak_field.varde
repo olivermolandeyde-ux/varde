@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: class_decl, field
+class Node {
+    weak var forelder: Node?
+    var barn: [Node] = []
+}

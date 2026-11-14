@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: uses
+// error: expected ':' and a handle type after the name
+// at: 1:20
+app A { uses filer }

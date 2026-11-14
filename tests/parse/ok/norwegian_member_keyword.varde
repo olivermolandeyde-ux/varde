@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive, name
+#språk norsk
+funksjon f() {
+    klokke.vent(1)
+    a.er
+}

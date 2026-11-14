@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: service_decl, message, restart, uses
+tjeneste Lager {
+    uses logg: Log
+    var n = 0
+    melding legg(antall: Int) throws -> Int {
+        n += antall
+        n
+    }
+    restart .alltid(maks: 3, perSekunder: 60)
+}

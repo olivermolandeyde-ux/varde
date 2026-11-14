@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: unary
+fn f() {
+    let a = -x
+    let b = !ok
+    let c = ~bits
+    let d = - -x
+}

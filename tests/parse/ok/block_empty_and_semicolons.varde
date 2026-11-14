@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: block, stmt
+fn f() { a; b; c }

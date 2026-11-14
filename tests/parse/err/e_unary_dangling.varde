@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: unary
+// error: expected an expression
+// at: 1:20
+fn f() { let a = - }

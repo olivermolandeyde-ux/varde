@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: block
+fn f() -> Int {
+    let a = 1
+    a + 1
+}

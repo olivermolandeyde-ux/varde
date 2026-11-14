@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+// error: expected digits after the number prefix
+// at: 1:10
+fn f() { 0x }

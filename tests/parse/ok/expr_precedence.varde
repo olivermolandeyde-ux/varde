@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: expr
+fn f() {
+    let a = 1 + 2 * 3 - 4 / 5 % 6
+    let b = a << 1 | a >> 2 & 3 ^ 4
+    let c = x && y || !z
+    let d = p ?? q ?? r
+}

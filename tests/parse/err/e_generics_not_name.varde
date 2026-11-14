@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: gparam
+// error: expected a type parameter name
+// at: 1:6
+fn f<1>() {}

@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: primary
+fn f() {
+    Kolonne(avstand: .m)
+    let r = .nord
+}

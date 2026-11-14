@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: member, attribute
+struct S {
+    @tilstand pub var a = 0
+    pub fn f() {}
+}

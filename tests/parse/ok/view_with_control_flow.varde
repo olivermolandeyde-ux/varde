@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: view_block, if_expr
+app A {
+    @tilstand var liste: [Int] = []
+    vis {
+        if liste.erTom {
+            Tekst("tom")
+        } else {
+            for x in liste { Tekst("\(x)") }
+        }
+    }
+}

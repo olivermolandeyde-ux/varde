@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: message
+// error: expected a member (let, var, fn, const, ...) or '}'
+// at: 1:14
+tjeneste T { melding () {} }

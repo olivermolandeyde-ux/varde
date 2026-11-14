@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: postfix
+fn f() {
+    let a = t.0.1
+}

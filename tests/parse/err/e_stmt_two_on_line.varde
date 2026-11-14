@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: stmt
+// error: expected a line break or ';' before this
+// at: 1:12
+fn f() { a b }

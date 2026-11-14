@@ -216,7 +216,18 @@ impl Parser<'_> {
     }
 
     fn error<T>(&self, message: impl Into<String>) -> R<T> {
-        Err(Diagnostic::new(self.peek().span, message))
+        Err(Diagnostic::new(self.here(), message))
+    }
+
+    /// Where an error at the cursor is reported. At the end of the file
+    /// that is just after the last token, not on an empty line below it.
+    fn here(&self) -> Span {
+        let token = self.peek();
+        if token.kind == TokenKind::Eof && self.pos > 0 {
+            let end = self.tokens[self.pos - 1].span.end;
+            return Span { start: end, end };
+        }
+        token.span
     }
 
     fn expect(&mut self, sym: &str, what: &str) -> R<Span> {
@@ -853,7 +864,8 @@ impl Parser<'_> {
                     1
                 };
                 if optionals > 8 {
-                    return p.error("too many '?' on one type (limit 8)");
+                    let at = p.tokens[p.pos - 1].span;
+                    return Err(Diagnostic::new(at, "too many '?' on one type (limit 8)"));
                 }
             }
             for _ in 0..optionals {
@@ -952,8 +964,10 @@ impl Parser<'_> {
             let mut stmts = Vec::new();
             while !p.at("}") {
                 if p.at_eof() {
+                    // Reported after the last token; the brace goes at the
+                    // very end of the file.
                     let end = p.peek().span;
-                    let missing = Diagnostic::new(end, "expected a statement or '}'");
+                    let missing = Diagnostic::new(p.here(), "expected a statement or '}'");
                     return Err(missing.suggest(
                         Span {
                             start: end.start,

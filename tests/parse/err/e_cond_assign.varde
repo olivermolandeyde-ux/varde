@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: cond
+// error: '=' assigns; to compare two values use '=='
+// at: 1:15
+fn f() { if a = b { } }

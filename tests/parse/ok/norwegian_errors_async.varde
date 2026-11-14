@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: directive, do_expr, unary
+#språk norsk
+asynk funksjon f() kaster -> Int {
+    gjør { prøv vent g() } fang { kast feil }
+    la a = sann && !usann
+    returner 1
+}

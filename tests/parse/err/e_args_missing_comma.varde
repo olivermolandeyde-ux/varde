@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: args
+// error: expected ',' or ')'
+// at: 1:14
+fn f() { g(a b) }

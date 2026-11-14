@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: attribute
+@a @b(1)
+@c
+pub fn f() {}

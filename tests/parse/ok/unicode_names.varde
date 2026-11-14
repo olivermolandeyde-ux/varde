@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: param, primary
+fn 名前() {
+    let größe = 1
+    let blåbær = größe
+}

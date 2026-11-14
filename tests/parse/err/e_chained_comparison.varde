@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: expr
+// error: comparison and range operators cannot be chained; use '&&' or parentheses
+// at: 1:16
+fn f() { a < b < c }

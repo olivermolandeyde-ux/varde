@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: struct_decl, conforms, generics
+struct Stabel<T>: Sequence, Equatable {
+    var e: [T] = []
+}

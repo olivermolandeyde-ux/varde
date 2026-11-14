@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: case_field
+// error: expected a type
+// at: 1:12
+enum E { a(: Int) }
