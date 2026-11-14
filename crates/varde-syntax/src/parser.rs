@@ -321,13 +321,33 @@ impl Parser<'_> {
     fn skip_item(&mut self, from: usize) {
         let mut open = Vec::new();
         while !self.at_eof() {
-            if open.is_empty() && self.pos > from && self.peek().nl_before && self.at_item_start() {
+            // A `(` or `[` left open on an earlier line does not hide a line
+            // that starts a declaration; only an open `{` does.
+            if !open.contains(&"{")
+                && self.pos > from
+                && self.peek().nl_before
+                && (self.at_item_start() || self.at_mistyped_declaration())
+            {
                 return;
             }
             let kind = self.peek().kind.clone();
             track_bracket(&mut open, &kind);
             self.bump();
         }
+    }
+
+    /// `enmu E {`: a word one typo away from a declaration keyword.
+    fn at_mistyped_declaration(&self) -> bool {
+        const DECLARATIONS: &[&str] = &[
+            "fn", "struct", "class", "enum", "protocol", "extend", "const", "import",
+        ];
+        let token = self.peek();
+        let TokenKind::Ident(word) = &token.kind else {
+            return false;
+        };
+        self.keyword_hint(word, token.span)
+            .and_then(|d| d.suggestion)
+            .is_some_and(|s| DECLARATIONS.contains(&s.replacement.as_str()))
     }
 
     fn at_item_start(&self) -> bool {
@@ -339,8 +359,10 @@ impl Parser<'_> {
             || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
     }
 
-    /// Requires the end of a statement or declaration.
-    fn sep(&mut self) -> R<()> {
+    /// Requires the end of a statement or declaration. In a block
+    /// (`statement` is true) a missing `;` between two complete statements
+    /// gets a suggestion; elsewhere a `;` would not be the fix.
+    fn sep(&mut self, statement: bool) -> R<()> {
         if self.eat(";") || self.at("}") || self.at_eof() || self.peek().nl_before {
             return Ok(());
         }
@@ -351,12 +373,87 @@ impl Parser<'_> {
         {
             return Err(hint);
         }
-        let at = Span {
-            start: prev.span.end,
-            end: prev.span.end,
-        };
         let d = Diagnostic::new(self.peek().span, "expected a line break or ';' before this");
-        Err(d.suggest(at, ";"))
+        let ends = matches!(
+            prev.kind,
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::Sym(")" | "]" | "}" | "self" | "true" | "false" | "nil")
+        );
+        let starts = matches!(
+            self.peek().kind,
+            TokenKind::Ident(_)
+                | TokenKind::Int(_)
+                | TokenKind::Float(_)
+                | TokenKind::Str(_)
+                | TokenKind::Sym(
+                    "let"
+                        | "var"
+                        | "return"
+                        | "break"
+                        | "continue"
+                        | "throw"
+                        | "while"
+                        | "for"
+                        | "guard"
+                        | "defer"
+                        | "if"
+                        | "match"
+                        | "do"
+                        | "self"
+                        | "await"
+                        | "try"
+                )
+        );
+        if statement && ends && starts {
+            let at = Span {
+                start: prev.span.end,
+                end: prev.span.end,
+            };
+            return Err(d.suggest(at, ";"));
+        }
+        Err(d)
+    }
+
+    /// The error came from a name that looks like a keyword, so the rest of
+    /// the line was probably meant as part of that keyword's construct.
+    fn is_keyword_hint(d: &Diagnostic) -> bool {
+        d.message.starts_with("unknown word") || d.message.contains("is a Norwegian keyword")
+    }
+
+    /// A declaration starts here: `fn` (after any modifiers), `struct`, ...
+    fn at_declaration(&self) -> bool {
+        let mut i = 0;
+        while matches!(
+            self.peek_at(i).kind,
+            TokenKind::Sym("async" | "blocking" | "mut" | "static" | "comptime")
+        ) {
+            i += 1;
+        }
+        if Self::is_sym(self.peek_at(i), "fn") {
+            return true;
+        }
+        const WORDS: &[&str] = &[
+            "struct", "class", "enum", "protocol", "extend", "import", "pub", "@",
+        ];
+        WORDS.iter().any(|w| self.at(w))
+            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+    }
+
+    /// `var a Int`: a type name right after the name means a missing `:`.
+    fn missing_colon(&self, name_end: usize) -> R<()> {
+        let next = self.peek();
+        if matches!(next.kind, TokenKind::Ident(_)) && !next.nl_before {
+            let gap = Span {
+                start: name_end,
+                end: next.span.start,
+            };
+            let d = Diagnostic::new(next.span, "expected ':' between the name and its type");
+            return Err(d.suggest(gap, ": "));
+        }
+        Ok(())
     }
 
     /// An error for a name that looks like a mistyped or Norwegian keyword.
@@ -368,9 +465,24 @@ impl Parser<'_> {
                 format!("'{word}' is a Norwegian keyword, but this file is in English mode");
             return Some(Diagnostic::new(span, message).suggest(span, *english));
         }
+        // Contextual words are real words, just in the wrong place.
+        const CONTEXTUAL: &[&str] = &[
+            "app",
+            "vis",
+            "view",
+            "component",
+            "komponent",
+            "service",
+            "tjeneste",
+            "message",
+            "melding",
+            "uses",
+            "restart",
+            "case",
+        ];
         // Very short names are one edit away from many keywords; no guess.
         let len = word.chars().count();
-        if len < 3 {
+        if len < 3 || CONTEXTUAL.contains(&word) {
             return None;
         }
         let limit = if len <= 4 { 1 } else { 2 };
@@ -417,15 +529,35 @@ impl Parser<'_> {
                 // closer: probably a missing closing bracket.
                 let next = p.peek();
                 let closer = matches!(next.kind, TokenKind::Sym(")" | "]" | "}" | ">"));
+                if Self::is_sym(next, "=") {
+                    let span = next.span;
+                    let d = Diagnostic::new(span, "'=' assigns; to compare two values use '=='");
+                    return Err(d.suggest(span, "=="));
+                }
+                let value_follows = matches!(
+                    next.kind,
+                    TokenKind::Ident(_)
+                        | TokenKind::Int(_)
+                        | TokenKind::Float(_)
+                        | TokenKind::Str(_)
+                        | TokenKind::Sym(
+                            "(" | "[" | "." | "-" | "!" | "self" | "true" | "false" | "nil"
+                        )
+                );
                 let fix = if next.nl_before || closer || p.at_eof() {
-                    close
+                    Some(close)
+                } else if value_follows {
+                    Some(",")
                 } else {
-                    ","
+                    None
                 };
                 let at = p.tokens[p.pos.saturating_sub(1)].span.end;
                 let message = format!("expected ',' or '{close}'");
                 let d = Diagnostic::new(next.span, message);
-                return Err(d.suggest(Span { start: at, end: at }, fix));
+                return Err(match fix {
+                    Some(fix) => d.suggest(Span { start: at, end: at }, fix),
+                    None => d,
+                });
             }
             Ok(items)
         })
@@ -445,8 +577,12 @@ impl Parser<'_> {
                     continue;
                 }
             }
-            if let Err(d) = self.sep() {
+            if let Err(d) = self.sep(false) {
+                let hint = Self::is_keyword_hint(&d);
                 self.record(d);
+                if hint {
+                    self.skip_item(self.pos);
+                }
             }
         }
         let mut items = Vec::new();
@@ -460,8 +596,12 @@ impl Parser<'_> {
                     continue;
                 }
             }
-            if let Err(d) = self.sep() {
+            if let Err(d) = self.sep(false) {
+                let hint = Self::is_keyword_hint(&d);
                 self.record(d);
+                if hint {
+                    self.skip_item(self.pos);
+                }
             }
         }
         File {
@@ -533,7 +673,7 @@ impl Parser<'_> {
                     return self.error("expected a function requirement ('fn ...') or '}'");
                 }
                 fns.push(self.fn_decl(false)?);
-                self.sep()?;
+                self.sep(false)?;
             }
             self.bump();
             ItemKind::Protocol(ProtocolDecl {
@@ -746,8 +886,12 @@ impl Parser<'_> {
                         continue;
                     }
                 }
-                if let Err(d) = p.sep() {
+                if let Err(d) = p.sep(false) {
+                    let hint = Self::is_keyword_hint(&d);
                     p.record(d);
+                    if hint {
+                        p.skip_statement(p.pos);
+                    }
                 }
             }
             p.bump();
@@ -770,6 +914,7 @@ impl Parser<'_> {
                 return self.error("expected 'var' or 'let' after 'weak'");
             }
             let name = self.ident("a field name")?;
+            self.missing_colon(name.span.end)?;
             let ty = if self.eat(":") {
                 Some(self.ty()?)
             } else {
@@ -811,6 +956,15 @@ impl Parser<'_> {
             self.bump();
             MemberKind::Restart(self.expr()?)
         } else if body == Body::Enum && self.at_ident() && attrs.is_empty() && !public {
+            if self.at_word("case") && matches!(self.peek_at(1).kind, TokenKind::Ident(_)) {
+                let span = self.peek().span;
+                let whole = Span {
+                    start: span.start,
+                    end: self.peek_at(1).span.start,
+                };
+                let message = "enum cases are written without 'case'";
+                return Err(Diagnostic::new(span, message).suggest(whole, ""));
+            }
             loop {
                 let name = self.ident("a case name")?;
                 let mut fields = Vec::new();
@@ -835,6 +989,12 @@ impl Parser<'_> {
                 }
             }
         } else {
+            let token = self.peek().clone();
+            if let TokenKind::Ident(word) = &token.kind
+                && let Some(hint) = self.keyword_hint(word, token.span)
+            {
+                return Err(hint);
+            }
             return self.error("expected a member (let, var, fn, const, ...) or '}'");
         };
         Ok(Some(Member {
@@ -935,8 +1095,8 @@ impl Parser<'_> {
     fn block(&mut self) -> R<Block> {
         self.nested(|p| {
             let start = p.start();
-            p.expect("{", "'{'")?;
-            let stmts = p.stmts()?;
+            let open = p.expect("{", "'{'")?;
+            let stmts = p.stmts(open)?;
             Ok(Block {
                 stmts,
                 span: p.span_from(start),
@@ -945,9 +1105,9 @@ impl Parser<'_> {
     }
 
     /// Statements up to and including the closing `}`.
-    fn stmts(&mut self) -> R<Vec<Stmt>> {
+    fn stmts(&mut self, open: Span) -> R<Vec<Stmt>> {
         let (stmts, built) = self.measured(|p| {
-            let stmts = p.stmts_inner()?;
+            let stmts = p.stmts_inner(open)?;
             p.grow(2)?;
             Ok(stmts)
         })?;
@@ -955,10 +1115,23 @@ impl Parser<'_> {
         Ok(stmts)
     }
 
-    fn stmts_inner(&mut self) -> R<Vec<Stmt>> {
+    fn stmts_inner(&mut self, open: Span) -> R<Vec<Stmt>> {
         self.with(Ctx::BLOCK, |p| {
             let mut stmts = Vec::new();
             while !p.at("}") {
+                // A declaration cannot appear in a block: the `}` that should
+                // have ended this block is missing. One error, and the block
+                // ends here so the declaration is read normally.
+                if p.peek().nl_before && p.at_declaration() {
+                    let line_start = p.peek().span.start;
+                    let message = "this '{' is never closed; add '}' before the next declaration";
+                    let fix = Span {
+                        start: line_start,
+                        end: line_start,
+                    };
+                    p.record(Diagnostic::new(open, message).suggest(fix, "}\n"));
+                    return Ok(stmts);
+                }
                 if p.at_eof() {
                     // Reported after the last token; the brace goes at the
                     // very end of the file.
@@ -981,8 +1154,12 @@ impl Parser<'_> {
                         continue;
                     }
                 }
-                if let Err(d) = p.sep() {
+                if let Err(d) = p.sep(true) {
+                    let hint = Self::is_keyword_hint(&d);
                     p.record(d);
+                    if hint {
+                        p.skip_statement(p.pos);
+                    }
                 }
             }
             p.bump();
@@ -995,6 +1172,7 @@ impl Parser<'_> {
         if self.at("let") || self.at("var") {
             let mutable = self.bump().kind == TokenKind::Sym("var");
             let pattern = self.pattern()?;
+            self.missing_colon(pattern.span.end)?;
             let ty = if self.eat(":") {
                 Some(self.ty()?)
             } else {
@@ -1630,7 +1808,7 @@ impl Parser<'_> {
                     body,
                 });
                 if !p.eat(",") {
-                    p.sep()?;
+                    p.sep(false)?;
                 }
             }
             p.bump();
@@ -1653,8 +1831,9 @@ impl Parser<'_> {
                     (Vec::new(), None)
                 }
             };
-            let start = p.tokens[save - 1].span.start;
-            let stmts = p.stmts()?;
+            let open = p.tokens[save - 1].span;
+            let start = open.start;
+            let stmts = p.stmts(open)?;
             Ok(Closure {
                 params,
                 ret,
@@ -1825,22 +2004,30 @@ impl Parser<'_> {
     }
 }
 
-/// Levenshtein distance between two short words, counted in characters.
+/// Edit distance between two short words, counted in characters, where
+/// swapping two neighbouring letters (`whiel`, `enmu`) costs one edit.
 fn edit_distance(a: &str, b: &str) -> usize {
-    let b: Vec<char> = b.chars().collect();
-    let mut row: Vec<usize> = (0..=b.len()).collect();
-    for (i, ca) in a.chars().enumerate() {
-        let mut diagonal = row[0];
-        row[0] = i + 1;
-        for (j, cb) in b.iter().enumerate() {
-            let next = (diagonal + usize::from(ca != *cb))
-                .min(row[j] + 1)
-                .min(row[j + 1] + 1);
-            diagonal = row[j + 1];
-            row[j + 1] = next;
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut d = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for (i, row) in d.iter_mut().enumerate() {
+        row[0] = i;
+    }
+    for (j, cell) in d[0].iter_mut().enumerate() {
+        *cell = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let mut best = (d[i - 1][j] + 1)
+                .min(d[i][j - 1] + 1)
+                .min(d[i - 1][j - 1] + cost);
+            if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
+                best = best.min(d[i - 2][j - 2] + 1);
+            }
+            d[i][j] = best;
         }
     }
-    row[b.len()]
+    d[a.len()][b.len()]
 }
 
 /// Keeps a stack of open brackets while skipping after an error. A `}`

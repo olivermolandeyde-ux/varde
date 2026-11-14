@@ -143,3 +143,47 @@ fn very_short_names_are_not_guessed() {
         );
     }
 }
+
+#[test]
+fn review_suggestions_fix_the_code() {
+    let cases = [
+        (
+            "struct S {\n    var a Int\n}",
+            "struct S {\n    var a: Int\n}",
+        ),
+        (
+            "fn f() {\n    let x Int = 1\n}",
+            "fn f() {\n    let x: Int = 1\n}",
+        ),
+        ("enum E { case a }", "enum E { a }"),
+        (
+            "fn f() {\n    let a = (b = 2)\n}",
+            "fn f() {\n    let a = (b == 2)\n}",
+        ),
+        (
+            "fn a() {\n    print(\"x\")\n\nfn b() {}\n",
+            "fn a() {\n    print(\"x\")\n\n}\nfn b() {}\n",
+        ),
+    ];
+    for (src, expected) in cases {
+        let (_, result) = fixed(src);
+        assert_eq!(result, expected, "{src:?}");
+        assert!(parse_all(&result).1.is_empty(), "{result:?}");
+    }
+}
+
+#[test]
+fn no_semicolon_suggestion_where_it_cannot_help() {
+    for src in [
+        "struct S {\n    var a = 1 2\n}",
+        "enum E { a b }",
+        "fn f() { let 1 + = 2 }",
+        "fn f() {\n    whle x < 3 { }\n}",
+        "fn f() { g(a b) }",
+    ] {
+        for d in parse_all(src).1 {
+            let semicolon = d.suggestion.as_ref().is_some_and(|s| s.replacement == ";");
+            assert!(!semicolon, "{src:?}: {:?}", d.message);
+        }
+    }
+}

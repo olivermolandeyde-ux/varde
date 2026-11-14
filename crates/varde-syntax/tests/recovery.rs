@@ -134,3 +134,37 @@ fn an_unclosed_paren_in_a_skipped_statement_does_not_swallow_the_block() {
     assert_eq!(errs.len(), 1, "{errs:?}");
     assert_eq!(file.items.len(), 2);
 }
+
+#[test]
+fn review_cases_give_one_message_each() {
+    // (source, expected messages in order) from the V2 review.
+    let cases: &[(&str, &[&str])] = &[
+        (
+            "fn a() {\n    print(\"x\")\n\nfn b() {\n    print(\"y\")\n}\n",
+            &["this '{' is never closed; add '}' before the next declaration"],
+        ),
+        (
+            "fn f() {\n    whle x < 3 { }\n}\n",
+            &["unknown word 'whle'; did you mean 'while'?"],
+        ),
+        (
+            "fn f() {\n    hvis x == 1 { }\n}\n",
+            &["'hvis' is a Norwegian keyword, but this file is in English mode"],
+        ),
+        (
+            "struct S {\n    vra a: Int\n}\n",
+            &["unknown word 'vra'; did you mean 'var'?"],
+        ),
+        (
+            "fn ( {}\nenmu E { a }\nfn ok() {}\n",
+            &[
+                "expected a function name after 'fn'",
+                "unknown word 'enmu'; did you mean 'enum'?",
+            ],
+        ),
+    ];
+    for (src, expected) in cases {
+        let found: Vec<String> = parse_all(src).1.into_iter().map(|d| d.message).collect();
+        assert_eq!(&found, expected, "{src:?}");
+    }
+}

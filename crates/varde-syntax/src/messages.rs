@@ -180,6 +180,21 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'=' tilordner; bruk '==' for å sammenligne to verdier",
     ),
     (
+        "E0125",
+        "this '{' is never closed; add '}' before the next declaration",
+        "denne '{' lukkes aldri; legg til '}' før neste deklarasjon",
+    ),
+    (
+        "E0127",
+        "expected ':' between the name and its type",
+        "forventet ':' mellom navnet og typen",
+    ),
+    (
+        "E0128",
+        "enum cases are written without 'case'",
+        "tilfeller i en enum skrives uten 'case'",
+    ),
+    (
         "E0126",
         "too many errors; stopping after 50",
         "for mange feil; stopper etter 50",

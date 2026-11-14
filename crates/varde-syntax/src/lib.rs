@@ -114,14 +114,17 @@ impl Diagnostic {
             "^".repeat(width),
         );
         if let Some(s) = &self.suggestion {
+            // A trailing line break in a fix is not shown; it would split
+            // the help line.
+            let shown = s.replacement.trim_end_matches('\n');
             let empty = s.span.start == s.span.end;
             let advice = match (lang, empty, s.replacement.is_empty()) {
-                (Lang::English, true, _) => format!("insert `{}`", s.replacement),
+                (Lang::English, true, _) => format!("insert `{shown}`"),
                 (Lang::English, false, true) => "remove this".to_string(),
-                (Lang::English, false, false) => format!("write `{}` instead", s.replacement),
-                (Lang::Norwegian, true, _) => format!("sett inn `{}`", s.replacement),
+                (Lang::English, false, false) => format!("write `{shown}` instead"),
+                (Lang::Norwegian, true, _) => format!("sett inn `{shown}`"),
                 (Lang::Norwegian, false, true) => "fjern dette".to_string(),
-                (Lang::Norwegian, false, false) => format!("skriv `{}` i stedet", s.replacement),
+                (Lang::Norwegian, false, false) => format!("skriv `{shown}` i stedet"),
             };
             out.push_str(&format!("{gutter} = {help}: {advice}\n"));
         }

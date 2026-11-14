@@ -624,7 +624,10 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0122 | '…' is a Norwegian keyword, but this file is in English mode | '…' er et norsk nøkkelord, men denne fila er i engelsk modus |
 | E0123 | unknown word '…'; did you mean '…'? | ukjent ord '…'; mente du '…'? |
 | E0124 | '=' assigns; to compare two values use '==' | '=' tilordner; bruk '==' for å sammenligne to verdier |
+| E0125 | this '{' is never closed; add '}' before the next declaration | denne '{' lukkes aldri; legg til '}' før neste deklarasjon |
 | E0126 | too many errors; stopping after 50 | for mange feil; stopper etter 50 |
+| E0127 | expected ':' between the name and its type | forventet ':' mellom navnet og typen |
+| E0128 | enum cases are written without 'case' | tilfeller i en enum skrives uten 'case' |
 | E0201 | 'print' is built in and cannot be redefined | 'print' er innebygd og kan ikke defineres på nytt |
 | E0202 | function '…' is defined more than once | funksjonen '…' er definert mer enn én gang |
 | E0203 | no 'main' function; add: fn main() { } | ingen 'main'-funksjon; legg til: fn main() { } |
