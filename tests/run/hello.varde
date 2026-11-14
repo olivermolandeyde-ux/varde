@@ -1,0 +1,4 @@
+// The first Varde program.
+fn main() {
+    print("Hei, verden!")
+}

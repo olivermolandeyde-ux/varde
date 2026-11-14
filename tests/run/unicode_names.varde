@@ -1,0 +1,6 @@
+fn main() {
+    blåbær()
+    print("")
+    print("日本語 🙂 æøå ÆØÅ")
+}
+fn blåbær() { print("øl") }
