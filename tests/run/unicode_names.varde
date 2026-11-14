@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+fn main() {
+    blåbær()
+    print("")
+    print("日本語 🙂 æøå ÆØÅ")
+}
+fn blåbær() { print("øl") }

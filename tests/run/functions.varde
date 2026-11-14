@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+fn main() {
+    print("start")
+    hilsen()
+    hilsen()
+    print("slutt")
+}
+
+fn hilsen() {
+    print("Blåbærsyltetøy på brødskiva")
+    print("tab\there, quote \" and backslash \\")
+}

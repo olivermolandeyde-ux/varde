@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+# Every recipe that runs tests is wrapped in a timeout (seconds).
+t := "perl -e 'alarm shift; exec @ARGV or die' "
+
+default: check
+
+# fmt, clippy without warnings, build, fast tests
+check:
+    cargo fmt --all --check
+    cargo clippy --workspace --all-targets -- -D warnings
+    {{t}} 300 cargo test --workspace -q
+
+# everything: all tests plus the bare-metal builds
+test: check nostd
+
+# crates that go into Tindr must build without std for both targets
+nostd:
+    cargo build -q -p varde-rt --target x86_64-unknown-none
+    cargo build -q -p varde-rt --target aarch64-unknown-none
+
+# short fuzz run in release mode
+fuzz iters="300000":
+    VARDE_FUZZ_ITERS={{iters}} {{t}} 600 cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture
+
+bench:
+    {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
+
+# everything + fuzz smoke test + benchmarks
+ci: test fuzz bench

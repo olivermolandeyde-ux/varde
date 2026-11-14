@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[workspace.dependencies]
+varde-syntax = { path = "crates/varde-syntax" }
+varde-types = { path = "crates/varde-types" }
+varde-ir = { path = "crates/varde-ir" }
+varde-wasmgen = { path = "crates/varde-wasmgen" }
+varde-rt = { path = "crates/varde-rt" }
+varde-host-mock = { path = "crates/varde-host-mock" }
+wasmi = "2.0.0"
+
+[workspace.lints.clippy]
+todo = "deny"
+unimplemented = "deny"

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "varde-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+varde-syntax.workspace = true
+varde-types.workspace = true
+varde-ir.workspace = true
+varde-wasmgen.workspace = true
+varde-host-mock.workspace = true
+
+[[bin]]
+name = "varde"
+path = "src/main.rs"
