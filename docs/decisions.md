@@ -20,3 +20,25 @@ Låst til Rust 1.99.1, samme som `tindr-os`, slik at krates som flyttes dit bygg
 
 ## D6 – Hvor SPDX-linja står
 Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Unntak: Markdown (første linje i `STATE.md` er låst av loopen, og `AGENTS.md` skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
+
+## D7 – Språk i spesifikasjonen
+`docs/spec.md` skrives på engelsk fordi den ligger tett på koden og leses av verktøy og agenter. Norsk språkguide og utviklerdokumentasjon på begge språk kommer i V9. Kontrakten (`docs/tindr-api.md`) er på norsk fordi OS-agenten leser den sammen med `FOR-TINDR.md`.
+
+## D8 – Setningsslutt og blokker
+Alternativer: (a) semikolon påkrevd, (b) linjeskift avslutter setninger som i Swift/Go/Kotlin, (c) innrykk som i Python.
+Valg: **(b)**, med valgfri `;`. Et uttrykk fortsetter over linjeskift inne i `()`/`[]`, etter en binær operator, og når neste linje starter med `.` eller `?.`. En blokk har verdien til sitt siste uttrykk (som Rust), så `if` og `match` kan brukes som uttrykk uten egne regler.
+
+## D9 – Argumentnavn
+Alternativer: (a) Swift-regler med ytre og indre navn og `_`, (b) posisjonelle argumenter der navnet kan skrives (`avstand: .m`), og parametre med standardverdi kan hoppes over, (c) bare posisjonelle.
+Valg: **(b)**. Det gir `Kolonne(avstand: .m)` og `Tekst("...")` fra målsyntaksen uten ekstra regler å lære.
+
+## D10 – Norske alias
+Alternativer: (a) alle norske alias alltid reservert, (b) norsk modus slås på per fil/pakke, (c) ingen alias utover målsyntaksen.
+Valg: **(b)**. `app`, `vis`/`view`, `tjeneste`/`service`, `melding`/`message` og `komponent`/`component` er kontekstuelle ord som alltid virker (de står i målsyntaksen). Resten av de norske aliasene (`funksjon`, `hvis`, `ellers`, …) gjelder bare i filer som starter med `#språk norsk`, så de ikke stjeler navn fra andre. `varde fmt` kan oversette mellom modusene.
+
+## D11 – Blokkering i UI-kode
+Alternativer: (a) utlede «blokkerende» automatisk gjennom hele kallgrafen, (b) eksplisitt farge: `blocking fn`, som bare kan kalles fra andre `blocking fn` og fra `tjeneste`-kode, (c) ingen blokkerende API i det hele tatt.
+Valg: **(b)**. Regelen er lokal, rask å sjekke og lett å forklare i en feilmelding («kall den med `await` på asynkron variant, eller flytt til en tjeneste»). (a) gir feil langt fra årsaken; (c) gjør enkle systemtjenester tungvinte.
+
+## D12 – Capabilities
+Ingen omgivende myndighet: ingen global funksjon gjør I/O. En app/tjeneste lister rettighetene sine med `uses navn: Type`, som blir manifestet. Håndtak-typer (`Files`, `Net`, `Camera`, …) har ingen konstruktør og kan ikke lages fra tall; de kan bare mottas, sendes videre og snevres inn (`filer.mappe("notater")`). Unntak: standardloggen (`print`), som alle får. Bonus: en funksjon uten håndtak-parametre kan ikke påvirke verden, og kan derfor kjøres i `comptime`.

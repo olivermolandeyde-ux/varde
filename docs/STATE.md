@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V1 Spesifikasjon (V0 er ferdig og tagget `v0`)
-- **Oppgave:** lag `docs/milestones/v1.md`, deretter første oppgave der
+- **Oppgave:** V1 oppgave 1 (`docs/spec.md`: leksikalsk struktur og grammatikk)
 - **Sist gjort:** V0 ferdig: hele kjeden fra `.varde` til kjørt WASM for et lite delsett, `just ci` grønn, rapport i `docs/reports/v0.md`
-- **Neste steg:** gren `v1`; skriv milepælsplanen; begynn på `docs/spec.md` (grammatikk i EBNF først)
+- **Neste steg:** skriv `docs/spec.md` på gren `v1` (planen står i `docs/milestones/v1.md`); språkvalgene er oppsummert i `docs/decisions.md` D7–D12
 - **Blokkert:** ingenting
 
 ## Husk
