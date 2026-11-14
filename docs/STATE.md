@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V2 Syntaks (V0 og V1 er ferdige og tagget `v0`, `v1`)
-- **Oppgave:** V2 oppgave 8 (testkjører for `tests/parse/ok` og `tests/parse/err`, minst 150 tilfeller, ett per grammatikkregel), så 11 (spec §14 med kodeliste, STUBS), så rapport
-- **Sist gjort:** V2 oppgave 1–7, 9, 10: diagnostikk, gjenoppretting, forslag, kommentarer, `varde fmt` (token-basert, D17, med sikkerhetsnett), `--norsk`/`--english`, `varde check`, fuzzing av gjenoppretting og fmt (2 mill. inndata rent). `just check` krever at `examples/` og `tests/run/` er formatert.
-- **Neste steg:** lag `tests/parse/ok/*.varde` og `tests/parse/err/*.varde` (feil: første linje `// error: <melding>` og `// at: linje:kolonne`), og en testkjører `crates/varde-cli/tests/parse_cases.rs`. Test `every_grammar_rule_has_a_case`: hent produksjonsnavnene fra EBNF-blokkene i spec §3 og krev at hvert navn står i en `// rule:`-linje i minst ett tilfelle.
+- **Oppgave:** V2 rapport: karakterer fra fersk underagent, rette alt under 4, merge og tagg `v2`
+- **Sist gjort:** Alle V2-oppgaver krysset av, `just ci` grønn, rapportutkast i `docs/reports/v2.md`.
+- **Neste steg:** la en fersk underagent sette karakterer (se hvordan V0/V1 ble gjort i rapportene), rett alt under 4, fyll inn karakterene, merge `v2` til `main` og tagg `v2`. Deretter `docs/milestones/v3.md`.
 - **Blokkert:** ingenting
 
 ## Husk

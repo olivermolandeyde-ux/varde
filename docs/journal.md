@@ -37,3 +37,8 @@
 - Sikkerhetsnettet fanget to ekte feil før de nådde brukere: direktivet ble limt inn i en kommentarlinje, og `Int??` ble skrevet `Int ??` (som er `??`-operatoren). Begge rettet med tester. Fuzzeren fant den andre.
 - Fuzz-testen hadde selv en feil: den brukte `.expected`-filer som frø, og en tom fil ga deling på null. Filteret på `.varde` manglet.
 - Lang fuzzing: 2 000 000 inndata per mål, alt rent (parser, fmt, vapi).
+
+## 2026-11-15 – V2 Syntaks (del 2)
+- 181 parsertilfeller som filer; forventet feil og posisjon skrevet for hånd. 173 stemte første gang. Av de åtte avvikene var tre mine tellefeil, fem var svakheter i parseren (feil ved filslutt pekte på tom linje; for mange `?` pekte på feil sted). Rettet.
+- Spec §14 har nå kodelisten, generert fra katalogen; en test sjekker at de er like.
+- Demo med tre feil viste en følgefeil: uavsluttet `(` i en overhoppet setning slukte blokken. Rettet med parentes-stabel.
