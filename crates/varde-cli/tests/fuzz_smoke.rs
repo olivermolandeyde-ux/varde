@@ -44,6 +44,80 @@ const FRAGMENTS: &[&str] = &[
     "\0",
     "\u{feff}",
     "/",
+    "let",
+    "var",
+    "if",
+    "else",
+    "match",
+    "=>",
+    "->",
+    "..<",
+    "...",
+    "?",
+    "??",
+    "?.",
+    "!",
+    ".",
+    ":",
+    ";",
+    "[",
+    "]",
+    "<",
+    ">",
+    "=",
+    "+=",
+    "&&",
+    "|",
+    "@tilstand",
+    "app",
+    "vis",
+    "tjeneste",
+    "melding",
+    "uses",
+    "restart",
+    "struct",
+    "enum",
+    "protocol",
+    "extend",
+    "const",
+    "async",
+    "await",
+    "try",
+    "throws",
+    "catch",
+    "do",
+    "guard",
+    "defer",
+    "for",
+    "in",
+    "while",
+    "return",
+    "is",
+    "as",
+    "nil",
+    "self",
+    "1",
+    "0x",
+    "1.5",
+    "1e",
+    "\"\\(",
+    "\\(a)\"",
+    "/*",
+    "*/",
+    "#språk norsk\n",
+    "hvis",
+    "Int",
+    "{ x in",
+    "(a: Int)",
+    "comptime",
+    "weak",
+    "pub",
+    "import a.b",
+    "-",
+    "*",
+    "~",
+    "\\u{",
+    "é",
 ];
 
 fn input(rng: &mut Rng, seeds: &[String]) -> String {
@@ -85,18 +159,27 @@ fn parser_never_panics() {
         .ok()
         .and_then(|s| s.parse().ok())
         .unwrap_or(3000);
-    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
-    let seeds: Vec<String> = std::fs::read_dir(dir)
-        .unwrap()
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["tests/run", "examples"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
         .map(|e| e.unwrap().path())
         .filter(|p| p.extension().is_some_and(|e| e == "varde"))
         .map(|p| std::fs::read_to_string(p).unwrap())
         .collect();
+    assert!(seeds.len() >= 24, "seed corpus is missing files");
     let mut rng = Rng(0x5eed_0f7a_2de5);
-    let (mut accepted, mut rejected) = (0u64, 0u64);
+    let (mut accepted, mut rejected, mut parsed) = (0u64, 0u64, 0u64);
     for i in 0..iters {
         let src = input(&mut rng, &seeds);
         let _ = varde_syntax::lex(&src);
+        match varde_syntax::parse(&src) {
+            Ok(_) => parsed += 1,
+            Err(d) => assert!(
+                d.span.start <= d.span.end && d.span.end <= src.len(),
+                "{src:?}"
+            ),
+        }
         match varde_cli::compile(&src) {
             Err(errors) => {
                 rejected += 1;
@@ -117,7 +200,7 @@ fn parser_never_panics() {
             }
         }
     }
-    println!("fuzz: {iters} inputs, {accepted} accepted, {rejected} rejected");
+    println!("fuzz: {iters} inputs, {parsed} parsed, {accepted} compiled, {rejected} rejected");
     assert!(
         accepted > 0 && rejected > 0,
         "fuzzer must reach both outcomes"
