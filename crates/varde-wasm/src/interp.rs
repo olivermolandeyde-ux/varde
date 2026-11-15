@@ -409,6 +409,10 @@ impl<'m> Instance<'m> {
         &self.memory
     }
 
+    pub fn memory_mut(&mut self) -> &mut Memory {
+        &mut self.memory
+    }
+
     pub fn fuel(&self) -> u64 {
         self.fuel
     }
