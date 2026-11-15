@@ -582,11 +582,22 @@ impl<'a> Env<'a> {
 
     fn resolve_bounds(&mut self, ast: &[GenericParam], ids: &[DeclId], scope: &[DeclId]) {
         for (g, id) in ast.iter().zip(ids) {
-            let bounds: Vec<TyId> = g
-                .bounds
-                .iter()
-                .map(|b| self.resolve_type(b, scope))
-                .collect();
+            let mut bounds: Vec<TyId> = Vec::new();
+            for b in &g.bounds {
+                let t = self.resolve_type(b, scope);
+                let protocol = matches!(self.types.get(t), Ty::Named(d, _)
+                    if self.ty_info(*d).is_some_and(|i| i.kind == Kind::Protocol));
+                if protocol {
+                    bounds.push(t);
+                } else if t != Types::ERROR {
+                    // `T: T` or `T: Int`: only protocols can bound a type.
+                    let shown = self.show(t);
+                    self.error(
+                        b.span,
+                        format!("'{shown}' is not a protocol, so it cannot be a bound"),
+                    );
+                }
+            }
             if let Decl::Generic { bounds: slot, .. } = &mut self.decls[id.0 as usize] {
                 *slot = bounds;
             }

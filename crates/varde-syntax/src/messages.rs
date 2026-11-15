@@ -744,6 +744,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'nil' passer bare til en valgfri verdi; dette er '{}'",
     ),
     (
+        "E1130",
+        "'{}' is not a protocol, so it cannot be a bound",
+        "'{}' er ikke en protokoll, så den kan ikke være en grense",
+    ),
+    (
         "E1092",
         "'.{}' is a case of several error types; write one of: {}",
         "'.{}' er et tilfelle i flere feiltyper; skriv én av: {}",

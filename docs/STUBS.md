@@ -12,7 +12,11 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `Float("...")` regner siffer for siffer i `f64`; siste bit kan bli feil for lange tall | `varde-ir/src/rt.rs` | V5 |
 | `store()`/`små()` endrer bare a–z og Latin-1-bokstaver (æ, ø, å, é, ...) | `varde-ir/src/rt.rs` | V5 |
 | `mut fn` på en protokollverdi og `a?.m()` der `m` er en `mut fn` gir E0294 | `varde-ir/src/lower.rs` | V5 |
-| Midlertidige verdier slippes på feilveien bare i tekst, aritmetikk, argumenter og liste-literaler; i andre uttrykk (struct-konstruksjon, ordbok-literal, tupler) kan en `try` midt i uttrykket lekke det som allerede er laget | `varde-ir/src/lower.rs` (`hold`) | V4 (rettes ved behov) |
+| Midlertidige verdier slippes på feilveien (`try` midt i et uttrykk) for tekst, regning, sammenligning, kall og argumenter, mottakere, closures-kall, konstruksjoner, tupler, enum-tilfeller, liste- og ordbok-literaler, indeksering og tilordning. Andre uttrykk (for eksempel `match`- eller `if`-uttrykk som delverdi av et større uttrykk med `try`) er ikke gjennomgått og kan lekke | `varde-ir/src/lower.rs` (`hold`, `stash`, `temps`) | V5 |
+| Rekursjon dypere enn ca. 500–1000 nivåer gir felle («call stack exhausted») i mock-verten; programmene har ingen egen grense | `varde-host-mock` | V6 (egen WASM-kjører) |
+| `s += "ab"` kopierer hele strengen hver gang (O(n) per tillegg); lister legges til i amortisert konstant tid | `varde-ir/src/rt.rs` | V5 |
+| `Float32` skrives med f64-utvidelsen (0.100000001490116), ikke kortest mulige (D24 sier ikke noe annet) | `varde-ir/src/rt.rs` | V5 |
+| `==` på tupler avvises av typesjekken (tupler er ikke `Equatable`) | `varde-types` | V5 |
 | `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke | `varde-types` | V8 (pakker) |
 | `@builtin`-funksjonene i `std/` har ingen implementasjon ennå | `std/`, `varde-rt` | V4–V5 |

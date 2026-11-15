@@ -525,11 +525,12 @@ fn codegen_never_panics() {
             _ => format!("{} {}", &seed[a..b], &seed[a..b]),
         };
         src.replace_range(a..b, &replacement);
-        if varde_cli::check(&src).is_err() {
-            continue;
-        }
+        // A stack overflow aborts without a message: keep the input first.
         if let Ok(path) = std::env::var("VARDE_FUZZ_TRACE") {
             std::fs::write(path, &src).unwrap();
+        }
+        if varde_cli::check(&src).is_err() {
+            continue;
         }
         let (Ok(plain), Ok(opt)) = (
             varde_cli::compile_module(&src, false),

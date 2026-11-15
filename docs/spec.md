@@ -782,6 +782,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1127 | a 'defer' block cannot 'return'; it runs while the scope is being left | en 'defer'-blokk kan ikke bruke 'return'; den kjører mens skopet forlates |
 | E1128 | a 'defer' block cannot 'break' or 'continue' out of its scope | en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt |
 | E1129 | 'nil' only matches an optional value; this is '…' | 'nil' passer bare til en valgfri verdi; dette er '…' |
+| E1130 | '…' is not a protocol, so it cannot be a bound | '…' er ikke en protokoll, så den kan ikke være en grense |
 
 ## 15. Compilation model
 

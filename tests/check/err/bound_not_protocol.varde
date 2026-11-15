@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: 'T' is not a protocol, so it cannot be a bound
+// at: 1:9
+fn f<T: T>(a: T) -> T {
+    a
+}

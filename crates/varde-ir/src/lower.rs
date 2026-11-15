@@ -86,6 +86,7 @@ pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, D
         box_drop: None,
         text_fns: HashMap::new(),
         cmp_fns: HashMap::new(),
+        eq_fns: HashMap::new(),
         overrides: HashMap::new(),
         type_ids: Vec::new(),
         dispatch: HashMap::new(),
@@ -159,6 +160,8 @@ struct Lowerer<'c, 'a> {
     text_fns: HashMap<(TyId, bool), FuncId>,
     /// `cmp(a, b) -> -1 | 0 | 1` per type.
     cmp_fns: HashMap<TyId, FuncId>,
+    /// `eq(a, b) -> Bool` per type (structural, D28).
+    eq_fns: HashMap<TyId, FuncId>,
     /// `self` type of a protocol default method made for one type.
     overrides: HashMap<FuncId, TyId>,
     /// Types that occur inside protocol values; the index is the type id.
@@ -1767,16 +1770,36 @@ impl<'a> Lowerer<'_, 'a> {
             return;
         };
         let v = f.b.local(vt);
+        // A throwing value must not leak the instance the place holds.
+        let mark = f.temps.len();
+        if let Place::Field {
+            parent,
+            owned: true,
+            ..
+        } = &place
+            && has_try(value)
+        {
+            f.temps.push(*parent);
+        }
         if let Some(bin) = bin {
             self.take(f, &place);
+            let held = self.hold(f, ty, has_try(value));
             let t = self.expr(f, value);
             self.coerce(f, t, ty, value.span);
+            if held.is_some() {
+                let r = f.b.local(vt);
+                f.b.set(r);
+                Self::unhold(f, held);
+                f.b.get(r);
+            }
+            f.temps.truncate(mark);
             self.arith(f, bin, ty, target.span);
             f.b.set(v);
             self.put(f, &place, v, false);
         } else {
             let t = self.expr(f, value);
             self.coerce(f, t, ty, value.span);
+            f.temps.truncate(mark);
             f.b.set(v);
             // The old value goes after the new one exists: `s = s + "x"`.
             self.put(f, &place, v, true);
@@ -2274,6 +2297,9 @@ impl<'a> Lowerer<'_, 'a> {
         let names: Vec<&str> = slots.iter().map(|s| s.name.as_str()).collect();
         let given = match_args(&names, args);
         let mut values = Vec::new();
+        // A field value that throws: the ones before it are released.
+        let track = args.iter().any(|a| has_try(&a.value));
+        let mark = f.temps.len();
         for (slot, arg) in slots.iter().zip(given) {
             let t = match (arg, slot.init) {
                 (Some(a), _) => self.expr(f, &a.value),
@@ -2284,14 +2310,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             };
             self.coerce(f, t, slot.ty, span);
-            let local = slot.repr.val().map(|vt| {
-                let l = f.b.local(vt);
-                f.b.set(l);
-                l
-            });
+            let local = self.stash(f, slot.repr, track);
             values.push(local);
         }
         self.alloc_instance(f, ty, &slots, values);
+        f.temps.truncate(mark);
         ty
     }
 
@@ -2329,9 +2352,21 @@ impl<'a> Lowerer<'_, 'a> {
         args: &'a [Arg],
         span: Span,
     ) -> TyId {
-        if self.optional_inner(ty).is_some() && name == "none" {
-            f.b.i32(0);
-            return ty;
+        if let Some(inner) = self.optional_inner(ty) {
+            match (name, args.first()) {
+                ("none", _) => {
+                    f.b.i32(0);
+                    return ty;
+                }
+                // `.some(x)`: the value, wrapped.
+                ("some", Some(a)) => {
+                    let t = self.expr(f, &a.value);
+                    self.coerce(f, t, inner, a.value.span);
+                    self.coerce(f, inner, ty, span);
+                    return ty;
+                }
+                _ => {}
+            }
         }
         let cases = self.enum_cases(ty);
         let Some((index, fields)) = cases.and_then(|cs| {
@@ -2354,6 +2389,8 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let given = match_args(&names, args);
         let mut values = Vec::new();
+        let track = args.iter().any(|a| has_try(&a.value));
+        let mark = f.temps.len();
         for ((_, ft), arg) in fields.iter().zip(given) {
             match arg {
                 Some(a) => {
@@ -2362,12 +2399,10 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 None => self.zero(f, *ft),
             }
-            values.push(self.repr(*ft).val().map(|vt| {
-                let l = f.b.local(vt);
-                f.b.set(l);
-                l
-            }));
+            let l = self.stash(f, self.repr(*ft), track);
+            values.push(l);
         }
+        f.temps.truncate(mark);
         let drop = self.enum_drop(ty);
         let width = self
             .enum_cases(ty)
@@ -2796,6 +2831,50 @@ impl<'a> Lowerer<'_, 'a> {
                 let els = f.b.close();
                 f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
             }
+            (Ty::Named(d, _), _) if self.kind_of(d) == Some(Kind::Enum) => {
+                // The case first (declaration order), then its payload.
+                let cases = self.enum_cases(ty).unwrap_or_default();
+                let r = f.b.local(ValType::I32);
+                let (t0, t1) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
+                f.b.get(0);
+                f.b.load(Mem::I32, HEADER);
+                f.b.set(t0);
+                f.b.get(1);
+                f.b.load(Mem::I32, HEADER);
+                f.b.set(t1);
+                let done = f.b.open();
+                f.b.get(t0);
+                f.b.get(t1);
+                f.b.op(Op::I32GtU);
+                f.b.get(t0);
+                f.b.get(t1);
+                f.b.op(Op::I32LtU);
+                f.b.op(Op::I32Sub);
+                f.b.tee(r);
+                f.b.br_if(done);
+                for (i, (_, fields)) in cases.iter().enumerate() {
+                    for (j, (_, ft)) in fields.iter().enumerate() {
+                        let rp = self.repr(*ft);
+                        let a = self.field_into(&mut f, 0, rp, case_offset(j));
+                        let b = self.field_into(&mut f, 1, rp, case_offset(j));
+                        let c = self.cmp_fn(*ft);
+                        f.b.get(t0);
+                        f.b.i32(i as i32);
+                        f.b.op(Op::I32Eq);
+                        f.b.open();
+                        f.b.get(a);
+                        f.b.get(b);
+                        f.b.call(c);
+                        f.b.set(r);
+                        let then = f.b.close();
+                        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                        f.b.get(r);
+                        f.b.br_if(done);
+                    }
+                }
+                f.close_block(BlockType::Empty);
+                f.b.get(r);
+            }
             _ => {
                 // Field by field; the first difference decides.
                 let slots = self.slots(ty).unwrap_or_default();
@@ -2844,16 +2923,15 @@ impl<'a> Lowerer<'_, 'a> {
             match key {
                 Some(k) => {
                     let mut locals = Vec::new();
+                    let inner_mark = f.temps.len();
                     for (x, slot) in [k, value].into_iter().zip(&slots) {
                         let t = self.expr(f, x);
                         self.coerce(f, t, slot.ty, x.span);
-                        locals.push(slot.repr.val().map(|vt| {
-                            let l = f.b.local(vt);
-                            f.b.set(l);
-                            l
-                        }));
+                        let l = self.stash(f, slot.repr, throws);
+                        locals.push(l);
                     }
                     self.alloc_instance(f, elem, &slots, locals);
+                    f.temps.truncate(inner_mark);
                 }
                 None => {
                     let t = self.expr(f, value);
@@ -2887,7 +2965,13 @@ impl<'a> Lowerer<'_, 'a> {
                 self.expr(f, base);
                 let a = f.b.local(ValType::I32);
                 f.b.set(a);
+                // The index may throw: the array is released on that path.
+                let mark = f.temps.len();
+                if has_try(index) {
+                    f.temps.push(a);
+                }
                 self.expr(f, index);
+                f.temps.truncate(mark);
                 let addr = self.elem_addr(f, a);
                 let x = f.b.local(self.repr(elem).val().unwrap_or(ValType::I32));
                 f.b.get(addr);
@@ -2902,7 +2986,12 @@ impl<'a> Lowerer<'_, 'a> {
                 self.expr(f, base);
                 let d = f.b.local(ValType::I32);
                 f.b.set(d);
+                let mark = f.temps.len();
+                if has_try(index) {
+                    f.temps.push(d);
+                }
                 let t = self.expr(f, index);
+                f.temps.truncate(mark);
                 self.coerce(f, t, key, index.span);
                 let k = f.b.local(self.repr(key).val().unwrap_or(ValType::I32));
                 f.b.set(k);
@@ -3735,10 +3824,14 @@ impl<'a> Lowerer<'_, 'a> {
             ExprKind::Int(_) | ExprKind::Float(_) => {
                 // A literal where `T?` is expected is a `T`, then boxed.
                 let scalar = self.optional_inner(ty).unwrap_or(ty);
+                // A Float32 holds a value rounded to 32 bits, like the
+                // results of its arithmetic.
+                let single = self.prim(scalar) == Some(Prim::Float32);
+                let round = |x: f64| if single { f64::from(x as f32) } else { x };
                 match (&e.kind, self.repr(scalar)) {
-                    (ExprKind::Int(v), Repr::F64) => f.b.f64(*v as f64),
+                    (ExprKind::Int(v), Repr::F64) => f.b.f64(round(*v as f64)),
                     (ExprKind::Int(v), _) => f.b.i64(*v as i64),
-                    (ExprKind::Float(v), _) => f.b.f64(*v),
+                    (ExprKind::Float(v), _) => f.b.f64(round(*v)),
                     _ => {}
                 }
                 scalar
@@ -3810,16 +3903,16 @@ impl<'a> Lowerer<'_, 'a> {
                     return ty;
                 };
                 let mut values = Vec::new();
+                let track = items.iter().any(has_try);
+                let mark = f.temps.len();
                 for (x, slot) in items.iter().zip(&slots) {
                     let t = self.expr(f, x);
                     self.coerce(f, t, slot.ty, x.span);
-                    values.push(slot.repr.val().map(|vt| {
-                        let l = f.b.local(vt);
-                        f.b.set(l);
-                        l
-                    }));
+                    let l = self.stash(f, slot.repr, track);
+                    values.push(l);
                 }
                 self.alloc_instance(f, ty, &slots, values);
+                f.temps.truncate(mark);
                 ty
             }
             ExprKind::Ident(name) => self.ident(f, name, e.span, ty),
@@ -4691,9 +4784,21 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.i32(0);
                     return ty;
                 }
-                for x in [a, b] {
+                let mut held = None;
+                for (k, x) in [a, b].into_iter().enumerate() {
                     let t = self.expr(f, x);
                     self.coerce(f, t, operand, x.span);
+                    if k == 0 {
+                        held = self.hold(f, operand, has_try(b));
+                    }
+                }
+                if held.is_some() {
+                    // Left value waits while the right may throw.
+                    let vt = self.repr(operand).val().unwrap_or(ValType::I32);
+                    let r = f.b.local(vt);
+                    f.b.set(r);
+                    Self::unhold(f, held);
+                    f.b.get(r);
                 }
                 self.compare(f, op, operand, span);
                 ty
@@ -4773,6 +4878,37 @@ impl<'a> Lowerer<'_, 'a> {
                     Op::I32GeS,
                 ]));
             }
+            _ if matches!(self.env.types.get(t), Ty::Named(..) | Ty::Tuple(_)) => {
+                // Structs, tuples and enums with data (D28).
+                let (x, y) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
+                f.b.set(y);
+                f.b.set(x);
+                f.b.get(x);
+                f.b.get(y);
+                if matches!(op, BinOp::Eq | BinOp::Ne) {
+                    let eq = self.eq_fn(t);
+                    f.b.call(eq);
+                    if op == BinOp::Ne {
+                        f.b.op(Op::I32Eqz);
+                    }
+                } else {
+                    let cmp = self.cmp_fn(t);
+                    f.b.call(cmp);
+                    f.b.i32(0);
+                    f.b.op(pick([
+                        Op::I32Eq,
+                        Op::I32Ne,
+                        Op::I32LtS,
+                        Op::I32LeS,
+                        Op::I32GtS,
+                        Op::I32GeS,
+                    ]));
+                }
+                for l in [x, y] {
+                    f.b.get(l);
+                    f.b.call(self.rt.release);
+                }
+            }
             _ => {
                 self.not_yet(f, span);
                 f.b.drop_value();
@@ -4780,6 +4916,132 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.i32(0);
             }
         }
+    }
+
+    /// `eq(a, b) -> Bool` for borrowed values of `ty`: every field equal,
+    /// the same case with equal payloads, scalars by value. A class is
+    /// equal only to itself (D28).
+    fn eq_fn(&mut self, ty: TyId) -> FuncId {
+        if let Some(&id) = self.eq_fns.get(&ty) {
+            return id;
+        }
+        let vt = self.repr(ty).val().unwrap_or(ValType::I32);
+        let id = self.m.add_func(Func {
+            name: "eq".into(),
+            params: vec![vt, vt],
+            results: vec![ValType::I32],
+            locals: vec![],
+            body: vec![],
+            export: None,
+        });
+        self.eq_fns.insert(ty, id);
+        let mut f = Self::scratch(&[vt, vt], &[ValType::I32]);
+        let both = |f: &mut Fx<'a>, op: Op| {
+            f.b.get(0);
+            f.b.get(1);
+            f.b.op(op);
+        };
+        let ret0 = |b: &mut FuncBuilder| {
+            b.i32(0);
+            b.emit(Instr::Return);
+        };
+        let repr = self.repr(ty);
+        match self.env.types.get(ty).clone() {
+            _ if repr == Repr::I64 => both(&mut f, Op::I64Eq),
+            _ if repr == Repr::F64 => both(&mut f, Op::F64Eq),
+            _ if repr == Repr::I32 => both(&mut f, Op::I32Eq),
+            Ty::Prim(Prim::String) => {
+                f.b.get(0);
+                f.b.get(1);
+                f.b.call(self.rt.str_eq);
+            }
+            Ty::Optional(inner) => {
+                // Both nil, or both values that are equal.
+                let eq = self.eq_fn(inner);
+                let done = f.b.open();
+                f.b.get(0);
+                f.b.op(Op::I32Eqz);
+                f.b.get(1);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32And);
+                f.b.if_(|b| {
+                    b.i32(1);
+                    b.emit(Instr::Return);
+                });
+                f.b.get(0);
+                f.b.op(Op::I32Eqz);
+                f.b.get(1);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Or);
+                f.b.br_if(done);
+                let a = self.unwrap_into(&mut f, 0, inner);
+                let b = self.unwrap_into(&mut f, 1, inner);
+                f.b.get(a);
+                f.b.get(b);
+                f.b.call(eq);
+                f.b.emit(Instr::Return);
+                f.close_block(BlockType::Empty);
+                f.b.i32(0);
+            }
+            Ty::Named(d, _) if self.kind_of(d) == Some(Kind::Class) => both(&mut f, Op::I32Eq),
+            Ty::Named(d, _) if self.kind_of(d) == Some(Kind::Enum) => {
+                let cases = self.enum_cases(ty).unwrap_or_default();
+                // A different case is a different value.
+                f.b.get(0);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(1);
+                f.b.load(Mem::I32, HEADER);
+                f.b.op(Op::I32Ne);
+                f.b.if_(ret0);
+                for (i, (_, fields)) in cases.iter().enumerate() {
+                    if fields.is_empty() {
+                        continue;
+                    }
+                    f.b.get(0);
+                    f.b.load(Mem::I32, HEADER);
+                    f.b.i32(i as i32);
+                    f.b.op(Op::I32Eq);
+                    f.b.open();
+                    for (j, (_, ft)) in fields.iter().enumerate() {
+                        let r = self.repr(*ft);
+                        let a = self.field_into(&mut f, 0, r, case_offset(j));
+                        let b = self.field_into(&mut f, 1, r, case_offset(j));
+                        let eq = self.eq_fn(*ft);
+                        f.b.get(a);
+                        f.b.get(b);
+                        f.b.call(eq);
+                        f.b.op(Op::I32Eqz);
+                        f.b.if_(ret0);
+                    }
+                    let then = f.b.close();
+                    f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                }
+                f.b.i32(1);
+            }
+            Ty::Named(..) | Ty::Tuple(_) => {
+                let slots = self.slots(ty).unwrap_or_default();
+                for slot in &slots {
+                    let a = self.field_into(&mut f, 0, slot.repr, slot.offset);
+                    let b = self.field_into(&mut f, 1, slot.repr, slot.offset);
+                    let eq = self.eq_fn(slot.ty);
+                    f.b.get(a);
+                    f.b.get(b);
+                    f.b.call(eq);
+                    f.b.op(Op::I32Eqz);
+                    f.b.if_(ret0);
+                }
+                f.b.i32(1);
+            }
+            _ => {
+                // Not comparable by value (the checker keeps most out).
+                if self.failed.is_none() {
+                    self.failed = Some(Diagnostic::new(Span { start: 0, end: 0 }, NOT_YET));
+                }
+                f.b.i32(0);
+            }
+        }
+        *self.m.func_mut(id) = f.b.finish("eq", None);
+        id
     }
 
     /// Replaces the owned string on the stack by the number it spells, as
@@ -5066,16 +5328,25 @@ impl<'a> Lowerer<'_, 'a> {
                 let ct = self.expr(f, callee);
                 let c = f.b.local(ValType::I32);
                 f.b.set(c);
+                // Our copy of the closure is released on an error path too,
+                // and so are the arguments computed before one that throws.
+                let mark = f.temps.len();
+                f.temps.push(c);
                 if let Ty::Fn(ft) = self.env.types.get(ct).clone() {
-                    for (a, pt) in args.iter().zip(&ft.params) {
+                    let mut held: Vec<Option<u32>> = Vec::new();
+                    for (k, (a, pt)) in args.iter().zip(&ft.params).enumerate() {
                         let t = self.expr(f, &a.value);
                         self.coerce(f, t, *pt, a.value.span);
+                        let later = args[k + 1..].iter().any(|x| has_try(&x.value));
+                        let h = self.hold(f, *pt, later || held.iter().any(Option::is_some));
+                        held.push(h);
+                    }
+                    for h in held {
+                        Self::unhold(f, h);
                     }
                 }
-                // Our copy of the closure is released on an error path too.
-                f.temps.push(c);
                 self.call_value(f, c, ct);
-                f.temps.pop();
+                f.temps.truncate(mark);
                 f.b.get(c);
                 f.b.call(self.rt.release);
                 match self.env.types.get(ct) {
@@ -5085,10 +5356,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             Some(Res::Case { ty: t, index }) if trailing.is_none() => {
                 let t = self.concrete(t, &f.subst);
-                let name = self
-                    .enum_cases(t)
-                    .and_then(|cs| cs.get(index).map(|c| c.0.clone()))
-                    .unwrap_or_default();
+                let name = if self.optional_inner(t).is_some() {
+                    // `Optional` declares `some` first, then `none`.
+                    if index == 0 { "some" } else { "none" }.to_string()
+                } else {
+                    self.enum_cases(t)
+                        .and_then(|cs| cs.get(index).map(|c| c.0.clone()))
+                        .unwrap_or_default()
+                };
                 self.case_value(f, t, &name, args, e.span)
             }
             Some(Res::Construct(t)) if trailing.is_none() => {
@@ -5722,18 +5997,35 @@ impl<'a> Lowerer<'_, 'a> {
             },
         }
         // Builtins take `self` owned; Varde methods borrow it.
+        // While an argument may throw, the receiver waits in a local the
+        // error path releases (`lead`).
+        let args_throw = args.iter().any(|a| has_try(&a.value));
+        let ptr_self = self_ty.is_some_and(|st| self.repr(st) == Repr::Ptr) && !info.mutating;
+        let mut lead = None;
         let borrowed = match self_ty {
-            Some(st)
-                if (!info.builtin || dynamic) && !info.mutating && self.repr(st) == Repr::Ptr =>
-            {
+            Some(_) if (!info.builtin || dynamic) && ptr_self => {
                 let s = f.b.local(ValType::I32);
-                f.b.tee(s);
+                if args_throw {
+                    f.b.set(s);
+                    f.temps.push(s);
+                    lead = Some(s);
+                } else {
+                    f.b.tee(s);
+                }
                 Some(s)
+            }
+            Some(_) if ptr_self && args_throw => {
+                // A library method takes `self` owned: held, then handed on.
+                let s = f.b.local(ValType::I32);
+                f.b.set(s);
+                f.temps.push(s);
+                lead = Some(s);
+                None
             }
             _ => None,
         };
         f.trailing = trailing;
-        self.arguments(f, &info.params, info.file, &subst, args);
+        self.arguments(f, &info.params, info.file, &subst, args, lead);
         if dynamic {
             let fid = self.dispatcher(id);
             f.b.call(fid);
@@ -5792,6 +6084,19 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(t);
             f.b.call(self.rt.release);
         }
+    }
+
+    /// Puts the owned value on the stack into a new local. With `track`,
+    /// a pointer is released by the error path until the caller does a
+    /// `f.temps.truncate(mark)` (the value has moved on by then).
+    fn stash(&mut self, f: &mut Fx<'a>, repr: Repr, track: bool) -> Option<u32> {
+        let vt = repr.val()?;
+        let l = f.b.local(vt);
+        f.b.set(l);
+        if track && repr == Repr::Ptr {
+            f.temps.push(l);
+        }
+        Some(l)
     }
 
     /// Moves the owned value on the stack (of type `ty`) into a local an
@@ -5959,6 +6264,7 @@ impl<'a> Lowerer<'_, 'a> {
         file: FileId,
         subst: &HashMap<DeclId, TyId>,
         args: &'a [Arg],
+        lead: Option<u32>,
     ) {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let trailing = f.trailing.take();
@@ -5974,7 +6280,11 @@ impl<'a> Lowerer<'_, 'a> {
             let pty = self.concrete(p.ty, subst);
             if let Some(c) = trailing.filter(|_| j == last && arg.is_none()) {
                 self.closure(f, c, pty);
-                let h = self.hold(f, pty, throws_after[j] || held.iter().any(Option::is_some));
+                let h = self.hold(
+                    f,
+                    pty,
+                    throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
+                );
                 held.push(h);
                 continue;
             }
@@ -5994,8 +6304,16 @@ impl<'a> Lowerer<'_, 'a> {
             );
             // Once one value is held, the later ones are held too, so the
             // stack order of the arguments survives.
-            let h = self.hold(f, pty, throws_after[j] || held.iter().any(Option::is_some));
+            let h = self.hold(
+                f,
+                pty,
+                throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
+            );
             held.push(h);
+        }
+        // The receiver goes back first, then the arguments in order.
+        if let Some(l) = lead {
+            Self::unhold(f, Some(l));
         }
         for h in held {
             Self::unhold(f, h);
