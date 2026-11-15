@@ -79,3 +79,5 @@
 - D26: tekstform for sammensatte verdier. En tekstfunksjon lages per type ved behov.
 - Tekstmetoder og tall fra tekst er runtime-funksjoner. Utdata fra eksempel 22 (FNV-hash) sjekket mot en uavhengig utregning i Python.
 - To nye kjøretester (lister/ordbøker, tekstmetoder) med håndregnet forventning; begge stemte første gang.
+- Closures: en blokk med tabellindeks og fangede verdier; kroppen blir en egen funksjon som får blokken som siste argument. En `var` som en closure i samme funksjon nevner, lever i en celle, så begge ser samme variabel (spec §6). Eksempel 04 og 11 gir riktig utdata; kjøretesten `closures` stemte første gang.
+- Én feil underveis: resultatlisten i `map`/`filter` fikk elementets WASM-type (`i64`) i stedet for pekerens. WASM-validering i verten fanget den med en gang.

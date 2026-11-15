@@ -6,7 +6,7 @@
 //! released when their block ends, parameters when their function returns.
 //! Runtime helpers borrow their arguments (D23).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use varde_rt::layout::{ARR_ELEMS, ARR_LEN, HEADER, RC, SLOT};
 use varde_syntax::{
@@ -207,6 +207,17 @@ struct Fx<'a> {
     mut_self: bool,
     /// The type whose method this is, for its constants.
     owner: Option<DeclId>,
+    /// Locals holding a cell (a `var` a closure captures): the value is in
+    /// the cell's slot, shared with the closure (spec §6).
+    cells: HashSet<u32>,
+    /// Locals borrowed from a closure's environment: never released here.
+    borrowed: HashSet<u32>,
+    /// Names closures in this function use; a `var` with such a name
+    /// lives in a cell.
+    captured: HashSet<String>,
+    /// The trailing closure of the call being lowered, for its last
+    /// parameter.
+    trailing: Option<&'a Closure>,
 }
 
 impl Fx<'_> {
@@ -269,6 +280,166 @@ fn match_args<'e>(names: &[&str], args: &'e [Arg]) -> Vec<Option<&'e Arg>> {
 
 /// An enum case: its name and its (labelled) fields.
 type Case = (String, Vec<(Option<String>, TyId)>);
+
+/// Names used inside the closures of a function body.
+fn captured_names(body: &Block) -> HashSet<String> {
+    let mut out = HashSet::new();
+    walk_block(body, false, &mut out);
+    out
+}
+
+/// Names (and `self`) used anywhere in a closure body.
+fn closure_names(c: &Closure) -> HashSet<String> {
+    let mut out = HashSet::new();
+    walk_block(&c.body, true, &mut out);
+    out
+}
+
+fn walk_block(b: &Block, inside: bool, out: &mut HashSet<String>) {
+    for s in &b.stmts {
+        match s {
+            Stmt::Let { pattern, init, .. } => {
+                walk_pattern(pattern, inside, out);
+                if let Some(e) = init {
+                    walk(e, inside, out);
+                }
+            }
+            Stmt::Return(e, _) => {
+                if let Some(e) = e {
+                    walk(e, inside, out);
+                }
+            }
+            Stmt::Break(_) | Stmt::Continue(_) => {}
+            Stmt::Throw(e) | Stmt::Expr(e) => walk(e, inside, out),
+            Stmt::While { conds, body } | Stmt::Guard { conds, body } => {
+                walk_conds(conds, inside, out);
+                walk_block(body, inside, out);
+            }
+            Stmt::For { pattern, seq, body } => {
+                walk_pattern(pattern, inside, out);
+                walk(seq, inside, out);
+                walk_block(body, inside, out);
+            }
+            Stmt::Defer(b) => walk_block(b, inside, out),
+            Stmt::Assign { target, value, .. } => {
+                walk(target, inside, out);
+                walk(value, inside, out);
+            }
+        }
+    }
+}
+
+fn walk_conds(conds: &[Cond], inside: bool, out: &mut HashSet<String>) {
+    for c in conds {
+        match c {
+            Cond::Expr(e) => walk(e, inside, out),
+            Cond::Let(p, e) => {
+                walk_pattern(p, inside, out);
+                walk(e, inside, out);
+            }
+        }
+    }
+}
+
+fn walk_pattern(p: &Pattern, inside: bool, out: &mut HashSet<String>) {
+    match &p.kind {
+        PatternKind::Literal(e) => walk(e, inside, out),
+        PatternKind::Range { low, high, .. } => {
+            walk(low, inside, out);
+            walk(high, inside, out);
+        }
+        PatternKind::Tuple(ps) => ps.iter().for_each(|q| walk_pattern(q, inside, out)),
+        PatternKind::Case { args, .. } => args
+            .iter()
+            .for_each(|a| walk_pattern(&a.pattern, inside, out)),
+        _ => {}
+    }
+}
+
+fn walk(e: &Expr, inside: bool, out: &mut HashSet<String>) {
+    let mut go = |x: &Expr| walk(x, inside, out);
+    match &e.kind {
+        ExprKind::Ident(n) => {
+            if inside {
+                out.insert(n.clone());
+            }
+        }
+        ExprKind::SelfRef => {
+            if inside {
+                out.insert("self".into());
+            }
+        }
+        ExprKind::Str(parts) => {
+            for part in parts {
+                if let StrPart::Expr(x) = part {
+                    go(x);
+                }
+            }
+        }
+        ExprKind::Paren(x)
+        | ExprKind::Unary(_, x)
+        | ExprKind::Force(x)
+        | ExprKind::Is(x, _)
+        | ExprKind::Member(x, _)
+        | ExprKind::OptMember(x, _) => go(x),
+        ExprKind::Cast { expr, .. } => go(expr),
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => xs.iter().for_each(go),
+        ExprKind::Dict(pairs) => {
+            for (k, v) in pairs {
+                go(k);
+                go(v);
+            }
+        }
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
+            go(a);
+            go(b);
+        }
+        ExprKind::Call {
+            callee,
+            args,
+            trailing,
+        } => {
+            go(callee);
+            for a in args {
+                go(&a.value);
+            }
+            if let Some(c) = trailing {
+                walk_block(&c.body, true, out);
+            }
+        }
+        ExprKind::If { conds, then, els } => {
+            walk_conds(conds, inside, out);
+            walk_block(then, inside, out);
+            if let Some(x) = els {
+                walk(x, inside, out);
+            }
+        }
+        ExprKind::Block(b) => walk_block(b, inside, out),
+        ExprKind::Match { subject, arms } => {
+            go(subject);
+            for arm in arms {
+                arm.patterns
+                    .iter()
+                    .for_each(|p| walk_pattern(p, inside, out));
+                if let Some(g) = &arm.guard {
+                    walk(g, inside, out);
+                }
+                walk(&arm.body, inside, out);
+            }
+        }
+        ExprKind::Do { body, catches } => {
+            walk_block(body, inside, out);
+            for (p, b) in catches {
+                if let Some(p) = p {
+                    walk_pattern(p, inside, out);
+                }
+                walk_block(b, inside, out);
+            }
+        }
+        ExprKind::Closure(c) => walk_block(&c.body, true, out),
+        _ => {}
+    }
+}
 
 /// Where field `j` of an enum case is stored; slot 0 holds the case.
 fn case_offset(j: usize) -> u32 {
@@ -438,6 +609,10 @@ impl<'a> Lowerer<'_, 'a> {
             ret,
             file: info.file,
             self_var: None,
+            cells: HashSet::new(),
+            borrowed: HashSet::new(),
+            captured: HashSet::new(),
+            trailing: None,
             mut_self: info.mutating,
             owner: info.owner,
         };
@@ -447,6 +622,7 @@ impl<'a> Lowerer<'_, 'a> {
             self.not_yet(&f, info.span);
             return;
         };
+        f.captured = captured_names(body);
         let mut index = 0;
         if let Some(t) = self.self_ty(&info, &f.subst) {
             let repr = self.repr(t);
@@ -526,7 +702,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.loops = loops;
         let vars: Vec<Var> = f.scopes[depth].vars.iter().map(|(_, v)| *v).collect();
         for v in vars.into_iter().rev() {
-            if v.repr == Repr::Ptr {
+            if v.repr == Repr::Ptr && !f.borrowed.contains(&v.local) {
                 f.b.get(v.local);
                 f.b.call(self.rt.release);
             }
@@ -603,8 +779,30 @@ impl<'a> Lowerer<'_, 'a> {
                 self.discard(f, t);
                 t == Types::NEVER
             }
-            Stmt::Let { pattern, init, .. } => {
+            Stmt::Let {
+                pattern,
+                init,
+                mutable,
+                ..
+            } => {
                 let ty = self.type_at(f, pattern.span);
+                if let PatternKind::Bind(name) = &pattern.kind
+                    && *mutable
+                    && f.captured.contains(name)
+                {
+                    match init {
+                        Some(e) => {
+                            let t = self.expr(f, e);
+                            if t == Types::NEVER {
+                                return true;
+                            }
+                            self.coerce(f, t, ty, e.span);
+                        }
+                        None => self.zero(f, ty),
+                    }
+                    self.bind_cell(f, name, ty);
+                    return false;
+                }
                 match init {
                     Some(e) => {
                         let t = self.expr(f, e);
@@ -1107,9 +1305,27 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn for_loop(&mut self, f: &mut Fx<'a>, pattern: &'a Pattern, seq: &'a Expr, body: &'a Block) {
         enum Kind {
-            Range { i: u32, end: u32, inclusive: bool },
-            Text { s: u32, at: u32 },
-            Array { a: u32, at: u32, elem: TyId },
+            Range {
+                i: u32,
+                end: u32,
+                inclusive: bool,
+            },
+            Text {
+                s: u32,
+                at: u32,
+            },
+            Array {
+                a: u32,
+                at: u32,
+                elem: TyId,
+            },
+            /// A `Range` value: whether the end is included is known only
+            /// when the program runs.
+            RangeValue {
+                i: u32,
+                end: u32,
+                incl: u32,
+            },
         }
         let elem = self.type_at(f, pattern.span);
         let seq_ty = self.type_at(f, seq.span);
@@ -1130,6 +1346,15 @@ impl<'a> Lowerer<'_, 'a> {
                     end,
                     inclusive: *op == BinOp::RangeIncl,
                 }
+            }
+            _ if self.is_range(seq_ty) && self.repr(elem) == Repr::I64 => {
+                let r = f.b.local(ValType::I32);
+                self.expr(f, seq);
+                f.b.set(r);
+                let (i, end, incl) = self.range_parts(f, r);
+                f.b.get(r);
+                f.b.call(self.rt.release);
+                Kind::RangeValue { i, end, incl }
             }
             _ if self.arr_elem(seq_ty).is_some() => {
                 let elem = self.arr_elem(seq_ty).unwrap_or(Types::ERROR);
@@ -1183,6 +1408,21 @@ impl<'a> Lowerer<'_, 'a> {
                     (false, false) => Op::I64GeS,
                     (false, true) => Op::I64GeU,
                 });
+                f.b.br_if(exit);
+                f.b.get(i);
+            }
+            Kind::RangeValue { i, end, incl } => {
+                // Past the end, or at it when it is not included.
+                f.b.get(i);
+                f.b.get(end);
+                f.b.op(if unsigned { Op::I64GtU } else { Op::I64GtS });
+                f.b.get(incl);
+                f.b.op(Op::I32Eqz);
+                f.b.get(i);
+                f.b.get(end);
+                f.b.op(Op::I64Eq);
+                f.b.op(Op::I32And);
+                f.b.op(Op::I32Or);
                 f.b.br_if(exit);
                 f.b.get(i);
             }
@@ -1242,6 +1482,18 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.op(Op::I64Eq);
                 f.b.br_if(exit);
             }
+            f.b.get(i);
+            f.b.i64(1);
+            f.b.op(Op::I64Add);
+            f.b.set(i);
+        }
+        if let Kind::RangeValue { i, end, incl } = kind {
+            f.b.get(incl);
+            f.b.get(i);
+            f.b.get(end);
+            f.b.op(Op::I64Eq);
+            f.b.op(Op::I32And);
+            f.b.br_if(exit);
             f.b.get(i);
             f.b.i64(1);
             f.b.op(Op::I64Add);
@@ -1354,6 +1606,9 @@ impl<'a> Lowerer<'_, 'a> {
             ExprKind::Paren(inner) => self.place(f, Some(inner)),
             ExprKind::Ident(name) => {
                 if let Some(v) = f.lookup(name) {
+                    if f.cells.contains(&v.local) {
+                        return Some(self.cell_place(v));
+                    }
                     return Some(Place::Local(v));
                 }
                 let sv = f.self_var?;
@@ -1420,6 +1675,60 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.op(Op::I32Add);
         f.b.set(addr);
         addr
+    }
+
+    /// The value in a cell, as a place.
+    fn cell_place(&mut self, v: Var) -> Place<'a> {
+        Place::Field {
+            parent: v.local,
+            owned: false,
+            unique: false,
+            slot: Slot {
+                name: String::new(),
+                ty: v.ty,
+                repr: self.repr(v.ty),
+                weak: false,
+                offset: HEADER,
+                init: None,
+            },
+        }
+    }
+
+    /// Puts the owned value on the stack in a new cell bound to `name`.
+    fn bind_cell(&mut self, f: &mut Fx<'a>, name: &str, ty: TyId) {
+        let repr = self.repr(ty);
+        let Some(vt) = repr.val() else { return };
+        let v = f.b.local(vt);
+        f.b.set(v);
+        let drop = if repr == Repr::Ptr {
+            // Same as a box: release the one slot.
+            f.b.i32(0);
+            self.box_ptr(f);
+            let c = f.b.local(ValType::I32);
+            f.b.set(c);
+            f.b.get(c);
+            f.b.get(v);
+            f.b.store(Mem::I32, HEADER);
+            f.b.get(c);
+            None
+        } else {
+            Some(())
+        };
+        if drop.is_some() {
+            f.b.get(v);
+            self.box_scalar(f, repr);
+        }
+        let c = f.b.local(ValType::I32);
+        f.b.set(c);
+        f.cells.insert(c);
+        f.bind(
+            name,
+            Var {
+                local: c,
+                ty,
+                repr: Repr::Ptr,
+            },
+        );
     }
 
     /// The field `slot` of the instance at `base`.
@@ -1942,6 +2251,10 @@ impl<'a> Lowerer<'_, 'a> {
             ret: Types::VOID,
             file: USER,
             self_var: None,
+            cells: HashSet::new(),
+            borrowed: HashSet::new(),
+            captured: HashSet::new(),
+            trailing: None,
             mut_self: false,
             owner: None,
         }
@@ -2745,6 +3058,135 @@ impl<'a> Lowerer<'_, 'a> {
                 drop_a(f, a);
                 f.b.get(c);
             }
+            "map" | "filter" | "flatMap" | "alle" | "fold" => {
+                let c = f.b.local(ValType::I32);
+                f.b.set(c);
+                let out_ty = if name == "fold" || name == "alle" {
+                    ret
+                } else {
+                    self.arr_elem(ret).unwrap_or(Types::ERROR)
+                };
+                let acc = f.b.local(self.repr(ret).val().unwrap_or(ValType::I32));
+                if name == "fold" && self.repr(out_ty) != Repr::Void {
+                    f.b.set(acc);
+                }
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                // The function's type, for the indirect call.
+                let fret = match name {
+                    "map" => out_ty,
+                    "flatMap" => ret,
+                    "fold" => ret,
+                    _ => Types::prim(Prim::Bool),
+                };
+                let fparams = if name == "fold" {
+                    vec![ret, elem]
+                } else {
+                    vec![elem]
+                };
+                let fn_ty = self.env.types.func(varde_types::ty::FnTy {
+                    params: fparams,
+                    ret: fret,
+                    is_async: false,
+                    blocking: false,
+                    throws: false,
+                });
+                match name {
+                    "fold" => {}
+                    "alle" => {
+                        f.b.i32(1);
+                        f.b.set(acc);
+                    }
+                    _ => {
+                        f.b.i32(0);
+                        let drop = self.arr_drop(out_ty);
+                        f.b.i32(drop);
+                        f.b.call(self.rt.arr_alloc);
+                        f.b.set(acc);
+                    }
+                }
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.set(n);
+                let done = f.b.open();
+                self.count_loop(f, n, &mut |this, f, i| {
+                    let x = f.b.local(vt);
+                    Self::elem_at(f, a, i);
+                    f.b.load(mem(repr), ARR_ELEMS);
+                    f.b.set(x);
+                    if name == "fold" {
+                        // The accumulator moves into the call and back.
+                        if this.repr(ret) != Repr::Void {
+                            f.b.get(acc);
+                        }
+                    }
+                    this.owned_copy(f, x, elem);
+                    this.call_value(f, c, fn_ty);
+                    match name {
+                        "map" => {
+                            let y = f.b.local(this.repr(out_ty).val().unwrap_or(ValType::I32));
+                            if this.repr(out_ty) != Repr::Void {
+                                f.b.set(y);
+                            }
+                            this.arr_push(f, acc, y, out_ty);
+                        }
+                        "filter" => {
+                            f.b.open();
+                            let y = f.b.local(vt);
+                            this.owned_copy(f, x, elem);
+                            if repr != Repr::Void {
+                                f.b.set(y);
+                            }
+                            this.arr_push(f, acc, y, elem);
+                            let then = f.b.close();
+                            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                        }
+                        "flatMap" => {
+                            let r = f.b.local(ValType::I32);
+                            f.b.set(r);
+                            let m = f.b.local(ValType::I32);
+                            f.b.get(r);
+                            f.b.load(Mem::I32, ARR_LEN);
+                            f.b.set(m);
+                            let orepr = this.repr(out_ty);
+                            this.count_loop(f, m, &mut |this, f, k| {
+                                let y = f.b.local(orepr.val().unwrap_or(ValType::I32));
+                                Self::elem_at(f, r, k);
+                                f.b.load(mem(orepr), ARR_ELEMS);
+                                f.b.set(y);
+                                this.owned_copy(f, y, out_ty);
+                                let z = f.b.local(orepr.val().unwrap_or(ValType::I32));
+                                if orepr != Repr::Void {
+                                    f.b.set(z);
+                                }
+                                this.arr_push(f, acc, z, out_ty);
+                            });
+                            f.b.get(r);
+                            f.b.call(this.rt.release);
+                        }
+                        "alle" => {
+                            f.b.op(Op::I32Eqz);
+                            f.b.open();
+                            f.b.i32(0);
+                            f.b.set(acc);
+                            f.b.br(done);
+                            let then = f.b.close();
+                            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                        }
+                        _ => {
+                            if this.repr(ret) != Repr::Void {
+                                f.b.set(acc);
+                            }
+                        }
+                    }
+                });
+                f.close_block(BlockType::Empty);
+                drop_a(f, a);
+                drop_a(f, c);
+                if self.repr(ret) != Repr::Void {
+                    f.b.get(acc);
+                }
+            }
             "sammen" => {
                 let (a, sep) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
                 f.b.set(sep);
@@ -2782,6 +3224,60 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return false,
         }
         true
+    }
+
+    fn is_range(&self, ty: TyId) -> bool {
+        match self.env.types.get(ty) {
+            Ty::Named(d, _) => self.env.known.get("Range") == Some(d),
+            _ => false,
+        }
+    }
+
+    /// Start, end and whether the end is included, from the `Range`
+    /// block in local `r` (borrowed), as new locals.
+    fn range_parts(&mut self, f: &mut Fx<'a>, r: u32) -> (u32, u32, u32) {
+        let (i, end, incl) = (
+            f.b.local(ValType::I64),
+            f.b.local(ValType::I64),
+            f.b.local(ValType::I32),
+        );
+        for (l, m, off) in [
+            (i, Mem::I64, HEADER),
+            (end, Mem::I64, HEADER + SLOT),
+            (incl, Mem::I32, HEADER + 2 * SLOT),
+        ] {
+            f.b.get(r);
+            f.b.load(m, off);
+            f.b.set(l);
+        }
+        (i, end, incl)
+    }
+
+    /// Appends the owned value in local `v` to the array in local `a`
+    /// (which may move).
+    fn arr_push(&mut self, f: &mut Fx<'a>, a: u32, v: u32, elem: TyId) {
+        let repr = self.repr(elem);
+        let n = f.b.local(ValType::I32);
+        f.b.get(a);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.set(n);
+        f.b.get(a);
+        f.b.get(n);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.i32(i32::from(repr == Repr::Ptr));
+        f.b.call(self.rt.arr_reserve);
+        f.b.set(a);
+        if repr != Repr::Void {
+            Self::elem_at(f, a, n);
+            f.b.get(v);
+            f.b.store(mem(repr), ARR_ELEMS);
+        }
+        f.b.get(a);
+        f.b.get(n);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.store(Mem::I32, ARR_LEN);
     }
 
     /// A new array (+1) of `n` elements copied from the borrowed array
@@ -2879,6 +3375,18 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn read_var(&mut self, f: &mut Fx<'a>, var: Var) {
+        if f.cells.contains(&var.local) {
+            let repr = self.repr(var.ty);
+            f.b.get(var.local);
+            f.b.load(mem(repr), HEADER);
+            if repr == Repr::Ptr {
+                let v = f.b.local(ValType::I32);
+                f.b.tee(v);
+                f.b.get(v);
+                f.b.call(self.rt.retain);
+            }
+            return;
+        }
         f.b.get(var.local);
         if var.repr == Repr::Ptr {
             f.b.get(var.local);
@@ -3015,6 +3523,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
             ExprKind::Index(base, index) => self.index(f, base, index, ty),
             ExprKind::Match { subject, arms } => self.match_expr(f, subject, arms, ty),
+            ExprKind::Closure(c) => {
+                self.closure(f, c, ty);
+                ty
+            }
             ExprKind::Force(inner) => {
                 let t = self.expr(f, inner);
                 let Some(w) = self.optional_inner(t) else {
@@ -3154,11 +3666,65 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
             None => {
+                let key = (f.file, span.start, span.end);
+                if let Some(Res::Fn { id, subst }) = self.env.resolved.get(&key).cloned()
+                    && let Ty::Fn(_) = self.env.types.get(ty)
+                {
+                    return self.fn_value(f, id, subst, ty, span);
+                }
                 self.not_yet(f, span);
                 self.zero(f, ty);
                 ty
             }
         }
+    }
+
+    /// A named function used as a value: a closure that calls it.
+    fn fn_value(
+        &mut self,
+        f: &mut Fx<'a>,
+        id: DeclId,
+        subst: Vec<(DeclId, TyId)>,
+        ty: TyId,
+        span: Span,
+    ) -> TyId {
+        let info = self.env.fn_info(id).cloned().expect("function");
+        if info.builtin || info.owner.is_some() || info.throws {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        }
+        let subst: HashMap<DeclId, TyId> = subst
+            .into_iter()
+            .map(|(k, v)| (k, self.concrete(v, &f.subst)))
+            .collect();
+        let target = self.instance(id, subst);
+        let Ty::Fn(ft) = self.env.types.get(ty).clone() else {
+            return ty;
+        };
+        let mut params: Vec<ValType> = Vec::new();
+        for p in &ft.params {
+            params.extend(self.repr(*p).val());
+        }
+        let results: Vec<ValType> = self.repr(ft.ret).val().into_iter().collect();
+        let mut with_env = params.clone();
+        with_env.push(ValType::I32);
+        let mut b = FuncBuilder::new(&with_env, &results);
+        for i in 0..params.len() {
+            b.get(i as u32);
+        }
+        b.call(target);
+        let thunk = self.m.add_func(b.finish("fn_value", None));
+        let index = self.m.table_index(thunk) as i32;
+        let c = f.b.local(ValType::I32);
+        f.b.i32(SLOT as i32);
+        f.b.i32(-1);
+        f.b.call(self.rt.alloc);
+        f.b.tee(c);
+        f.b.i32(index);
+        f.b.store(Mem::I32, HEADER);
+        f.b.get(c);
+        ty
     }
 
     /// `base.name`: a field, a property, or a constant of a type.
@@ -3587,6 +4153,39 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 ty
             }
+            BinOp::RangeExcl | BinOp::RangeIncl => {
+                // A `Range` value: start, end, whether the end is included.
+                let bound = match self.env.types.get(ty) {
+                    Ty::Named(_, args) => args.first().copied().unwrap_or(Types::ERROR),
+                    _ => Types::ERROR,
+                };
+                if self.repr(bound) != Repr::I64 {
+                    self.not_yet(f, span);
+                    self.zero(f, ty);
+                    return ty;
+                }
+                let (lo, hi) = (f.b.local(ValType::I64), f.b.local(ValType::I64));
+                for (x, l) in [(a, lo), (b, hi)] {
+                    let t = self.expr(f, x);
+                    self.coerce(f, t, bound, x.span);
+                    f.b.set(l);
+                }
+                let r = f.b.local(ValType::I32);
+                f.b.i32(3 * SLOT as i32);
+                f.b.i32(-1);
+                f.b.call(self.rt.alloc);
+                f.b.tee(r);
+                f.b.get(lo);
+                f.b.store(Mem::I64, HEADER);
+                f.b.get(r);
+                f.b.get(hi);
+                f.b.store(Mem::I64, HEADER + SLOT);
+                f.b.get(r);
+                f.b.i32(i32::from(op == BinOp::RangeIncl));
+                f.b.store(Mem::I32, HEADER + 2 * SLOT);
+                f.b.get(r);
+                ty
+            }
             BinOp::Coalesce => {
                 let ta = self.expr(f, a);
                 let Some(inner) = self.optional_inner(ta) else {
@@ -3682,11 +4281,6 @@ impl<'a> Lowerer<'_, 'a> {
                     self.coerce(f, t, operand, x.span);
                 }
                 self.compare(f, op, operand, span);
-                ty
-            }
-            _ => {
-                self.not_yet(f, span);
-                self.zero(f, ty);
                 ty
             }
         }
@@ -3943,12 +4537,31 @@ impl<'a> Lowerer<'_, 'a> {
             .cloned();
         let ty = self.type_at(f, e.span);
         match res {
-            Some(Res::Fn { id, subst }) if trailing.is_none() => {
+            Some(Res::Fn { id, subst }) => {
                 let receiver = match &callee.kind {
                     ExprKind::Member(base, _) => Some(&**base),
                     _ => None,
                 };
+                f.trailing = trailing;
                 self.fn_call(f, e.span, receiver, id, subst, args, ty)
+            }
+            Some(Res::Value) if trailing.is_none() => {
+                let ct = self.expr(f, callee);
+                let c = f.b.local(ValType::I32);
+                f.b.set(c);
+                if let Ty::Fn(ft) = self.env.types.get(ct).clone() {
+                    for (a, pt) in args.iter().zip(&ft.params) {
+                        let t = self.expr(f, &a.value);
+                        self.coerce(f, t, *pt, a.value.span);
+                    }
+                }
+                self.call_value(f, c, ct);
+                f.b.get(c);
+                f.b.call(self.rt.release);
+                match self.env.types.get(ct) {
+                    Ty::Fn(ft) => ft.ret,
+                    _ => ty,
+                }
             }
             Some(Res::Case { ty: t, index }) if trailing.is_none() => {
                 let t = self.concrete(t, &f.subst);
@@ -3989,6 +4602,182 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// A closure value: its body becomes a function taking the arguments
+    /// and then the closure's own block, which holds the table index and
+    /// the captured values. A captured `var` is shared through its cell.
+    fn closure(&mut self, f: &mut Fx<'a>, c: &'a Closure, fn_ty: TyId) {
+        let Ty::Fn(ft) = self.env.types.get(fn_ty).clone() else {
+            self.not_yet(f, c.body.span);
+            f.b.i32(0);
+            return;
+        };
+        let names = closure_names(c);
+        // What to capture: outer variables the body names, and `self`.
+        let mut caps: Vec<(String, Var, bool)> = Vec::new();
+        let mut sorted: Vec<&String> = names.iter().collect();
+        sorted.sort();
+        for n in sorted {
+            if let Some(v) = f.lookup(n)
+                && !caps.iter().any(|(m, _, _)| m == n)
+            {
+                caps.push((n.clone(), v, f.cells.contains(&v.local)));
+            }
+        }
+        let self_cap = f
+            .self_var
+            .filter(|_| names.contains("self") || names.iter().any(|n| f.lookup(n).is_none()));
+        // The environment block.
+        let n = caps.len() + usize::from(self_cap.is_some());
+        let mut ptr_slots = Vec::new();
+        let env = f.b.local(ValType::I32);
+        let mut stores = Vec::new();
+        for (i, (_, v, cell)) in caps.iter().enumerate() {
+            let off = case_offset(i);
+            let repr = if *cell { Repr::Ptr } else { self.repr(v.ty) };
+            if repr == Repr::Ptr {
+                ptr_slots.push(off);
+            }
+            stores.push((off, *v, repr));
+        }
+        if let Some(sv) = self_cap {
+            let off = case_offset(caps.len());
+            if sv.repr == Repr::Ptr {
+                ptr_slots.push(off);
+            }
+            stores.push((off, sv, sv.repr));
+        }
+        let drop = if ptr_slots.is_empty() {
+            -1
+        } else {
+            let mut b = FuncBuilder::new(&[ValType::I32], &[]);
+            for &o in &ptr_slots {
+                b.get(0);
+                b.load(Mem::I32, o);
+                b.call(self.rt.release);
+            }
+            let id = self.m.add_func(b.finish("drop_closure", None));
+            self.m.table_index(id) as i32
+        };
+        // The function itself.
+        let mut params: Vec<ValType> = Vec::new();
+        for p in &ft.params {
+            params.extend(self.repr(*p).val());
+        }
+        params.push(ValType::I32);
+        let results: Vec<ValType> = self.repr(ft.ret).val().into_iter().collect();
+        let mut g = Fx {
+            b: FuncBuilder::new(&params, &results),
+            subst: f.subst.clone(),
+            scopes: vec![Scope::default()],
+            loops: Vec::new(),
+            ret: ft.ret,
+            file: f.file,
+            self_var: None,
+            mut_self: false,
+            owner: f.owner,
+            cells: HashSet::new(),
+            borrowed: HashSet::new(),
+            captured: captured_names(&c.body),
+            trailing: None,
+        };
+        let env_param = params.len() as u32 - 1;
+        for (off, v, repr) in &stores {
+            let Some(vt) = repr.val() else { continue };
+            let l = g.b.local(vt);
+            g.b.get(env_param);
+            g.b.load(mem(*repr), *off);
+            g.b.set(l);
+            g.borrowed.insert(l);
+            let is_self =
+                self_cap.is_some_and(|sv| sv.local == v.local) && *off == case_offset(caps.len());
+            if is_self {
+                g.self_var = Some(Var {
+                    local: l,
+                    ty: v.ty,
+                    repr: v.repr,
+                });
+            } else if let Some((name, _, cell)) = caps.iter().find(|(_, cv, _)| cv.local == v.local)
+            {
+                if *cell {
+                    g.cells.insert(l);
+                }
+                g.bind(
+                    name,
+                    Var {
+                        local: l,
+                        ty: v.ty,
+                        repr: *repr,
+                    },
+                );
+            }
+        }
+        // Parameters, in a scope of their own.
+        g.scopes.push(Scope::default());
+        let mut index = 0;
+        for (p, pt) in c.params.iter().zip(&ft.params) {
+            let repr = self.repr(*pt);
+            if repr != Repr::Void {
+                g.bind(
+                    &p.name.name,
+                    Var {
+                        local: index,
+                        ty: *pt,
+                        repr,
+                    },
+                );
+                index += 1;
+            }
+        }
+        let value = self.block_value(&mut g, &c.body, Some(ft.ret));
+        if value != Types::NEVER {
+            let repr = self.repr(ft.ret);
+            self.return_from(&mut g, repr);
+        }
+        let id = self.m.add_func(g.b.finish("closure", None));
+        let index = self.m.table_index(id) as i32;
+        // Build the value.
+        f.b.i32(SLOT as i32 * (n as i32 + 1));
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        f.b.tee(env);
+        f.b.i32(index);
+        f.b.store(Mem::I32, HEADER);
+        for (off, v, repr) in stores {
+            if repr == Repr::Void {
+                continue;
+            }
+            f.b.get(env);
+            if f.cells.contains(&v.local) {
+                // The cell itself is shared.
+                f.b.get(v.local);
+                f.b.get(v.local);
+                f.b.call(self.rt.retain);
+            } else {
+                self.read_var(f, v);
+            }
+            f.b.store(mem(repr), off);
+        }
+        f.b.get(env);
+    }
+
+    /// Calls the function value in local `c` (borrowed) with the
+    /// arguments already on the stack.
+    fn call_value(&mut self, f: &mut Fx<'a>, c: u32, fn_ty: TyId) {
+        let Ty::Fn(ft) = self.env.types.get(fn_ty).clone() else {
+            return;
+        };
+        let mut params: Vec<ValType> = Vec::new();
+        for p in &ft.params {
+            params.extend(self.repr(*p).val());
+        }
+        params.push(ValType::I32);
+        let results: Vec<ValType> = self.repr(ft.ret).val().into_iter().collect();
+        f.b.get(c);
+        f.b.get(c);
+        f.b.load(Mem::I32, HEADER);
+        f.b.emit(Instr::CallIndirect { params, results });
+    }
+
     /// A call of a function or method (also a property read, with no
     /// arguments). `receiver` is the expression before the dot; a method
     /// called without one works on `self`.
@@ -4003,6 +4792,7 @@ impl<'a> Lowerer<'_, 'a> {
         args: &'a [Arg],
         ty: TyId,
     ) -> TyId {
+        let trailing = f.trailing.take();
         let info = self.env.fn_info(id).cloned().expect("resolved function");
         if info.throws {
             self.not_yet(f, span);
@@ -4050,6 +4840,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => None,
         };
+        f.trailing = trailing;
         self.arguments(f, &info.params, info.file, &subst, args);
         if info.builtin {
             let owner = info.owner.map(|o| self.env.name_of(o)).unwrap_or_default();
@@ -4097,8 +4888,14 @@ impl<'a> Lowerer<'_, 'a> {
         args: &'a [Arg],
     ) {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
-        for (p, arg) in params.iter().zip(match_args(&names, args)) {
+        let trailing = f.trailing.take();
+        let last = params.len().saturating_sub(1);
+        for (j, (p, arg)) in params.iter().zip(match_args(&names, args)).enumerate() {
             let pty = self.concrete(p.ty, subst);
+            if let Some(c) = trailing.filter(|_| j == last && arg.is_none()) {
+                self.closure(f, c, pty);
+                continue;
+            }
             let t = match (arg, p.default) {
                 (Some(a), _) => self.expr(f, &a.value),
                 (None, Some(d)) => self.foreign(f, file, subst.clone(), d),
@@ -4187,6 +4984,66 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(t);
             }
             ("Array" | "Dictionary", _) if self.collection_builtin(f, name, self_ty, ret) => {}
+            ("Range", "map") => {
+                let c = f.b.local(ValType::I32);
+                f.b.set(c);
+                let r = f.b.local(ValType::I32);
+                f.b.set(r);
+                let out = self.arr_elem(ret).unwrap_or(Types::ERROR);
+                let bound = Types::prim(Prim::Int);
+                let fn_ty = self.env.types.func(varde_types::ty::FnTy {
+                    params: vec![bound],
+                    ret: out,
+                    is_async: false,
+                    blocking: false,
+                    throws: false,
+                });
+                let (i, end, incl) = self.range_parts(f, r);
+                let acc = f.b.local(ValType::I32);
+                f.b.i32(0);
+                let drop = self.arr_drop(out);
+                f.b.i32(drop);
+                f.b.call(self.rt.arr_alloc);
+                f.b.set(acc);
+                let exit = f.b.open();
+                let again = f.b.open();
+                f.b.get(i);
+                f.b.get(end);
+                f.b.op(Op::I64GtS);
+                f.b.get(incl);
+                f.b.op(Op::I32Eqz);
+                f.b.get(i);
+                f.b.get(end);
+                f.b.op(Op::I64Eq);
+                f.b.op(Op::I32And);
+                f.b.op(Op::I32Or);
+                f.b.br_if(exit);
+                f.b.get(i);
+                self.call_value(f, c, fn_ty);
+                let y = f.b.local(self.repr(out).val().unwrap_or(ValType::I32));
+                if self.repr(out) != Repr::Void {
+                    f.b.set(y);
+                }
+                self.arr_push(f, acc, y, out);
+                f.b.get(incl);
+                f.b.get(i);
+                f.b.get(end);
+                f.b.op(Op::I64Eq);
+                f.b.op(Op::I32And);
+                f.b.br_if(exit);
+                f.b.get(i);
+                f.b.i64(1);
+                f.b.op(Op::I64Add);
+                f.b.set(i);
+                f.b.br(again);
+                f.close_loop();
+                f.close_block(BlockType::Empty);
+                for l in [r, c] {
+                    f.b.get(l);
+                    f.b.call(self.rt.release);
+                }
+                f.b.get(acc);
+            }
             ("String", "bytes") => {
                 let bytes = self.rt.str_bytes;
                 with_str(self, f, &|b, s| {

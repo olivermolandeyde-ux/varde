@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 10 i `docs/milestones/v4.md` (closures), deretter resten av 9 (`map`, `filter`, `fold`, `flatMap`, `alle`, `Range`-verdier)
-- **Sist gjort:** oppgave 9 nesten ferdig: lister (copy-on-write, indeks med felle, `leggTil`, `fjernSiste`, `sortert`, `nummerert`, `sammen`), ordbøker (par-liste i innsettingsrekkefølge), `for` over dem, tekstform for sammensatte verdier (D26), tekstmetoder, `Int("..")`/`Float("..")`, `as?` mellom heltall. Eksempel 05, 08, 12 og 22 kjører. Kjøretestene `collections` og `text_methods`.
-- **Neste steg:** closures med fangede variabler (fanges som referanse, spec §6: variabelen legges i en boks når en closure fanger den), funksjonsverdier, kall via tabell. Så `map`/`filter`/`fold` m.fl. og `Range`-verdier.
+- **Oppgave:** 11 i `docs/milestones/v4.md` (generics, protokoller, `extend`), så 12 (`throws`/`try`/`catch`, `comptime`)
+- **Sist gjort:** oppgave 9 og 10: `map`/`filter`/`fold`/`flatMap`/`alle`, `Range`-verdier, closures som fanger `var` gjennom en celle (delt med omgivelsen), funksjonsverdier, kall via tabell. Eksempel 04 og 11 kjører. Kjøretesten `closures`.
+- **Neste steg:** protokollverdier (boks med typenummer, fordeler per metode), `is`/`as?` på dem, `extend` med metoder, generiske typer (monomorfisering virker alt for funksjoner; sjekk structs/klasser med typeparametre). Så feil (`throws`).
 - **Blokkert:** ingenting
 
 ## Husk

@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: Apache-2.0
+// Closures capture variables by reference; functions are values.
+struct Knapp {
+    var navn: String
+    var handling: () -> String
+}
+
+class Konto {
+    var saldo: Int = 0
+
+    fn innskudd() -> (Int) -> Int {
+        { beløp in
+            saldo += beløp
+            saldo
+        }
+    }
+}
+
+fn lagTeller(start: Int) -> () -> Int {
+    var n = start
+    return {
+        n += 1
+        n
+    }
+}
+
+fn bruk(f: (Int) -> Int, x: Int) -> Int {
+    f(x)
+}
+
+fn dobbel(x: Int) -> Int { x * 2 }
+
+fn sett(f: (Int) -> Int, g: (Int) -> Int) -> (Int) -> Int {
+    { x in g(f(x)) }
+}
+
+fn main() {
+    let a = lagTeller(start: 10)
+    let b = lagTeller(start: 0)
+    a()
+    print("\(a()) \(b()) \(a())")
+    var delt = 1
+    let øk = { delt += 10 }
+    øk()
+    øk()
+    delt += 1
+    print("\(delt)")
+    let k = Knapp(navn: "ok", handling: { "trykket" })
+    print("\(k.navn) \(k.handling())")
+    print("\(bruk(f: dobbel, x: 21)) \(sett(f: dobbel, g: { x in x + 1 })(5))")
+    let konto = Konto()
+    let inn = konto.innskudd()
+    inn(50)
+    print("\(inn(25)) \(konto.saldo)")
+    let ord = ["c", "a", "b"]
+    let prefiks = ">"
+    let merket = ord.map { s in prefiks + s }
+    print(merket.sammen(""))
+    var sum = 0
+    for x in [1, 2, 3] {
+        let leggTil = { (y: Int) in sum += x * y }
+        leggTil(10)
+    }
+    print("\(sum)")
+}

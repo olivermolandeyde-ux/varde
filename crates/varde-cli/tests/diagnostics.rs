@@ -22,15 +22,15 @@ fn every_checker_message_is_in_the_catalogue() {
     let programs = [
         "",
         "fn main() {}\nfn main() {}",
-        "fn main() { let f = { (x: Int) -> Int in x } }",
+        "fn main() { let a = [1]\nlet b = a[\"x\"] }",
         "fn main() { print() }",
         "fn main() { skriv(\"a\") }",
         "fn main() { main(\"a\") }",
         "import a\nfn main() {}",
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
-        "fn main() { let a = [1].map { x in x } }",
-        "fn main() { print(\"\\({ (x: Int) -> Int in x }(1))\") }",
+        "enum F: Error { a }\nfn f() throws { throw F.a }\nfn main() { try? f() }",
+        "protocol P {}\nstruct S: P {}\nfn main() { let p: P = S()\nprint(\"\\(p is S)\") }",
     ];
     for src in programs {
         for d in varde_cli::compile(src).unwrap_err() {

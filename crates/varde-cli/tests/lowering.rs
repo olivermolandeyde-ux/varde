@@ -22,8 +22,7 @@ fn what_is_not_lowered_yet_is_reported_not_miscompiled() {
     // Shrinks as V4 goes on (docs/STUBS.md); every entry must stay valid
     // Varde, so `check` accepts it.
     for src in [
-        "fn main() { let a = [1, 2].filter { x in x > 1 } }",
-        "fn main() { let f = { (x: Int) -> Int in x } }",
+        "protocol P {}\nstruct S: P {}\nfn main() { let p: P = S()\nprint(\"\\(p is S)\") }",
         "enum F: Error { a }\nfn f() throws -> Int { throw F.a }\nfn main() { let a = try? f() }",
     ] {
         assert!(
