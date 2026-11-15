@@ -296,3 +296,14 @@
 - Emulatoren gir kroken `&mut Vec<u8>`, så den kan utvide minnet, og kopierer tilbake så mange byte som finnes etter kjøringen.
 - Tester på begge arkitekturer: x86-64 vokser fra én til tre sider og ser det i `memory.size`; ARM64 reserverer fire sider, vokser til tre og skriver og leser 42 på adresse 70000, som bare er gyldig etter veksten. En egen test krever -1 når kroken mangler.
 - 65 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 25 emulator, 22 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-16 – V7 AOT (del 12): tallkonverteringer
+- Konverteringene mellom heltall og `f64` er kodet på begge arkitekturer (D53): `i32.trunc_f64_s/u`, `i64.trunc_f64_s/u`, `f64.convert_i32_s/u`, `f64.convert_i64_s/u` og `reinterpret` i begge retninger. `f32`-variantene avvises fortsatt med `Unsupported`, så `copysign` og `f32` står igjen i oppgave 7.
+- Trunceringen sjekker NaN og området før den konverterer, fordi ARM64 `fcvt*` metter og x86 `cvttsd2si` gir «indefinite» der spesifikasjonen krever felle (fellekode 4). Usignert `i64` konverteres i to steg over 2^63, og usignert 64-bits til `f64` går via `(x >> 1) | (x & 1)` og dobling.
+- Tre ekte feil, alle funnet av de nye testene:
+  1. Sjekkene hoppet rett til den felles utgangsetiketten. Den er en bar epilog; trap-koden skrives av `trap(...)` *på stedet*, så hoppet gikk forbi lagringen og NaN ble konvertert til 0 uten felle på begge arkitekturer. Hver sjekk hopper nå over sin egen `trap`-sekvens.
+  2. `i64.trunc_f64_u` brukte `cmp rax, 0` + `jae` for å skille verdier over 2^63. Sammenligning med null setter aldri carry, så greinen ble alltid tatt og -1 ble konvertert fortegnsbestemt. Nå `jns`, og emulatoren fikk JS/JNS.
+  3. `u64 → f64` skiftet med utvidelse 4 i gruppe 2, som er `shl` og ikke `shr`. -1 ble derfor -2.0; utvidelse 5 gir 2^64.
+- Bevis: `integers_and_doubles_convert` og `an_out_of_range_truncation_traps` kjører ti konverteringer og seks felle-tilfeller på begge arkitekturer (x86-64 i emulatoren, ARM64 nativt). Testene sammenligner resultatet med en likeverdig konstant og krever fellekode 4 for NaN, 2^31, -1, 2^32, 2^63 og 2^64.
+- `api/*.vapi` hadde fortsatt `contract 0.3` i hodet, så `all_api_files_parse` i `varde-cli` feilet mot `CONTRACT_VERSION` 0.5. Alle åtte er bumpet; det var den eneste røde testen i `just check`.
+- 69 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 27 emulator, 24 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

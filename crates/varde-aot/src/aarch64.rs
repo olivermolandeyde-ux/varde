@@ -345,6 +345,41 @@ impl Asm {
     }
 
     /// `fcmp Dn, Dm`, which sets the flags the `cset` conditions read.
+    /// `scvtf`/`ucvtf` and `fcvtzs`/`fcvtzu` from a double, `w` for a 32-bit
+    /// integer. `fcvt*` saturates instead of trapping, so the range is checked
+    /// before every truncation.
+    fn scvtf_d_w(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E62_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn scvtf_d_x(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E62_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn ucvtf_d_w(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E63_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn ucvtf_d_x(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E63_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn fcvtzs_w_d(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E78_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn fcvtzs_x_d(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E78_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn fcvtzu_w_d(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E79_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn fcvtzu_x_d(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E79_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
     fn fcmp_d(&mut self, rn: u8, rm: u8) {
         self.emit(0x1E60_2000 | ((rm as u32) << 16) | ((rn as u32) << 5));
     }
@@ -832,6 +867,9 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         ctx.write(asm, dst, SCRATCH2);
         return Ok(());
     }
+    if (0xA8..=0xBF).contains(&op) && op != 0xAC && op != 0xAD {
+        return encode_convert(asm, ctx, inst, op);
+    }
     if (0x99..=0xA6).contains(&op) {
         ctx.read_float_into(asm, inst.src[0], FSCRATCH);
         match op {
@@ -1215,6 +1253,98 @@ fn encode_host_call(
     asm.blr(SCRATCH5);
     if let Some(dst) = inst.dst.first() {
         ctx.write(asm, *dst, 0);
+    }
+    Ok(())
+}
+
+/// The conversions between integers and `f64`. `fcvt` saturates rather than
+/// trapping, so NaN and out-of-range values are caught before it runs.
+fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
+    let dst = inst.dst[0];
+    // A double built from its bits, for the range checks.
+    let bound = |asm: &mut Asm, bits: u64| {
+        asm.mov_imm(SCRATCH, bits, true);
+        asm.fmov_d_x(FSCRATCH2, SCRATCH);
+    };
+    match op {
+        0xAA..=0xAB | 0xB0..=0xB1 => {
+            ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            // A trap is a store of its code followed by a jump to the exit, so
+            // each check jumps over its own trap site when the value is fine.
+            let refused = |asm: &mut Asm, cond: u8| {
+                let fine = asm.label();
+                asm.b_cond_label(cond, fine);
+                trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+                asm.place(fine);
+            };
+            asm.fcmp_d(FSCRATCH, FSCRATCH);
+            refused(asm, 7); // VC: the pair is ordered
+            match op {
+                // i32.trunc_f64_s: [-2^31, 2^31)
+                0xAA => {
+                    bound(asm, 0xC1E0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH2, FSCRATCH);
+                    refused(asm, LE); // -2^31 is not above the value
+                    bound(asm, 0x41E0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH, FSCRATCH2);
+                    refused(asm, 11); // LT: the value is below 2^31
+                    asm.fcvtzs_w_d(SCRATCH2, FSCRATCH);
+                }
+                // i32.trunc_f64_u: (-1, 2^32)
+                0xAB => {
+                    bound(asm, 0xBFF0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH2, FSCRATCH);
+                    refused(asm, 11); // -1 is below the value
+                    bound(asm, 0x41F0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH, FSCRATCH2);
+                    refused(asm, 11);
+                    asm.fcvtzu_w_d(SCRATCH2, FSCRATCH);
+                }
+                // i64.trunc_f64_s: [-2^63, 2^63)
+                0xB0 => {
+                    bound(asm, 0xC3E0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH2, FSCRATCH);
+                    refused(asm, LE);
+                    bound(asm, 0x43E0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH, FSCRATCH2);
+                    refused(asm, 11);
+                    asm.fcvtzs_x_d(SCRATCH2, FSCRATCH);
+                }
+                // i64.trunc_f64_u: (-1, 2^64)
+                _ => {
+                    bound(asm, 0xBFF0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH2, FSCRATCH);
+                    refused(asm, 11);
+                    bound(asm, 0x43F0_0000_0000_0000);
+                    asm.fcmp_d(FSCRATCH, FSCRATCH2);
+                    refused(asm, 11);
+                    asm.fcvtzu_x_d(SCRATCH2, FSCRATCH);
+                }
+            }
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xB7..=0xBA => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            match op {
+                0xB7 => asm.scvtf_d_w(FSCRATCH, a),
+                0xB8 => asm.ucvtf_d_w(FSCRATCH, a),
+                0xB9 => asm.scvtf_d_x(FSCRATCH, a),
+                _ => asm.ucvtf_d_x(FSCRATCH, a),
+            }
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        // i64.reinterpret_f64 and f64.reinterpret_i64 are bit moves.
+        0xBD => {
+            ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            asm.fmov_x_d(SCRATCH2, FSCRATCH);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xBF => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.fmov_d_x(FSCRATCH, a);
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        _ => return Err(Unsupported::new("this conversion")),
     }
     Ok(())
 }

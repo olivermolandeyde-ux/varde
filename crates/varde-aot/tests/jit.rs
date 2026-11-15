@@ -750,6 +750,224 @@ mod arm64 {
         assert_eq!(instance[7], 1);
     }
 
+    fn i64c(v: i64, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::I64(v)),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I64],
+        }
+    }
+
+    /// A conversion of register 100 into a float, compared with 102.
+    fn float_case(op: u8, src: Inst, want: Inst) -> Vec<Inst> {
+        vec![
+            src,
+            Inst {
+                op: Op::Num(op),
+                src: vec![Reg(100)],
+                dst: vec![Reg(101)],
+                dst_ty: vec![ValType::F64],
+            },
+            want,
+            fcmp(0x61, 101, 102, 103),
+        ]
+    }
+
+    /// A truncation of register 100 into an integer, compared with 102.
+    fn int_case(op: u8, src: Inst, want: Inst, wide: bool) -> Vec<Inst> {
+        vec![
+            src,
+            Inst {
+                op: Op::Num(op),
+                src: vec![Reg(100)],
+                dst: vec![Reg(101)],
+                dst_ty: vec![if wide { ValType::I64 } else { ValType::I32 }],
+            },
+            want,
+            Inst {
+                op: Op::Num(if wide { 0x51 } else { 0x46 }),
+                src: vec![Reg(101), Reg(102)],
+                dst: vec![Reg(103)],
+                dst_ty: vec![ValType::I32],
+            },
+        ]
+    }
+
+    /// One conversion, whose check has to come out true.
+    fn check(name: &str, insts: Vec<Inst>) {
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: Vec::new(),
+                    param_types: Vec::new(),
+                    insts,
+                    term: Terminator::Return(vec![Reg(103)]),
+                }],
+            }],
+        };
+        assert_eq!(call(&program, &[]), 1, "{name}");
+    }
+
+    #[test]
+    fn integers_and_doubles_convert() {
+        let cases = [
+            (
+                "convert_i32_s",
+                float_case(0xB7, konst(-7, 100), f64c(-7.0, 102)),
+            ),
+            (
+                "convert_i32_u",
+                float_case(0xB8, konst(-1, 100), f64c(4294967295.0, 102)),
+            ),
+            (
+                "convert_i64_s",
+                float_case(0xB9, i64c(-9, 100), f64c(-9.0, 102)),
+            ),
+            (
+                "convert_i64_u",
+                float_case(0xBA, i64c(-1, 100), f64c(18446744073709551616.0, 102)),
+            ),
+            (
+                "trunc_i32_s",
+                int_case(0xAA, f64c(-3.9, 100), konst(-3, 102), false),
+            ),
+            (
+                "trunc_i32_u",
+                int_case(0xAB, f64c(4.9, 100), konst(4, 102), false),
+            ),
+            (
+                "trunc_i32_u_of_a_negative_fraction",
+                int_case(0xAB, f64c(-0.5, 100), konst(0, 102), false),
+            ),
+            (
+                "trunc_i64_s",
+                int_case(
+                    0xB0,
+                    f64c(1099511627776.0, 100),
+                    i64c(1099511627776, 102),
+                    true,
+                ),
+            ),
+            (
+                "trunc_i64_u",
+                int_case(0xB1, f64c(12345678901.0, 100), i64c(12345678901, 102), true),
+            ),
+            // At 2^63 the unsigned conversion has to flip the sign bit.
+            (
+                "trunc_i64_u_above_2_63",
+                int_case(
+                    0xB1,
+                    f64c(9223372036854775808.0, 100),
+                    i64c(i64::MIN, 102),
+                    true,
+                ),
+            ),
+            (
+                "reinterpret_round_trip",
+                vec![
+                    i64c(0x4009_21FB_5444_2D18, 100),
+                    Inst {
+                        op: Op::Num(0xBF),
+                        src: vec![Reg(100)],
+                        dst: vec![Reg(101)],
+                        dst_ty: vec![ValType::F64],
+                    },
+                    Inst {
+                        op: Op::Num(0xBD),
+                        src: vec![Reg(101)],
+                        dst: vec![Reg(102)],
+                        dst_ty: vec![ValType::I64],
+                    },
+                    i64c(0x4009_21FB_5444_2D18, 103),
+                    Inst {
+                        op: Op::Num(0x51),
+                        src: vec![Reg(102), Reg(103)],
+                        dst: vec![Reg(104)],
+                        dst_ty: vec![ValType::I32],
+                    },
+                ],
+            ),
+        ];
+        for (name, insts) in cases {
+            if name == "reinterpret_round_trip" {
+                let program = Program {
+                    functions: vec![Function {
+                        index: 0,
+                        ty: FuncType {
+                            params: vec![],
+                            results: vec![ValType::I32],
+                        },
+                        entry: 0,
+                        blocks: vec![Block {
+                            params: Vec::new(),
+                            param_types: Vec::new(),
+                            insts,
+                            term: Terminator::Return(vec![Reg(104)]),
+                        }],
+                    }],
+                };
+                assert_eq!(call(&program, &[]), 1, "{name}");
+            } else {
+                check(name, insts);
+            }
+        }
+    }
+
+    #[test]
+    fn an_out_of_range_truncation_traps() {
+        let cases: [(u8, f64, ValType); 6] = [
+            (0xAA, f64::NAN, ValType::I32),
+            (0xAA, 2147483648.0, ValType::I32),
+            (0xAB, -1.0, ValType::I32),
+            (0xAB, 4294967296.0, ValType::I32),
+            (0xB0, 9223372036854775808.0, ValType::I64),
+            (0xB1, 18446744073709551616.0, ValType::I64),
+        ];
+        for (op, value, ty) in cases {
+            let insts = vec![
+                f64c(value, 100),
+                Inst {
+                    op: Op::Num(op),
+                    src: vec![Reg(100)],
+                    dst: vec![Reg(101)],
+                    dst_ty: vec![ty],
+                },
+            ];
+            let program = Program {
+                functions: vec![Function {
+                    index: 0,
+                    ty: FuncType {
+                        params: vec![],
+                        results: vec![ty],
+                    },
+                    entry: 0,
+                    blocks: vec![Block {
+                        params: Vec::new(),
+                        param_types: Vec::new(),
+                        insts,
+                        term: Terminator::Return(vec![Reg(101)]),
+                    }],
+                }],
+            };
+            let code = compile(&program, 0).expect("encodes");
+            let jit = Jit::new(&code.words);
+            let mut instance = vec![0u64; varde_aot::runtime::HEADER];
+            jit.call(&[], instance.as_mut_ptr());
+            assert_eq!(
+                instance[varde_aot::runtime::TRAP],
+                4,
+                "op {op:#x} of {value}"
+            );
+        }
+    }
+
     fn f64c(v: f64, dst: u32) -> Inst {
         Inst {
             op: Op::Const(Const::F64(v.to_bits())),

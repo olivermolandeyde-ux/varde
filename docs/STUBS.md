@@ -38,7 +38,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
-- flyttall på x86-64 er kodet for `f64` (D50); `f32`, `copysign` og konverteringene mangler
+- flyttall på x86-64 er kodet for `f64` (D50) med konverteringene (D53); `f32` og `copysign` mangler
 - `clz`, `ctz`, `popcnt`
 - `memory.grow` kaller en vekstkrok hos verten (D52); uten krok returnerer den -1 `f32`-last og -lagring avvises fortsatt sammen med resten av `f32`
 - importerte vertsfunksjoner er kodet (D51), men bare med høyest fem `i32`/`i64`-argumenter og ett resultat, og ikke flyttall

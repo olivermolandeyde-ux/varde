@@ -383,6 +383,24 @@ impl Asm {
         self.sse_rr(0xF2, opcode, dst, src);
     }
 
+    /// `cvtsi2sd xmm, r/m` with a 32- or 64-bit source.
+    fn cvtsi2sd(&mut self, xmm: u8, gpr: u8, w: bool) {
+        self.emit(0xF2);
+        self.rex(w, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x2A);
+        self.modrm_rr(xmm, gpr);
+    }
+
+    /// `cvttsd2si r/m, xmm`: truncation towards zero.
+    fn cvttsd2si(&mut self, gpr: u8, xmm: u8, w: bool) {
+        self.emit(0xF2);
+        self.rex(w, gpr, xmm);
+        self.emit(0x0F);
+        self.emit(0x2C);
+        self.modrm_rr(gpr, xmm);
+    }
+
     fn ucomisd(&mut self, a: u8, b: u8) {
         self.pd(0x2E, a, b);
     }
@@ -834,6 +852,10 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
     if (0x99..=0xA6).contains(&op) || (0x61..=0x66).contains(&op) {
         return encode_float_num(asm, ctx, inst, op);
     }
+    // 0xA7, 0xAC and 0xAD are the integer ones and stay below.
+    if (0xA8..=0xBF).contains(&op) && op != 0xAC && op != 0xAD {
+        return encode_convert(asm, ctx, inst, op);
+    }
     let dst = inst.dst[0];
     let wide = match op {
         0x50..=0x5A | 0x79..=0x8A => true,
@@ -896,6 +918,142 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
             ctx.write(asm, dst, RAX);
         }
         _ => return Err(Unsupported::new("this numeric operation")),
+    }
+    Ok(())
+}
+
+/// The conversions between integers and `f64`. Truncation traps on NaN and on
+/// anything outside the destination range, which is what the specification
+/// asks for; the hardware alone would return an indefinite value.
+fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
+    let dst = inst.dst[0];
+    // A double built from its bits, for the range checks.
+    let bound = |asm: &mut Asm, xmm: u8, bits: u64| {
+        asm.mov_imm(RAX, bits as i64, true);
+        asm.movq_xmm_gpr(xmm, RAX);
+    };
+    match op {
+        0xAA..=0xAB | 0xB0..=0xB1 => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            // A trap is a store of its code followed by a jump to the exit, so
+            // each check jumps over its own trap site when the value is fine.
+            let refused = |asm: &mut Asm, cc: u8| {
+                let fine = asm.label();
+                asm.jcc_label(cc, fine);
+                trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+                asm.place(fine);
+            };
+            asm.ucomisd(XMM_A, XMM_A);
+            refused(asm, 0xB); // JNP: the pair is ordered
+            match op {
+                // i32.trunc_f64_s: [-2^31, 2^31)
+                0xAA => {
+                    bound(asm, XMM_B, 0xC1E0_0000_0000_0000);
+                    asm.ucomisd(XMM_A, XMM_B);
+                    refused(asm, 0xD); // JAE: not below -2^31
+                    bound(asm, XMM_B, 0x41E0_0000_0000_0000);
+                    asm.ucomisd(XMM_B, XMM_A);
+                    refused(asm, 0x7); // JA: below 2^31
+                    asm.cvttsd2si(RAX, XMM_A, false);
+                }
+                // i32.trunc_f64_u: (-1, 2^32)
+                0xAB => {
+                    bound(asm, XMM_B, 0xBFF0_0000_0000_0000);
+                    asm.ucomisd(XMM_A, XMM_B);
+                    refused(asm, 0x7); // JA: the value is above -1 // JA: -1 is above the value
+                    bound(asm, XMM_B, 0x41F0_0000_0000_0000);
+                    asm.ucomisd(XMM_B, XMM_A);
+                    refused(asm, 0x7);
+                    asm.cvttsd2si(RAX, XMM_A, true);
+                }
+                // i64.trunc_f64_s: [-2^63, 2^63)
+                0xB0 => {
+                    bound(asm, XMM_B, 0xC3E0_0000_0000_0000);
+                    asm.ucomisd(XMM_A, XMM_B);
+                    refused(asm, 0xD);
+                    bound(asm, XMM_B, 0x43E0_0000_0000_0000);
+                    asm.ucomisd(XMM_B, XMM_A);
+                    refused(asm, 0x7);
+                    asm.cvttsd2si(RAX, XMM_A, true);
+                }
+                // i64.trunc_f64_u: (-1, 2^64). Values above 2^63 lose the
+                // sign bit only after subtracting it, because the instruction
+                // converts signed.
+                _ => {
+                    bound(asm, XMM_B, 0xBFF0_0000_0000_0000);
+                    asm.ucomisd(XMM_A, XMM_B);
+                    refused(asm, 0x7); // JA: the value is above -1
+                    bound(asm, XMM_B, 0x43F0_0000_0000_0000);
+                    asm.ucomisd(XMM_B, XMM_A);
+                    refused(asm, 0x7);
+                    bound(asm, XMM_B, 0x43E0_0000_0000_0000);
+                    asm.ucomisd(XMM_B, XMM_A);
+                    let big = asm.label();
+                    let done = asm.label();
+                    asm.jcc_label(0x6, big);
+                    asm.cvttsd2si(RAX, XMM_A, true);
+                    asm.jmp_label(done);
+                    asm.place(big);
+                    asm.sd(0x5C, XMM_A, XMM_B);
+                    asm.cvttsd2si(RAX, XMM_A, true);
+                    asm.mov_imm(RCX, i64::MIN, true);
+                    asm.alu(0x31, RAX, RCX, true);
+                    asm.place(done);
+                }
+            }
+            ctx.write(asm, dst, RAX);
+        }
+        0xB7..=0xBA => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            match op {
+                0xB7 => {
+                    asm.mov_rr(RAX, a, false);
+                    asm.cvtsi2sd(XMM_A, RAX, false);
+                }
+                0xB8 => {
+                    // A 32-bit unsigned value fits a signed 64-bit one.
+                    asm.mov_rr(RAX, a, false);
+                    asm.cvtsi2sd(XMM_A, RAX, true);
+                }
+                0xB9 => {
+                    asm.mov_rr(RAX, a, true);
+                    asm.cvtsi2sd(XMM_A, RAX, true);
+                }
+                _ => {
+                    // The top half of the range is converted doubled.
+                    asm.mov_rr(RAX, a, true);
+                    asm.alu_imm8(7, RAX, 0, true);
+                    let simple = asm.label();
+                    let done = asm.label();
+                    asm.jcc_label(0x9, simple); // JNS: not negative
+                    asm.mov_rr(RCX, RAX, true);
+                    asm.shift_imm(5, RCX, 1, true); // shr, not shl
+                    asm.mov_rr(RDX, RAX, true);
+                    asm.alu_imm32(4, RDX, 1, true);
+                    asm.alu(0x09, RCX, RDX, true);
+                    asm.cvtsi2sd(XMM_A, RCX, true);
+                    asm.sd(0x58, XMM_A, XMM_A);
+                    asm.jmp_label(done);
+                    asm.place(simple);
+                    asm.cvtsi2sd(XMM_A, RAX, true);
+                    asm.place(done);
+                }
+            }
+            ctx.write_float(asm, dst, XMM_A);
+        }
+        // i64.reinterpret_f64 and f64.reinterpret_i64 are bit moves.
+        0xBD => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            asm.movq_gpr_xmm(RAX, XMM_A);
+            ctx.write(asm, dst, RAX);
+        }
+        0xBF => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.movq_xmm_gpr(XMM_A, a);
+            ctx.write_float(asm, dst, XMM_A);
+        }
+        // The rest involve f32.
+        _ => return Err(Unsupported::new("this conversion")),
     }
     Ok(())
 }

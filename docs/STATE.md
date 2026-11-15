@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 godt i gang
-- **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64` på begge arkitekturer, vertskall (D51) og `memory.grow` med vekstkrok (D52) er kodet. Igjen for å krysse av: `f32`, `copysign`, tallkonverteringene og koblingen mot `varde-wasm`-instansen
-- **Sist gjort:** `memory.grow` kaller en vekstkrok i instansord 7 (kontrakt 0.5, hode på åtte ord, globalene på byte 64). Emulatoren gir kroken `&mut Vec<u8>`, og testene dekker vekst på begge arkitekturer pluss -1 uten krok. 65 tester grønne; clippy `-D warnings` og `just nostd` grønne
-- **Neste steg:** tallkonverteringene (`f64.convert_i32_s` osv.) og `f32`, siden Varde-kode bruker dem; deretter koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
+- **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64` på begge arkitekturer, vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: `f32`, `copysign` og koblingen mot `varde-wasm`-instansen
+- **Sist gjort:** tallkonverteringene er kodet på begge arkitekturer (D53): trunc med NaN- og områdesjekk og fellekode 4, `convert` med usignert 64-bits via halvering og dobling, og `reinterpret`. Testene dekker ti konverteringer og seks felle-tilfeller på hver backend. 69 tester grønne; clippy `-D warnings` og `just nostd` grønne
+- **Neste steg:** `f32` og `copysign`, som er det siste som mangler i oppgave 7 før koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk
@@ -24,6 +24,6 @@ STATUS: CONTINUE
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
-- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), `f64` kodes på begge arkitekturer (D49, D50) og importerte funksjoner kalles gjennom vertskalltabellen (D51). `f32`, `copysign` og konverteringene mangler, så hele Varde-korpuset kan ennå ikke kodes.
+- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), `f64` kodes på begge arkitekturer (D49, D50) og importerte funksjoner kalles gjennom vertskalltabellen (D51). `f32` og `copysign` mangler, så hele Varde-korpuset kan ennå ikke kodes.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

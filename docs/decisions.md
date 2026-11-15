@@ -199,3 +199,10 @@ Emulatoren i `crates/varde-aot/tests/emu.rs` kaller ekte Rust-funksjoner: adress
 Verten eier minnet (D48), så generert kode kan ikke utvide det selv. `memory.grow` kaller derfor en krok hvis adresse står i instansord 7, med signaturen `extern "C" fn(instans: *mut u64, delta: u64) -> u64`: kroken returnerer gammel størrelse i sider og oppdaterer ord 0 og 1. Er ord 7 null, gir `memory.grow` -1, som spesifikasjonen tillater.
 Hodet er dermed åtte ord, og globalene starter på byte 64 (kontrakt 0.5). Alternativet – en allokator inne i generert kode – ville krevd at koden kjente allokeringens opprinnelse og kunne `realloc`e den, som ikke er mulig uten verten.
 Testene viser begge sider: x86-64-emulatoren lar kroken utvide minnet og sjekker at `memory.size` følger med, og ARM64-testen reserverer fire sider på forhånd, vokser til tre og skriver og leser på en adresse som bare er gyldig etter veksten.
+
+### D53 – Tallkonverteringer mellom heltall og `f64`
+Begge backendene koder `i32.trunc_f64_s/u`, `i64.trunc_f64_s/u`, `f64.convert_i32_s/u`, `f64.convert_i64_s/u` og `reinterpret` (0xBD/0xBF som bitflytt). `f32`-variantene avvises fortsatt med `Unsupported`.
+Truncering kan ikke overlates til maskinen: ARM64 `fcvt*` metter til endepunktene og x86 `cvttsd2si` gir «indefinite», mens spesifikasjonen krever felle. Hver av de fire feller derfor på NaN og på verdier utenfor målet (fellekode 4, `TRAP_INT_OVERFLOW`) før konverteringen kjøres. Grensene er halvåpne og sjekkes med `ucomisd`/`fcmp` mot -2^31, 2^31, -1, 2^32, -2^63, 2^63, -1 og 2^64.
+Den usignerte 64-bits trunceringen konverterer i to steg: verdier over 2^63 trekkes fra først, konverteres, og signbiten legges tilbake med `xor` mot `i64::MIN`.
+Usignert 64-bits til `f64` går via `(x >> 1) | (x & 1)` og en dobling, fordi `cvtsi2sd`/`scvtf` bare tar fortegnede verdier. Det gir riktig avrunding også for de øverste verdiene.
+En felle skrives der den oppdages: `trap(...)` lagrer koden og hopper til funksjonens utgang, så hver grensesjekk hopper over sin egen `trap`-sekvens når verdien er lovlig. Å hoppe rett til den felles utgangsetiketten ville hoppet forbi lagringen.

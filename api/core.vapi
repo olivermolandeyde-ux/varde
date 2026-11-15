@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
-contract 0.3
+contract 0.5
 module tindr
 
 // Completion of async host functions. An `async fn` returns an operation id
