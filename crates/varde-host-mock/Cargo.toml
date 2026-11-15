@@ -12,4 +12,3 @@ workspace = true
 [dependencies]
 varde-rt.workspace = true
 varde-wasm.workspace = true
-wasmi.workspace = true

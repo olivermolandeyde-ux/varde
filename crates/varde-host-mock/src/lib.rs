@@ -2,8 +2,7 @@
 //! A fake Tindr host for tests: implements the host contract on the
 //! development machine and records what the app did.
 //!
-//! Programs with `fn main` run on `varde-wasm`, Varde's own engine. Apps and
-//! services still run on `wasmi` until V6 wakes them on our engine too.
+//! Programs, apps and services all run on `varde-wasm`, Varde's own engine.
 
 pub mod host;
 

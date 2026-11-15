@@ -24,7 +24,6 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `comptime` sjekkes for renhet bare for `print` og `spawn`; selve kjøringen ved kompilering finnes ikke | `varde-types` | V4 |
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
 | En oppgave som ikke lenger er referert, blir frigitt uten at `defer` kjører; avbrytelse (`Avbrutt` ved neste `await`) mangler (D35) | `varde-ir/src/lower_async.rs` | V6 |
-| `wasmi` kjører testene | `varde-host-mock` | V6 |
 
 Fjernet i V5: `async`/`await`, apper, `vis`, tjenester, håndtak og hele kontrakt 0.3 er lavert og testet mot mock-verten; mock-verten dekker nå alle delene i kontrakten.
 
@@ -34,5 +33,5 @@ Fjernet i V3: typesjekken dekker hele språket.
 
 Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger finnes på norsk og engelsk med forslag.
 - **V6, importerte minner/globale/tabeller:** tolken tar bare importerte funksjoner; en modul som importerer minne, global eller tabell avvises med `UnsupportedImport` ved lasting. Varde-`wasmgen` lager ingen slike, men det offisielle `.wast`-korpuset kan gjøre det. Retting: la `Host` levere minne/globale/tabell, eller avvis eksplisitt i `assert_*`-testene til V6 er ferdig.
-- **V6, `sqrt`:** tolken har egen `sqrt` (Newton, seks steg) fordi `core` ikke har den. Den kan avvike med én ulp fra `std`/`wasmi` på enkelte inndata; ingen Varde-test sammenligner bitmønster for `sqrt`.
+- **V6, `sqrt`:** tolken har egen `sqrt` (Newton, seks steg) fordi `core` ikke har den. Den kan avvike med én ulp fra `std` på enkelte inndata; ingen Varde-test sammenligner bitmønster for `sqrt`.
 - **V6, mockens modulbytes:** `varde-host-mock` lar modulbyttene ligge i minnet (`Box::leak`) fordi `Instance` låner dem (D36). Det gjelder bare testverten; hver ny tjenesteinstans etter en krasj legger igjen noen kilobyte. En fremtidig `Instance::from_owned(Vec<u8>)` (eid dekoding) fjerner behovet.

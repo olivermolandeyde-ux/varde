@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V6 Egen WASM-motor (V0–V5 er ferdige og tagget)
-- **Oppgave:** 10 i `docs/milestones/v6.md`: fjern `wasmi` fra `varde-host-mock`, `varde-cli` (dev), `Cargo.lock` og `docs/third-party.md`
-- **Sist gjort:** Oppgave 9 er ferdig: hele app- og tjenesteverten (`host.rs`, 23 vertsfunksjoner fra kontrakt 0.3) kjører på `varde-wasm`. `State` implementerer `Host` med `dispatch` på funksjonsnavn, `Ctx { state, mem }` og de gamle feiltekstene; `App` eier `Instance` og kaller `start`, `ui_event`, `alloc`, `resume`, `gate_message` og `varde_live` gjennom `Instance::invoke`. En feil underveis: `advance_services` tok `World` ut av tjenestens `State` mens den kjørte, så `gate_reply` havnet i en tom verden og tjenesten krasjet; nå har `advance` og `advance_own` hvert sitt ansvar. Grønne suiter: `ui` (4), `host_examples` (8), `capabilities` (4), `services` (6), `blocking` (5), `run_tests` (4), `leaks` (3), `traps` (4), `optimize` (1), `runtime` (5), `host` (6), `cli` (2), `examples` (10)
-- **Neste steg:** Oppgave 10: mockens `Cargo.toml` mister `wasmi`, `varde-cli`s dev-avhengighet forsvinner sammen med `bench::engine_against_wasmi` (tallene 26,04 ms mot 10,88 ms er ført i journalen og skal i rapporten), og `docs/third-party.md` oppdateres. Deretter 3 (offisielt `.wast`-korpus) og 13 (rapport)
+- **Oppgave:** 3 i `docs/milestones/v6.md`: offisiell `.wast`-leser og testkorpus i `tests/spec/`
+- **Sist gjort:** Oppgave 10 er ferdig: `wasmi` er ute av `Cargo.toml`, `Cargo.lock`, testkoden og `docs/third-party.md`. Mocken, appene, tjenestene og kjøretestene bruker bare `varde-wasm`, og `docs/third-party.md` sier nå at repoet ikke har tredjepartsavhengigheter. Benchmarktallene fra oppgave 12 (26,04 ms mot 10,88 ms, 2,39x) er førte i journalen og skal i rapporten. Alle suiter er fortsatt grønne
+- **Neste steg:** Oppgave 3: skriv en egen leser for `.wast` (`assert_return`, `assert_trap`, `assert_invalid`, `assert_malformed`, `assert_unlinkable`) og legg det offisielle korpuset i `tests/spec/`. Start med `assert_malformed` og `assert_invalid` (dekoder og validator), så `assert_return`/`assert_trap` (tolken). Kjente hindre: `.wast` bruker tekstformat (WAT) som må leses/assembleres for `assert_return`, og noen moduler importerer minne/globale/tabeller, som tolken avviser – de må enten støttes eller føres i `docs/STUBS.md` med begrunnelse. Deretter 13: rapport `docs/reports/v6.md` med karakterer
 - **Blokkert:** ingenting
 
 ## Husk
