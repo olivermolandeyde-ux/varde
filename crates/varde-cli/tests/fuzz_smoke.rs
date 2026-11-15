@@ -425,6 +425,11 @@ fn checker_never_panics() {
             continue;
         }
         checked += 1;
+        // A stack overflow aborts without a message; with this set, the
+        // file holds the input that did it.
+        if let Ok(path) = std::env::var("VARDE_FUZZ_TRACE") {
+            std::fs::write(path, &src).unwrap();
+        }
         if let Err(errors) = varde_cli::check(&src) {
             with_errors += 1;
             for d in &errors {

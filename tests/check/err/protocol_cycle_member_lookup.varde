@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: protocol 'P' cannot conform to itself
+// at: 1:1
+protocol P: P {}
+struct S: P {}
+fn f(s: S) -> Int { s.x }

@@ -384,15 +384,27 @@ impl Body<'_, '_> {
 
     /// Looks `name` up on a value of type `ty`.
     pub(crate) fn member(&mut self, ty: TyId, name: &str) -> Option<Found> {
+        self.member_seen(ty, name, &mut Vec::new())
+    }
+
+    /// `member`, remembering the declarations already searched, so a cycle
+    /// of protocols (an error reported elsewhere) cannot loop forever.
+    fn member_seen(&mut self, ty: TyId, name: &str, seen: &mut Vec<DeclId>) -> Option<Found> {
         let ty = self.resolve(ty);
         if let Ty::Param(g) = self.env.types.get(ty).clone() {
             let bounds = match self.env.decl(g) {
                 Decl::Generic { bounds, .. } => bounds.clone(),
                 _ => vec![],
             };
-            return bounds.into_iter().find_map(|b| self.member(b, name));
+            return bounds
+                .into_iter()
+                .find_map(|b| self.member_seen(b, name, seen));
         }
         let (decl, args) = self.env.decl_of(ty)?;
+        if seen.contains(&decl) {
+            return None;
+        }
+        seen.push(decl);
         let info = self.env.ty_info(decl)?.clone();
         let subst: HashMap<DeclId, TyId> = info
             .generics
@@ -402,11 +414,12 @@ impl Body<'_, '_> {
             .collect();
         if let Some(f) = info.fields.iter().find(|f| f.name == name) {
             let ty = self.env.types.subst(f.ty, &subst);
-            let mutable = f.mutable || (info.kind == Kind::Component && false);
-            return Some(Found::Field { ty, mutable });
+            return Some(Found::Field {
+                ty,
+                mutable: f.mutable,
+            });
         }
-        if let Some((n, t, _)) = info.uses.iter().find(|(n, _, _)| n == name) {
-            let _ = n;
+        if let Some((_, t, _)) = info.uses.iter().find(|(n, _, _)| n == name) {
             return Some(Found::Field {
                 ty: *t,
                 mutable: false,
@@ -427,7 +440,7 @@ impl Body<'_, '_> {
         // Default methods from protocols the type conforms to.
         for c in info.conforms {
             let c = self.env.types.subst(c, &subst);
-            if let Some(found) = self.member(c, name) {
+            if let Some(found) = self.member_seen(c, name, seen) {
                 return Some(found);
             }
         }

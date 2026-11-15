@@ -440,17 +440,30 @@ impl<'e, 'a> Body<'e, 'a> {
     }
 
     fn protocol_extends(&mut self, q: DeclId, p: DeclId) -> bool {
-        let parents = self
-            .env
-            .ty_info(q)
-            .map(|t| t.conforms.clone())
-            .unwrap_or_default();
-        parents
-            .into_iter()
-            .any(|c| match self.env.types.get(c).clone() {
-                Ty::Named(d, _) => d == p || self.protocol_extends(d, p),
-                _ => false,
-            })
+        // Iterative with a visited list: protocol cycles are reported as
+        // errors, but must not hang the checker first.
+        let mut stack = vec![q];
+        let mut seen = Vec::new();
+        while let Some(d) = stack.pop() {
+            if seen.contains(&d) {
+                continue;
+            }
+            seen.push(d);
+            for c in self
+                .env
+                .ty_info(d)
+                .map(|t| t.conforms.clone())
+                .unwrap_or_default()
+            {
+                if let Ty::Named(e, _) = self.env.types.get(c).clone() {
+                    if e == p {
+                        return true;
+                    }
+                    stack.push(e);
+                }
+            }
+        }
+        false
     }
 
     // ----- blocks and statements -----

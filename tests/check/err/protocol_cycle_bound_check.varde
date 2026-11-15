@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols, generics
+// error: protocol 'P' cannot conform to itself
+// at: 1:1
+protocol P: Q {}
+protocol Q: P {}
+protocol R {}
+struct S: P {}
+fn g<T: R>(t: T) {}
+fn f() { g(S()) }

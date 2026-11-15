@@ -52,3 +52,9 @@
 - Standardbiblioteket er Varde-kilde i `std/` (`@builtin`, `@alias`, `@property`, `@handle`). Grammatikken utvidet: attributter på protokollkrav.
 - Eksemplene avslørte sju mangler i sjekken på første forsøk (event-closures må få endre tilstand, brukernavn må skygge bibliotek, `self` i `extend String`, `extend [Int]` gjelder bare `[Int]`, `Int("42")`, interpolasjon av alle verdier, `Type` for comptime). Alle rettet.
 - Fuzz: ingen krasj, men 9 ganger tregere fordi standardbiblioteket bygges for hver sjekk.
+
+## 2026-11-15 – V3 Typer (del 2)
+- 241 testtilfeller fant en krasj i dekningssjekken og sju andre feil; rettet.
+- Akseptansetester for mål 1 og 3, mutasjonsfuzzing gjennom typesjekken, benchmark (100 000 linjer på ~0,2 s).
+- Fersk underagent: 2 på standardbibliotek/@handle, capability og blokkering, 3 på structs/mut fn og tjenester. Ekte hull: `@builtin` i brukerkode laget håndtak fra ingenting; tjenestens vanlige funksjoner kunne kalles fra UI og blokkere; blokkerende closures slapp ut av tjenestekode; `mut fn` på `let`. Alt rettet med tester, pluss ti mindre funn.
+- Under rettingen: rekursivt enum gjorde dekningssjekken eksponentiell (11 s); protokollsykler ga stack overflow i medlemsoppslag. Begge rettet. Fuzzeren fant det siste, men kunne ikke si hvilken inndata; `VARDE_FUZZ_TRACE` lagrer nå inndataen.
