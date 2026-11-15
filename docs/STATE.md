@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, `call_indirect` på plass før oppgave 7
-- **Oppgave:** 7 i `docs/milestones/v7.md`: koble `varde-aot` til `varde-wasm`-instansene. Flyttall må på plass først
-- **Sist gjort:** `call_indirect` på begge arkitekturer (D47): instansord 4 og 5 er tabelladresse og -lengde, hver oppføring er 16 byte med typeindeks og kodeadresse, og koderen feller med kode 6 (indeks utenfor) eller 7 (feil signatur) før kallet. Emulatoren fikk `call r/m64`, JIT-hjelperen `address_of`, og testene dekker treff og begge fellene. ARM64-epilogen ble rettet: den leste lagrede registre ved `sp`, som en felle kan ha flyttet med argumenter – nå tilbakestilles rammen først (feilen ga SIGBUS). 51 tester grønne; clippy og `just nostd` grønne
-- **Neste steg:** flyttall (`f32`/`f64`: konstanter, regning, sammenligning, konverteringer, last/lagring) på begge arkitekturer, og deretter oppgave 7
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 påbegynt
+- **Oppgave:** 7 i `docs/milestones/v7.md`: instanslayouten (`runtime::layout`) er ferdig; igjen gjenstår kall av importerte vertsfunksjoner, `memory.grow` med allokator, og en `Runtime` som kaller funksjoner og returnerer verdier eller felle
+- **Sist gjort:** `runtime::layout` (D48) fyller instansen fra en validert modul: minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde, data-segmenter kopiert inn i minnet og kalltabellen bygd fra element-segmentene med absolutte adresser. `Jit::call_at` gjør at tester kan starte i en vilkårlig funksjon. Bevis: `the_runtime_lays_out_the_instance_and_table` kjører en modul med tabell, element, data og global natively og får 72 (65 fra data + 7 fra globalen). 52 tester grønne; clippy og `just nostd` grønne
+- **Neste steg:** flyttall (`f32`/`f64`) og kall av importerte vertsfunksjoner, deretter resten av oppgave 7
 - **Blokkert:** ingenting
 
 ## Husk
@@ -24,6 +24,6 @@ STATUS: CONTINUE
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
-- `call_indirect` er på plass (D47), men tabellen fylles av kjøretiden (oppgave 7); inntil da bygger testene tabellen selv med `Jit::address_of`. Flyttall mangler fortsatt, så det er ikke prøvd om hele Varde-korpuset kodes ennå.
+- `call_indirect` er på plass (D47) og tabellen fylles av `runtime::layout` (D48). Flyttall mangler fortsatt, så det er ikke prøvd om hele Varde-korpuset kodes ennå.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

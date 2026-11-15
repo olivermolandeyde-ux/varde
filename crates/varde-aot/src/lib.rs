@@ -17,6 +17,7 @@ extern crate alloc;
 
 pub mod aarch64;
 pub mod regalloc;
+pub mod runtime;
 pub mod x86_64;
 
 pub use regalloc::{Allocation, FrameLayout, Interval, PhysReg, allocate};
@@ -156,7 +157,7 @@ pub struct Unsupported {
 }
 
 impl Unsupported {
-    fn new(what: &'static str) -> Self {
+    pub(crate) fn new(what: &'static str) -> Self {
         Self { what }
     }
 }

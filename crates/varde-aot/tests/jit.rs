@@ -105,6 +105,16 @@ impl Jit {
     /// Calls a function with up to four arguments through the trampoline.
     /// `instance` is the word array the generated code reads through `x28`.
     pub fn call(&self, args: &[u64], instance: *mut u64) -> u64 {
+        self.call_from(self.ptr as u64, args, instance)
+    }
+
+    /// Calls the function that starts at `word`, so a test can enter the code
+    /// anywhere instead of at address 0.
+    pub fn call_at(&self, word: u32, args: &[u64], instance: *mut u64) -> u64 {
+        self.call_from(self.address_of(word), args, instance)
+    }
+
+    fn call_from(&self, target: u64, args: &[u64], instance: *mut u64) -> u64 {
         assert!(args.len() <= 4, "the trampoline takes four arguments");
         let tramp = Jit::new(&TRAMPOLINE);
         let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
@@ -115,7 +125,7 @@ impl Jit {
             args.get(2).copied().unwrap_or(0),
             args.get(3).copied().unwrap_or(0),
         ];
-        f(a[0], a[1], a[2], a[3], self.ptr as u64, instance as u64)
+        f(a[0], a[1], a[2], a[3], target, instance as u64)
     }
 }
 
@@ -615,5 +625,95 @@ mod arm64 {
         instance[5] = 0;
         jit.call(&[], instance.as_mut_ptr());
         assert_eq!(instance[3], varde_aot::TRAP_INDIRECT as u64);
+    }
+    fn uleb(mut v: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                return out;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    /// A module with a table, an element segment, a data segment and a
+    /// global: everything the runtime lays out.
+    fn layout_module() -> Vec<u8> {
+        // type 0: () -> i32
+        let types = [1u8, 0x60, 0, 1, 0x7f];
+        let funcs = [2u8, 0, 0];
+        let tables = [1u8, 0x70, 0, 1];
+        let memories = [1u8, 0, 1];
+        let globals = [1u8, 0x7f, 0x01, 0x41, 0x07, 0x0b];
+        let elems = [1u8, 0, 0x41, 0x00, 0x0b, 1, 0];
+        let data = [1u8, 0, 0x41, 0x00, 0x0b, 1, b'A'];
+        // f0: the byte at address 0.
+        let f0 = [0u8, 0x41, 0x00, 0x2d, 0x00, 0x00, 0x0b];
+        // f1: the same byte through the table, plus the global.
+        let f1 = [0u8, 0x41, 0x00, 0x11, 0x00, 0x00, 0x23, 0x00, 0x6a, 0x0b];
+        let mut code = vec![2u8];
+        for body in [&f0[..], &f1[..]] {
+            code.extend_from_slice(&uleb(body.len() as u32));
+            code.extend_from_slice(body);
+        }
+        let mut wasm = vec![0, b'a', b's', b'm', 1, 0, 0, 0];
+        let sections: [(u8, &[u8]); 8] = [
+            (1, &types),
+            (3, &funcs),
+            (4, &tables),
+            (5, &memories),
+            (6, &globals),
+            (9, &elems),
+            (10, &code),
+            (11, &data),
+        ];
+        for (id, body) in sections {
+            wasm.push(id);
+            wasm.extend_from_slice(&uleb(body.len() as u32));
+            wasm.extend_from_slice(body);
+        }
+        wasm
+    }
+
+    #[test]
+    fn the_runtime_lays_out_the_instance_and_table() {
+        let wasm = layout_module();
+        let module = varde_wasm::decode(&wasm).expect("decodes");
+        varde_wasm::validate(&module).expect("validates");
+        let program = varde_aot::lower(&module).expect("lowers");
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut layout = varde_aot::runtime::layout(
+            &module,
+            &code.entries,
+            jit.address_of(0),
+            4,
+            memory.as_mut_ptr() as u64,
+            &mut memory,
+        )
+        .expect("lays out");
+
+        // The data segment landed in the memory and the global holds its
+        // initial value; the table has one entry of (type, address).
+        assert_eq!(memory[0], b'A');
+        assert_eq!(layout.instance[varde_aot::runtime::HEADER], 7);
+        assert_eq!(layout.table.len(), 2);
+        assert_eq!(layout.table[0], 0);
+        assert_eq!(
+            layout.table[1],
+            jit.address_of(code.entries[0].expect("the data reader"))
+        );
+        assert_eq!(layout.instance[varde_aot::runtime::TABLE_LEN], 1);
+
+        let fun = code.entries[1].expect("the caller");
+        let mut instance = layout.instance.clone();
+        assert_eq!(jit.call_at(fun, &[], instance.as_mut_ptr()), 72);
+        assert_eq!(instance[varde_aot::runtime::TRAP], 0);
+        layout.clear_trap();
+        assert_eq!(layout.trap(), 0);
     }
 }

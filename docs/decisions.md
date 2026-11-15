@@ -174,3 +174,7 @@ Ingen fysisk register er reservert for fellekoden, så begge backendene beholder
 ## D47 – Indirekte kall
 Instansen har to ord til: 4 er adressen til kalltabellen og 5 er lengden. Hver oppføring er 16 byte – en typeindeks og en kodeadresse – og fylles av kjøretiden, som kjenner både modulens element-segmenter og hvor koden ligger. Koderen sjekker indeksen mot lengden (felle 6) og oppføringens typeindeks mot signaturen (felle 7) før den hopper til adressen. Globale verdier starter dermed på ord 6 (byte 48).
 Typeindeksen er modulens egen typeindeks, ikke en hash: begge sider av sammenligningen kommer fra samme modul, så det er nok, og det koster ingen oppslag i kjøretiden.
+
+## D48 – Instanslayout og tabell
+`varde-aot` har fått `runtime::layout`, som fyller instansen fra en validert modul: minnebase og -størrelse, stakkgrense (0 = ingen), fellekode, tabelladresse og -lengde, og globale initialverdier fra ord 6. Data-segmentene kopieres inn i minnet, og kalltabellen bygges fra element-segmentene med absolutte adresser (`code_base + offset * stride`, der stride er 1 for x86-64-byte og 4 for ARM64-ord).
+Verten eier minnet og koden og oppgir adressene; `varde-aot` tar aldri stilling til `mmap`, sider eller `malloc`. Tabellen ligger i en egen `Vec` som `Layout` holder på, så pekeren i instansen forblir gyldig så lenge layouten lever.

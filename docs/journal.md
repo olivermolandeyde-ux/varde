@@ -260,3 +260,10 @@
   1. Den første ARM64-testen kalte kodeadresse 0, altså den kalde funksjonen i stedet for kalleren, og fikk 1 i stedet for 42. Testen ble snudd slik at kalleren ligger først.
   2. Epilogen på ARM64 leste de lagrede registrene ved `sp`, men en felle i et indirekte kall feller mens argumentene fortsatt ligger på stakken. Da ble `x29`/`x30` gjenopprettet fra feil plass og `ret` hoppet i ødelagt minne (SIGBUS). Epilogen gjør nå `sub sp, x29, #total` først. Feilen har vært der siden fellesperren kom, men ble ikke synlig før noe felte med argumenter på stakken.
 - 51 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 19 emulator, 15 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 7): instanslayout for kjøretiden
+- Ny `crates/varde-aot/src/runtime.rs` (D48): `layout()` fyller instansen fra en validert modul – minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde – kopierer data-segmentene inn i minnet og bygger kalltabellen fra element-segmentene med absolutte kodeadresser. Verten oppgir minne- og kodeadresse, så `no_std`-kraten slipper å kjenne `mmap`.
+- Dette er første halvdel av oppgave 7: tabellen for `call_indirect` fylles nå fra modulen i stedet for av testen, og globale verdier får sine initialverdier fra modulen.
+- Bevis: `the_runtime_lays_out_the_instance_and_table` (ARM64 nativt) dekoder en håndbygd modul med tabell, element-segment, data-segment og global, koder den, lar `layout` fylle instansen og kjører funksjon 1 gjennom tabellen: 65 fra data-segmentet pluss 7 fra globalen = 72. Testen sjekker også at data-byten og tabelloppføringen (type, adresse) er riktige.
+- `Jit` fikk `call_at(word, …)` slik at en test kan starte i en vilkårlig funksjon; trampolinen tar måladressen som parameter.
+- 52 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 16 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
