@@ -168,3 +168,10 @@
 - Oppgave 5 (tolken) var ferdig og testet da den ble skrevet, men avkryssingen ble glemt: alle numeriske operasjoner 0x45–0xC4, minne, globale, kall, kontrollflyt, `memory.copy`/`fill` og drivstoff, bevist av 49/49 kjøretester, felle-suiten og fuzzeren.
 - Oppgave 7 (vertsgrensen i motoren) er også ferdig: `Host`-trait, minne, `alloc`, `resume`, `ui_event` og `gate_message` går gjennom `Instance::invoke`, og `varde-rt`-layoutet (data ved `DATA_BASE`, heap-globalt, `varde_live`) virker for programmer, apper og tjenester – bevist av kjøre-, lekkasje-, UI- og tjenestetestene på egen motor.
 - Dermed står bare oppgave 3 (det offisielle `.wast`-korpuset) og 13 (rapporten) igjen i V6.
+
+## 2026-11-15 – V6 Spec-korpus, binærformen (oppgave 3, del 1)
+- `crates/varde-wasm/tests/spec.rs`: egen `.wast`-leser uten tredjepart – linje- og blokkkommentarer (nested), strenger med `\xx`-bytes, `\n`/`\t`/`\r`/`\\`/`\"` og `\u{...}`, atomer og S-uttrykk. Den leser `(module binary "…")`, `assert_malformed` og `assert_invalid`, og teller tekstmoduler og andre direktiver som hoppet over.
+- Korpuset i `tests/spec/` er hentet fra `WebAssembly/spec/test/core` (`main`, 2026-11-15, Apache-2.0): `binary.wast`, `custom.wast`, `utf8-custom-section-id.wast`, `utf8-import-field.wast`, `utf8-import-module.wast`, `utf8-invalid-encoding.wast`, med `LICENSE.spec`. Ført i `docs/third-party.md` som data, ikke kode.
+- Resultat: **644 `assert_malformed` kjøres og avvises**, 21 binærmoduler validerer, 0 feil. Tre saker (to moduler med element-flagg 5 og én `assert_invalid` med `v128`) er utenfor MVP og telles som hoppet over med begrunnelse. 183 `(module quote …)`-saker venter på WAT-leseren.
+- Leseren fant en ekte dekoderfeil: to seksjoner med samme id ble godtatt, fordi rekkefølgesjekken bare var `id < last`. Spec krever at hver id forekommer én gang (custom unntatt), så sjekken er nå `id <= last`; alle tolv «duplikatseksjon»-sakene i `binary.wast` avvises.
+- Oppgave 3 er ikke ferdig: `assert_return`/`assert_trap` og `assert_invalid` med tekstmoduler krever en WAT-assembler, som er neste steg.

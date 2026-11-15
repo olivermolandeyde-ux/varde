@@ -137,7 +137,9 @@ pub fn decode(wasm: &[u8]) -> Result<Module<'_>, Error> {
         if id > 12 {
             return Err(Error::new(at, ErrorKind::BadSectionId(id)));
         }
-        if id < last {
+        // A section id may appear once; custom sections (id 0) are the
+        // exception and are handled above.
+        if id <= last {
             return Err(Error::new(at, ErrorKind::SectionsOutOfOrder(id)));
         }
         last = id;

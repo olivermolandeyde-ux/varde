@@ -3,7 +3,11 @@
 
 Ingen tredjeparts kode er kopiert inn i repoet. Avhengigheter hentes av Cargo og er låst i `Cargo.lock`.
 
-Repoet har ingen tredjepartsavhengigheter: verken kompilatoren, motoren eller testverten bruker andres kode.
+Repoet har ingen tredjepartsavhengigheter i bygget: verken kompilatoren, motoren eller testverten bruker andres kode.
+
+| Navn | Versjon | Lisens | Brukes til | Hvor |
+|---|---|---|---|---|
+| WebAssemblys spec-testkorpus | `main`, hentet 2026-11-15 | Apache-2.0 (`test/`) | Offisielle `.wast`-tester (data, ikke kode) | `tests/spec/` |
 
 Krates som skal inn i Tindr (`varde-rt`, senere `varde-wasm` og `varde-aot`) har ingen avhengigheter.
 
