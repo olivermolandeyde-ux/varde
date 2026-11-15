@@ -30,7 +30,7 @@ fn every_checker_message_is_in_the_catalogue() {
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
         "enum F: Error { a }\nfn f() throws { throw F.a }\nfn main() { try? f() }",
-        "protocol P {}\nstruct S: P {}\nfn main() { let p: P = S()\nprint(\"\\(p is S)\") }",
+        "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
     ];
     for src in programs {
         for d in varde_cli::compile(src).unwrap_err() {

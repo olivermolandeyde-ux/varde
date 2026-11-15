@@ -73,6 +73,10 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         box_drop: None,
         text_fns: HashMap::new(),
         cmp_fns: HashMap::new(),
+        overrides: HashMap::new(),
+        type_ids: Vec::new(),
+        dispatch: HashMap::new(),
+        conform_fns: HashMap::new(),
     };
     let main = l
         .env
@@ -87,10 +91,19 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         ));
     };
     let main_fn = l.instance(main, HashMap::new());
-    while let Some((id, decl, subst)) = l.queue.pop_front() {
-        l.function(id, decl, subst);
-        if let Some(d) = l.failed.take() {
-            return Err(d);
+    // Dispatchers for protocol values need every type that is boxed, and
+    // building them may need new functions: repeat until nothing changes.
+    loop {
+        while let Some((id, decl, subst)) = l.queue.pop_front() {
+            l.function(id, decl, subst);
+            if let Some(d) = l.failed.take() {
+                return Err(d);
+            }
+        }
+        let known = l.type_ids.len();
+        l.build_dispatchers();
+        if l.queue.is_empty() && l.type_ids.len() == known {
+            break;
         }
     }
     {
@@ -109,7 +122,7 @@ struct Lowerer<'c, 'a> {
     table: &'c ExprTypes,
     m: Module,
     rt: Rt,
-    instances: HashMap<(DeclId, Vec<(DeclId, TyId)>), FuncId>,
+    instances: HashMap<InstanceKey, FuncId>,
     queue: VecDeque<(FuncId, DeclId, HashMap<DeclId, TyId>)>,
     strings: HashMap<String, u32>,
     /// The first construct that cannot be lowered yet.
@@ -123,6 +136,15 @@ struct Lowerer<'c, 'a> {
     text_fns: HashMap<(TyId, bool), FuncId>,
     /// `cmp(a, b) -> -1 | 0 | 1` per type.
     cmp_fns: HashMap<TyId, FuncId>,
+    /// `self` type of a protocol default method made for one type.
+    overrides: HashMap<FuncId, TyId>,
+    /// Types that occur inside protocol values; the index is the type id.
+    type_ids: Vec<TyId>,
+    /// Per protocol method: the function that calls the right
+    /// implementation for a protocol value.
+    dispatch: HashMap<DeclId, FuncId>,
+    /// Per protocol: `conforms(type_id) -> Bool`.
+    conform_fns: HashMap<DeclId, FuncId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -277,6 +299,10 @@ fn match_args<'e>(names: &[&str], args: &'e [Arg]) -> Vec<Option<&'e Arg>> {
     }
     out
 }
+
+/// A function made for given generic arguments (and, for a protocol's
+/// default method, a given `self` type).
+type InstanceKey = (DeclId, Vec<(DeclId, TyId)>, Option<TyId>);
 
 /// An enum case: its name and its (labelled) fields.
 type Case = (String, Vec<(Option<String>, TyId)>);
@@ -481,6 +507,9 @@ fn width(p: Prim) -> i64 {
 
 impl<'a> Lowerer<'_, 'a> {
     fn not_yet(&mut self, f: &Fx<'a>, span: Span) {
+        if std::env::var("VARDE_DEBUG_NOT_YET").is_ok() {
+            panic!("not yet at {span:?}");
+        }
         if self.failed.is_none() {
             // A span in the library would point into the wrong text.
             let span = if f.file == USER {
@@ -557,9 +586,20 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The function for `id` with its generic parameters bound by `subst`.
     fn instance(&mut self, id: DeclId, subst: HashMap<DeclId, TyId>) -> FuncId {
+        self.instance_as(id, subst, None)
+    }
+
+    /// `instance`, with `self` of type `over` for a protocol's default
+    /// method used by a concrete type.
+    fn instance_as(
+        &mut self,
+        id: DeclId,
+        subst: HashMap<DeclId, TyId>,
+        over: Option<TyId>,
+    ) -> FuncId {
         let mut key: Vec<(DeclId, TyId)> = subst.iter().map(|(k, v)| (*k, *v)).collect();
         key.sort();
-        if let Some(&f) = self.instances.get(&(id, key.clone())) {
+        if let Some(&f) = self.instances.get(&(id, key.clone(), over)) {
             return f;
         }
         let info = self
@@ -567,7 +607,7 @@ impl<'a> Lowerer<'_, 'a> {
             .fn_info(id)
             .cloned()
             .expect("instance of a function");
-        let self_repr = match self.self_ty(&info, &subst) {
+        let self_repr = match over.or_else(|| self.self_ty(&info, &subst)) {
             Some(t) => self.repr(t),
             None => Repr::Void,
         };
@@ -589,7 +629,10 @@ impl<'a> Lowerer<'_, 'a> {
             body: vec![],
             export: None,
         });
-        self.instances.insert((id, key), f);
+        self.instances.insert((id, key, over), f);
+        if let Some(t) = over {
+            self.overrides.insert(f, t);
+        }
         self.queue.push_back((f, id, subst));
         f
     }
@@ -624,7 +667,11 @@ impl<'a> Lowerer<'_, 'a> {
         };
         f.captured = captured_names(body);
         let mut index = 0;
-        if let Some(t) = self.self_ty(&info, &f.subst) {
+        let st = match self.overrides.get(&id) {
+            Some(t) => Some(*t),
+            None => self.self_ty(&info, &f.subst),
+        };
+        if let Some(t) = st {
             let repr = self.repr(t);
             if repr != Repr::Void {
                 f.self_var = Some(Var {
@@ -1153,7 +1200,14 @@ impl<'a> Lowerer<'_, 'a> {
                     self.test(f, &a.pattern, x, ft, fail);
                 }
             }
-            PatternKind::Is(_) => self.not_yet(f, p.span),
+            PatternKind::Is(t) => match self.resolve_type(t) {
+                Some(target) if self.is_protocol(ty) => {
+                    self.proto_is(f, v, target);
+                    f.b.op(Op::I32Eqz);
+                    f.b.br_if(fail);
+                }
+                _ => self.not_yet(f, p.span),
+            },
         }
     }
 
@@ -3400,6 +3454,10 @@ impl<'a> Lowerer<'_, 'a> {
         if from == to || from == Types::NEVER || from == Types::ERROR {
             return;
         }
+        if self.is_protocol(to) && !self.is_protocol(from) {
+            self.box_proto(f, from);
+            return;
+        }
         let Some(inner) = self.optional_inner(to) else {
             return;
         };
@@ -3564,6 +3622,58 @@ impl<'a> Lowerer<'_, 'a> {
             ExprKind::Ident(name) => self.ident(f, name, e.span, ty),
             ExprKind::Unary(op, inner) => self.unary(f, *op, inner, ty, e.span),
             ExprKind::Binary(op, a, b) => self.binary(f, *op, a, b, ty, e.span),
+            ExprKind::Is(x, t) => {
+                let from = self.expr(f, x);
+                let target = self.resolve_type(t);
+                let v = f.b.local(ValType::I32);
+                f.b.set(v);
+                match target {
+                    Some(target) if self.is_protocol(from) => self.proto_is(f, v, target),
+                    _ => {
+                        self.not_yet(f, e.span);
+                        f.b.i32(0);
+                    }
+                }
+                f.b.get(v);
+                self.discard(f, from);
+                ty
+            }
+            ExprKind::Cast {
+                expr,
+                optional: true,
+                ..
+            } if self.is_protocol(self.raw_type(f, expr.span)) => {
+                self.expr(f, expr);
+                let to = self.optional_inner(ty).unwrap_or(ty);
+                let v = f.b.local(ValType::I32);
+                f.b.set(v);
+                self.proto_is(f, v, to);
+                f.b.open();
+                if self.is_protocol(to) {
+                    // The same box serves as the other protocol.
+                    f.b.get(v);
+                    f.b.get(v);
+                    f.b.call(self.rt.retain);
+                } else {
+                    let repr = self.repr(to);
+                    let x = f.b.local(repr.val().unwrap_or(ValType::I32));
+                    if repr != Repr::Void {
+                        f.b.get(v);
+                        f.b.load(mem(repr), HEADER + SLOT);
+                        f.b.set(x);
+                    }
+                    self.owned_copy(f, x, to);
+                }
+                self.coerce(f, to, ty, e.span);
+                let then = f.b.close();
+                f.b.open();
+                f.b.i32(0);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+                f.b.get(v);
+                f.b.call(self.rt.release);
+                ty
+            }
             ExprKind::Cast {
                 expr,
                 optional: true,
@@ -4778,6 +4888,253 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::CallIndirect { params, results });
     }
 
+    /// The recorded type of a span, before generic arguments are filled
+    /// in (enough to see a protocol).
+    fn raw_type(&self, f: &Fx<'a>, span: Span) -> TyId {
+        self.table
+            .get(&(f.file, span.start, span.end))
+            .copied()
+            .unwrap_or(Types::ERROR)
+    }
+
+    fn kind_of(&self, d: DeclId) -> Option<Kind> {
+        self.env.ty_info(d).map(|t| t.kind)
+    }
+
+    fn is_protocol(&self, ty: TyId) -> bool {
+        matches!(self.env.types.get(ty), Ty::Named(d, _) if self.kind_of(*d) == Some(Kind::Protocol))
+    }
+
+    /// The method `name` a concrete type declares (or gets from an
+    /// extension), with its type's generic arguments.
+    fn find_impl(&mut self, ty: TyId, name: &str) -> Option<(DeclId, HashMap<DeclId, TyId>)> {
+        let (d, args) = self.env.decl_of(ty)?;
+        let info = self.env.ty_info(d)?;
+        if info.kind == Kind::Protocol {
+            return None;
+        }
+        let id = *info.members.get(name)?;
+        let subst = info.generics.iter().copied().zip(args).collect();
+        match self.env.decl(id) {
+            Decl::Fn(m) if m.body.is_some() || m.builtin => Some((id, subst)),
+            _ => None,
+        }
+    }
+
+    /// Whether a concrete type conforms to `proto`, directly or through a
+    /// protocol that refines it.
+    fn conforms(&mut self, ty: TyId, proto: DeclId) -> bool {
+        let Some((d, _)) = self.env.decl_of(ty) else {
+            return false;
+        };
+        let mut todo: Vec<TyId> = self
+            .env
+            .ty_info(d)
+            .map(|t| t.conforms.clone())
+            .unwrap_or_default();
+        let mut seen = Vec::new();
+        while let Some(c) = todo.pop() {
+            let Ty::Named(p, _) = self.env.types.get(c).clone() else {
+                continue;
+            };
+            if p == proto {
+                return true;
+            }
+            if !seen.contains(&p) {
+                seen.push(p);
+                todo.extend(
+                    self.env
+                        .ty_info(p)
+                        .map(|t| t.conforms.clone())
+                        .unwrap_or_default(),
+                );
+            }
+        }
+        false
+    }
+
+    fn type_id(&mut self, ty: TyId) -> i32 {
+        match self.type_ids.iter().position(|t| *t == ty) {
+            Some(i) => i as i32,
+            None => {
+                self.type_ids.push(ty);
+                self.type_ids.len() as i32 - 1
+            }
+        }
+    }
+
+    /// Puts the owned concrete value on the stack in a protocol box: its
+    /// type id at `HEADER`, the value in the next slot.
+    fn box_proto(&mut self, f: &mut Fx<'a>, from: TyId) {
+        let repr = self.repr(from);
+        let tid = self.type_id(from);
+        let v = f.b.local(repr.val().unwrap_or(ValType::I32));
+        if repr != Repr::Void {
+            f.b.set(v);
+        }
+        let drop = if repr == Repr::Ptr {
+            let mut b = FuncBuilder::new(&[ValType::I32], &[]);
+            b.get(0);
+            b.load(Mem::I32, HEADER + SLOT);
+            b.call(self.rt.release);
+            let id = self.m.add_func(b.finish("drop_proto", None));
+            self.m.table_index(id) as i32
+        } else {
+            -1
+        };
+        let p = f.b.local(ValType::I32);
+        f.b.i32(2 * SLOT as i32);
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        f.b.tee(p);
+        f.b.i32(tid);
+        f.b.store(Mem::I32, HEADER);
+        if repr != Repr::Void {
+            f.b.get(p);
+            f.b.get(v);
+            f.b.store(mem(repr), HEADER + SLOT);
+        }
+        f.b.get(p);
+    }
+
+    fn dispatcher(&mut self, method: DeclId) -> FuncId {
+        if let Some(&d) = self.dispatch.get(&method) {
+            return d;
+        }
+        let info = self.env.fn_info(method).cloned().expect("method");
+        let mut params = vec![ValType::I32];
+        for p in &info.params {
+            params.extend(self.repr(p.ty).val());
+        }
+        let results: Vec<ValType> = self.repr(info.ret).val().into_iter().collect();
+        let id = self.m.add_func(Func {
+            name: "dispatch".into(),
+            params,
+            results,
+            locals: vec![],
+            body: vec![Instr::Unreachable],
+            export: None,
+        });
+        self.dispatch.insert(method, id);
+        id
+    }
+
+    fn conform_fn(&mut self, proto: DeclId) -> FuncId {
+        if let Some(&d) = self.conform_fns.get(&proto) {
+            return d;
+        }
+        let id = self.m.add_func(Func {
+            name: "conforms".into(),
+            params: vec![ValType::I32],
+            results: vec![ValType::I32],
+            locals: vec![],
+            body: vec![Instr::I32Const(0)],
+            export: None,
+        });
+        self.conform_fns.insert(proto, id);
+        id
+    }
+
+    /// (Re)builds every dispatcher and conformance test for the types
+    /// known now.
+    fn build_dispatchers(&mut self) {
+        let types = self.type_ids.clone();
+        let mut methods: Vec<(DeclId, FuncId)> =
+            self.dispatch.iter().map(|(k, v)| (*k, *v)).collect();
+        methods.sort();
+        for (method, fid) in methods {
+            let info = self.env.fn_info(method).cloned().expect("method");
+            let proto = info.owner.expect("protocol method");
+            let func = self.m.func(fid).clone();
+            let mut b = FuncBuilder::new(&func.params, &func.results);
+            for (tid, ty) in types.iter().enumerate() {
+                if !self.conforms(*ty, proto) {
+                    continue;
+                }
+                let target = match self.find_impl(*ty, &info.name) {
+                    Some((impl_id, subst)) => self.instance(impl_id, subst),
+                    None if info.body.is_some() => {
+                        self.instance_as(method, HashMap::new(), Some(*ty))
+                    }
+                    None => continue,
+                };
+                let repr = self.repr(*ty);
+                b.get(0);
+                b.load(Mem::I32, HEADER);
+                b.i32(tid as i32);
+                b.op(Op::I32Eq);
+                let n = func.params.len() as u32;
+                b.if_(|b| {
+                    if repr != Repr::Void {
+                        b.get(0);
+                        b.load(mem(repr), HEADER + SLOT);
+                    }
+                    for i in 1..n {
+                        b.get(i);
+                    }
+                    b.call(target);
+                    b.emit(Instr::Return);
+                });
+            }
+            b.trap();
+            *self.m.func_mut(fid) = b.finish("dispatch", None);
+        }
+        let mut protos: Vec<(DeclId, FuncId)> =
+            self.conform_fns.iter().map(|(k, v)| (*k, *v)).collect();
+        protos.sort();
+        for (proto, fid) in protos {
+            let mut b = FuncBuilder::new(&[ValType::I32], &[ValType::I32]);
+            for (tid, ty) in types.iter().enumerate() {
+                if self.conforms(*ty, proto) {
+                    b.get(0);
+                    b.i32(tid as i32);
+                    b.op(Op::I32Eq);
+                    b.if_(|b| {
+                        b.i32(1);
+                        b.emit(Instr::Return);
+                    });
+                }
+            }
+            b.i32(0);
+            *self.m.func_mut(fid) = b.finish("conforms", None);
+        }
+    }
+
+    /// A type written in the source (`is Sirkel`), for the simple forms.
+    fn resolve_type(&mut self, t: &varde_syntax::Type) -> Option<TyId> {
+        let varde_syntax::TypeExpr::Named { path, args } = &t.kind else {
+            return None;
+        };
+        if path.len() != 1 || !args.is_empty() {
+            return None;
+        }
+        let name = &path[0].name;
+        if let Some(p) = Prim::ALL.iter().find(|p| p.name() == name) {
+            return Some(Types::prim(*p));
+        }
+        let d = *self.env.globals.get(name)?;
+        matches!(self.env.decl(d), Decl::Type(_))
+            .then(|| self.env.types.intern(Ty::Named(d, vec![])))
+    }
+
+    /// Pushes whether the protocol box in local `v` (borrowed) holds a
+    /// value of `target` (a type, or another protocol).
+    fn proto_is(&mut self, f: &mut Fx<'a>, v: u32, target: TyId) {
+        f.b.get(v);
+        f.b.load(Mem::I32, HEADER);
+        match self.env.types.get(target).clone() {
+            Ty::Named(p, _) if self.kind_of(p) == Some(Kind::Protocol) => {
+                let c = self.conform_fn(p);
+                f.b.call(c);
+            }
+            _ => {
+                let tid = self.type_id(target);
+                f.b.i32(tid);
+                f.b.op(Op::I32Eq);
+            }
+        }
+    }
+
     /// A call of a function or method (also a property read, with no
     /// arguments). `receiver` is the expression before the dot; a method
     /// called without one works on `self`.
@@ -4793,18 +5150,51 @@ impl<'a> Lowerer<'_, 'a> {
         ty: TyId,
     ) -> TyId {
         let trailing = f.trailing.take();
-        let info = self.env.fn_info(id).cloned().expect("resolved function");
+        let mut id = id;
+        let mut info = self.env.fn_info(id).cloned().expect("resolved function");
         if info.throws {
             self.not_yet(f, span);
             self.zero(f, ty);
             return ty;
         }
-        let subst: HashMap<DeclId, TyId> = subst
+        let mut subst: HashMap<DeclId, TyId> = subst
             .into_iter()
             .map(|(k, v)| (k, self.concrete(v, &f.subst)))
             .collect();
+        // A protocol method: on a known type, call that type's own method
+        // (or the protocol's default made for it); on a protocol value,
+        // go through the dispatcher.
+        let mut over = None;
+        let mut dynamic = false;
+        if info
+            .owner
+            .is_some_and(|o| self.kind_of(o) == Some(Kind::Protocol))
+            && !info.is_static
+        {
+            let rt = match receiver {
+                Some(r) => Some(self.type_at(f, r.span)),
+                None => f.self_var.map(|v| v.ty),
+            };
+            match rt {
+                Some(rt) if self.is_protocol(rt) => dynamic = true,
+                Some(rt) => match self.find_impl(rt, &info.name) {
+                    Some((impl_id, impl_subst)) => {
+                        id = impl_id;
+                        info = self.env.fn_info(id).cloned().expect("method");
+                        subst = impl_subst;
+                    }
+                    None => over = Some(rt),
+                },
+                None => {}
+            }
+            if dynamic && info.mutating {
+                self.not_yet(f, span);
+                self.zero(f, ty);
+                return ty;
+            }
+        }
         let ret = self.concrete(info.ret, &subst);
-        let self_ty = self.self_ty(&info, &subst);
+        let self_ty = over.or_else(|| self.self_ty(&info, &subst));
         // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
         let receiver = receiver.filter(|_| self_ty.is_some());
         let mut place = None;
@@ -4833,7 +5223,9 @@ impl<'a> Lowerer<'_, 'a> {
         }
         // Builtins take `self` owned; Varde methods borrow it.
         let borrowed = match self_ty {
-            Some(st) if !info.builtin && !info.mutating && self.repr(st) == Repr::Ptr => {
+            Some(st)
+                if (!info.builtin || dynamic) && !info.mutating && self.repr(st) == Repr::Ptr =>
+            {
                 let s = f.b.local(ValType::I32);
                 f.b.tee(s);
                 Some(s)
@@ -4842,7 +5234,10 @@ impl<'a> Lowerer<'_, 'a> {
         };
         f.trailing = trailing;
         self.arguments(f, &info.params, info.file, &subst, args);
-        if info.builtin {
+        if dynamic {
+            let fid = self.dispatcher(id);
+            f.b.call(fid);
+        } else if info.builtin {
             let owner = info.owner.map(|o| self.env.name_of(o)).unwrap_or_default();
             self.builtin(
                 f,
@@ -4855,7 +5250,7 @@ impl<'a> Lowerer<'_, 'a> {
                 span,
             );
         } else {
-            let fid = self.instance(id, subst);
+            let fid = self.instance_as(id, subst, over);
             f.b.call(fid);
         }
         if let Some(p) = place {

@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 11 i `docs/milestones/v4.md` (generics, protokoller, `extend`), så 12 (`throws`/`try`/`catch`, `comptime`)
-- **Sist gjort:** oppgave 9 og 10: `map`/`filter`/`fold`/`flatMap`/`alle`, `Range`-verdier, closures som fanger `var` gjennom en celle (delt med omgivelsen), funksjonsverdier, kall via tabell. Eksempel 04 og 11 kjører. Kjøretesten `closures`.
-- **Neste steg:** protokollverdier (boks med typenummer, fordeler per metode), `is`/`as?` på dem, `extend` med metoder, generiske typer (monomorfisering virker alt for funksjoner; sjekk structs/klasser med typeparametre). Så feil (`throws`).
+- **Oppgave:** 12 i `docs/milestones/v4.md` (`throws`/`try`/`catch`, `comptime`, konstanter)
+- **Sist gjort:** oppgave 11: protokollmetoder sendes statisk når typen er kjent (standardmetoder lages per type), protokollverdier er en boks med typenummer, og en fordeler per metode bygges når alle typene er kjent. `is`/`as?`/`is`-mønster på protokollverdier. Generiske typer og funksjoner monomorfiseres. Eksempel 10 og 21 kjører. Kjøretesten `protocols`.
+- **Neste steg:** feil: et globalt feilregister (spec-design i v4.md), `throw`, `try`, `try?`, `try!`, `do/catch`. Så eksempel 09, 19 (comptime), 20 (norsk). `mut fn` på protokollverdi gir fortsatt E0294.
 - **Blokkert:** ingenting
 
 ## Husk
