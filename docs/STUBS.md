@@ -45,3 +45,4 @@ Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `
 - kall av importerte vertsfunksjoner (oppgave 7)
 - flere enn seks argumenter eller seks resultater i ett kall
 - `unreachable` sender ut `ud2`; fellesperren som gjør det til en `Trap` kommer i oppgave 6
+- x86-64-emulatoren i `crates/varde-aot/tests/emu.rs` dekker bare det koderen sender ut i dag (heltall, ramme, kall); den utvides i takt med memory, flyttall og sikkerhet

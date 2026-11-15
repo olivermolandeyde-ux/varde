@@ -41,6 +41,10 @@ pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 1
 /// Where a call returns its results, in order.
 const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
 
+/// Byte offset of the first global in the instance: word 0 is the memory
+/// base, word 1 the memory size in bytes, then one word per global.
+const GLOBALS: i32 = 16;
+
 /// The whole program's machine code.
 #[derive(Debug, Clone, Default)]
 pub struct Code {
@@ -475,12 +479,12 @@ fn encode_inst(
         }
         Op::GlobalGet(i) => {
             let dst = inst.dst[0];
-            asm.load_mem(RAX, R15, 8 + 8 * *i as i32, ctx.wide(dst));
+            asm.load_mem(RAX, R15, GLOBALS + 8 * *i as i32, ctx.wide(dst));
             ctx.write(asm, dst, RAX);
         }
         Op::GlobalSet(i) => {
             let src = ctx.read(asm, inst.src[0], RAX);
-            asm.store_mem(src, R15, 8 + 8 * *i as i32, ctx.wide(inst.src[0]));
+            asm.store_mem(src, R15, GLOBALS + 8 * *i as i32, ctx.wide(inst.src[0]));
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
         Op::Unreachable => asm.ud2(),
@@ -665,6 +669,7 @@ fn encode_term(
         Terminator::Fall(target) => asm.jmp_label(labels[*target as usize]),
         Terminator::Br { target, args } => {
             pass_args(asm, ctx, fun, args, *target)?;
+            asm.jmp_label(labels[*target as usize]);
         }
         Terminator::BrIf {
             cond,
@@ -676,6 +681,7 @@ fn encode_term(
             asm.alu_imm8(7, c, 0, false);
             asm.jcc_label(0x4, labels[*other as usize]);
             pass_args(asm, ctx, fun, args, *target)?;
+            asm.jmp_label(labels[*target as usize]);
         }
         Terminator::BrTable {
             index,
@@ -699,9 +705,11 @@ fn encode_term(
             for (i, target) in targets.iter().enumerate() {
                 asm.place(arms[i]);
                 pass_args(asm, ctx, fun, args, *target)?;
+                asm.jmp_label(labels[*target as usize]);
             }
             asm.place(fallback);
             pass_args(asm, ctx, fun, args, *default)?;
+            asm.jmp_label(labels[*default as usize]);
         }
         Terminator::Return(args) => {
             if args.len() > RESULT_REGS.len() {

@@ -1,14 +1,14 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 er ferdige og tagget; `v6` er merget til `main`). Oppgave 1 er ferdig
-- **Oppgave:** 2 i `docs/milestones/v7.md`: registerfordeling med spilling og rammelayout, testet på funksjoner med mange samtidige verdier
-- **Sist gjort:** `varde-aot` er opprettet (`no_std` + `alloc`, ingen tredjepart, bygger for `x86_64-unknown-none` og `aarch64-unknown-none` gjennom `just nostd`). `lower()` gjør en validert modul om til en kontrollflytgraf av grunnblokker med virtuelle registre (D41): operandstakken finnes ikke lenger, hver kant bærer verdiene målblokken tar som parametre, og uoppnåelige blokker kastes. Alle felt er dekket: konstanter, lokale, globale, minne, `memory.size`/`grow`/`copy`/`fill`, `select`, kall (også med flere resultater), `call_indirect`, `br`/`br_if`/`br_table`, `return`, `unreachable` og alle numeriske opkoder. Bevis: `aot::every_run_test_lowers_to_blocks` (alle programmer i `tests/run`), `aot::control_flow_becomes_a_cfg` (løkke bakoverkant og `BrIf`) og `aot::entry_block_takes_the_parameters`; `just check`, clippy og `just nostd` grønne. Beslutningen om hvordan x86-64 bevises uten qemu står i `docs/decisions.md` D41
-- **Neste steg:** Registerfordeling (oppgave 2): lineær skanning over hver funksjon, spill til en egen ramme når trykket blir for stort, og et rammelayout som backendene kan bruke. Testen skal ha funksjoner med flere samtidige verdier enn det finnes registre, og kontrollere at hver virtuell register får en plass eller en spillplass, at kantene kopierer riktig, og at rammen er justert. Deretter x86-64-backenden (oppgave 3)
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget; `v6` merget til `main`). Oppgave 1–3 ferdige
+- **Oppgave:** 4 i `docs/milestones/v7.md`: x86-64 minne med grensesjekk – alle bredder og fortegn, `memory.size`/`grow`, `memory.copy`/`fill`
+- **Sist gjort:** Grunnblokker med virtuelle registre (oppgave 1), registerfordeling med spilling og 16-byte-justert ramme (oppgave 2), og x86-64-koderen for heltall, globale, kontrollflyt og kall (oppgave 3). Kallkonvensjonen er vår egen (D43): argumenter på stakken, resultater i `rax`/`rdx`/`rcx`/`rsi`/`rdi`/`r8`, alle allokerbare registre callee-saved, instanspeker i `r15` (ord 0 = minnebase, 1 = størrelse i byte, 2 og utover = globale). Bevis: `crates/varde-aot/tests/emu.rs` er en egen x86-64-emulator som kjører den genererte koden og gir 42, 17, `max(3,9)=9`, `f0(5)=11`, summen 0..11 = 66 og globale 5 → 6; den fant to feil underveis (manglende hopp etter `br` og globale på feil offset). 23 tester i kraten, `just check`, clippy og `just nostd` grønne
+- **Neste steg:** Memory i x86-64-koderen (oppgave 4): `load`/`store` for alle `LoadOp`/`StoreOp` med fortegn og bredder, med grensesjekk mot `[r15+8]` (minnets størrelse i byte) før hver tilgang og en felle til en fellesperre på ubetinget `ud2` inntil oppgave 6. Deretter `memory.size` (størrelse >> 16), `memory.grow` (til kjøretiden i oppgave 7 gir en allokator; inntil da kan den returnere -1, som er lovlig), `memory.copy` og `memory.fill` som byte-løkker. Emulatoren utvides med de samme instruksjonene, og testene kjører `load`/`store` mot en instans med kjent minne
 - **Blokkert:** ingenting
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
-- Maskinen er en Mac (Apple Silicon). `qemu-user` finnes ikke; D41 sier at x86-64-koden bevises med vår egen emulator i testkoden, og ARM64 kjøres direkte.
+- Maskinen er en Mac (Apple Silicon). `qemu-user` finnes ikke; D41 sier at x86-64-koden bevises med vår egen emulator i testkoden (`crates/varde-aot/tests/emu.rs`), og ARM64 kjøres direkte.
 - Ingen `origin`. Ikke opprett eksternt repo selv; Oliver gjør det om han vil.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
@@ -19,6 +19,9 @@ STATUS: CONTINUE
 - En `World` som tas ut av `State` mens en app kjører, gjør at vertsfunksjoner ser en tom verden; la den ligge og kall `advance_own` i stedet.
 - `.wast`-korpuset har tekstmoduler med `(type $t)` som kan komme etter funksjonen; assembleren løser typebruk i en egen runde før kroppene kodes, og en type som fører med seg parametre gjør dem til lokale 0..n.
 - Spec-korpuset er 38 filer i `tests/spec/` (Apache-2.0, data). Hoppene (1 676 saker) er ført i `docs/STUBS.md`; ikke fjern dem uten å utvide motoren.
-- Varde-genererte moduler har *flere* funksjoner med én parameter (runtime-hjelpere), så tester som leter etter «funksjonen» må velge på mer enn parameterantallet. Kall kan ha flere resultater (tupler), og `varde-aot` må derfor skrive flere målregistre per instruksjon.
+- Varde-genererte moduler har *flere* funksjoner med én parameter (runtime-hjelpere), så tester som leter etter «funksjonen» må velge på mer enn parameterantallet. Kall kan ha flere resultater (tupler), og `varde-aot` skriver derfor flere målregistre per instruksjon.
+- `varde-cli`s utdata drar alltid inn kjøretidshjelpere som bruker minne, så hele programmer kan ikke kodes før oppgave 4. Test koderen på håndbygd IR (`tests/x86.rs`, `tests/emu.rs`) til da.
+- I x86-64-koderen: hoppet etter `br`, `br_if` og hver `br_table`-arm må komme etter parameterkopiene, ellers faller kontrollen gjennom til neste blokk i rekkefølgen. `cmp` skal ikke skrive tilbake – den setter bare flagg (feilen slapp gjennom fordi emulatoren gjorde det samme).
+- Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
