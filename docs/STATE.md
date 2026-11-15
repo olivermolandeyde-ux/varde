@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–4 ferdige
-- **Oppgave:** 5 i `docs/milestones/v7.md`: ARM64-backend med samme dekning som x86-64
-- **Sist gjort:** Grunnblokker (1), registerfordeling (2), x86-64-koderen for heltall, globale, kontrollflyt og kall (3), og minne med grensesjekk (4). Hver `load`/`store` sjekker `adresse + bredde <= [r15+8]` og feller til `ud2`; `memory.size`, `memory.grow` (returnerer -1 uten allokator), `memory.copy` og `memory.fill` er kodet. Bevis: 28 tester i `varde-aot`, hvorav 11 kjører den genererte koden på vår egen x86-64-emulator (`tests/emu.rs`): aritmetikk, forgrening, kall, spilling, globale, ni kombinasjoner av bredde/fortegn, fortegnsutvidelse, feller utenfor minnet, `fill`/`copy` og `size`/`grow`. `just check`, clippy og `just nostd` grønne
-- **Neste steg:** ARM64-backenden (oppgave 5) med samme dekning: konstanter, heltallsregning med `w`/`x`-registre, sammenligning, forgrening, kall, globale og minne med grensesjekk. Bruk samme IR, samme kallkonvensjon (argumenter på stakken, resultater i faste registre, alle allokerbare registre callee-saved) og samme instanslayout (`[x?]`-peker i et reservert register, `[+0]` minnebase, `[+8]` størrelse, `[+16]` globale). ARM64 kjøres direkte på denne maskinen, så testene kan kalle den genererte koden uten emulator. Deretter flyttall på begge arkitekturer, `call_indirect` og fellesperren (oppgave 6)
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–5 ferdige
+- **Oppgave:** 6 i `docs/milestones/v7.md`: sikkerhet – fellesperre, stakkgrense og fuzz med muterte moduler
+- **Sist gjort:** ARM64-backenden (oppgave 5) har samme dekning som x86-64: konstanter, heltallsregning, skift/rotasjon, sammenligning, `select`, globale, kontrollflyt, kall, minne med grensesjekk og `memory.size`/`grow`/`copy`/`fill`. Koden kjøres nativt i `tests/jit.rs` (JIT via `mmap`, `mprotect`, `sys_icache_invalidate`, trampolin som setter `x28` til instansen) – 11 tester. To ekte feil kom først fram med en ekte minnepeker: grensesjekken sammenlignet absolutt adresse med minnets størrelse (emulatoren brukte base 0), og `cbz` la registerfeltet i `imm19`. Begge rettet i begge backendene, med ny emulatortest som bruker base 1024. 40 tester i `varde-aot` grønne; `just check` og `just nostd` grønne
+- **Neste steg:** flyttall (`f32`/`f64`) på begge arkitekturer og `call_indirect` med tabellgrensesjekk, deretter fellesperren med stakkgrense (oppgave 6): fellene går i dag til `ud2`/`brk #0`, og kjøretiden skal fange dem og returnere `Trap`
 - **Blokkert:** ingenting
 
 ## Husk
@@ -22,7 +22,7 @@ STATUS: CONTINUE
 - Varde-genererte moduler har *flere* funksjoner med én parameter (runtime-hjelpere), så tester som leter etter «funksjonen» må velge på mer enn parameterantallet. Kall kan ha flere resultater (tupler), og `varde-aot` skriver derfor flere målregistre per instruksjon.
 - I x86-64-koderen: hoppet etter `br`, `br_if` og hver `br_table`-arm må komme etter parameterkopiene, ellers faller kontrollen gjennom til neste blokk i rekkefølgen. `cmp` skal ikke skrive tilbake – den setter bare flagg.
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
-- Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk.
+- Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

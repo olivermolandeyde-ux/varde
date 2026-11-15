@@ -1,0 +1,953 @@
+// SPDX-License-Identifier: Apache-2.0
+//! ARM64 code generation (V7 task 5, D43–D44).
+//!
+//! Same IR, same allocation and the same calling convention as x86-64:
+//! arguments on the stack in 16-byte slots, results in `x0`..`x5`, every
+//! allocatable register callee-saved, and the instance pointer in `x28`
+//! (`[x28]` = memory base, `[x28+8]` = size in bytes, globals from `[x28+16]`).
+//!
+//! Two differences from x86-64 are worth knowing. The instruction cache has to
+//! be flushed after the code is written (the tests do that), and a trap is
+//! `brk #0` rather than `ud2`. Registers `x9`–`x13` are scratch and are never
+//! live across a call.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::regalloc::{self, Allocation};
+use crate::{Const, Function, Op, Program, Reg, Terminator, Unsupported};
+use varde_wasm::ValType;
+use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
+
+pub const SCRATCH: u8 = 9;
+pub const SCRATCH2: u8 = 10;
+pub const SCRATCH3: u8 = 11;
+pub const SCRATCH4: u8 = 12;
+pub const SCRATCH5: u8 = 13;
+pub const INSTANCE: u8 = 28;
+pub const FP: u8 = 29;
+pub const LR: u8 = 30;
+pub const SP: u8 = 31;
+pub const ZR: u8 = 31;
+
+/// Allocatable integer registers, in `PhysReg` order. `x19`–`x27` are
+/// callee-saved in the platform ABI too, so our convention needs no surprises.
+pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [19, 20, 21, 22, 23, 24, 25, 26, 27];
+
+const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
+/// Byte offset of the first global in the instance.
+const GLOBALS: u32 = 16;
+
+const EQ: u8 = 0;
+const NE: u8 = 1;
+const HI: u8 = 8;
+const LS: u8 = 9;
+const GT: u8 = 12;
+const LE: u8 = 13;
+
+/// The whole program's machine code, as words.
+#[derive(Debug, Clone, Default)]
+pub struct Code {
+    pub words: Vec<u32>,
+    /// Entry word offset of each defined function, by module function index.
+    pub entries: Vec<Option<u32>>,
+}
+
+impl Code {
+    pub fn bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.words.len() * 4);
+        for w in &self.words {
+            out.extend_from_slice(&w.to_le_bytes());
+        }
+        out
+    }
+}
+
+#[derive(Default)]
+pub struct Asm {
+    pub words: Vec<u32>,
+    labels: Vec<Option<usize>>,
+    fixups: Vec<(usize, u32, bool)>,
+    calls: Vec<(usize, u32)>,
+    cond_fixups: Vec<(usize, u32)>,
+    cbz_fixups: Vec<(usize, u32, u8)>,
+}
+
+impl Asm {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn emit(&mut self, w: u32) {
+        self.words.push(w);
+    }
+
+    pub fn mov_imm(&mut self, rd: u8, v: u64, wide: bool) {
+        let base = if wide { 0xD280_0000u32 } else { 0x5280_0000 };
+        let msk = if wide { 0xF280_0000u32 } else { 0x7280_0000 };
+        self.emit(base | (((v & 0xFFFF) as u32) << 5) | rd as u32);
+        for hw in 1..if wide { 4 } else { 2 } {
+            let part = ((v >> (16 * hw)) & 0xFFFF) as u32;
+            if part != 0 {
+                self.emit(msk | (hw << 21) | (part << 5) | rd as u32);
+            }
+        }
+    }
+
+    pub fn mov_reg(&mut self, rd: u8, rm: u8, wide: bool) {
+        let base = if wide { 0xAA00_0000u32 } else { 0x2A00_0000 };
+        self.emit(base | ((rm as u32) << 16) | (ZR as u32) << 5 | rd as u32);
+    }
+
+    fn add_imm(&mut self, rd: u8, rn: u8, imm: u32, sub: bool, wide: bool) {
+        let base = match (sub, wide) {
+            (false, true) => 0x9100_0000u32,
+            (true, true) => 0xD100_0000,
+            (false, false) => 0x1100_0000,
+            (true, false) => 0x5100_0000,
+        };
+        self.emit(base | ((imm & 0xFFF) << 10) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `rd = rn ± imm`, using the immediate form when it fits.
+    fn add_imm_big(&mut self, rd: u8, rn: u8, imm: u32, sub: bool) {
+        if imm <= 0xFFF {
+            self.add_imm(rd, rn, imm, sub, true);
+        } else {
+            self.mov_imm(SCRATCH5, imm as u64, true);
+            let base = if sub { 0xCB00_0000u32 } else { 0x8B00_0000 };
+            self.emit(base | ((SCRATCH5 as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+        }
+    }
+
+    fn add_reg(&mut self, rd: u8, rn: u8, rm: u8, sub: bool, wide: bool) {
+        let base = match (sub, wide) {
+            (false, true) => 0x8B00_0000u32,
+            (true, true) => 0xCB00_0000,
+            (false, false) => 0x0B00_0000,
+            (true, false) => 0x4B00_0000,
+        };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn logic_reg(&mut self, kind: u32, rd: u8, rn: u8, rm: u8, wide: bool) {
+        let base = match (kind, wide) {
+            (0, true) => 0x8A00_0000u32,
+            (0, false) => 0x0A00_0000,
+            (1, true) => 0xAA00_0000,
+            (1, false) => 0x2A00_0000,
+            (2, true) => 0xCA00_0000,
+            _ => 0x4A00_0000,
+        };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn mul(&mut self, rd: u8, rn: u8, rm: u8, wide: bool) {
+        let base = if wide { 0x9B00_0000u32 } else { 0x1B00_0000 };
+        self.emit(
+            base | ((rm as u32) << 16) | ((ZR as u32) << 10) | ((rn as u32) << 5) | rd as u32,
+        );
+    }
+
+    fn msub(&mut self, rd: u8, rn: u8, rm: u8, ra: u8, wide: bool) {
+        let base = if wide { 0x9B00_8000u32 } else { 0x1B00_8000 };
+        self.emit(
+            base | ((rm as u32) << 16) | ((ra as u32) << 10) | ((rn as u32) << 5) | rd as u32,
+        );
+    }
+
+    fn divide(&mut self, rd: u8, rn: u8, rm: u8, signed: bool, wide: bool) {
+        let base = match (signed, wide) {
+            (true, true) => 0x9AC0_0C00u32,
+            (true, false) => 0x1AC0_0C00,
+            (false, true) => 0x9AC0_0800,
+            (false, false) => 0x1AC0_0800,
+        };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn cmp_reg(&mut self, rn: u8, rm: u8, wide: bool) {
+        let base = if wide { 0xEB00_001Fu32 } else { 0x6B00_001F };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5));
+    }
+
+    fn cmp_zero(&mut self, rn: u8, wide: bool) {
+        let base = if wide { 0xF100_001Fu32 } else { 0x7100_001F };
+        self.emit(base | ((rn as u32) << 5));
+    }
+
+    fn cset(&mut self, rd: u8, cond: u8, wide: bool) {
+        let base = if wide { 0x9A80_0400u32 } else { 0x1A80_0400 };
+        self.emit(
+            base | ((ZR as u32) << 16)
+                | (((cond ^ 1) as u32) << 12)
+                | ((ZR as u32) << 5)
+                | rd as u32,
+        );
+    }
+
+    fn csel(&mut self, rd: u8, rn: u8, rm: u8, cond: u8, wide: bool) {
+        let base = if wide { 0x9A80_0000u32 } else { 0x1A80_0000 };
+        self.emit(
+            base | ((rm as u32) << 16) | ((cond as u32) << 12) | ((rn as u32) << 5) | rd as u32,
+        );
+    }
+
+    fn shift_reg(&mut self, kind: u32, rd: u8, rn: u8, rm: u8, wide: bool) {
+        let base = match (kind, wide) {
+            (0, true) => 0x9AC0_2000u32, // lslv
+            (0, false) => 0x1AC0_2000,
+            (1, true) => 0x9AC0_2400, // lsrv
+            (1, false) => 0x1AC0_2400,
+            (2, true) => 0x9AC0_2800, // asrv
+            (2, false) => 0x1AC0_2800,
+            (3, true) => 0x9AC0_2C00, // rorv
+            _ => 0x1AC0_2C00,
+        };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn ldr_imm(&mut self, rt: u8, rn: u8, offset: u32, bytes: u32, kind: u32) {
+        let scale = bytes.trailing_zeros();
+        self.emit(kind | ((offset >> scale) << 10) | ((rn as u32) << 5) | rt as u32);
+    }
+
+    fn ldr(&mut self, rt: u8, rn: u8, offset: u32, bytes: u32) {
+        let base = match bytes {
+            8 => 0xF940_0000u32,
+            4 => 0xB940_0000,
+            2 => 0x7940_0000,
+            _ => 0x3940_0000,
+        };
+        self.ldr_imm(rt, rn, offset, bytes, base);
+    }
+
+    fn str(&mut self, rt: u8, rn: u8, offset: u32, bytes: u32) {
+        let base = match bytes {
+            8 => 0xF900_0000u32,
+            4 => 0xB900_0000,
+            2 => 0x7900_0000,
+            _ => 0x3900_0000,
+        };
+        self.ldr_imm(rt, rn, offset, bytes, base);
+    }
+
+    /// Sign-extending loads, by source width; the destination is 32 or 64 bits.
+    fn ldr_signed(&mut self, rt: u8, rn: u8, bytes: u32, wide: bool) {
+        let base = match (bytes, wide) {
+            (1, true) => 0x3980_0000u32,
+            (1, false) => 0x39C0_0000,
+            (2, true) => 0x7980_0000,
+            (2, false) => 0x79C0_0000,
+            _ => 0xB980_0000, // ldrsw
+        };
+        self.ldr_imm(rt, rn, 0, if bytes == 4 { 4 } else { bytes }, base);
+    }
+
+    fn b(&mut self) -> usize {
+        let at = self.words.len();
+        self.emit(0x1400_0000);
+        at
+    }
+
+    fn b_cond(&mut self, cond: u8) -> usize {
+        let at = self.words.len();
+        self.emit(0x5400_0000 | cond as u32);
+        at
+    }
+
+    fn bl(&mut self) -> usize {
+        let at = self.words.len();
+        self.emit(0x9400_0000);
+        at
+    }
+
+    pub fn ret(&mut self) {
+        self.emit(0xD65F_03C0);
+    }
+
+    fn brk(&mut self) {
+        self.emit(0xD420_0000);
+    }
+
+    /// `sxtw rd, rn`: sign-extend the low 32 bits.
+    fn sxtw(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9340_7C00 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `lsr rd, rn, #shift` (64-bit).
+    fn lsr_imm(&mut self, rd: u8, rn: u8, shift: u32) {
+        self.emit(0xD340_0000 | (shift << 16) | (63 << 10) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn label(&mut self) -> u32 {
+        self.labels.push(None);
+        (self.labels.len() - 1) as u32
+    }
+
+    fn place(&mut self, label: u32) {
+        self.labels[label as usize] = Some(self.words.len());
+    }
+
+    fn b_label(&mut self, label: u32) {
+        let at = self.b();
+        self.fixups.push((at, label, false));
+    }
+
+    fn b_cond_label(&mut self, cond: u8, label: u32) {
+        let at = self.b_cond(cond);
+        self.cond_fixups.push((at, label));
+    }
+
+    /// `cbz rt, label`.
+    fn cbz_x(&mut self, rt: u8, label: u32) {
+        let at = self.words.len();
+        self.emit(0xB400_0000 | rt as u32);
+        self.cbz_fixups.push((at, label, rt));
+    }
+
+    /// Patches a relative branch: `bits` wide, starting at `shift`.
+    /// `b`/`bl` keep the offset in the low bits, `b.cond`/`cbz` at bit 5.
+    fn patch(&mut self, at: usize, target: usize, base: u32, bits: u32, shift: u32) {
+        let rel = (target as i64 - at as i64) as i32 as u32;
+        let mask = (1u32 << bits) - 1;
+        let imm = (rel & mask) << shift;
+        self.words[at] = (self.words[at] & !(mask << shift)) | base | imm;
+    }
+
+    fn resolve(&mut self) {
+        for (at, label, is_bl) in core::mem::take(&mut self.fixups) {
+            let target = self.labels[label as usize].expect("a label was never placed");
+            self.patch(
+                at,
+                target,
+                if is_bl { 0x9400_0000 } else { 0x1400_0000 },
+                26,
+                0,
+            );
+        }
+        for (at, label) in core::mem::take(&mut self.cond_fixups) {
+            let target = self.labels[label as usize].expect("a label was never placed");
+            self.patch(at, target, 0x5400_0000, 19, 5);
+        }
+        for (at, label, rt) in core::mem::take(&mut self.cbz_fixups) {
+            let target = self.labels[label as usize].expect("a label was never placed");
+            // Rt lives in bits 0..4, the offset in bits 5..23.
+            self.patch(at, target, 0xB400_0000 | rt as u32, 19, 5);
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Loc {
+    Reg(u8),
+    Slot(i32),
+}
+
+struct Ctx<'a> {
+    alloc: &'a Allocation,
+    saved: &'a [u8],
+    total: i32,
+}
+
+impl Ctx<'_> {
+    fn loc(&self, r: Reg) -> Loc {
+        match (self.alloc.reg(r), self.alloc.slot(r)) {
+            (Some(phys), _) => Loc::Reg(INT_MAP[phys.0 as usize]),
+            (None, Some(slot)) => {
+                Loc::Slot(-self.total + 8 * self.saved.len() as i32 + slot as i32)
+            }
+            (None, None) => unreachable!("a register with no home"),
+        }
+    }
+
+    fn is_int(&self, r: Reg) -> bool {
+        matches!(self.alloc.types[r.0 as usize], ValType::I32 | ValType::I64)
+    }
+
+    fn wide(&self, r: Reg) -> bool {
+        self.alloc.types[r.0 as usize] == ValType::I64
+    }
+
+    fn address_of(&self, asm: &mut Asm, offset: i32) -> u8 {
+        let abs = (-offset) as u32;
+        asm.add_imm_big(SCRATCH, FP, abs, true);
+        SCRATCH
+    }
+
+    fn read(&self, asm: &mut Asm, r: Reg, scratch: u8) -> u8 {
+        match self.loc(r) {
+            Loc::Reg(x) => x,
+            Loc::Slot(off) => {
+                let base = self.address_of(asm, off);
+                asm.ldr(scratch, base, 0, if self.wide(r) { 8 } else { 4 });
+                scratch
+            }
+        }
+    }
+
+    fn write(&self, asm: &mut Asm, r: Reg, src: u8) {
+        match self.loc(r) {
+            Loc::Reg(x) => {
+                if x != src {
+                    asm.mov_reg(x, src, self.wide(r));
+                }
+            }
+            Loc::Slot(off) => {
+                let base = self.address_of(asm, off);
+                asm.str(src, base, 0, if self.wide(r) { 8 } else { 4 });
+            }
+        }
+    }
+}
+
+/// Encodes every function of a lowered program.
+pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
+    let mut asm = Asm::new();
+    let mut entries = vec![None; program.functions.len() + imports as usize];
+    for fun in &program.functions {
+        entries[fun.index as usize] = Some(asm.words.len() as u32);
+        encode_function(&mut asm, fun, imports)?;
+    }
+    asm.resolve();
+    for (at, index) in core::mem::take(&mut asm.calls) {
+        let target = entries
+            .get(index as usize)
+            .copied()
+            .flatten()
+            .ok_or(Unsupported::new("a call of a function with no code"))?;
+        asm.patch(at, target as usize, 0x9400_0000, 26, 0);
+    }
+    Ok(Code {
+        words: asm.words,
+        entries,
+    })
+}
+
+fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
+    if fun.ty.params.iter().any(|t| !is_integer(*t))
+        || fun.ty.results.iter().any(|t| !is_integer(*t))
+    {
+        return Err(Unsupported::new("a float argument or result"));
+    }
+    let alloc = regalloc::allocate(fun);
+    let mut saved: Vec<u8> = Vec::new();
+    for p in alloc.regs.iter().flatten() {
+        let x = INT_MAP[p.0 as usize];
+        if !saved.contains(&x) {
+            saved.push(x);
+        }
+    }
+    saved.sort_unstable();
+    let total = (((8 * saved.len() + alloc.frame.size as usize) + 15) & !15) as i32;
+    let ctx = Ctx {
+        alloc: &alloc,
+        saved: &saved,
+        total,
+    };
+
+    asm.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
+    asm.emit(0x9100_03FD); // mov x29, sp
+    if total > 0 {
+        asm.add_imm_big(SP, SP, total as u32, true);
+    }
+    for (i, r) in saved.iter().enumerate() {
+        asm.str(*r, SP, (8 * i) as u32, 8);
+    }
+    for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
+        asm.ldr(
+            SCRATCH2,
+            FP,
+            (16 + 16 * i) as u32,
+            if ctx.wide(*p) { 8 } else { 4 },
+        );
+        ctx.write(asm, *p, SCRATCH2);
+    }
+
+    let mut labels: Vec<u32> = Vec::new();
+    for _ in &fun.blocks {
+        labels.push(asm.label());
+    }
+    for (b, block) in fun.blocks.iter().enumerate() {
+        asm.place(labels[b]);
+        for inst in &block.insts {
+            encode_inst(asm, &ctx, inst, imports)?;
+        }
+        encode_term(asm, &ctx, fun, &block.term, &labels)?;
+    }
+    Ok(())
+}
+
+fn is_integer(ty: ValType) -> bool {
+    matches!(ty, ValType::I32 | ValType::I64)
+}
+
+fn encode_inst(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    imports: u32,
+) -> Result<(), Unsupported> {
+    if inst.dst_ty.iter().any(|t| !is_integer(*t)) {
+        return Err(Unsupported::new("a float value"));
+    }
+    match &inst.op {
+        Op::Const(c) => {
+            let (v, wide) = match c {
+                Const::I32(v) => (*v as u32 as u64, false),
+                Const::I64(v) => (*v as u64, true),
+                Const::F32(_) | Const::F64(_) => return Err(Unsupported::new("a float constant")),
+            };
+            asm.mov_imm(SCRATCH2, v, wide);
+            ctx.write(asm, inst.dst[0], SCRATCH2);
+        }
+        Op::Copy => {
+            let v = ctx.read(asm, inst.src[0], SCRATCH2);
+            ctx.write(asm, inst.dst[0], v);
+        }
+        Op::Num(op) => encode_num(asm, ctx, inst, *op)?,
+        Op::Select => {
+            let wide = ctx.wide(inst.dst[0]);
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH3, a, wide);
+            let b = ctx.read(asm, inst.src[1], SCRATCH4);
+            let cond = ctx.read(asm, inst.src[2], SCRATCH2);
+            asm.cmp_zero(cond, false);
+            asm.csel(SCRATCH3, SCRATCH3, b, NE, wide);
+            ctx.write(asm, inst.dst[0], SCRATCH3);
+        }
+        Op::GlobalGet(i) => {
+            let dst = inst.dst[0];
+            asm.ldr(
+                SCRATCH2,
+                INSTANCE,
+                GLOBALS + 8 * *i,
+                if ctx.wide(dst) { 8 } else { 4 },
+            );
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        Op::GlobalSet(i) => {
+            let v = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.str(
+                v,
+                INSTANCE,
+                GLOBALS + 8 * *i,
+                if ctx.wide(inst.src[0]) { 8 } else { 4 },
+            );
+        }
+        Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
+        Op::Unreachable => asm.brk(),
+        Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
+        Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
+        Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
+        Op::MemorySize => {
+            asm.ldr(SCRATCH2, INSTANCE, 8, 8);
+            asm.lsr_imm(SCRATCH2, SCRATCH2, 16);
+            ctx.write(asm, inst.dst[0], SCRATCH2);
+        }
+        Op::MemoryGrow => {
+            asm.mov_imm(SCRATCH2, 0xFFFF_FFFF, false);
+            ctx.write(asm, inst.dst[0], SCRATCH2);
+        }
+        Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,
+        Op::MemoryFill => encode_memory_fill(asm, ctx, inst)?,
+        Op::CallIndirect { .. } => return Err(Unsupported::new("a call_indirect")),
+    }
+    Ok(())
+}
+
+fn compare(op: u8) -> Option<u8> {
+    Some(match op {
+        0x46 | 0x51 => EQ,
+        0x47 | 0x52 => NE,
+        0x48 | 0x53 => 11, // lt
+        0x49 | 0x54 => 3,  // lo
+        0x4A | 0x55 => GT,
+        0x4B | 0x56 => HI,
+        0x4C | 0x57 => LE,
+        0x4D | 0x58 => LS,
+        0x4E | 0x59 => 10, // ge
+        0x4F | 0x5A => 2,  // hs
+        _ => return None,
+    })
+}
+
+fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
+    let dst = inst.dst[0];
+    let wide = match op {
+        0x50..=0x5A | 0x79..=0x8A => true,
+        _ => ctx.wide(inst.src[0]),
+    };
+    if let Some(cond) = compare(op) {
+        let a = ctx.read(asm, inst.src[0], SCRATCH2);
+        let b = ctx.read(asm, inst.src[1], SCRATCH3);
+        asm.cmp_reg(a, b, wide);
+        asm.cset(SCRATCH2, cond, false);
+        ctx.write(asm, dst, SCRATCH2);
+        return Ok(());
+    }
+    match op {
+        0x45 | 0x50 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.cmp_zero(a, wide);
+            asm.cset(SCRATCH2, EQ, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0x6A | 0x7C => logic_bin(asm, ctx, inst, 1, wide),
+        0x6B | 0x7D => logic_bin(asm, ctx, inst, 0, wide),
+        0x6C | 0x7E => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH3, a, wide);
+            let b = ctx.read(asm, inst.src[1], SCRATCH4);
+            asm.mul(SCRATCH3, SCRATCH3, b, wide);
+            ctx.write(asm, dst, SCRATCH3);
+        }
+        0x71 | 0x83 => logic_bin(asm, ctx, inst, 3, wide),
+        0x72 | 0x84 => logic_bin(asm, ctx, inst, 2, wide),
+        0x73 | 0x85 => logic_bin(asm, ctx, inst, 4, wide),
+        0x74 | 0x86 => shift_bin(asm, ctx, inst, 0, wide),
+        0x75 | 0x87 => shift_bin(asm, ctx, inst, 2, wide),
+        0x76 | 0x88 => shift_bin(asm, ctx, inst, 1, wide),
+        0x77 | 0x89 => rotate(asm, ctx, inst, true, wide),
+        0x78 | 0x8A => shift_bin(asm, ctx, inst, 3, wide),
+        0x6D | 0x7F => divmod(asm, ctx, inst, true, true, wide),
+        0x6E | 0x80 => divmod(asm, ctx, inst, false, true, wide),
+        0x6F | 0x81 => divmod(asm, ctx, inst, true, false, wide),
+        0x70 | 0x82 => divmod(asm, ctx, inst, false, false, wide),
+        0xA7 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xAC => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxtw(SCRATCH2, a);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xAD => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        _ => return Err(Unsupported::new("this numeric operation")),
+    }
+    Ok(())
+}
+
+/// `and`, `or`, `xor` and `add`/`sub` share the "two registers in, one out"
+/// shape: kind 0 = sub, 1 = add, 2 = or, 3 = and, 4 = xor.
+fn logic_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, kind: u32, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    asm.mov_reg(SCRATCH3, a, wide);
+    let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    match kind {
+        0 => asm.add_reg(SCRATCH3, SCRATCH3, b, true, wide),
+        1 => asm.add_reg(SCRATCH3, SCRATCH3, b, false, wide),
+        2 => asm.logic_reg(1, SCRATCH3, SCRATCH3, b, wide),
+        3 => asm.logic_reg(0, SCRATCH3, SCRATCH3, b, wide),
+        _ => asm.logic_reg(2, SCRATCH3, SCRATCH3, b, wide),
+    }
+    ctx.write(asm, inst.dst[0], SCRATCH3);
+}
+
+/// kind: 0 = lsl, 1 = lsr, 2 = asr, 3 = ror.
+fn shift_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, kind: u32, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    asm.mov_reg(SCRATCH3, a, wide);
+    let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    asm.shift_reg(kind, SCRATCH3, SCRATCH3, b, wide);
+    ctx.write(asm, inst.dst[0], SCRATCH3);
+}
+
+/// `rotl` is `ror` by the negated count.
+fn rotate(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, left: bool, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    asm.mov_reg(SCRATCH3, a, wide);
+    let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    if left {
+        asm.add_reg(SCRATCH4, ZR, b, true, wide);
+    }
+    asm.shift_reg(3, SCRATCH3, SCRATCH3, SCRATCH4, wide);
+    ctx.write(asm, inst.dst[0], SCRATCH3);
+}
+
+fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: bool, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    asm.mov_reg(SCRATCH3, a, wide);
+    let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    if quotient {
+        asm.divide(SCRATCH3, SCRATCH3, b, signed, wide);
+    } else {
+        asm.divide(SCRATCH5, SCRATCH3, b, signed, wide);
+        asm.msub(SCRATCH3, SCRATCH5, b, SCRATCH3, wide);
+    }
+    ctx.write(asm, inst.dst[0], SCRATCH3);
+}
+
+/// True for `and`, `or` and `xor`, which the shift table also reaches.
+/// Checks `index + offset + width <= memory size` and leaves the address in
+/// `x11`; the base pointer is only added after the check passes.
+fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: u32) {
+    let idx = ctx.read(asm, index, SCRATCH2);
+    asm.mov_reg(SCRATCH2, idx, false);
+    if offset != 0 {
+        asm.add_imm_big(SCRATCH2, SCRATCH2, offset, false);
+    }
+    asm.add_imm_big(SCRATCH, SCRATCH2, width, false);
+    asm.ldr(SCRATCH4, INSTANCE, 8, 8);
+    asm.cmp_reg(SCRATCH, SCRATCH4, true);
+    let ok = asm.label();
+    asm.b_cond_label(LS, ok);
+    asm.brk();
+    asm.place(ok);
+    asm.ldr(SCRATCH3, INSTANCE, 0, 8);
+    asm.add_reg(SCRATCH3, SCRATCH3, SCRATCH2, false, true);
+}
+
+fn encode_load(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: LoadOp,
+    mem: &MemArg,
+) -> Result<(), Unsupported> {
+    let (bytes, signed, wide) = match op {
+        LoadOp::I32 => (4, false, false),
+        LoadOp::I64 => (8, false, true),
+        LoadOp::I32S8 => (1, true, false),
+        LoadOp::I32U8 => (1, false, false),
+        LoadOp::I32S16 => (2, true, false),
+        LoadOp::I32U16 => (2, false, false),
+        LoadOp::I64S8 => (1, true, true),
+        LoadOp::I64U8 => (1, false, true),
+        LoadOp::I64S16 => (2, true, true),
+        LoadOp::I64U16 => (2, false, true),
+        LoadOp::I64S32 => (4, true, true),
+        LoadOp::I64U32 => (4, false, true),
+        LoadOp::F32 | LoadOp::F64 => return Err(Unsupported::new("a float load")),
+    };
+    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    if signed {
+        asm.ldr_signed(SCRATCH2, SCRATCH3, bytes, wide);
+    } else {
+        // A byte or halfword load into a W register zero-extends by itself.
+        let loaded = if bytes == 8 { 8 } else { bytes };
+        asm.ldr(SCRATCH2, SCRATCH3, 0, loaded);
+    }
+    ctx.write(asm, inst.dst[0], SCRATCH2);
+    Ok(())
+}
+
+fn encode_store(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: StoreOp,
+    mem: &MemArg,
+) -> Result<(), Unsupported> {
+    let bytes = match op {
+        StoreOp::I32 | StoreOp::I64_32 => 4,
+        StoreOp::I64 => 8,
+        StoreOp::I32_8 | StoreOp::I64_8 => 1,
+        StoreOp::I32_16 | StoreOp::I64_16 => 2,
+        StoreOp::F32 | StoreOp::F64 => return Err(Unsupported::new("a float store")),
+    };
+    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    let v = ctx.read(asm, inst.src[1], SCRATCH2);
+    asm.str(v, SCRATCH3, 0, bytes);
+    Ok(())
+}
+
+fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
+    // x9 = destination index, x10 = source index, x13 = length.
+    let dst = ctx.read(asm, inst.src[0], SCRATCH);
+    asm.mov_reg(SCRATCH, dst, false);
+    let src = ctx.read(asm, inst.src[1], SCRATCH2);
+    asm.mov_reg(SCRATCH2, src, false);
+    let len = ctx.read(asm, inst.src[2], SCRATCH5);
+    asm.mov_reg(SCRATCH5, len, false);
+    for reg in [SCRATCH, SCRATCH2] {
+        asm.add_reg(SCRATCH3, reg, SCRATCH5, false, true);
+        asm.ldr(SCRATCH4, INSTANCE, 8, 8);
+        asm.cmp_reg(SCRATCH3, SCRATCH4, true);
+        let ok = asm.label();
+        asm.b_cond_label(LS, ok);
+        asm.brk();
+        asm.place(ok);
+    }
+    asm.ldr(SCRATCH3, INSTANCE, 0, 8);
+    asm.add_reg(SCRATCH, SCRATCH, SCRATCH3, false, true);
+    asm.add_reg(SCRATCH2, SCRATCH2, SCRATCH3, false, true);
+    let top = asm.label();
+    let done = asm.label();
+    asm.place(top);
+    asm.cbz_x(SCRATCH5, done);
+    asm.emit(0x3940_0000 | ((SCRATCH2 as u32) << 5) | SCRATCH3 as u32); // ldrb w11, [x10]
+    asm.emit(0x3900_0000 | ((SCRATCH as u32) << 5) | SCRATCH3 as u32); // strb w11, [x9]
+    asm.add_imm(SCRATCH, SCRATCH, 1, false, true);
+    asm.add_imm(SCRATCH2, SCRATCH2, 1, false, true);
+    asm.add_imm(SCRATCH5, SCRATCH5, 1, true, true);
+    asm.b_label(top);
+    asm.place(done);
+    Ok(())
+}
+
+fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
+    // x9 = destination index, x10 = value, x13 = length.
+    let dst = ctx.read(asm, inst.src[0], SCRATCH);
+    asm.mov_reg(SCRATCH, dst, false);
+    let val = ctx.read(asm, inst.src[1], SCRATCH2);
+    asm.mov_reg(SCRATCH2, val, false);
+    let len = ctx.read(asm, inst.src[2], SCRATCH5);
+    asm.mov_reg(SCRATCH5, len, false);
+    asm.add_reg(SCRATCH3, SCRATCH, SCRATCH5, false, true);
+    asm.ldr(SCRATCH4, INSTANCE, 8, 8);
+    asm.cmp_reg(SCRATCH3, SCRATCH4, true);
+    let ok = asm.label();
+    asm.b_cond_label(LS, ok);
+    asm.brk();
+    asm.place(ok);
+    asm.ldr(SCRATCH3, INSTANCE, 0, 8);
+    asm.add_reg(SCRATCH, SCRATCH, SCRATCH3, false, true);
+    let top = asm.label();
+    let done = asm.label();
+    asm.place(top);
+    asm.cbz_x(SCRATCH5, done);
+    asm.emit(0x3900_0000 | ((SCRATCH as u32) << 5) | SCRATCH2 as u32); // strb w10, [x9]
+    asm.add_imm(SCRATCH, SCRATCH, 1, false, true);
+    asm.add_imm(SCRATCH5, SCRATCH5, 1, true, true);
+    asm.b_label(top);
+    asm.place(done);
+    Ok(())
+}
+
+fn encode_call(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    index: u32,
+    imports: u32,
+) -> Result<(), Unsupported> {
+    if index < imports {
+        return Err(Unsupported::new("a call of an imported function"));
+    }
+    if inst.src.len() > 6 || inst.dst.len() > 6 {
+        return Err(Unsupported::new("a call with more than six values"));
+    }
+    for v in inst.src.iter().rev() {
+        let reg = ctx.read(asm, *v, SCRATCH2);
+        asm.add_imm(SP, SP, 16, true, true);
+        asm.str(reg, SP, 0, 8);
+    }
+    let at = asm.bl();
+    asm.calls.push((at, index));
+    if !inst.src.is_empty() {
+        asm.add_imm(SP, SP, 16 * inst.src.len() as u32, false, true);
+    }
+    for (i, dst) in inst.dst.iter().enumerate() {
+        ctx.write(asm, *dst, RESULT_REGS[i]);
+    }
+    Ok(())
+}
+
+fn epilogue(asm: &mut Asm, ctx: &Ctx) {
+    for (i, r) in ctx.saved.iter().enumerate() {
+        asm.ldr(*r, SP, (8 * i) as u32, 8);
+    }
+    asm.emit(0x9100_03BF); // mov sp, x29
+    asm.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16
+    asm.ret();
+}
+
+fn encode_term(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    fun: &Function,
+    term: &Terminator,
+    labels: &[u32],
+) -> Result<(), Unsupported> {
+    match term {
+        Terminator::Fall(target) => asm.b_label(labels[*target as usize]),
+        Terminator::Br { target, args } => {
+            pass_args(asm, ctx, fun, args, *target)?;
+            asm.b_label(labels[*target as usize]);
+        }
+        Terminator::BrIf {
+            cond,
+            target,
+            args,
+            other,
+        } => {
+            let c = ctx.read(asm, *cond, SCRATCH2);
+            asm.cmp_zero(c, false);
+            asm.b_cond_label(EQ, labels[*other as usize]);
+            pass_args(asm, ctx, fun, args, *target)?;
+            asm.b_label(labels[*target as usize]);
+        }
+        Terminator::BrTable {
+            index,
+            targets,
+            default,
+            args,
+        } => {
+            let x = ctx.read(asm, *index, SCRATCH2);
+            asm.mov_reg(SCRATCH2, x, false);
+            let mut arms: Vec<u32> = Vec::new();
+            for i in 0..targets.len() {
+                arms.push(asm.label());
+                asm.mov_imm(SCRATCH3, i as u64, false);
+                asm.cmp_reg(SCRATCH2, SCRATCH3, false);
+                asm.b_cond_label(EQ, arms[i]);
+            }
+            let fallback = asm.label();
+            asm.b_label(fallback);
+            for (i, target) in targets.iter().enumerate() {
+                asm.place(arms[i]);
+                pass_args(asm, ctx, fun, args, *target)?;
+                asm.b_label(labels[*target as usize]);
+            }
+            asm.place(fallback);
+            pass_args(asm, ctx, fun, args, *default)?;
+            asm.b_label(labels[*default as usize]);
+        }
+        Terminator::Return(args) => {
+            if args.len() > RESULT_REGS.len() {
+                return Err(Unsupported::new("more than six results"));
+            }
+            for (i, v) in args.iter().enumerate() {
+                let reg = ctx.read(asm, *v, SCRATCH2);
+                if reg != RESULT_REGS[i] {
+                    asm.mov_reg(RESULT_REGS[i], reg, true);
+                }
+            }
+            epilogue(asm, ctx);
+        }
+        Terminator::Unreachable => asm.brk(),
+    }
+    Ok(())
+}
+
+fn pass_args(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    fun: &Function,
+    args: &[Reg],
+    target: u32,
+) -> Result<(), Unsupported> {
+    let params = &fun.blocks[target as usize].params;
+    debug_assert_eq!(params.len(), args.len());
+    for v in args {
+        if !ctx.is_int(*v) {
+            return Err(Unsupported::new("a float block parameter"));
+        }
+        let reg = ctx.read(asm, *v, SCRATCH2);
+        asm.add_imm(SP, SP, 16, true, true);
+        asm.str(reg, SP, 0, 8);
+    }
+    for i in (0..args.len()).rev() {
+        asm.ldr(SCRATCH2, SP, 0, 8);
+        asm.add_imm(SP, SP, 16, false, true);
+        ctx.write(asm, params[i], SCRATCH2);
+    }
+    Ok(())
+}

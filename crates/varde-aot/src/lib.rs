@@ -15,6 +15,7 @@
 
 extern crate alloc;
 
+pub mod aarch64;
 pub mod regalloc;
 pub mod x86_64;
 

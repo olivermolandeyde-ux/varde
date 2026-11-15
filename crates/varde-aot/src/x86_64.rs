@@ -706,23 +706,25 @@ fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
     ctx.write(asm, inst.dst[0], RAX);
 }
 
-/// `r11 = memory base + index + offset`, then a trap unless `r11 + width` is
-/// inside the memory. `[r15+8]` holds the memory size in bytes.
+/// Checks `index + offset + width <= memory size`, then leaves
+/// `r11 = memory base + index + offset`. The check is on the offset: the base
+/// is a real pointer at run time, so comparing the address to the size would
+/// trap on every access.
 fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) {
     let r = ctx.read(asm, index, RAX);
     asm.mov_rr(RAX, r, false);
-    asm.load_mem(R11, R15, 0, true);
-    asm.alu(0x01, R11, RAX, true);
     if offset != 0 {
-        asm.alu_imm32(0, R11, offset as i32, true);
+        asm.alu_imm32(0, RAX, offset as i32, true);
     }
-    asm.mov_rr(RDX, R11, true);
+    asm.mov_rr(RDX, RAX, true);
     asm.alu_imm32(0, RDX, width, true);
     asm.cmp_reg_mem(RDX, R15, 8, true);
     let ok = asm.label();
     asm.jcc_label(0x6, ok);
     asm.ud2();
     asm.place(ok);
+    asm.load_mem(R11, R15, 0, true);
+    asm.alu(0x01, R11, RAX, true);
 }
 
 fn encode_load(
@@ -807,26 +809,21 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.mov_rr(RCX, len, false);
     let dst = ctx.read(asm, inst.src[0], RAX);
     asm.mov_rr(RAX, dst, false);
-    asm.load_mem(R11, R15, 0, true);
-    asm.alu(0x01, RAX, R11, true);
-    asm.mov_rr(RDX, RAX, true);
-    asm.alu(0x01, RDX, RCX, true);
-    asm.cmp_reg_mem(RDX, R15, 8, true);
-    let dst_ok = asm.label();
-    asm.jcc_label(0x6, dst_ok);
-    asm.ud2();
-    asm.place(dst_ok);
     let src = ctx.read(asm, inst.src[1], R11);
     asm.mov_rr(R11, src, false);
+    // Both ranges are checked before either address gets the base added.
+    for reg in [RAX, R11] {
+        asm.mov_rr(RDX, reg, true);
+        asm.alu(0x01, RDX, RCX, true);
+        asm.cmp_reg_mem(RDX, R15, 8, true);
+        let ok = asm.label();
+        asm.jcc_label(0x6, ok);
+        asm.ud2();
+        asm.place(ok);
+    }
     asm.load_mem(RDX, R15, 0, true);
+    asm.alu(0x01, RAX, RDX, true);
     asm.alu(0x01, R11, RDX, true);
-    asm.mov_rr(RDX, R11, true);
-    asm.alu(0x01, RDX, RCX, true);
-    asm.cmp_reg_mem(RDX, R15, 8, true);
-    let src_ok = asm.label();
-    asm.jcc_label(0x6, src_ok);
-    asm.ud2();
-    asm.place(src_ok);
     byte_loop(asm, 0);
     Ok(())
 }
@@ -836,8 +833,6 @@ fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.mov_rr(RCX, len, false);
     let dst = ctx.read(asm, inst.src[0], RAX);
     asm.mov_rr(RAX, dst, false);
-    asm.load_mem(R11, R15, 0, true);
-    asm.alu(0x01, RAX, R11, true);
     asm.mov_rr(RDX, RAX, true);
     asm.alu(0x01, RDX, RCX, true);
     asm.cmp_reg_mem(RDX, R15, 8, true);
@@ -845,11 +840,12 @@ fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.jcc_label(0x6, ok);
     asm.ud2();
     asm.place(ok);
-    // The value goes into `dl`; the loop stores it one byte at a time.
+    asm.load_mem(RDX, R15, 0, true);
+    asm.alu(0x01, RAX, RDX, true);
     let val = ctx.read(asm, inst.src[1], R11);
     asm.mov_rr(RDX, val, false);
-    let done = asm.label();
     let top = asm.label();
+    let done = asm.label();
     asm.place(top);
     asm.test_rr(RCX, RCX, true);
     asm.jcc_label(0x4, done);

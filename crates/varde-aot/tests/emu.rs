@@ -568,7 +568,6 @@ pub fn run(
     };
     // The runtime keeps the memory base in word 0 and its size in bytes in
     // word 1; every bounds check reads the latter.
-    emu.instance[0] = 0;
     emu.instance[1] = memory.len() as u64;
     emu.r[4] = (STACK - 64) as u64;
     for v in args.iter().rev() {
@@ -1132,5 +1131,47 @@ mod tests {
             1,
         );
         assert_eq!(run_memory(&grow, &mut memory).expect("runs"), 0xFFFF_FFFF);
+    }
+
+    #[test]
+    fn bounds_check_uses_the_offset_not_the_base() {
+        // At run time the instance's word 0 is a real pointer, so a check that
+        // compares the absolute address to the size traps on every access.
+        let insts = vec![
+            address_inst(0, 1),
+            Inst {
+                op: Op::Const(Const::I32(7)),
+                src: Vec::new(),
+                dst: vec![Reg(2)],
+                dst_ty: vec![ValType::I32],
+            },
+            store_at(StoreOp::I32, 2, 1),
+            load_at(LoadOp::I32, 1, 3, ValType::I32),
+        ];
+        let program = one_block(insts, 3);
+        let code = compile(&program, 0).expect("encodes");
+        let mut instance = [0u64; 64];
+        instance[0] = 1024;
+        let mut memory = vec![0u8; 8192];
+        let got = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
+        assert_eq!(got, 7);
+        assert_eq!(&memory[1024..1028], &7i32.to_le_bytes());
+
+        // One byte past the end still traps with a non-zero base.
+        let insts = vec![
+            address_inst(8189, 1),
+            Inst {
+                op: Op::Const(Const::I32(7)),
+                src: Vec::new(),
+                dst: vec![Reg(2)],
+                dst_ty: vec![ValType::I32],
+            },
+            store_at(StoreOp::I32, 2, 1),
+            address_inst(0, 3),
+        ];
+        let program = one_block(insts, 3);
+        let code = compile(&program, 0).expect("encodes");
+        let err = run(&code, 0, &[], &mut instance, &mut memory).expect_err("must trap");
+        assert!(err.contains("unreachable"), "{err}");
     }
 }
