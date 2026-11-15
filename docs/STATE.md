@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** V4-rapport: skriv `docs/reports/v4.md`, få karakter fra en fersk underagent som kjører testene selv, rett alt under 4, slå sammen til main, tag `v4`
-- **Sist gjort:** oppgave 14–15: alle 15 eksempler med `main` gir riktig utdata uten lekkasjer; 42 kjøretester; codegen-fuzz (med og uten optimalisering, sammenlignet) fant seks feil, alle rettet med tester; benchmark med hele kjeden: 100 000 linjer variert kode kompilert på ~0,6 s og kjørt. Lokale variabler gjenbrukes nå (stor `main` overskred grensen for antall lokale).
-- **Neste steg:** rapport og vurdering.
+- **Milepæl:** V5 Vertskontrakt (V0–V4 er ferdige og tagget)
+- **Oppgave:** lag `docs/milestones/v5.md` fra roadmap i `AGENTS.md`, deretter første oppgave der
+- **Sist gjort:** V4 ferdig og tagget `v4`: hele språket utenom async/apper/tjenester/UI kompileres til WASM, 15 eksempler og 48 kjøretester gir riktig utdata uten lekkasjer, optimaliseringer, codegen-fuzz og benchmark (100 000 linjer på ~0,6 s). To uavhengige gjennomganger; alt de fant er rettet med tester (`docs/reports/v4.md`).
+- **Neste steg:** gren `v5`. Les roadmapen for V5 i `AGENTS.md`. Kjente hull fra V4 som hører hjemme her: `async`/`await`, apper, tjenester, UI og handles går fortsatt til E0294; `comptime` regnes ut der den brukes; mock-verten har bare logg.
 - **Blokkert:** ingenting
 
 ## Husk
