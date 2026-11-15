@@ -21,8 +21,8 @@ use alloc::vec::Vec;
 
 use crate::regalloc::{self, Allocation};
 use crate::{
-    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_STACK,
-    TRAP_UNREACHABLE, Terminator, Unsupported,
+    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INDIRECT,
+    TRAP_INDIRECT_TYPE, TRAP_INT_OVERFLOW, TRAP_STACK, TRAP_UNREACHABLE, Terminator, Unsupported,
 };
 use varde_wasm::ValType;
 use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
@@ -45,14 +45,18 @@ pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [19, 20, 21, 22, 23, 24, 25, 
 const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with x86-64: 0 the memory base, 1 the size in
-/// bytes, 2 the lowest stack address the code may use (0 disables the check)
-/// and 3 the trap code, where zero means "no trap".
-const GLOBALS: u32 = 32;
+/// bytes, 2 the lowest stack address the code may use (0 disables the check),
+/// 3 the trap code, 4 the address of the indirect-call table and 5 its length.
+/// A table entry is 16 bytes: a type index and a code address.
+const GLOBALS: u32 = 48;
 const LIMIT: u32 = 16;
 const TRAP_SLOT: u32 = 24;
+const TABLE: u32 = 32;
+const TABLE_LEN: u32 = 40;
 
 const EQ: u8 = 0;
 const NE: u8 = 1;
+const LO: u8 = 3;
 const HI: u8 = 8;
 const LS: u8 = 9;
 const GT: u8 = 12;
@@ -282,6 +286,18 @@ impl Asm {
     /// `sxtw rd, rn`: sign-extend the low 32 bits.
     fn sxtw(&mut self, rd: u8, rn: u8) {
         self.emit(0x9340_7C00 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `lsl rd, rn, #shift` (64-bit), from the UBFM form.
+    fn lsl_imm(&mut self, rd: u8, rn: u8, shift: u32) {
+        let immr = (64 - shift) & 63;
+        let imms = 63 - shift;
+        self.emit(0xD340_0000 | (immr << 16) | (imms << 10) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `blr rn`: an indirect call, overwriting the link register.
+    fn blr(&mut self, rn: u8) {
+        self.emit(0xD63F_0000 | ((rn as u32) << 5));
     }
 
     /// `lsr rd, rn, #shift` (64-bit).
@@ -577,7 +593,7 @@ fn encode_inst(
         }
         Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,
         Op::MemoryFill => encode_memory_fill(asm, ctx, inst)?,
-        Op::CallIndirect { .. } => return Err(Unsupported::new("a call_indirect")),
+        Op::CallIndirect { ty, table } => encode_call_indirect(asm, ctx, inst, *ty, *table)?,
     }
     Ok(())
 }
@@ -919,7 +935,70 @@ fn trap_check(asm: &mut Asm, target: u32) {
     asm.place(clear);
 }
 
+fn encode_call_indirect(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    ty: u32,
+    table: u32,
+) -> Result<(), Unsupported> {
+    if table != 0 {
+        return Err(Unsupported::new("a call_indirect of a table other than 0"));
+    }
+    if inst.src.is_empty() {
+        return Err(Unsupported::new("a call_indirect without an index"));
+    }
+    if inst.src.len() > 7 || inst.dst.len() > 6 {
+        return Err(Unsupported::new(
+            "an indirect call with more than six values",
+        ));
+    }
+    let (args, index) = inst.src.split_at(inst.src.len() - 1);
+    for v in args.iter().rev() {
+        let reg = ctx.read(asm, *v, SCRATCH2);
+        asm.add_imm(SP, SP, 16, true, true);
+        asm.str(reg, SP, 0, 8);
+    }
+    let i = ctx.read(asm, index[0], SCRATCH);
+    asm.mov_reg(SCRATCH, i, false);
+    // The index picks a 16-byte entry; both the index and the signature are
+    // checked before the call.
+    asm.ldr(SCRATCH2, INSTANCE, TABLE_LEN, 8);
+    asm.cmp_reg(SCRATCH, SCRATCH2, true);
+    let inside = asm.label();
+    asm.b_cond_label(LO, inside);
+    trap(asm, TRAP_INDIRECT, ctx.trap);
+    asm.place(inside);
+    asm.lsl_imm(SCRATCH, SCRATCH, 4);
+    asm.ldr(SCRATCH3, INSTANCE, TABLE, 8);
+    asm.add_reg(SCRATCH3, SCRATCH3, SCRATCH, false, true);
+    asm.ldr(SCRATCH4, SCRATCH3, 0, 8);
+    asm.mov_imm(SCRATCH5, ty as u64, false);
+    asm.cmp_reg(SCRATCH4, SCRATCH5, true);
+    let right = asm.label();
+    asm.b_cond_label(EQ, right);
+    trap(asm, TRAP_INDIRECT_TYPE, ctx.trap);
+    asm.place(right);
+    asm.ldr(SCRATCH5, SCRATCH3, 8, 8);
+    asm.blr(SCRATCH5);
+    trap_check(asm, ctx.trap);
+    if !args.is_empty() {
+        asm.add_imm(SP, SP, 16 * args.len() as u32, false, true);
+    }
+    for (i, dst) in inst.dst.iter().enumerate() {
+        ctx.write(asm, *dst, RESULT_REGS[i]);
+    }
+    Ok(())
+}
+
 fn epilogue(asm: &mut Asm, ctx: &Ctx) {
+    // A trap can fire while an indirect call still has its arguments on the
+    // stack, so the frame base is restored before the saved registers are read
+    // back; otherwise they are loaded from the wrong place and `ret` jumps into
+    // nothing.
+    if ctx.total > 0 {
+        asm.add_imm(SP, FP, ctx.total as u32, true, true); // sub sp, x29, #total
+    }
     for (i, r) in ctx.saved.iter().enumerate() {
         asm.ldr(*r, SP, (8 * i) as u32, 8);
     }

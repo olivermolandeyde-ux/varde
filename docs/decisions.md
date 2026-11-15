@@ -170,3 +170,7 @@ Vi eier ABI-en, siden all Varde-kode kalles fra `varde-rt` og aldri fra C. Valg:
 Alle feller skriver en kode i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen med den vanlige epilogen og returnerer. Hvert kallssted leser ordet og hopper til sin egen stub, så en felle forplanter seg utover som en retur, og verten leser koden etter det ytterste kallet. Kodene: 1 minne utenfor grensene, 2 `unreachable`, 3 divisjon på null, 4 heltallsoverløp (`INT_MIN / -1`), 5 stakken er brukt opp.
 Instansord 2 er stakkgrensen (0 = ingen grense). Prologen sammenligner `rsp`/`sp` med den, så løpsk rekursjon feller i stedet for å gå i vakt-siden. Globale verdier starter dermed på ord 4 (byte 32).
 Ingen fysisk register er reservert for fellekoden, så begge backendene beholder ni allokerbare heltallsregistre; prisen er én lesing og én forgrening per kallssted.
+
+## D47 – Indirekte kall
+Instansen har to ord til: 4 er adressen til kalltabellen og 5 er lengden. Hver oppføring er 16 byte – en typeindeks og en kodeadresse – og fylles av kjøretiden, som kjenner både modulens element-segmenter og hvor koden ligger. Koderen sjekker indeksen mot lengden (felle 6) og oppføringens typeindeks mot signaturen (felle 7) før den hopper til adressen. Globale verdier starter dermed på ord 6 (byte 48).
+Typeindeksen er modulens egen typeindeks, ikke en hash: begge sider av sammenligningen kommer fra samme modul, så det er nok, og det koster ingen oppslag i kjøretiden.

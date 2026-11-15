@@ -48,6 +48,10 @@ pub const TRAP_UNREACHABLE: u8 = 2;
 pub const TRAP_DIV_ZERO: u8 = 3;
 pub const TRAP_INT_OVERFLOW: u8 = 4;
 pub const TRAP_STACK: u8 = 5;
+/// `call_indirect` with an index outside the table.
+pub const TRAP_INDIRECT: u8 = 6;
+/// `call_indirect` where the table entry holds another signature.
+pub const TRAP_INDIRECT_TYPE: u8 = 7;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Const {

@@ -5,8 +5,8 @@
 //! the encoder, and refuses anything it does not know. Together with the
 //! instruction-byte tests it is how x86-64 is proven on an ARM64 machine.
 //! The instance table stands in for `r15`: word 0 is the memory base, word 1
-//! its size, word 2 the stack limit and word 3 the trap code, so the globals
-//! start at word 4.
+//! its size, word 2 the stack limit, word 3 the trap code, words 4 and 5 the
+//! indirect-call table and its length, so the globals start at word 6.
 
 use varde_aot::x86_64::Code;
 
@@ -435,6 +435,12 @@ impl Emu {
                 match ext {
                     0 => self.write(rm, v.wrapping_add(1), rex.w),
                     1 => self.write(rm, v.wrapping_sub(1), rex.w),
+                    2 => {
+                        // `call r/m64`: the encoder only calls a register.
+                        let ret = self.rip as u64;
+                        self.push(ret);
+                        self.rip = v as usize;
+                    }
                     other => return Err(format!("group FF /{other}")),
                 }
             }
@@ -852,9 +858,9 @@ mod tests {
         let v = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
         assert_eq!(v, 6);
         // Word 0 is the memory base, word 1 its size, word 2 the stack limit,
-        // word 3 the trap code and globals from word 4.
-        assert_eq!(instance[4], 5);
-        assert_eq!(instance[5], 6);
+        // word 3 the trap code, words 4-5 the call table and globals from 6.
+        assert_eq!(instance[6], 5);
+        assert_eq!(instance[7], 6);
     }
 
     fn one_block(insts: Vec<Inst>, result: u32) -> Program {
@@ -1595,5 +1601,83 @@ mod tests {
             compiled > 0,
             "no mutant got through validation and lowering"
         );
+    }
+    /// A table entry is (type index, code address); the emulator reads it from
+    /// the same memory the linear accesses use.
+    fn table_entry(memory: &mut [u8], at: usize, ty: u64, addr: u64) {
+        memory[at..at + 8].copy_from_slice(&ty.to_le_bytes());
+        memory[at + 8..at + 16].copy_from_slice(&addr.to_le_bytes());
+    }
+
+    fn indirect_program() -> Program {
+        let callee = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![ValType::I32],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![Reg(0)],
+                param_types: vec![ValType::I32],
+                insts: vec![konst(1, 1), num(0x6A, [0, 1], 2)],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        let caller = Function {
+            index: 1,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![],
+                param_types: vec![],
+                insts: vec![
+                    konst(41, 0),
+                    konst(0, 1),
+                    Inst {
+                        op: Op::CallIndirect { ty: 0, table: 0 },
+                        src: vec![Reg(0), Reg(1)],
+                        dst: vec![Reg(2)],
+                        dst_ty: vec![ValType::I32],
+                    },
+                ],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        Program {
+            functions: vec![callee, caller],
+        }
+    }
+
+    #[test]
+    fn indirect_calls_are_checked() {
+        let program = indirect_program();
+        let code = compile(&program, 0).expect("encodes");
+        let entry = code.entries[0].expect("the callee has code") as u64;
+        let mut memory = vec![0u8; 4096];
+        let mut instance = vec![0u64; 1024];
+        instance[4] = 1024;
+        instance[5] = 1;
+
+        table_entry(&mut memory, 1024, 0, entry);
+        assert_eq!(
+            run(&code, 1, &[], &mut instance, &mut memory).expect("runs"),
+            42
+        );
+
+        // A different signature smells the same to the hardware, so the type
+        // index is checked before the call.
+        table_entry(&mut memory, 1024, 1, entry);
+        let err = run(&code, 1, &[], &mut instance, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 7"), "{err}");
+
+        // And an index outside the table traps as well.
+        table_entry(&mut memory, 1024, 0, entry);
+        instance[5] = 0;
+        let err = run(&code, 1, &[], &mut instance, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 6"), "{err}");
     }
 }

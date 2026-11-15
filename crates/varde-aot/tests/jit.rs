@@ -92,6 +92,11 @@ impl Jit {
         }
     }
 
+    /// The run-time address of a word offset in the generated code.
+    pub fn address_of(&self, word: u32) -> u64 {
+        self.ptr as u64 + word as u64 * 4
+    }
+
     /// Calls a zero-argument function with no instance.
     pub fn call0(&self) -> u64 {
         self.call(&[], std::ptr::null_mut())
@@ -545,5 +550,70 @@ mod arm64 {
         instance[1] = memory.len() as u64;
         assert_eq!(jit.call(&[], instance.as_mut_ptr()), 1);
         assert_eq!(instance[3], 0);
+    }
+    #[test]
+    fn indirect_calls_run_through_the_table() {
+        let callee = Function {
+            index: 1,
+            ty: FuncType {
+                params: vec![ValType::I32],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![Reg(0)],
+                param_types: vec![ValType::I32],
+                insts: vec![konst(1, 1), num(0x6A, 0, 1, 2)],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        let caller = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![],
+                param_types: vec![],
+                insts: vec![
+                    konst(41, 0),
+                    konst(0, 1),
+                    Inst {
+                        op: Op::CallIndirect { ty: 0, table: 0 },
+                        src: vec![Reg(0), Reg(1)],
+                        dst: vec![Reg(2)],
+                        dst_ty: vec![ValType::I32],
+                    },
+                ],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        let program = Program {
+            functions: vec![caller, callee],
+        };
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        let target = code.entries[1].expect("the callee has code");
+        let mut table = vec![0u64, jit.address_of(target), 0, 0];
+        instance[4] = table.as_mut_ptr() as u64;
+        instance[5] = 1;
+        assert_eq!(jit.call(&[], instance.as_mut_ptr()), 42);
+
+        table[0] = 1;
+        instance[3] = 0;
+        jit.call(&[], instance.as_mut_ptr());
+        assert_eq!(instance[3], varde_aot::TRAP_INDIRECT_TYPE as u64);
+
+        table[0] = 0;
+        instance[3] = 0;
+        instance[5] = 0;
+        jit.call(&[], instance.as_mut_ptr());
+        assert_eq!(instance[3], varde_aot::TRAP_INDIRECT as u64);
     }
 }

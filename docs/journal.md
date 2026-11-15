@@ -251,3 +251,12 @@
 - Seed-modulene bygges direkte i byte-format i testen (leb128-hjelpere): løkke med `br_if`, rekursjon med `if`/`else`, globale, minne, `memory.fill`/`copy`, divisjon, `select`, rotasjon og 64-bits skift.
 - Viktig funn: *alle* Varde-moduler inneholder `call_indirect` (runtime-hjelperne bruker den), så ingen ekte Varde-kilde kan kodes for AOT ennå. Derfor er seedene håndbygde, og derfor må `call_indirect` og flyttall på plass før oppgave 7 kan kobles til.
 - 49 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 18 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 6): call_indirect
+- `call_indirect` kodes nå på begge arkitekturer (D47). Instansen fikk to ord til: 4 = adresse til kalltabellen, 5 = lengden, og hver oppføring er 16 byte (typeindeks og kodeadresse). Globale verdier starter dermed på ord 6 (byte 48).
+- Koderen sjekker indeksen mot lengden (felle 6) og oppføringens typeindeks mot signaturen (felle 7) før den hopper til adressen (`call r11` / `blr x13`); en felle inne i den indirekte funksjonen forplanter seg gjennom `trap_check` som før.
+- Emulatoren fikk `call r/m64` (FF /2), og JIT-hjelperen fikk `address_of(word)` slik at testen kan fylle tabellen med ekte adresser. `indirect_calls_are_checked` (emulator) og `indirect_calls_run_through_the_table` (ARM64 nativt) prøver treff, feil signatur og indeks utenfor tabellen.
+- To feil funnet av testene:
+  1. Den første ARM64-testen kalte kodeadresse 0, altså den kalde funksjonen i stedet for kalleren, og fikk 1 i stedet for 42. Testen ble snudd slik at kalleren ligger først.
+  2. Epilogen på ARM64 leste de lagrede registrene ved `sp`, men en felle i et indirekte kall feller mens argumentene fortsatt ligger på stakken. Da ble `x29`/`x30` gjenopprettet fra feil plass og `ret` hoppet i ødelagt minne (SIGBUS). Epilogen gjør nå `sub sp, x29, #total` først. Feilen har vært der siden fellesperren kom, men ble ikke synlig før noe felte med argumenter på stakken.
+- 51 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 19 emulator, 15 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

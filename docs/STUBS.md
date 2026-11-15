@@ -41,8 +41,8 @@ Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `
 - flyttall: konstanter, regning, sammenligning, konverteringer (oppgave 3 for ARM64-pariteten, se `docs/milestones/v7.md`)
 - `clz`, `ctz`, `popcnt`
 - `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`/`f64`-last og -lagring avvises fortsatt sammen med resten av flyttallene
-- `call_indirect` (oppgave 6/7)
 - kall av importerte vertsfunksjoner (oppgave 7)
 - flere enn seks argumenter eller seks resultater i ett kall
-- `unreachable` sender ut `ud2`; fellesperren som gjør det til en `Trap` kommer i oppgave 6
+- feller skriver en kode i instansord 3 og returnerer gjennom funksjonens trap-stub (D46); kodene er dokumentert i `crates/varde-aot/src/lib.rs`
+- tabellen for `call_indirect` fylles av kjøretiden (oppgave 7); koderen leser adresse og lengde fra instansord 4 og 5
 - x86-64-emulatoren i `crates/varde-aot/tests/emu.rs` dekker bare det koderen sender ut i dag (heltall, ramme, kall); den utvides i takt med memory, flyttall og sikkerhet

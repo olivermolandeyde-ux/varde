@@ -28,8 +28,8 @@ use alloc::vec::Vec;
 
 use crate::regalloc::{self, Allocation};
 use crate::{
-    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_STACK,
-    TRAP_UNREACHABLE, Terminator, Unsupported,
+    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INDIRECT,
+    TRAP_INDIRECT_TYPE, TRAP_INT_OVERFLOW, TRAP_STACK, TRAP_UNREACHABLE, Terminator, Unsupported,
 };
 use varde_wasm::ValType;
 use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
@@ -52,10 +52,13 @@ const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with ARM64: 0 the memory base, 1 the memory
 /// size in bytes, 2 the lowest stack address the code may use (0 disables the
-/// check) and 3 the trap code, which zero means "no trap".
-const GLOBALS: i32 = 32;
+/// check), 3 the trap code, 4 the address of the indirect-call table and 5 its
+/// length. A table entry is 16 bytes: a type index and a code address.
+const GLOBALS: i32 = 48;
 const LIMIT: i32 = 16;
 const TRAP_SLOT: i32 = 24;
+const TABLE: i32 = 32;
+const TABLE_LEN: i32 = 40;
 
 /// The whole program's machine code.
 #[derive(Debug, Clone, Default)]
@@ -356,6 +359,13 @@ impl Asm {
         at
     }
 
+    /// `call r/m64`, used by `call_indirect`.
+    fn call_reg(&mut self, r: u8) {
+        self.rex(false, 0, r);
+        self.emit(0xFF);
+        self.modrm_rr(2, r);
+    }
+
     fn call(&mut self) -> usize {
         self.emit(0xE8);
         let at = self.text.len();
@@ -628,7 +638,7 @@ fn encode_inst(
         }
         Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,
         Op::MemoryFill => encode_memory_fill(asm, ctx, inst)?,
-        Op::CallIndirect { .. } => return Err(Unsupported::new("a call_indirect")),
+        Op::CallIndirect { ty, table } => encode_call_indirect(asm, ctx, inst, *ty, *table)?,
     }
     Ok(())
 }
@@ -953,6 +963,61 @@ fn encode_call(
         ctx.write(asm, *dst, RAX);
     }
     asm.add_rsp(8 * (inst.src.len() + inst.dst.len()) as u32);
+    Ok(())
+}
+
+fn encode_call_indirect(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    ty: u32,
+    table: u32,
+) -> Result<(), Unsupported> {
+    if table != 0 {
+        return Err(Unsupported::new("a call_indirect of a table other than 0"));
+    }
+    if inst.src.is_empty() {
+        return Err(Unsupported::new("a call_indirect without an index"));
+    }
+    if inst.src.len() > 7 || inst.dst.len() > 6 {
+        return Err(Unsupported::new(
+            "an indirect call with more than six values",
+        ));
+    }
+    let (args, index) = inst.src.split_at(inst.src.len() - 1);
+    for v in args.iter().rev() {
+        let x = ctx.read(asm, *v, RAX);
+        asm.push_r(x);
+    }
+    let i = ctx.read(asm, index[0], RAX);
+    asm.mov_rr(RAX, i, false);
+    // The index picks a 16-byte entry; both the index and the signature are
+    // checked before the call.
+    asm.cmp_reg_mem(RAX, R15, TABLE_LEN, false);
+    let inside = asm.label();
+    asm.jcc_label(0x2, inside);
+    trap(asm, TRAP_INDIRECT, ctx.trap);
+    asm.place(inside);
+    asm.shift_imm(4, RAX, 4, false);
+    asm.load_mem(RCX, R15, TABLE, true);
+    asm.alu(0x01, RCX, RAX, true);
+    asm.load_mem(RDX, RCX, 0, false);
+    asm.alu_imm32(7, RDX, ty as i32, false);
+    let right = asm.label();
+    asm.jcc_label(0x4, right);
+    trap(asm, TRAP_INDIRECT_TYPE, ctx.trap);
+    asm.place(right);
+    asm.load_mem(R11, RCX, 8, true);
+    asm.call_reg(R11);
+    trap_check(asm, ctx.trap);
+    for i in (0..inst.dst.len()).rev() {
+        asm.push_r(RESULT_REGS[i]);
+    }
+    for (i, dst) in inst.dst.iter().enumerate() {
+        asm.load_mem(RAX, RSP, 8 * i as i32, ctx.wide(*dst));
+        ctx.write(asm, *dst, RAX);
+    }
+    asm.add_rsp(8 * (args.len() + inst.dst.len()) as u32);
     Ok(())
 }
 
