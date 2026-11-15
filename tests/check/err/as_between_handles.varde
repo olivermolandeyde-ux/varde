@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities, casts
+// error: a 'Dir' can never be a 'Files'; 'as?' and 'is' test protocol values and numbers
+// at: 1:26
+fn f(d: Dir) -> Files? { d as? Files }

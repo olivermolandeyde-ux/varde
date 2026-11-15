@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, casts
+// error: a 'blocking () -> ()' can never be a '() -> ()'; 'as?' and 'is' test protocol values and numbers
+// at: 2:48
+blocking fn w() {}
+fn lose(g: blocking () -> ()) -> (() -> ())? { g as? () -> () }

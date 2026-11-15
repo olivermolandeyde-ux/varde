@@ -1,0 +1,3 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: casts
+fn f(a: Int64) -> Int32? { a as? Int32 }

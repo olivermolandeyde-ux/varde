@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: casts, protocols
+protocol P {}
+struct A: P {}
+fn f(p: P) -> A? {
+    if p is A { p as? A } else { nil }
+}

@@ -319,9 +319,12 @@ impl<'a> Env<'a> {
                     pending.push(Pending::Const(id, c, None));
                 }
                 ItemKind::Type(t) => {
+                    // Checked for every kind, so `@handle struct` in user code
+                    // is reported too.
+                    let handle = self.std_attr(&item.attrs, "handle");
                     let kind = match t.kind {
                         TypeKind::Struct => Kind::Struct,
-                        TypeKind::Class if self.std_attr(&item.attrs, "handle") => Kind::Handle,
+                        TypeKind::Class if handle => Kind::Handle,
                         TypeKind::Class => Kind::Class,
                         TypeKind::Enum => Kind::Enum,
                     };
@@ -717,7 +720,7 @@ impl<'a> Env<'a> {
         let closed = self
             .decl_of(target)
             .and_then(|(d, _)| self.ty_info(d))
-            .is_some_and(|t| matches!(t.kind, Kind::Service | Kind::App));
+            .is_some_and(|t| matches!(t.kind, Kind::Service | Kind::App | Kind::Handle));
         let found = if closed { None } else { self.decl_of(target) };
         let Some((id, _)) = found else {
             self.error(

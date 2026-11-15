@@ -164,9 +164,18 @@ impl Body<'_, '_> {
                 self.cast(from, to, *optional, e.span)
             }
             ExprKind::Is(inner, ty) => {
-                self.expr(inner, None);
+                let from = self.expr(inner, None);
                 let scope = self.generic_scope.clone();
-                self.env.resolve_type(ty, &scope);
+                let to = self.env.resolve_type(ty, &scope);
+                let rf = self.resolve(from);
+                if !self.is_protocol_value(rf)
+                    && !self.fits(from, to)
+                    && rf != Types::ERROR
+                    && to != Types::ERROR
+                {
+                    let (x, y) = (self.show(rf), self.show(to));
+                    self.error(e.span, format!("a '{x}' can never be a '{y}'; 'as?' and 'is' test protocol values and numbers"));
+                }
                 Types::prim(Prim::Bool)
             }
             ExprKind::Call {
@@ -971,7 +980,15 @@ impl Body<'_, '_> {
         let (rf, rt) = (self.resolve(from), self.resolve(to));
         let numbers = matches!((self.env.types.get(rf), self.env.types.get(rt)), (Ty::Prim(p), Ty::Prim(q)) if p.is_number() && q.is_number());
         if optional {
-            // `as?` asks at run time; it is fine between related types.
+            // `as?` asks at run time, so it only makes sense where the answer
+            // can differ: from a protocol value, or between numbers. Between
+            // anything else it could launder a type: `blocking () -> ()`
+            // into `() -> ()`, or a number into a `Clock`.
+            if !numbers && !self.is_protocol_value(rf) && !self.fits(from, to) {
+                let (x, y) = (self.show(rf), self.show(rt));
+                self.error(span, format!("a '{x}' can never be a '{y}'; 'as?' and 'is' test protocol values and numbers"));
+                return Types::ERROR;
+            }
             return self.env.types.optional(to);
         }
         if !numbers && !self.fits(from, to) {
@@ -986,6 +1003,24 @@ impl Body<'_, '_> {
             return Types::ERROR;
         }
         to
+    }
+
+    /// A value whose static type is a protocol (`Error` included): its real
+    /// type is only known at run time.
+    fn is_protocol_value(&mut self, t: TyId) -> bool {
+        let t = self.resolve(t);
+        let inner = match self.env.types.get(t).clone() {
+            Ty::Optional(x) => self.resolve(x),
+            _ => t,
+        };
+        match self.env.types.get(inner).clone() {
+            Ty::Named(d, _) => self
+                .env
+                .ty_info(d)
+                .is_some_and(|i| i.kind == crate::env::Kind::Protocol),
+            Ty::Error => true,
+            _ => false,
+        }
     }
 
     /// `comptime` may only run code that cannot touch the world (§13).

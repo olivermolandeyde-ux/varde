@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, casts
+// error: a '(blocking () -> (), Int)' can never be a '(() -> (), Int)'; 'as?' and 'is' test protocol values and numbers
+// at: 3:13
+blocking fn w() {}
+fn f() {
+    let t = (w, 1) as? (() -> (), Int)
+}

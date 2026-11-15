@@ -903,6 +903,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "app '{}' has no 'vis' block",
         "appen '{}' har ingen 'vis'-blokk",
     ),
+    (
+        "E1125",
+        "a '{}' can never be a '{}'; 'as?' and 'is' test protocol values and numbers",
+        "en '{}' kan aldri være en '{}'; 'as?' og 'is' tester protokollverdier og tall",
+    ),
     // Lowering (only reachable if the checker was skipped)
     (
         "E0301",

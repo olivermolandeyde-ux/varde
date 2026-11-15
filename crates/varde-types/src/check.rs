@@ -239,8 +239,12 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                     body.bind(&p.name, p.ty, false);
                     body.report_duplicate(f.span);
                     if let Some(d) = p.default {
+                        // A default is evaluated where the call is made, so
+                        // it may not block, wait, throw or use `self`.
+                        let saved = std::mem::replace(&mut body.ctx, Ctx::plain(Types::VOID));
                         let t = body.expr(d, Some(p.ty));
                         body.expect(t, p.ty, d.span);
+                        body.ctx = saved;
                     }
                 }
                 let value = body.block(block, Some(f.ret));

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities, casts
+// error: a 'Int' can never be a 'Clock'; 'as?' and 'is' test protocol values and numbers
+// at: 1:26
+fn f(n: Int) -> Clock { (n as? Clock)! }

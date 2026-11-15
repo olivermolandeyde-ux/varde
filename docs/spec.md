@@ -247,11 +247,13 @@ fn areal(form: Form) -> Float {
 
 **Result.** `Result<T, E>` is `enum Result<T, E> { ok(T), err(E) }`. See §12.
 
-**Protocol values and casts.** A value whose static type is a protocol (`let f: Form`, or the built-in `Error`) carries its real type with it. `x is T` tests the real type and `x as? T` gives a `T?`. Plain `as` is only for conversions that cannot fail (number widening, a type to a protocol it conforms to); a narrowing number conversion with `as` traps if the value does not fit.
+**Protocol values and casts.** A value whose static type is a protocol (`let f: Form`, or the built-in `Error`) carries its real type with it. `x is T` tests the real type and `x as? T` gives a `T?`. `as?` and `is` are only for protocol values and between numbers; between other types the answer is known while compiling, and allowing them would let a cast remove `blocking` from a function type or turn a number into a handle. Plain `as` is only for conversions that cannot fail (number widening, a type to a protocol it conforms to); a narrowing number conversion with `as` traps if the value does not fit.
 
 **Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation. Type arguments are never written in expressions; they are inferred, if needed from a type annotation: `var s: Stabel<Int> = Stabel()`.
 
 **Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block. A type that conforms must have every required function without a default, with the same signature (parameter types, result, `async`, `blocking`, `throws`, `mut` and `static`), including the requirements of protocols the protocol conforms to. `extend [Int] { ... }` adds functions to `[Int]` only, not to every array.
+
+**Default values** of parameters are evaluated where the call is made, so they may not block, await, throw or use `self`.
 
 **Arguments.** Arguments are positional. Any argument may also be written with its parameter name (`Kolonne(avstand: .m)`); the name must match and the order is unchanged. Parameters with default values may be left out; once one is skipped, later arguments must be named.
 
@@ -778,6 +780,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1122 | the number … does not fit in '…' | tallet … får ikke plass i '…' |
 | E1123 | '…' cannot be negative | '…' kan ikke være negativ |
 | E1124 | app '…' has no 'vis' block | appen '…' har ingen 'vis'-blokk |
+| E1125 | a '…' can never be a '…'; 'as?' and 'is' test protocol values and numbers | en '…' kan aldri være en '…'; 'as?' og 'is' tester protokollverdier og tall |
 
 ## 15. Compilation model
 
