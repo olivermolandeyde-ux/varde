@@ -266,4 +266,4 @@
 - Dette er første halvdel av oppgave 7: tabellen for `call_indirect` fylles nå fra modulen i stedet for av testen, og globale verdier får sine initialverdier fra modulen.
 - Bevis: `the_runtime_lays_out_the_instance_and_table` (ARM64 nativt) dekoder en håndbygd modul med tabell, element-segment, data-segment og global, koder den, lar `layout` fylle instansen og kjører funksjon 1 gjennom tabellen: 65 fra data-segmentet pluss 7 fra globalen = 72. Testen sjekker også at data-byten og tabelloppføringen (type, adresse) er riktige.
 - `Jit` fikk `call_at(word, …)` slik at en test kan starte i en vilkårlig funksjon; trampolinen tar måladressen som parameter.
-- 52 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 16 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+- 53 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 16 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

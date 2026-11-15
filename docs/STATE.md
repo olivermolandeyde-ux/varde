@@ -2,7 +2,7 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 påbegynt
 - **Oppgave:** 7 i `docs/milestones/v7.md`: instanslayouten (`runtime::layout`) er ferdig; igjen gjenstår kall av importerte vertsfunksjoner, `memory.grow` med allokator, og en `Runtime` som kaller funksjoner og returnerer verdier eller felle
-- **Sist gjort:** `runtime::layout` (D48) fyller instansen fra en validert modul: minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde, data-segmenter kopiert inn i minnet og kalltabellen bygd fra element-segmentene med absolutte adresser. `Jit::call_at` gjør at tester kan starte i en vilkårlig funksjon. Bevis: `the_runtime_lays_out_the_instance_and_table` kjører en modul med tabell, element, data og global natively og får 72 (65 fra data + 7 fra globalen). 52 tester grønne; clippy og `just nostd` grønne
+- **Sist gjort:** `runtime::layout` (D48) fyller instansen fra en validert modul: minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde, data-segmenter kopiert inn i minnet og kalltabellen bygd fra element-segmentene med absolutte adresser. `Jit::call_at` gjør at tester kan starte i en vilkårlig funksjon. Bevis: `the_runtime_lays_out_the_instance_and_table` kjører en modul med tabell, element, data og global natively og får 72 (65 fra data + 7 fra globalen). 53 tester grønne; clippy og `just nostd` grønne
 - **Neste steg:** flyttall (`f32`/`f64`) og kall av importerte vertsfunksjoner, deretter resten av oppgave 7
 - **Blokkert:** ingenting
 
