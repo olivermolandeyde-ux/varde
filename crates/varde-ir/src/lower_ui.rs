@@ -183,6 +183,300 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(p);
     }
 
+    /// Library methods on handles that map straight onto host calls.
+    /// `self` (an owned handle box) and the arguments are on the stack.
+    /// Returns false for methods this does not know.
+    pub(super) fn host_builtin(
+        &mut self,
+        f: &mut Fx<'a>,
+        owner: &str,
+        name: &str,
+        ret: TyId,
+    ) -> bool {
+        // Takes the handle box off the stack: its number, then the box is
+        // released (the callee does not keep it).
+        let text_call = |this: &mut Self, f: &mut Fx<'a>, import: &str, result: ValType| {
+            let s = f.b.local(I32);
+            f.b.set(s);
+            let h = f.b.local(I32);
+            f.b.set(h);
+            f.b.get(h);
+            f.b.load(Mem::I32, HEADER);
+            f.b.get(s);
+            f.b.i32(STR_BYTES as i32);
+            f.b.op(Op::I32Add);
+            f.b.get(s);
+            f.b.load(Mem::I32, STR_LEN);
+            this.call_host(f, import);
+            let r = f.b.local(result);
+            f.b.set(r);
+            f.b.get(s);
+            f.b.call(this.rt.release);
+            f.b.get(h);
+            f.b.call(this.rt.release);
+            r
+        };
+        match (owner, name) {
+            ("Log", "skriv") => {
+                let s = f.b.local(I32);
+                f.b.set(s);
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(s);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(s);
+                f.b.load(Mem::I32, STR_LEN);
+                f.b.emit(Instr::CallImport(self.rt.log_write));
+                f.b.get(s);
+                f.b.call(self.rt.release);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            ("Clock", "nå") => {
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                self.call_host(f, "clock_now");
+                let ms = f.b.local(I64);
+                f.b.set(ms);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+                let slots = self.slots(ret).unwrap_or_default();
+                self.alloc_instance(f, ret, &slots, vec![Some(ms)]);
+            }
+            ("Files", "mappe") | ("Dir", "mappe") => {
+                let import = if owner == "Files" {
+                    "files_dir"
+                } else {
+                    "dir_subdir"
+                };
+                let r = text_call(self, f, import, I32);
+                f.b.get(r);
+                self.new_handle(f, ret);
+            }
+            ("Response", "status") => {
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                self.call_host(f, "response_status");
+                f.b.op(Op::I64ExtendI32S);
+                let r = f.b.local(I64);
+                f.b.set(r);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+                f.b.get(r);
+            }
+            ("Tidspunkt", "timer") => {
+                // Hours of the day, UTC.
+                let ms = f.b.local(I64);
+                self.time_field(f, ms);
+                f.b.get(ms);
+                f.b.i64(3_600_000);
+                f.b.op(Op::I64DivS);
+                f.b.i64(24);
+                f.b.op(Op::I64RemS);
+            }
+            ("Tidspunkt", "dato") => self.date_text(f),
+            _ => return false,
+        }
+        true
+    }
+
+    /// The milliseconds in the `Tidspunkt` on the stack (consumed), floored
+    /// to a whole number of hours since the epoch, into local `ms`.
+    fn time_field(&mut self, f: &mut Fx<'a>, ms: u32) {
+        let t = f.b.local(I32);
+        f.b.set(t);
+        f.b.get(t);
+        f.b.load(Mem::I64, HEADER);
+        f.b.set(ms);
+        f.b.get(t);
+        f.b.call(self.rt.release);
+        // Euclidean: a time before 1970 still has a positive hour of day.
+        f.b.get(ms);
+        f.b.i64(86_400_000);
+        f.b.op(Op::I64RemS);
+        f.b.i64(86_400_000);
+        f.b.op(Op::I64Add);
+        f.b.i64(86_400_000);
+        f.b.op(Op::I64RemS);
+        f.b.get(ms);
+        f.b.i64(86_400_000);
+        f.b.op(Op::I64DivS);
+        f.b.i64(86_400_000);
+        f.b.op(Op::I64Mul);
+        f.b.op(Op::I64Add);
+        f.b.set(ms);
+    }
+
+    /// `Tidspunkt.dato`: "YYYY-MM-DD" (UTC, years 1000 and later), from
+    /// the day count by the proleptic Gregorian calendar.
+    fn date_text(&mut self, f: &mut Fx<'a>) {
+        let t = f.b.local(I32);
+        f.b.set(t);
+        f.b.get(t);
+        f.b.load(Mem::I64, HEADER);
+        let ms = f.b.local(I64);
+        f.b.set(ms);
+        f.b.get(t);
+        f.b.call(self.rt.release);
+        let l = |f: &mut Fx<'a>| f.b.local(I64);
+        let (z, era, doe, yoe, doy, mp, d, m, y) =
+            (l(f), l(f), l(f), l(f), l(f), l(f), l(f), l(f), l(f));
+        let floor_div = |f: &mut Fx<'a>, a: u32, by: i64| {
+            // floor(a / by) for any sign.
+            f.b.get(a);
+            f.b.get(a);
+            f.b.i64(0);
+            f.b.op(Op::I64LtS);
+            f.b.op(Op::I64ExtendI32U);
+            f.b.i64(by - 1);
+            f.b.op(Op::I64Mul);
+            f.b.op(Op::I64Sub);
+            f.b.i64(by);
+            f.b.op(Op::I64DivS);
+        };
+        // z = days since 1970 + 719468
+        let days = f.b.local(I64);
+        floor_div(f, ms, 86_400_000);
+        f.b.set(days);
+        f.b.get(days);
+        f.b.i64(719_468);
+        f.b.op(Op::I64Add);
+        f.b.set(z);
+        floor_div(f, z, 146_097);
+        f.b.set(era);
+        let arith = |f: &mut Fx<'a>, dst: u32, ops: &[(&str, i64)], start: u32| {
+            // dst = start (op const)...: tiny helper for left-to-right chains.
+            f.b.get(start);
+            for (op, c) in ops {
+                f.b.i64(*c);
+                f.b.op(match *op {
+                    "+" => Op::I64Add,
+                    "-" => Op::I64Sub,
+                    "*" => Op::I64Mul,
+                    _ => Op::I64DivS,
+                });
+            }
+            f.b.set(dst);
+        };
+        // doe = z - era * 146097
+        f.b.get(z);
+        f.b.get(era);
+        f.b.i64(146_097);
+        f.b.op(Op::I64Mul);
+        f.b.op(Op::I64Sub);
+        f.b.set(doe);
+        // yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365
+        f.b.get(doe);
+        f.b.get(doe);
+        f.b.i64(1460);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Sub);
+        f.b.get(doe);
+        f.b.i64(36_524);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Add);
+        f.b.get(doe);
+        f.b.i64(146_096);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Sub);
+        f.b.i64(365);
+        f.b.op(Op::I64DivS);
+        f.b.set(yoe);
+        // doy = doe - (365*yoe + yoe/4 - yoe/100)
+        f.b.get(doe);
+        f.b.get(yoe);
+        f.b.i64(365);
+        f.b.op(Op::I64Mul);
+        f.b.get(yoe);
+        f.b.i64(4);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Add);
+        f.b.get(yoe);
+        f.b.i64(100);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Sub);
+        f.b.op(Op::I64Sub);
+        f.b.set(doy);
+        // mp = (5*doy + 2) / 153
+        arith(f, mp, &[("*", 5), ("+", 2), ("/", 153)], doy);
+        // d = doy - (153*mp + 2)/5 + 1
+        f.b.get(doy);
+        f.b.get(mp);
+        f.b.i64(153);
+        f.b.op(Op::I64Mul);
+        f.b.i64(2);
+        f.b.op(Op::I64Add);
+        f.b.i64(5);
+        f.b.op(Op::I64DivS);
+        f.b.op(Op::I64Sub);
+        f.b.i64(1);
+        f.b.op(Op::I64Add);
+        f.b.set(d);
+        // m = mp < 10 ? mp + 3 : mp - 9
+        f.b.get(mp);
+        f.b.i64(3);
+        f.b.op(Op::I64Add);
+        f.b.get(mp);
+        f.b.i64(9);
+        f.b.op(Op::I64Sub);
+        f.b.get(mp);
+        f.b.i64(10);
+        f.b.op(Op::I64LtS);
+        f.b.emit(Instr::Select);
+        f.b.set(m);
+        // y = yoe + era * 400 + (m <= 2)
+        f.b.get(yoe);
+        f.b.get(era);
+        f.b.i64(400);
+        f.b.op(Op::I64Mul);
+        f.b.op(Op::I64Add);
+        f.b.get(m);
+        f.b.i64(2);
+        f.b.op(Op::I64LeS);
+        f.b.op(Op::I64ExtendI32U);
+        f.b.op(Op::I64Add);
+        f.b.set(y);
+        // YYYYMMDD as a number, then cut into parts.
+        f.b.get(y);
+        f.b.i64(10_000);
+        f.b.op(Op::I64Mul);
+        f.b.get(m);
+        f.b.i64(100);
+        f.b.op(Op::I64Mul);
+        f.b.op(Op::I64Add);
+        f.b.get(d);
+        f.b.op(Op::I64Add);
+        f.b.call(self.rt.int_to_str);
+        let digits = f.b.local(I32);
+        f.b.set(digits);
+        let dash = self.string_literal("-");
+        let acc = f.b.local(I32);
+        f.b.get(digits);
+        f.b.i32(0);
+        f.b.i32(4);
+        f.b.call(self.rt.str_sub);
+        f.b.set(acc);
+        for start in [4, 6] {
+            f.b.i32(dash as i32);
+            self.concat_into(f, acc);
+            f.b.get(digits);
+            f.b.i32(start);
+            f.b.i32(2);
+            f.b.call(self.rt.str_sub);
+            self.concat_into(f, acc);
+        }
+        f.b.get(digits);
+        f.b.call(self.rt.release);
+        f.b.get(acc);
+    }
+
     // ----- apps -----
 
     /// A new instance of an app or component with every field at its
