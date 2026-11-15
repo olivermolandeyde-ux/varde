@@ -510,6 +510,18 @@ impl App {
                 },
             )
             .map_err(link)?;
+        // A blocking sleep holds the instance while time passes.
+        linker
+            .func_wrap(
+                host,
+                "clock_sleep_blocking",
+                |mut c: Caller<'_, State>, h: i32, ms: i64| -> Result<(), wasmi::Error> {
+                    check(&c, h, &Handle::Clock).map_err(trap)?;
+                    c.data_mut().now += ms.max(0);
+                    Ok(())
+                },
+            )
+            .map_err(link)?;
         // ----- files -----
         for name in ["files_dir", "dir_subdir"] {
             linker

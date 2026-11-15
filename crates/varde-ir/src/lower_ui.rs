@@ -30,6 +30,7 @@ pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
     ("clock_now", &[I32], &[I64]),
     ("clock_monotonic", &[I32], &[I64]),
     ("clock_sleep", &[I32, I64], &[I32]),
+    ("clock_sleep_blocking", &[I32, I64], &[]),
     ("dir_close", &[I32], &[]),
     ("file_close", &[I32], &[]),
     ("response_close", &[I32], &[]),
@@ -296,6 +297,19 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(ms);
                 self.call_host(f, "clock_sleep");
                 self.host_task(f);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            // `klokke.sov(ms)` in a service: the host returns when the time is up.
+            ("Clock", "sov") => {
+                let ms = f.b.local(I64);
+                f.b.set(ms);
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(ms);
+                self.call_host(f, "clock_sleep_blocking");
                 f.b.get(h);
                 f.b.call(self.rt.release);
             }

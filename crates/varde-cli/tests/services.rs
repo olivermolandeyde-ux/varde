@@ -225,3 +225,37 @@ app Klient {
     a.settle().unwrap();
     assert_eq!(shown(&a), "Tekst \"sr\"", "{}", a.tree());
 }
+
+#[test]
+fn blocking_sleep_in_a_service() {
+    let src = "tjeneste Sover {
+    uses klokke: Clock
+    melding tid() -> Int {
+        let før = klokke.nå().timer
+        klokke.sov(millisekunder: 7_200_000)
+        klokke.nå().timer - før
+    }
+}
+
+app K {
+    uses sover: Sover
+    @tilstand var tekst = \"\"
+    vis { Kolonne { Tekst(tekst)
+        Knapp(\"Sov\") { await sov() } } }
+    async fn sov() {
+        do { tekst = \"timer \\(try await sover.tid())\" } catch { tekst = \"feil\" }
+    }
+}
+";
+    let world = World::new();
+    let service = varde_cli::compile_unit(src, Some("Sover")).unwrap_or_else(|e| panic!("{e:?}"));
+    world
+        .add_service("Sover", &service, &[Handle::Clock], Restart::Never)
+        .expect("service starts");
+    let client = varde_cli::compile_unit(src, Some("K")).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut a = App::load_in(&world, &client, true, &[Handle::Gate("Sover".into())]).expect("loads");
+    a.start().expect("starts");
+    a.press("Sov").unwrap();
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"timer 2\"", "{}", a.tree());
+}
