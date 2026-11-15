@@ -975,7 +975,9 @@ impl Body<'_, '_> {
                     if matches!(a.kind, ExprKind::Int(_)) && !matches!(b.kind, ExprKind::Int(_)) {
                         let rb = self.resolve(tb);
                         if matches!(self.env.types.get(rb), Ty::Prim(p) if p.is_number()) {
-                            rb
+                            // Again with the new type: records it for code
+                            // generation and checks that the number fits.
+                            self.expr(a, Some(rb))
                         } else {
                             ta
                         }
