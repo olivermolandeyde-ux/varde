@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V6 Egen WASM-motor (V0–V5 er ferdige og tagget)
-- **Oppgave:** 3 i `docs/milestones/v6.md`: offisiell `.wast`-leser og testkorpus i `tests/spec/`
-- **Sist gjort:** Kraten `varde-wasm` er opprettet (`no_std` + `alloc`, ingen avhengigheter) med dekoder for hele binærformatet: alle seksjoner, alle MVP-instruksjoner, fortegnsutvidelse, bulk-minne, LEB128 og feil med byte-posisjon. Fem tester: hello world, alle kjøretestene, alle hovedeksemplene, ødelagte moduler, og 20 000 muterte + 20 000 tilfeldige inndata uten krasj. Bygger for `x86_64-unknown-none` og `aarch64-unknown-none` (`just nostd`).
-- **Neste steg:** Task 3: legg den offisielle `.wast`-korpusen i `tests/spec/`, skriv vår egen leser for `.wast`/assertions (D40), og la `assert_malformed`/`assert_invalid` kjøre først. Deretter validator (task 4) og tolk (task 5). Kjente hull: `varde-wasm` dekoder bare MVP-pluss sign-extension og bulk-minne (ingen referansetyper, SIMD eller multi-memory); det er med vilje og står i milepælen.
+- **Oppgave:** 5 i `docs/milestones/v6.md`: tolken. Oppgave 3 (det offisielle `.wast`-korpuset) tas rett etterpå, siden den trenger både validator og tolk
+- **Sist gjort:** Validatoren er ferdig (`crates/varde-wasm/src/validate.rs`, D38): hele modulen sjekkes – typeindekser, eksporter, startfunksjon, globale initialverdier, element- og datasegmenter – og hver funksjonskropp med operandstakk og kontrollrammer, inkludert `unreachable`-polymorfi, `br_table`, `call_indirect`, lokale/globale og minne. Feil bærer funksjon og instruksjonsindeks. Testene dekker de klassiske feilene (feil resultattype, stack under flyt, ukjent lokale/label/funksjon/type, `if` uten `else`, `br_table` med ulike typer, skriving til uforanderlig global, `memory.size` uten minne) og validerer alle modulene kompilatoren lager: alle kjøretester, hovedeksemplene og app-, tjeneste- og async-enhetene (75+ moduler).
+- **Neste steg:** Tolken: `varde-wasm/src/interp.rs` med verdi-stakk, kallrammer (ingen vertsrekursjon), minne med grenser, globale, alle numeriske operasjoner 0x45–0xC4, `memory.copy`/`fill`, feller (deling på null, overflyt, utenfor minnet, `unreachable`, `call_indirect`-typefeil, stackutømmelse) og drivstoff. Test den mot de samme modulene, og mål den mot `wasmi`.
 - **Blokkert:** ingenting
 
 ## Husk

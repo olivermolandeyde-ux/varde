@@ -11,6 +11,7 @@ extern crate alloc;
 pub mod decode;
 pub mod instr;
 pub mod reader;
+pub mod validate;
 
 pub use decode::{
     Body, Data, Elem, Export, ExternKind, ExternType, FuncType, Global, GlobalType, Import, Limits,
@@ -18,6 +19,7 @@ pub use decode::{
 };
 pub use instr::{BlockType, Instr, LoadOp, MemArg, NumOp, StoreOp};
 pub use reader::Reader;
+pub use validate::{At, Invalid, InvalidKind, validate};
 
 use core::fmt;
 
