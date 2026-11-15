@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V3 Typer (V0, V1, V2 er ferdige og tagget)
-- **Oppgave:** V3 oppgave 14 (testtilfeller for typesjekken, 200+), og ytelse: hver sjekk bygger standardbiblioteket på nytt (fuzz 20 s → 190 s)
-- **Sist gjort:** Første versjon av typesjekken (`varde-types`: `ty.rs`, `env.rs`, `body.rs`, `expr.rs`, `exhaust.rs`, `check.rs`) og standardbiblioteket i `std/*.varde`. Koblet inn i `compile` og `varde check`. Alle eksempler unntatt 18 (moduler fra andre pakker, V8) sjekkes uten feil. Typefeil har koder E1000–E1106 med norsk tekst.
-- **Neste steg:** (1) `tests/check/ok` og `tests/check/err` med 200+ tilfeller, særlig ugyldige programmer som beviser at sjekken faktisk stopper feil; (2) akseptansetestene i `docs/milestones/v3.md`; (3) bygg standardbiblioteket én gang og gjenbruk det; (4) protokollkrav (en type som sier den følger en protokoll, må ha metodene).
+- **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
+- **Oppgave:** lag `docs/milestones/v4.md`, deretter første oppgave der
+- **Sist gjort:** V3 ferdig og tagget `v3`: typesjekken for hele språket. To gjennomganger; alle hull i mål 1 og 3 rettet med tester (se `docs/reports/v3.md`).
+- **Neste steg:** gren `v4`. V4: mellomrepresentasjon fra det typesjekkede treet (typetabellen `Checked.types` gir typen til hvert uttrykk), optimaliseringer (konstantfolding, inlining, død kode), WASM-utdata, runtime med referansetelling og UTF-8-strenger i `varde-rt`. Mål: alle eksempler kjører med forventet utdata, ingen minnelekkasje. Erstatt V0-porten (`varde_types::check`) og `varde-ir` sitt V0-format.
 - **Blokkert:** ingenting
 
 ## Husk

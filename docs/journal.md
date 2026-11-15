@@ -58,3 +58,4 @@
 - Akseptansetester for mål 1 og 3, mutasjonsfuzzing gjennom typesjekken, benchmark (100 000 linjer på ~0,2 s).
 - Fersk underagent: 2 på standardbibliotek/@handle, capability og blokkering, 3 på structs/mut fn og tjenester. Ekte hull: `@builtin` i brukerkode laget håndtak fra ingenting; tjenestens vanlige funksjoner kunne kalles fra UI og blokkere; blokkerende closures slapp ut av tjenestekode; `mut fn` på `let`. Alt rettet med tester, pluss ti mindre funn.
 - Under rettingen: rekursivt enum gjorde dekningssjekken eksponentiell (11 s); protokollsykler ga stack overflow i medlemsoppslag. Begge rettet. Fuzzeren fant det siste, men kunne ikke si hvilken inndata; `VARDE_FUZZ_TRACE` lagrer nå inndataen.
+- Andre angrep på mål 1 og 3 (fersk underagent, ~200 programmer): `as?` sjekket ingenting og kunne vaske `blocking` bort eller gi håndtak. Rettet; D19 og D20 skrevet. V3 tagget.
