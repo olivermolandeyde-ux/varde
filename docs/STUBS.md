@@ -41,9 +41,10 @@ Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `
 - flyttall på x86-64 er kodet for `f64` (D50); `f32`, `copysign` og konverteringene mangler
 - `clz`, `ctz`, `popcnt`
 - `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`-last og -lagring avvises fortsatt sammen med resten av `f32`
-- kall av importerte vertsfunksjoner (oppgave 7)
+- importerte vertsfunksjoner er kodet (D51), men bare med høyest fem `i32`/`i64`-argumenter og ett resultat, og ikke flyttall
 - flere enn seks argumenter eller seks resultater i ett kall
 - feller skriver en kode i instansord 3 og returnerer gjennom funksjonens trap-stub (D46); kodene er dokumentert i `crates/varde-aot/src/lib.rs`
 - tabellen for `call_indirect` fylles av kjøretiden (oppgave 7); koderen leser adresse og lengde fra instansord 4 og 5
 - x86-64-emulatoren i `crates/varde-aot/tests/emu.rs` dekker bare det koderen sender ut i dag (heltall, ramme, kall); den utvides i takt med memory, flyttall og sikkerhet
 - **V7, x86-64-flyttall:** flyttall går via rammen med to skrapregistre (D50). Det er riktig, men hver operasjon koster to `movsd` ekstra; en allokator med SSE-registre er optimalisering for senere.
+- **V7, vertskall:** en vertsfunksjon kan ikke gi flyttall og ikke mer enn ett resultat (D51). Det holder for `api/*.vapi` i dag, men må utvides hvis kontrakten får en funksjon som returnerer flere verdier.

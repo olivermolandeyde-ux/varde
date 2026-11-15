@@ -58,13 +58,19 @@ const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with x86-64: 0 the memory base, 1 the size in
 /// bytes, 2 the lowest stack address the code may use (0 disables the check),
-/// 3 the trap code, 4 the address of the indirect-call table and 5 its length.
-/// A table entry is 16 bytes: a type index and a code address.
-const GLOBALS: u32 = 48;
+/// 3 the trap code, 4 the address of the indirect-call table, 5 its length and
+/// 6 the host-call table. An indirect table entry is 16 bytes: a type index
+/// and a code address. A host table entry is the address of one host function.
+const GLOBALS: u32 = 56;
 const LIMIT: u32 = 16;
 const TRAP_SLOT: u32 = 24;
 const TABLE: u32 = 32;
 const TABLE_LEN: u32 = 40;
+const HOST_TABLE: u32 = 48;
+
+/// Where a host function takes its arguments: the instance in `x0`, the
+/// module's own values from `x1` (D51).
+const HOST_ARGS: [u8; 5] = [1, 2, 3, 4, 5];
 
 const EQ: u8 = 0;
 const NE: u8 = 1;
@@ -1125,7 +1131,7 @@ fn encode_call(
     imports: u32,
 ) -> Result<(), Unsupported> {
     if index < imports {
-        return Err(Unsupported::new("a call of an imported function"));
+        return encode_host_call(asm, ctx, inst, index);
     }
     if inst.src.len() > 6 || inst.dst.len() > 6 {
         return Err(Unsupported::new("a call with more than six values"));
@@ -1155,6 +1161,42 @@ fn encode_call(
         } else {
             ctx.write(asm, *dst, RESULT_REGS[i]);
         }
+    }
+    Ok(())
+}
+
+/// An imported function: the instance goes in `x0` and the arguments from
+/// `x1`, so a host written in Rust or C can be called directly. The table of
+/// host function addresses sits in instance word 6 (D51).
+fn encode_host_call(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    index: u32,
+) -> Result<(), Unsupported> {
+    if inst.src.len() > HOST_ARGS.len() || inst.dst.len() > 1 {
+        return Err(Unsupported::new("a host call with more than five values"));
+    }
+    if inst.src.iter().any(|v| ctx.is_float(*v)) || inst.dst.iter().any(|v| ctx.is_float(*v)) {
+        return Err(Unsupported::new("a host call with a float"));
+    }
+    // The arguments go through the stack, so filling an argument register
+    // cannot destroy a value that another argument still has to read.
+    for v in inst.src.iter().rev() {
+        let r = ctx.read(asm, *v, SCRATCH2);
+        asm.add_imm(SP, SP, 16, true, true);
+        asm.str(r, SP, 0, 8);
+    }
+    for arg in HOST_ARGS.iter().take(inst.src.len()) {
+        asm.ldr(*arg, SP, 0, 8);
+        asm.add_imm(SP, SP, 16, false, true);
+    }
+    asm.mov_reg(0, INSTANCE, true);
+    asm.ldr(SCRATCH5, INSTANCE, HOST_TABLE, 8);
+    asm.ldr(SCRATCH5, SCRATCH5, 8 * index, 8);
+    asm.blr(SCRATCH5);
+    if let Some(dst) = inst.dst.first() {
+        ctx.write(asm, *dst, 0);
     }
     Ok(())
 }

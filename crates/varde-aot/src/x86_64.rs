@@ -21,9 +21,10 @@
 //! outermost call is back.
 //!
 //! Float values live in the frame and are moved through two scratch SSE
-//! registers, so no SSE register has to be saved around a call (D50). `f32`,
-//! `clz`/`ctz`/`popcnt`, host calls and the float conversions are not encoded
-//! yet; they are listed in `docs/STUBS.md`.
+//! registers, so no SSE register has to be saved around a call (D50). An
+//! imported function is called through the host table in instance word 6
+//! (D51). `f32`, `clz`/`ctz`/`popcnt` and the float conversions are not
+//! encoded yet; they are listed in `docs/STUBS.md`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -39,6 +40,10 @@ use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
 pub const RDX: u8 = 2;
+pub const RSI: u8 = 6;
+pub const RDI: u8 = 7;
+pub const R8: u8 = 8;
+pub const R9: u8 = 9;
 pub const RSP: u8 = 4;
 pub const RBP: u8 = 5;
 pub const R11: u8 = 11;
@@ -58,16 +63,23 @@ const XMM_B: u8 = 15;
 /// Where a call returns its float results, in order.
 const FLOAT_RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 
+/// Where a host function takes its arguments. The first register carries the
+/// instance, so the module's own values start at `rsi` (D51).
+const HOST_ARGS: [u8; 5] = [RSI, RDX, RCX, R8, R9];
+
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with ARM64: 0 the memory base, 1 the memory
 /// size in bytes, 2 the lowest stack address the code may use (0 disables the
-/// check), 3 the trap code, 4 the address of the indirect-call table and 5 its
-/// length. A table entry is 16 bytes: a type index and a code address.
-const GLOBALS: i32 = 48;
+/// check), 3 the trap code, 4 the address of the indirect-call table, 5 its
+/// length and 6 the host-call table. An indirect table entry is 16 bytes: a
+/// type index and a code address. A host table entry is the address of one
+/// host function.
+const GLOBALS: i32 = 56;
 const LIMIT: i32 = 16;
 const TRAP_SLOT: i32 = 24;
 const TABLE: i32 = 32;
 const TABLE_LEN: i32 = 40;
+const HOST_TABLE: i32 = 48;
 
 /// The whole program's machine code.
 #[derive(Debug, Clone, Default)]
@@ -438,9 +450,10 @@ impl Asm {
         at
     }
 
-    /// `call r/m64`, used by `call_indirect`.
+    /// `call r/m64`, used by `call_indirect` and by host calls. REX.W keeps
+    /// the address 64 bits wide, so a table entry above 4 GiB still works.
     fn call_reg(&mut self, r: u8) {
-        self.rex(false, 0, r);
+        self.rex(true, 0, r);
         self.emit(0xFF);
         self.modrm_rr(2, r);
     }
@@ -1216,7 +1229,7 @@ fn encode_call(
     imports: u32,
 ) -> Result<(), Unsupported> {
     if index < imports {
-        return Err(Unsupported::new("a call of an imported function"));
+        return encode_host_call(asm, ctx, inst, index);
     }
     if inst.src.len() > 6 || inst.dst.len() > 6 {
         return Err(Unsupported::new("a call with more than six values"));
@@ -1248,6 +1261,40 @@ fn encode_call(
     }
     write_results(asm, ctx, &inst.dst);
     asm.add_rsp(8 * (inst.src.len() + inst.dst.len()) as u32);
+    Ok(())
+}
+
+/// An imported function: the instance goes in `rdi` and the arguments in the
+/// next registers, so a host written in Rust or C can be called directly. The
+/// table of host function addresses sits in instance word 6 (D51).
+fn encode_host_call(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    index: u32,
+) -> Result<(), Unsupported> {
+    if inst.src.len() > HOST_ARGS.len() || inst.dst.len() > 1 {
+        return Err(Unsupported::new("a host call with more than five values"));
+    }
+    if inst.src.iter().any(|v| ctx.is_float(*v)) || inst.dst.iter().any(|v| ctx.is_float(*v)) {
+        return Err(Unsupported::new("a host call with a float"));
+    }
+    // The arguments go through the stack, so filling an argument register
+    // cannot destroy a value that another argument still has to read.
+    for v in inst.src.iter().rev() {
+        let x = ctx.read(asm, *v, RAX);
+        asm.push_r(x);
+    }
+    for arg in HOST_ARGS.iter().take(inst.src.len()) {
+        asm.pop_r(*arg);
+    }
+    asm.mov_rr(RDI, R15, true);
+    asm.load_mem(R11, R15, HOST_TABLE, true);
+    asm.load_mem(R11, R11, 8 * index as i32, true);
+    asm.call_reg(R11);
+    if let Some(dst) = inst.dst.first() {
+        ctx.write(asm, *dst, RAX);
+    }
     Ok(())
 }
 

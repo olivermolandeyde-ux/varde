@@ -3,8 +3,9 @@
 //!
 //! Both backends read what they share with the runtime from one table of
 //! words: 0 the memory base, 1 its size in bytes, 2 the lowest stack address
-//! the code may use, 3 the trap code, 4 the indirect-call table and 5 its
-//! length, then one word per global. This module fills those words from a
+//! the code may use, 3 the trap code, 4 the indirect-call table, 5 its length
+//! and 6 the host-call table, then one word per global. This module fills
+//! those words from a
 //! validated module, copies the data segments into the memory and builds the
 //! call table from the element segments, so a host only has to choose the
 //! addresses.
@@ -22,8 +23,11 @@ pub const STACK_LIMIT: usize = 2;
 pub const TRAP: usize = 3;
 pub const TABLE_BASE: usize = 4;
 pub const TABLE_LEN: usize = 5;
+/// Address of the host-call table, eight bytes per imported function. The
+/// host fills it (D51).
+pub const HOST_TABLE: usize = 6;
 /// The globals start after the header.
-pub const HEADER: usize = 6;
+pub const HEADER: usize = 7;
 /// Words per call-table entry: the type index, then the code address.
 pub const ENTRY: usize = 2;
 

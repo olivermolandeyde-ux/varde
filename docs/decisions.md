@@ -188,3 +188,9 @@ Flyttall går på stakken som bitmønster, 8 byte per verdi (også `f32`, når d
 Ingen SSE-register er allokerbar: hver flyttallverdi ligger i rammen, og hver instruksjon henter operandene inn i `xmm14` og `xmm15`. Da trengs ingen redning av SSE-registre i prologen eller epilogen, og enkeltverdier koster to `movsd` ekstra. Resultatene kommer tilbake i `xmm0`–`xmm5` og går via stakken, som heltallsresultatene.
 `abs` og `neg` gjøres med `andpd`/`xorpd` mot en maske som bygges med `mov imm64` + `movq`, så ingen konstanttabell trengs i kjøretiden. `min`/`max` er en liten grein: `ucomisd` skiller mindre, større og likt, og for likt velger `orpd` (min) eller `andpd` (max) riktig fortegn på null. Sammenligningene bruker `setcc` pluss paritetsflagget: `ucomisd` setter CF og ZF også når paret er uordnet, så `eq`, `lt` og `le` maskes med `setnp`.
 `f32` og konverteringene er fortsatt avvist med `Unsupported`.
+
+### D51 – Kall av importerte funksjoner
+Importerte funksjoner kalles gjennom en tabell hvis adresse står i instansord 6. Hver oppføring er adressen til en vanlig C-funksjon `extern "C" fn(instans: *mut u64, a0..a4: u64) -> u64`, så verten kan skrive den i Rust eller C uten omslag: x86-64 tar instansen i `rdi` og verdiene i `rsi`, `rdx`, `rcx`, `r8`, `r9`; ARM64 i `x0` og `x1`–`x5`. Resultatet kommer i `rax`/`x0`.
+Hodet vokste derfor fra seks til sju ord, og globalene flyttet fra byte 48 til 56 (kontrakt 0.4). Argumentene går via stakken begge steder, så en verdi som bor i et argumentregister ikke ødelegges før den er lest.
+Grensene er fem argumenter og ett resultat, og flyttall avvises: Varde-kontrakten bruker `i32`/`i64` og høyest én returverdi, så det dekker `api/*.vapi`. Utvides når en vertsfunksjon trenger mer.
+Emulatoren i `crates/varde-aot/tests/emu.rs` kaller ekte Rust-funksjoner: adresser i vertsområdet (over `0x0100_0000_0000`) slås opp i en tabell med lukninger i stedet for å hoppes til.

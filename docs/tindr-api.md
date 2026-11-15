@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Kontrakten mellom Varde og Tindr
 
-**Versjon 0.3.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`) fra V5. Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
+**Versjon 0.4.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`) fra V5. Endringen fra 0.3 er hodet på AOT-instansen (nederst i dokumentet). Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
 
 Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og testes i `vapi::all_api_files_parse`. Denne teksten forklarer dem.
 

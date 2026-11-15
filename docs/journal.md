@@ -282,3 +282,10 @@
 - Emulatoren dekker nå `movsd` (både veier), `addsd`/`subsd`/`mulsd`/`divsd`, `sqrtsd`, `andpd`/`orpd`/`xorpd`, `ucomisd` og `movq` mellom heltalls- og SSE-register. `ucomisd` lagrer CF/ZF/PF for seg, fordi heltallsflaggtuppelen ikke kan uttrykke «uordnet».
 - To ekte feil underveis: `fcmp` ble nullet ved starten av hver instruksjon, så `setnp` etter `ucomisd` mistet paritetsflagget (nå nuller heltallsflaggskaperne det i stedet), og emulatoren manglet `0x5E`, så `divsd` ble kjørt som `maxsd`.
 - 60 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 22 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 10): kall av importerte funksjoner
+- Importerte funksjoner kalles nå gjennom en tabell i instansord 6 (D51). Oppføringen er adressen til en vanlig C-funksjon med instansen som første argument, så verten slipper omslag. Hodet er sju ord, og globalene flyttet fra byte 48 til 56 – kontrakt 0.4 med linje i `docs/FOR-TINDR.md` og eget avsnitt i `docs/tindr-api.md`.
+- Begge backendene koder det samme: argumentene via stakken (så et argumentregister ikke ødelegger en verdi som ennå ikke er lest), instansen i `rdi`/`x0`, resultatet i `rax`/`x0`.
+- Emulatoren kaller ekte Rust-funksjoner: en `call` til en adresse i vertsområdet slår opp i en tabell med lukninger (`run_with_hosts`) i stedet for å hoppe.
+- To feil: `call r/m64` ble kodet uten REX.W, så emulatoren kuttet en 64-bits adresse til 32 biter og hoppet til 0 (ga stakkoverløp i testen), og en test hadde globalene hardkodet på ord 6 og 7.
+- 62 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 23 emulator, 21 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

@@ -626,6 +626,53 @@ mod arm64 {
         jit.call(&[], instance.as_mut_ptr());
         assert_eq!(instance[3], varde_aot::TRAP_INDIRECT as u64);
     }
+    /// A host that adds its two arguments and counts the calls in instance
+    /// word 7.
+    extern "C" fn add_host(instance: *mut u64, a: u64, b: u64) -> u64 {
+        unsafe { *instance.add(7) += 1 };
+        a + b
+    }
+
+    #[test]
+    fn a_host_function_is_called_through_the_table() {
+        let (three, four, got) = (100u32, 101, 102);
+        let insts = vec![
+            konst(3, three),
+            konst(4, four),
+            Inst {
+                op: Op::Call(0),
+                src: vec![Reg(three), Reg(four)],
+                dst: vec![Reg(got)],
+                dst_ty: vec![ValType::I32],
+            },
+        ];
+        // Function 0 is the import, so the body is function 1.
+        let program = Program {
+            functions: vec![Function {
+                index: 1,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: Vec::new(),
+                    param_types: Vec::new(),
+                    insts,
+                    term: Terminator::Return(vec![Reg(got)]),
+                }],
+            }],
+        };
+        let code = compile(&program, 1).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let host: extern "C" fn(*mut u64, u64, u64) -> u64 = add_host;
+        let table = [host as *const () as u64];
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER + 1];
+        instance[varde_aot::runtime::HOST_TABLE] = table.as_ptr() as u64;
+        assert_eq!(jit.call(&[], instance.as_mut_ptr()), 7);
+        assert_eq!(instance[7], 1);
+    }
+
     fn f64c(v: f64, dst: u32) -> Inst {
         Inst {
             op: Op::Const(Const::F64(v.to_bits())),

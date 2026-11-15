@@ -50,7 +50,14 @@ enum Step {
     Done,
 }
 
-struct Emu {
+/// A host function the emulator can call: the instance words, the linear
+/// memory, and the five argument slots from `rsi`/`rdx`/`rcx`/`r8`/`r9`.
+pub type HostFn = fn(&mut [u64], &mut [u8], &[u64]) -> u64;
+
+/// Addresses at or above this one are host functions, not generated code.
+pub const HOST_BASE: u64 = 0x0100_0000_0000;
+
+struct Emu<'a> {
     r: [u64; 16],
     stack: Vec<u8>,
     memory: Vec<u8>,
@@ -63,9 +70,11 @@ struct Emu {
     xmm: [u64; 16],
     /// CF, ZF and PF from the last `ucomisd`; `None` means integer flags.
     fcmp: Option<(bool, bool, bool)>,
+    /// The host functions a `call` may reach through the host table.
+    hosts: &'a [HostFn],
 }
 
-impl Emu {
+impl Emu<'_> {
     fn byte(&mut self) -> u8 {
         let b = self.text[self.rip];
         self.rip += 1;
@@ -240,6 +249,18 @@ impl Emu {
         let v = self.read(Operand::Mem(Mem::Stack(self.r[4])), true);
         self.r[4] = self.r[4].wrapping_add(8);
         v
+    }
+
+    /// Runs a host function and leaves its result in `rax`.
+    fn host_call(&mut self, index: u64) -> Result<(), String> {
+        let host = *self
+            .hosts
+            .get(index as usize)
+            .ok_or_else(|| format!("no host function {index}"))?;
+        let args = [self.r[6], self.r[2], self.r[1], self.r[8], self.r[9]];
+        let v = host(&mut self.instance, &mut self.memory, &args);
+        self.r[0] = v;
+        Ok(())
     }
 
     /// Integer flags; an SSE comparison's flags no longer apply.
@@ -536,10 +557,16 @@ impl Emu {
                     0 => self.write(rm, v.wrapping_add(1), rex.w),
                     1 => self.write(rm, v.wrapping_sub(1), rex.w),
                     2 => {
-                        // `call r/m64`: the encoder only calls a register.
+                        // `call r/m64`: the encoder calls a register. A value
+                        // in the host range names a host function, not code.
                         let ret = self.rip as u64;
                         self.push(ret);
-                        self.rip = v as usize;
+                        if v >= HOST_BASE {
+                            self.host_call(v - HOST_BASE)?;
+                            self.rip = self.pop() as usize;
+                        } else {
+                            self.rip = v as usize;
+                        }
                     }
                     other => return Err(format!("group FF /{other}")),
                 }
@@ -664,6 +691,18 @@ pub fn run(
     instance: &mut [u64],
     memory: &mut [u8],
 ) -> Result<u64, String> {
+    run_with_hosts(code, func, args, instance, memory, &[])
+}
+
+/// Runs one function with a host table the code may call through.
+pub fn run_with_hosts(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+) -> Result<u64, String> {
     let mut emu = Emu {
         r: [0; 16],
         stack: vec![0; STACK],
@@ -674,6 +713,7 @@ pub fn run(
         flags: (0, 0, true),
         xmm: [0; 16],
         fcmp: None,
+        hosts,
     };
     // The runtime keeps the memory base in word 0 and its size in bytes in
     // word 1; every bounds check reads the latter.
@@ -736,6 +776,40 @@ mod tests {
         let mut instance = [0u64; 64];
         let mut memory = vec![0u8; 1 << 16];
         run(&code, 0, args, &mut instance, &mut memory).expect("runs")
+    }
+
+    fn sum_host(instance: &mut [u64], _memory: &mut [u8], args: &[u64]) -> u64 {
+        instance[7] += 1;
+        args[0] + args[1]
+    }
+
+    #[test]
+    fn a_host_function_is_called_through_the_table() {
+        let (three, four, got) = (100u32, 101, 102);
+        let insts = vec![
+            konst(3, three),
+            konst(4, four),
+            Inst {
+                op: Op::Call(0),
+                src: vec![Reg(three), Reg(four)],
+                dst: vec![Reg(got)],
+                dst_ty: vec![ValType::I32],
+            },
+        ];
+        // Function 0 is the import, so the body is function 1.
+        let program = Program {
+            functions: vec![function(1, vec![], vec![ValType::I32], insts, got)],
+        };
+        let code = compile(&program, 1).expect("encodes");
+        const TABLE_AT: usize = 64;
+        let mut memory = vec![0u8; 4096];
+        memory[TABLE_AT..TABLE_AT + 8].copy_from_slice(&HOST_BASE.to_le_bytes());
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER + 1];
+        instance[varde_aot::runtime::HOST_TABLE] = TABLE_AT as u64;
+        let v =
+            run_with_hosts(&code, 1, &[], &mut instance, &mut memory, &[sum_host]).expect("runs");
+        assert_eq!(v, 7);
+        assert_eq!(instance[7], 1);
     }
 
     fn f64c(v: f64, dst: u32) -> Inst {
@@ -1206,9 +1280,10 @@ mod tests {
         let v = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
         assert_eq!(v, 6);
         // Word 0 is the memory base, word 1 its size, word 2 the stack limit,
-        // word 3 the trap code, words 4-5 the call table and globals from 6.
-        assert_eq!(instance[6], 5);
-        assert_eq!(instance[7], 6);
+        // word 3 the trap code, words 4-5 the call table, word 6 the host
+        // table and globals from 7.
+        assert_eq!(instance[7], 5);
+        assert_eq!(instance[8], 6);
     }
 
     fn one_block(insts: Vec<Inst>, result: u32) -> Program {
