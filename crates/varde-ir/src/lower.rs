@@ -18,6 +18,9 @@ use varde_types::env::{Decl, Env, FileId, FnInfo, Kind, ParamInfo, Res};
 use varde_types::ty::{DeclId, Prim, Ty, TyId, Types};
 use varde_types::{Checked, USER, self_type};
 
+#[path = "lower_ui.rs"]
+mod ui;
+
 use crate::builder::{FuncBuilder, Label};
 use crate::ir::{BlockType, Func, FuncId, Instr, Mem, Module, Op, ValType};
 use crate::rt::{Rt, static_str};
@@ -63,6 +66,16 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
 
 /// `lower`, with the optimisations on or off (tests compare both).
 pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, Diagnostic> {
+    lower_unit(checked, optimize, None)
+}
+
+/// `lower_with` for one unit of the file: an `app`, a `tjeneste` or
+/// `main` (D29). Without a name, the only unit there is.
+pub fn lower_unit(
+    checked: &mut Checked<'_>,
+    optimize: bool,
+    unit: Option<&str>,
+) -> Result<Module, Diagnostic> {
     let Checked { env, types, .. } = checked;
     let mut m = Module::default();
     let rt = Rt::new(&mut m);
@@ -87,6 +100,9 @@ pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, D
         text_fns: HashMap::new(),
         cmp_fns: HashMap::new(),
         eq_fns: HashMap::new(),
+        handle_drops: HashMap::new(),
+        dirty: None,
+        cbs: None,
         overrides: HashMap::new(),
         type_ids: Vec::new(),
         dispatch: HashMap::new(),
@@ -94,19 +110,20 @@ pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, D
         err,
         proto_texts: Vec::new(),
     };
-    let main = l
-        .env
-        .globals
-        .get("main")
-        .copied()
-        .filter(|id| l.env.fn_info(*id).is_some_and(|f| f.file == USER));
-    let Some(main) = main else {
-        return Err(Diagnostic::new(
-            Span { start: 0, end: 0 },
-            "no 'main' function; add: fn main() { }",
-        ));
+    let target = l.pick_target(unit)?;
+    let main_fn = match target {
+        ui::Target::Main(main) => Some(l.instance(main, HashMap::new())),
+        ui::Target::Unit(decl, Kind::App) => {
+            l.app_entry(decl)?;
+            None
+        }
+        ui::Target::Unit(..) => {
+            return Err(Diagnostic::new(
+                Span { start: 0, end: 0 },
+                "services are not compiled yet",
+            ));
+        }
     };
-    let main_fn = l.instance(main, HashMap::new());
     // Dispatchers for protocol values need every type that is boxed, and
     // building them may need new functions: repeat until nothing changes.
     loop {
@@ -122,7 +139,7 @@ pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, D
             break;
         }
     }
-    {
+    if let Some(main_fn) = main_fn {
         let f = l.m.func_mut(main_fn);
         if !f.params.is_empty() || !f.results.is_empty() {
             return Err(Diagnostic::new(Span { start: 0, end: 0 }, NOT_YET));
@@ -162,6 +179,12 @@ struct Lowerer<'c, 'a> {
     cmp_fns: HashMap<TyId, FuncId>,
     /// `eq(a, b) -> Bool` per type (structural, D28).
     eq_fns: HashMap<TyId, FuncId>,
+    /// Table index of the close function per kind of handle.
+    handle_drops: HashMap<&'static str, i32>,
+    /// Set when `@tilstand` is written (apps).
+    dirty: Option<crate::ir::GlobalId>,
+    /// The table of event handlers of the current picture (apps).
+    cbs: Option<crate::ir::GlobalId>,
     /// `self` type of a protocol default method made for one type.
     overrides: HashMap<FuncId, TyId>,
     /// Types that occur inside protocol values; the index is the type id.
@@ -209,6 +232,8 @@ struct Slot<'a> {
     repr: Repr,
     /// Holds a weak cell, not the object (spec §6).
     weak: bool,
+    /// A `@tilstand` field: writing it asks for a new picture (D30).
+    state: bool,
     offset: u32,
     init: Option<&'a Expr>,
 }
@@ -293,6 +318,16 @@ struct Fx<'a> {
     /// Locals holding owned values half way through an expression that may
     /// still throw (see `hold`).
     temps: Vec<u32>,
+    /// While a `vis` block is lowered: where the next node goes (D30).
+    view: Option<ViewState>,
+}
+
+/// Where the next UI node goes: the parent's id (a local) and how many
+/// children it has so far (a local), which together make the id.
+#[derive(Debug, Clone, Copy)]
+struct ViewState {
+    parent: u32,
+    count: u32,
 }
 
 impl Fx<'_> {
@@ -747,6 +782,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            view: None,
             mut_self: info.mutating,
             owner: info.owner,
         };
@@ -1909,6 +1945,7 @@ impl<'a> Lowerer<'_, 'a> {
                 ty: v.ty,
                 repr: self.repr(v.ty),
                 weak: false,
+                state: false,
                 offset: HEADER,
                 init: None,
             },
@@ -2058,6 +2095,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(*parent);
                 f.b.get(v);
                 self.store_field(f, slot, !moved);
+                self.mark_dirty(f, slot);
             }
             Place::Elem { addr, repr, .. } => {
                 if release && *repr == Repr::Ptr {
@@ -2075,6 +2113,16 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Writing a `@tilstand` field asks for a new picture (D30).
+    fn mark_dirty(&mut self, f: &mut Fx<'a>, slot: &Slot<'a>) {
+        if slot.state
+            && let Some(d) = self.dirty
+        {
+            f.b.i32(1);
+            f.b.global_set(d);
+        }
+    }
+
     /// Stores the block in local `v` into the place as it is: no release
     /// of what is there, no conversion. For a block that `unique_at`
     /// already stored there and that `arr_reserve` may since have moved.
@@ -2088,6 +2136,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(*parent);
                 f.b.get(v);
                 f.b.store(mem(slot.repr), slot.offset);
+                self.mark_dirty(f, slot);
             }
             Place::Elem { addr, repr, .. } => {
                 f.b.get(*addr);
@@ -2113,7 +2162,13 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn is_class(&self, ty: TyId) -> bool {
         match self.env.types.get(ty) {
-            Ty::Named(d, _) => self.env.ty_info(*d).is_some_and(|t| t.kind == Kind::Class),
+            // Apps, components and services are shared like classes.
+            Ty::Named(d, _) => self.env.ty_info(*d).is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    Kind::Class | Kind::App | Kind::Component | Kind::Service
+                )
+            }),
             _ => false,
         }
     }
@@ -2133,6 +2188,7 @@ impl<'a> Lowerer<'_, 'a> {
                             ty: t,
                             repr: self.repr(t),
                             weak: false,
+                            state: false,
                             offset: HEADER + SLOT * i as u32,
                             init: None,
                         })
@@ -2142,23 +2198,34 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return None,
         };
         let info = self.env.ty_info(decl)?;
-        if !matches!(info.kind, Kind::Struct | Kind::Class) {
+        if !matches!(
+            info.kind,
+            Kind::Struct | Kind::Class | Kind::App | Kind::Component | Kind::Service
+        ) {
             return None;
         }
         let subst: HashMap<DeclId, TyId> = info.generics.iter().copied().zip(args).collect();
-        let fields: Vec<_> = info
+        let mut fields: Vec<_> = info
             .fields
             .iter()
-            .map(|fi| (fi.name.clone(), fi.ty, fi.weak, fi.init))
+            .map(|fi| (fi.name.clone(), fi.ty, fi.weak, fi.state, fi.init))
             .collect();
+        // The handles an app or service asked for (`uses`) are stored
+        // after its fields.
+        fields.extend(
+            info.uses
+                .iter()
+                .map(|(n, t, _)| (n.clone(), *t, false, false, None)),
+        );
         let mut slots = Vec::new();
-        for (i, (name, t, weak, init)) in fields.into_iter().enumerate() {
+        for (i, (name, t, weak, state, init)) in fields.into_iter().enumerate() {
             let ty = self.concrete(t, &subst);
             slots.push(Slot {
                 name,
                 ty,
                 repr: if weak { Repr::Ptr } else { self.repr(ty) },
                 weak,
+                state,
                 offset: HEADER + SLOT * i as u32,
                 init,
             });
@@ -2300,7 +2367,20 @@ impl<'a> Lowerer<'_, 'a> {
         // A field value that throws: the ones before it are released.
         let track = args.iter().any(|a| has_try(&a.value));
         let mark = f.temps.len();
-        for (slot, arg) in slots.iter().zip(given) {
+        let trailing = f.trailing.take();
+        let trailing_slot = trailing.and_then(|_| {
+            given
+                .iter()
+                .zip(&slots)
+                .rposition(|(g, s)| g.is_none() && matches!(self.env.types.get(s.ty), Ty::Fn(_)))
+        });
+        for (j, (slot, arg)) in slots.iter().zip(given).enumerate() {
+            if let Some(c) = trailing.filter(|_| trailing_slot == Some(j)) {
+                self.closure(f, c, slot.ty);
+                let local = self.stash(f, slot.repr, track);
+                values.push(local);
+                continue;
+            }
             let t = match (arg, slot.init) {
                 (Some(a), _) => self.expr(f, &a.value),
                 (None, Some(init)) => self.foreign(f, file, subst.clone(), init),
@@ -2514,6 +2594,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            view: None,
             mut_self: false,
             owner: None,
         }
@@ -3819,7 +3900,18 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Lowers `e`, leaving an owned value. Returns its (concrete) type.
     fn expr(&mut self, f: &mut Fx<'a>, e: &'a Expr) -> TyId {
+        if f.view.is_some()
+            && let Some(t) = self.view_expr(f, e)
+        {
+            return t;
+        }
         let ty = self.type_at(f, e.span);
+        // In a `vis` block `if` and `match` build children: they give no value.
+        let ty = if f.view.is_some() && self.is_view_ty(ty) {
+            Types::VOID
+        } else {
+            ty
+        };
         match &e.kind {
             ExprKind::Int(_) | ExprKind::Float(_) => {
                 // A literal where `T?` is expected is a `T`, then boxed.
@@ -5483,6 +5575,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            view: None,
         };
         let env_param = params.len() as u32 - 1;
         for (off, v, repr) in &stores {

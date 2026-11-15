@@ -1,0 +1,752 @@
+// SPDX-License-Identifier: Apache-2.0
+//! Units that talk to the host (docs/milestones/v5.md): choosing the unit
+//! to compile, host imports, handles, and apps with their views (D29, D30).
+
+use super::*;
+use crate::ir::Import;
+use varde_rt::layout::{ARR_ELEMS, ARR_LEN, HEADER, STR_BYTES, STR_LEN};
+
+use ValType::{I32, I64};
+
+/// What a module is built from.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Target {
+    /// `fn main` (no UI, no messages).
+    Main(DeclId),
+    /// An `app` or a `tjeneste`.
+    Unit(DeclId, Kind),
+}
+
+/// The host functions code generation can call: name, parameters,
+/// results (docs/tindr-api.md, api/*.vapi; a test keeps them in step).
+pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
+    ("ui_begin", &[I32], &[]),
+    ("ui_node", &[I32, I32, I32, I32], &[]),
+    ("ui_text", &[I32, I32, I32, I32], &[]),
+    ("ui_hint", &[I32, I32, I32, I32], &[]),
+    ("ui_prop", &[I32, I32, I32, I32], &[]),
+    ("ui_on", &[I32, I32, I32, I32], &[]),
+    ("ui_commit", &[I32], &[]),
+    ("clock_now", &[I32], &[I64]),
+    ("clock_monotonic", &[I32], &[I64]),
+    ("dir_close", &[I32], &[]),
+    ("file_close", &[I32], &[]),
+    ("response_close", &[I32], &[]),
+    ("gate_close", &[I32], &[]),
+    ("files_dir", &[I32, I32, I32], &[I32]),
+    ("dir_subdir", &[I32, I32, I32], &[I32]),
+    ("response_status", &[I32], &[I32]),
+];
+
+/// The window of an app is handle 2 (D29).
+pub const UI_HANDLE: i32 = 2;
+
+impl<'a> Lowerer<'_, 'a> {
+    /// The unit to build: `unit` by name, or the only one there is.
+    pub(super) fn pick_target(&mut self, unit: Option<&str>) -> Result<Target, Diagnostic> {
+        let nowhere = Span { start: 0, end: 0 };
+        let user: Vec<(String, DeclId)> = {
+            let mut v: Vec<(String, DeclId)> = self
+                .env
+                .globals
+                .iter()
+                .map(|(n, d)| (n.clone(), *d))
+                .filter(|(_, d)| match self.env.decl(*d) {
+                    Decl::Fn(f) => f.file == USER && f.owner.is_none(),
+                    Decl::Type(t) => t.file == USER,
+                    _ => false,
+                })
+                .collect();
+            v.sort();
+            v
+        };
+        let main = user
+            .iter()
+            .find(|(n, d)| n == "main" && self.env.fn_info(*d).is_some())
+            .map(|(_, d)| *d);
+        let units: Vec<(String, DeclId, Kind)> = user
+            .iter()
+            .filter_map(|(_, d)| match self.env.decl(*d) {
+                Decl::Type(t) if matches!(t.kind, Kind::App | Kind::Service) => {
+                    Some((t.name.clone(), *d, t.kind))
+                }
+                _ => None,
+            })
+            // Aliases name the same declaration twice.
+            .fold(Vec::new(), |mut acc: Vec<(String, DeclId, Kind)>, x| {
+                if !acc.iter().any(|y| y.1 == x.1) {
+                    acc.push(x);
+                }
+                acc
+            });
+        let _ = &units;
+        if let Some(name) = unit {
+            if name == "main" {
+                return main
+                    .map(Target::Main)
+                    .ok_or_else(|| Diagnostic::new(nowhere, "no 'main' function"));
+            }
+            return units
+                .iter()
+                .find(|(n, _, _)| n == name)
+                .map(|(_, d, k)| Target::Unit(*d, *k))
+                .ok_or_else(|| {
+                    Diagnostic::new(nowhere, format!("no app or service named '{name}'"))
+                });
+        }
+        match (main, units.as_slice()) {
+            (Some(m), _) => Ok(Target::Main(m)),
+            (None, [(_, d, k)]) => Ok(Target::Unit(*d, *k)),
+            (None, []) => Err(Diagnostic::new(
+                nowhere,
+                "no 'main' function; add: fn main() { }",
+            )),
+            (None, many) => {
+                let names: Vec<&str> = many.iter().map(|(n, _, _)| n.as_str()).collect();
+                Err(Diagnostic::new(
+                    nowhere,
+                    format!(
+                        "this file has several units ({}); choose one with --unit",
+                        names.join(", ")
+                    ),
+                ))
+            }
+        }
+    }
+
+    /// Index of the import for host function `name`, added on first use.
+    pub(super) fn host(&mut self, name: &str) -> u32 {
+        if let Some(i) = self.m.imports.iter().position(|i| i.name == name) {
+            return i as u32;
+        }
+        let (n, params, results) = HOST
+            .iter()
+            .find(|(n, _, _)| *n == name)
+            .unwrap_or_else(|| panic!("host function {name} is not in the table"));
+        self.m.imports.push(Import {
+            module: varde_rt::HOST_MODULE.into(),
+            name: (*n).into(),
+            params: params.to_vec(),
+            results: results.to_vec(),
+        });
+        self.m.imports.len() as u32 - 1
+    }
+
+    fn call_host(&mut self, f: &mut Fx<'a>, name: &str) {
+        let i = self.host(name);
+        f.b.emit(Instr::CallImport(i));
+    }
+
+    // ----- handles -----
+
+    /// Table index of the function that closes a host handle when its box
+    /// is freed, or -1 for handle types with nothing to close.
+    pub(super) fn handle_drop(&mut self, ty: TyId) -> i32 {
+        let Ty::Named(d, _) = self.env.types.get(ty).clone() else {
+            return -1;
+        };
+        let name = self.env.name_of(d);
+        let close = match name.as_str() {
+            "Dir" => "dir_close",
+            "File" => "file_close",
+            "Response" => "response_close",
+            "Gate" => "gate_close",
+            _ => return -1,
+        };
+        if let Some(&i) = self.handle_drops.get(close) {
+            return i;
+        }
+        let import = self.host(close);
+        let mut b = FuncBuilder::new(&[I32], &[]);
+        b.get(0);
+        b.load(Mem::I32, HEADER);
+        b.emit(Instr::CallImport(import));
+        let id = self.m.add_func(b.finish("close_handle", None));
+        let i = self.m.table_index(id) as i32;
+        self.handle_drops.insert(close, i);
+        i
+    }
+
+    /// Turns the handle number on the stack into an owned handle value: a
+    /// box that closes the host's end when the last reference goes.
+    pub(super) fn new_handle(&mut self, f: &mut Fx<'a>, ty: TyId) {
+        let n = f.b.local(I32);
+        f.b.set(n);
+        let drop = self.handle_drop(ty);
+        let p = f.b.local(I32);
+        f.b.i32(SLOT as i32);
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        f.b.tee(p);
+        f.b.get(n);
+        f.b.store(Mem::I32, HEADER);
+        f.b.get(p);
+    }
+
+    // ----- apps -----
+
+    /// A new instance of an app or component with every field at its
+    /// default and the handles `uses` asks for (numbered from
+    /// `first_handle`). Returns the local holding it (owned).
+    pub(super) fn unit_instance(&mut self, f: &mut Fx<'a>, ty: TyId, first_handle: i32) -> u32 {
+        let slots = self.slots(ty).unwrap_or_default();
+        let (file, fields) = match self.env.types.get(ty).clone() {
+            Ty::Named(d, _) => {
+                let i = self.env.ty_info(d).expect("unit");
+                (i.file, i.fields.len())
+            }
+            _ => (f.file, 0),
+        };
+        let mut values = Vec::new();
+        for (i, slot) in slots.iter().enumerate() {
+            if i < fields {
+                match slot.init {
+                    Some(init) => {
+                        let t = self.foreign(f, file, HashMap::new(), init);
+                        self.coerce(f, t, slot.ty, init.span);
+                    }
+                    None => self.zero(f, slot.ty),
+                }
+            } else {
+                f.b.i32(first_handle + (i - fields) as i32);
+                self.new_handle(f, slot.ty);
+            }
+            let l = self.stash(f, slot.repr, false);
+            values.push(l);
+        }
+        self.alloc_instance(f, ty, &slots, values);
+        let inst = f.b.local(I32);
+        f.b.set(inst);
+        inst
+    }
+
+    /// Builds the exports of an app module: `start`, `ui_event`, `alloc`.
+    pub(super) fn app_entry(&mut self, decl: DeclId) -> Result<(), Diagnostic> {
+        let ty = self.env.types.intern(Ty::Named(decl, vec![]));
+        let int = |name: &str| crate::ir::Global {
+            name: name.into(),
+            ty: I32,
+            mutable: true,
+            init: Instr::I32Const(0),
+        };
+        let app = self.m.add_global(int("app"));
+        let dirty = self.m.add_global(int("dirty"));
+        let cbs = self.m.add_global(int("callbacks"));
+        self.dirty = Some(dirty);
+        self.cbs = Some(cbs);
+        let views: Vec<&'a Block> = self
+            .env
+            .ty_info(decl)
+            .map(|i| i.views.clone())
+            .unwrap_or_default();
+
+        // render(): the whole tree, from the app's state.
+        let render = self.m.add_func(Func {
+            name: "render".into(),
+            params: vec![],
+            results: vec![],
+            locals: vec![],
+            body: vec![],
+            export: None,
+        });
+        let mut f = Self::scratch(&[], &[]);
+        f.owner = Some(decl);
+        let inst = f.b.local(I32);
+        f.b.global_get(app);
+        f.b.set(inst);
+        f.self_var = Some(Var {
+            local: inst,
+            ty,
+            repr: Repr::Ptr,
+        });
+        f.b.i32(0);
+        f.b.global_set(dirty);
+        f.b.i32(UI_HANDLE);
+        self.call_host(&mut f, "ui_begin");
+        // A new table of event handlers for this picture.
+        f.b.global_get(cbs);
+        f.b.call(self.rt.release);
+        f.b.i32(4);
+        let drop = self.m.table_index(self.rt.arr_ptr_drop) as i32;
+        f.b.i32(drop);
+        f.b.call(self.rt.arr_alloc);
+        f.b.global_set(cbs);
+        let (parent, count) = (f.b.local(I32), f.b.local(I32));
+        f.b.i32(0);
+        f.b.set(parent);
+        f.b.i32(0);
+        f.b.set(count);
+        f.view = Some(ViewState { parent, count });
+        for block in views {
+            self.block_stmts(&mut f, block);
+            if self.failed.is_some() {
+                break;
+            }
+        }
+        f.view = None;
+        f.b.i32(UI_HANDLE);
+        self.call_host(&mut f, "ui_commit");
+        *self.m.func_mut(render) = f.b.finish("render", None);
+
+        // start(): make the app, draw the first picture.
+        let mut f = Self::scratch(&[], &[]);
+        f.owner = Some(decl);
+        let inst = self.unit_instance(&mut f, ty, UI_HANDLE + 1);
+        f.b.get(inst);
+        f.b.global_set(app);
+        f.b.call(render);
+        let start = self.m.add_func(f.b.finish("start", Some("start")));
+        let _ = start;
+
+        // alloc(len): room for event data; the host writes it at the address.
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        b.get(0);
+        b.i32(-1);
+        b.call(self.rt.alloc);
+        b.i32(HEADER as i32);
+        b.op(Op::I32Add);
+        self.m.add_func(b.finish("alloc", Some("alloc")));
+
+        // ui_event(callback, ptr, len): run the handler, redraw if state changed.
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[]);
+        let (idx, kind, c, s) = (b.local(I32), b.local(I32), b.local(I32), b.local(I32));
+        b.get(0);
+        b.i32(2);
+        b.op(Op::I32ShrU);
+        b.set(idx);
+        b.get(0);
+        b.i32(3);
+        b.op(Op::I32And);
+        b.set(kind);
+        // Unknown handler (a stale event): ignore.
+        b.get(idx);
+        b.global_get(cbs);
+        b.load(Mem::I32, ARR_LEN);
+        b.op(Op::I32LtU);
+        b.if_(|b| {
+            b.global_get(cbs);
+            b.get(idx);
+            b.i32(8);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            b.load(Mem::I32, ARR_ELEMS);
+            b.set(c);
+            // The closure must outlive a redraw it causes.
+            b.get(c);
+            b.call(self.rt.retain);
+            b.get(kind);
+            b.i32(1);
+            b.op(Op::I32Eq);
+            b.if_(|b| {
+                b.get(c);
+                b.get(c);
+                b.load(Mem::I32, HEADER);
+                b.emit(Instr::CallIndirect {
+                    params: vec![I32],
+                    results: vec![],
+                });
+            });
+            b.get(kind);
+            b.i32(2);
+            b.op(Op::I32Eq);
+            b.if_(|b| {
+                // The new text of a field, copied out of the host's buffer.
+                b.get(2);
+                b.call(self.rt.str_new);
+                b.tee(s);
+                b.i32(STR_BYTES as i32);
+                b.op(Op::I32Add);
+                b.get(1);
+                b.get(2);
+                b.emit(Instr::MemoryCopy);
+                b.get(s);
+                b.get(c);
+                b.get(c);
+                b.load(Mem::I32, HEADER);
+                b.emit(Instr::CallIndirect {
+                    params: vec![I32, I32],
+                    results: vec![],
+                });
+            });
+            b.get(c);
+            b.call(self.rt.release);
+        });
+        // Event data came from `alloc`: give it back.
+        b.get(1);
+        b.if_(|b| {
+            b.get(1);
+            b.i32(HEADER as i32);
+            b.op(Op::I32Sub);
+            b.call(self.rt.release);
+        });
+        b.global_get(dirty);
+        b.if_(|b| b.call(render));
+        self.m.add_func(b.finish("ui_event", Some("ui_event")));
+        Ok(())
+    }
+
+    // ----- views -----
+
+    /// Whether a type is something a `vis` block builds.
+    pub(super) fn is_view_ty(&self, ty: TyId) -> bool {
+        match self.env.types.get(ty) {
+            Ty::Named(d, _) => match self.env.ty_info(*d) {
+                Some(i) => {
+                    i.kind == Kind::Component
+                        || matches!(
+                            i.name.as_str(),
+                            "Kolonne"
+                                | "Rekke"
+                                | "Tekst"
+                                | "Knapp"
+                                | "Tekstfelt"
+                                | "Avkrysning"
+                                | "Pyntet"
+                                | "Innhold"
+                        )
+                }
+                None => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// A view expression in a `vis` block: emits its nodes and returns the
+    /// type `Void`, or `None` if `e` is not one.
+    pub(super) fn view_expr(&mut self, f: &mut Fx<'a>, e: &'a Expr) -> Option<TyId> {
+        self.emit_view(f, e).map(|_| Types::VOID)
+    }
+
+    /// Emits the nodes of view expression `e`; returns the local holding
+    /// the id of its root node.
+    fn emit_view(&mut self, f: &mut Fx<'a>, e: &'a Expr) -> Option<u32> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.emit_view(f, inner),
+            ExprKind::Call {
+                callee,
+                args,
+                trailing,
+            } => {
+                let res = self
+                    .env
+                    .resolved
+                    .get(&(f.file, e.span.start, e.span.end))
+                    .cloned();
+                match res {
+                    Some(Res::Construct(t)) => {
+                        let t = self.concrete(t, &f.subst);
+                        self.emit_construct(f, e, t, args, trailing.as_deref())
+                    }
+                    Some(Res::Fn { id, .. }) => {
+                        // `.stil(.dempet)` and `.utfylling(.l)` on a view.
+                        let info = self.env.fn_info(id)?;
+                        let ExprKind::Member(base, _) = &callee.kind else {
+                            return None;
+                        };
+                        let prop = match info.name.as_str() {
+                            "stil" => 2,
+                            "utfylling" => 3,
+                            _ => return None,
+                        };
+                        let owner = info.owner.map(|o| self.env.name_of(o)).unwrap_or_default();
+                        if !matches!(owner.as_str(), "Visning" | "Pyntet") {
+                            return None;
+                        }
+                        let id_local = self.emit_view(f, base)?;
+                        let arg = args.first()?;
+                        let t = self.expr(f, &arg.value);
+                        let _ = t;
+                        let v = f.b.local(I32);
+                        f.b.set(v);
+                        self.ui_call(
+                            f,
+                            "ui_prop",
+                            &[id_local],
+                            &[Arg4::Const(prop), Arg4::Local(v)],
+                        );
+                        Some(id_local)
+                    }
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// `ui_xxx(ui, locals..., args...)` with the window handle first.
+    fn ui_call(&mut self, f: &mut Fx<'a>, name: &str, ids: &[u32], rest: &[Arg4]) {
+        f.b.i32(UI_HANDLE);
+        for l in ids {
+            f.b.get(*l);
+        }
+        for a in rest {
+            match a {
+                Arg4::Const(c) => f.b.i32(*c),
+                Arg4::Local(l) => f.b.get(*l),
+            }
+        }
+        self.call_host(f, name);
+    }
+
+    /// A new node of `kind` under the current parent; returns the local
+    /// holding its id.
+    fn new_node(&mut self, f: &mut Fx<'a>, kind: i32) -> u32 {
+        let vs = f.view.expect("inside a vis block");
+        let id = f.b.local(I32);
+        // id = parent * 31 + position + 1: the same place gives the same id.
+        f.b.get(vs.parent);
+        f.b.i32(31);
+        f.b.op(Op::I32Mul);
+        f.b.get(vs.count);
+        f.b.op(Op::I32Add);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.set(id);
+        f.b.get(vs.count);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.set(vs.count);
+        self.ui_call(f, "ui_node", &[id, vs.parent], &[Arg4::Const(kind)]);
+        id
+    }
+
+    /// Text for the node: `ui_text` or `ui_hint` from the owned string on
+    /// the stack.
+    fn node_text(&mut self, f: &mut Fx<'a>, call: &str, id: u32) {
+        let s = f.b.local(I32);
+        f.b.set(s);
+        f.b.i32(UI_HANDLE);
+        f.b.get(id);
+        f.b.get(s);
+        f.b.i32(STR_BYTES as i32);
+        f.b.op(Op::I32Add);
+        f.b.get(s);
+        f.b.load(Mem::I32, STR_LEN);
+        self.call_host(f, call);
+        f.b.get(s);
+        f.b.call(self.rt.release);
+    }
+
+    /// Registers the closure on the stack as the handler of `event` on
+    /// node `id`.
+    fn node_handler(&mut self, f: &mut Fx<'a>, id: u32, event: i32) {
+        let cbs = self.cbs.expect("inside an app");
+        let c = f.b.local(I32);
+        f.b.set(c);
+        let a = f.b.local(I32);
+        f.b.global_get(cbs);
+        f.b.set(a);
+        // Any pointer type will do for the element.
+        let ptr_ty = Types::prim(Prim::String);
+        self.arr_push(f, a, c, ptr_ty);
+        f.b.get(a);
+        f.b.global_set(cbs);
+        let number = f.b.local(I32);
+        // callback = index * 4 + event
+        f.b.get(a);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.i32(1);
+        f.b.op(Op::I32Sub);
+        f.b.i32(4);
+        f.b.op(Op::I32Mul);
+        f.b.i32(event);
+        f.b.op(Op::I32Add);
+        f.b.set(number);
+        self.ui_call(
+            f,
+            "ui_on",
+            &[id],
+            &[Arg4::Const(event), Arg4::Local(number)],
+        );
+    }
+
+    /// The closure for an event: a trailing closure, or the argument
+    /// named `label`.
+    fn event_closure(
+        &mut self,
+        f: &mut Fx<'a>,
+        trailing: Option<&'a Closure>,
+        given: Option<&'a Arg>,
+        params: Vec<TyId>,
+    ) -> bool {
+        let fn_ty = self.env.types.func(varde_types::ty::FnTy {
+            params,
+            ret: Types::VOID,
+            is_async: true,
+            blocking: false,
+            throws: false,
+        });
+        match (given, trailing) {
+            (Some(a), _) => {
+                let t = self.expr(f, &a.value);
+                self.coerce(f, t, fn_ty, a.value.span);
+                true
+            }
+            (None, Some(c)) => {
+                self.closure(f, c, fn_ty);
+                true
+            }
+            (None, None) => false,
+        }
+    }
+
+    /// Children in a trailing view block, under node `id`.
+    fn emit_children(&mut self, f: &mut Fx<'a>, id: u32, body: &'a Block) {
+        let saved = f.view;
+        let count = f.b.local(I32);
+        f.b.i32(0);
+        f.b.set(count);
+        f.view = Some(ViewState { parent: id, count });
+        self.block_stmts(f, body);
+        f.view = saved;
+    }
+
+    fn emit_construct(
+        &mut self,
+        f: &mut Fx<'a>,
+        e: &'a Expr,
+        ty: TyId,
+        args: &'a [Arg],
+        trailing: Option<&'a Closure>,
+    ) -> Option<u32> {
+        let Ty::Named(d, _) = self.env.types.get(ty).clone() else {
+            return None;
+        };
+        let info = self.env.ty_info(d)?.clone();
+        if info.kind == Kind::Component {
+            return Some(self.emit_component(f, e, ty, args, trailing));
+        }
+        let names: Vec<&str> = info.fields.iter().map(|x| x.name.as_str()).collect();
+        let given = match_args(&names, args);
+        let arg = |name: &str| -> Option<&'a Arg> {
+            names.iter().position(|n| *n == name).and_then(|i| given[i])
+        };
+        let string = self_string();
+        match info.name.as_str() {
+            "Kolonne" | "Rekke" => {
+                let kind = if info.name == "Kolonne" { 1 } else { 2 };
+                let id = self.new_node(f, kind);
+                if let Some(a) = arg("avstand") {
+                    let t = self.expr(f, &a.value);
+                    let _ = t;
+                    let v = f.b.local(I32);
+                    f.b.set(v);
+                    self.ui_call(f, "ui_prop", &[id], &[Arg4::Const(1), Arg4::Local(v)]);
+                }
+                if let Some(c) = trailing {
+                    self.emit_children(f, id, &c.body);
+                }
+                Some(id)
+            }
+            "Tekst" => {
+                let id = self.new_node(f, 3);
+                let a = arg("tekst")?;
+                let t = self.expr(f, &a.value);
+                self.coerce(f, t, string, a.value.span);
+                self.node_text(f, "ui_text", id);
+                Some(id)
+            }
+            "Knapp" => {
+                let id = self.new_node(f, 4);
+                let a = arg("tittel")?;
+                let t = self.expr(f, &a.value);
+                self.coerce(f, t, string, a.value.span);
+                self.node_text(f, "ui_text", id);
+                if self.event_closure(f, trailing, arg("handling"), vec![]) {
+                    self.node_handler(f, id, 1);
+                }
+                Some(id)
+            }
+            "Tekstfelt" => {
+                let id = self.new_node(f, 5);
+                let a = arg("verdi")?;
+                let t = self.expr(f, &a.value);
+                self.coerce(f, t, string, a.value.span);
+                self.node_text(f, "ui_text", id);
+                if let Some(h) = arg("hint") {
+                    let t = self.expr(f, &h.value);
+                    self.coerce(f, t, string, h.value.span);
+                    self.node_text(f, "ui_hint", id);
+                }
+                if self.event_closure(f, trailing, arg("vedEndring"), vec![string]) {
+                    self.node_handler(f, id, 2);
+                }
+                Some(id)
+            }
+            "Avkrysning" => {
+                let id = self.new_node(f, 6);
+                let a = arg("på")?;
+                let t = self.expr(f, &a.value);
+                let _ = t;
+                let v = f.b.local(I32);
+                f.b.set(v);
+                self.ui_call(f, "ui_prop", &[id], &[Arg4::Const(4), Arg4::Local(v)]);
+                if self.event_closure(f, trailing, arg("vedTrykk"), vec![]) {
+                    self.node_handler(f, id, 1);
+                }
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    /// A component in a `vis` block: make its instance from the arguments,
+    /// then draw its own `vis` blocks under the current parent.
+    fn emit_component(
+        &mut self,
+        f: &mut Fx<'a>,
+        e: &'a Expr,
+        ty: TyId,
+        args: &'a [Arg],
+        trailing: Option<&'a Closure>,
+    ) -> u32 {
+        f.trailing = trailing;
+        self.construct(f, ty, args, e.span);
+        let inst = f.b.local(I32);
+        f.b.set(inst);
+        let Ty::Named(d, _) = self.env.types.get(ty).clone() else {
+            return inst;
+        };
+        let (file, views) = {
+            let i = self.env.ty_info(d).expect("component");
+            (i.file, i.views.clone())
+        };
+        // The component sees its own parameters and fields, not the
+        // caller's locals.
+        let scopes = std::mem::replace(&mut f.scopes, vec![Scope::default()]);
+        let loops = std::mem::take(&mut f.loops);
+        let subst = std::mem::take(&mut f.subst);
+        let old_file = std::mem::replace(&mut f.file, file);
+        let old_self = f.self_var.replace(Var {
+            local: inst,
+            ty,
+            repr: Repr::Ptr,
+        });
+        let old_owner = f.owner.replace(d);
+        let first = f.b.local(I32);
+        f.b.get(f.view.map_or(first, |v| v.count));
+        f.b.set(first);
+        for block in views {
+            self.block_stmts(f, block);
+        }
+        f.owner = old_owner;
+        f.self_var = old_self;
+        f.file = old_file;
+        f.subst = subst;
+        f.loops = loops;
+        f.scopes = scopes;
+        f.b.get(inst);
+        f.b.call(self.rt.release);
+        first
+    }
+}
+
+/// An argument of a host call: a constant or a local.
+enum Arg4 {
+    Const(i32),
+    Local(u32),
+}
+
+fn self_string() -> TyId {
+    Types::prim(Prim::String)
+}

@@ -5,7 +5,7 @@ use varde_syntax::Lang;
 use varde_syntax::fmt::Keywords;
 
 const USAGE: &str = "\
-usage: varde [--lang en|no] build <file.varde> [-o <out.wasm>]
+usage: varde [--lang en|no] build <file.varde> [--unit NAME] [-o <out.wasm>]
        varde [--lang en|no] run <file.varde>
        varde [--lang en|no] check <file.varde>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
@@ -29,11 +29,22 @@ fn main() -> ExitCode {
         };
         args.drain(at..at + 2);
     }
+    // `--unit NAME` picks the app or service to build from a file with several.
+    let mut unit: Option<String> = None;
+    if let Some(at) = args.iter().position(|a| a == "--unit") {
+        unit = args.get(at + 1).cloned();
+        if unit.is_none() {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+        args.drain(at..at + 2);
+    }
+    let unit = unit.as_deref();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["build", file] => build(file, &Path::new(file).with_extension("wasm"), lang),
-        ["build", file, "-o", out] => build(file, Path::new(out), lang),
-        ["run", file] => run(file, lang),
+        ["build", file] => build(file, &Path::new(file).with_extension("wasm"), lang, unit),
+        ["build", file, "-o", out] => build(file, Path::new(out), lang, unit),
+        ["run", file] => run(file, lang, unit),
         ["check", files @ ..] if !files.is_empty() => check(files, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
         _ => Err(USAGE.to_string()),
@@ -50,21 +61,21 @@ fn main() -> ExitCode {
     }
 }
 
-fn compile_file(file: &str, lang: Lang) -> Result<Vec<u8>, String> {
+fn compile_file(file: &str, lang: Lang, unit: Option<&str>) -> Result<Vec<u8>, String> {
     let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-    varde_cli::compile(&src).map_err(|errors| {
+    varde_cli::compile_unit(&src, unit).map_err(|errors| {
         let reports: Vec<String> = errors.iter().map(|d| d.report(file, &src, lang)).collect();
         reports.join("\n")
     })
 }
 
-fn build(file: &str, out: &Path, lang: Lang) -> Result<(), String> {
-    let wasm = compile_file(file, lang)?;
+fn build(file: &str, out: &Path, lang: Lang, unit: Option<&str>) -> Result<(), String> {
+    let wasm = compile_file(file, lang, unit)?;
     std::fs::write(out, wasm).map_err(|e| format!("{}: {e}", out.display()))
 }
 
-fn run(file: &str, lang: Lang) -> Result<(), String> {
-    let wasm = compile_file(file, lang)?;
+fn run(file: &str, lang: Lang, unit: Option<&str>) -> Result<(), String> {
+    let wasm = compile_file(file, lang, unit)?;
     // What the program printed before a trap is part of the story.
     let (before_trap, result) = varde_host_mock::run_logged(&wasm, varde_host_mock::FUEL);
     print!("{before_trap}");

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
-contract 0.2
+contract 0.3
 module tindr
 
 // Ui: the right to show one window. The app describes its views as a tree
@@ -16,6 +16,8 @@ fn ui_begin(ui: Ui)
 fn ui_node(ui: Ui, id: i32, parent: i32, kind: i32)
 fn ui_text(ui: Ui, id: i32, ptr: i32, len: i32)
 fn ui_prop(ui: Ui, id: i32, prop: i32, value: i32)
+// Placeholder text of a text field (shown while it is empty).
+fn ui_hint(ui: Ui, id: i32, ptr: i32, len: i32)
 
 // Asks for `ui_event` calls with this `callback` number when `event`
 // happens on node `id`.

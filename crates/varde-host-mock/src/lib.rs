@@ -5,6 +5,8 @@
 //! Runs modules with `wasmi`, a third-party interpreter that is allowed as a
 //! test tool only until V6 replaces it with `varde-wasm`.
 
+pub mod host;
+
 use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
 use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store};
 
