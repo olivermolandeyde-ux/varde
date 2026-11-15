@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// `try?` on a call that gives no value must leave a valid module and no leak.
+enum Feil: Error { dårlig }
+
+fn gjør(ok: Bool) throws {
+    if !ok { throw Feil.dårlig }
+}
+
+fn main() {
+    let a = try? gjør(true)
+    let b = try? gjør(false)
+    print("\(a != nil) \(b != nil)")
+    try? gjør(false)
+    print("ferdig")
+}

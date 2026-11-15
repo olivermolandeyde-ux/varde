@@ -4635,7 +4635,13 @@ impl<'a> Lowerer<'_, 'a> {
                 });
                 let t = self.expr(f, inner);
                 f.handlers.pop();
-                self.coerce(f, t, ty, inner.span);
+                if self.repr(t) == Repr::Void {
+                    // `try? call()` of something with no value: a box that is not nil.
+                    f.b.i32(0);
+                    self.box_scalar(f, Repr::I32);
+                } else {
+                    self.coerce(f, t, ty, inner.span);
+                }
                 f.b.br(end);
                 f.close_block(BlockType::Empty);
                 // The error is dropped; the value is nil.

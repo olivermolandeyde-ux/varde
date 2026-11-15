@@ -173,3 +173,55 @@ fn gives_up_after_too_many_crashes() {
     a.settle().unwrap();
     assert_eq!(shown(&a), "Tekst \"feil krasjet\"");
 }
+
+#[test]
+fn one_message_at_a_time() {
+    let src = "tjeneste Rekke {
+    uses klokke: Clock
+    var logg = \"\"
+    melding sakte() {
+        await klokke.vent(millisekunder: 100)
+        logg += \"s\"
+    }
+    melding raskt() { logg += \"r\" }
+    melding hent() -> String { logg }
+}
+
+app Klient {
+    uses rekke: Rekke
+    @tilstand var tekst = \"\"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp(\"Sakte\") { await sakte() }
+            Knapp(\"Raskt\") { await raskt() }
+            Knapp(\"Hent\") { await hent() }
+        }
+    }
+    async fn sakte() {
+        do { try await rekke.sakte() } catch { tekst = \"feil\" }
+    }
+    async fn raskt() {
+        do { try await rekke.raskt() } catch { tekst = \"feil\" }
+    }
+    async fn hent() {
+        do { tekst = try await rekke.hent() } catch { tekst = \"feil\" }
+    }
+}
+";
+    let world = World::new();
+    let service = varde_cli::compile_unit(src, Some("Rekke")).unwrap_or_else(|e| panic!("{e:?}"));
+    world
+        .add_service("Rekke", &service, &[Handle::Clock], Restart::Never)
+        .expect("service starts");
+    let client = varde_cli::compile_unit(src, Some("Klient")).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut a = App::load_in(&world, &client, true, &[Handle::Gate("Rekke".into())]).expect("loads");
+    a.start().expect("starts");
+    a.press("Sakte").unwrap();
+    a.press("Raskt").unwrap();
+    a.advance(100).unwrap();
+    a.settle().unwrap();
+    a.press("Hent").unwrap();
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"sr\"", "{}", a.tree());
+}
