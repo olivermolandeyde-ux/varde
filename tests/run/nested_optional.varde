@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Int into Int?? wraps twice: nil and Some(nil) differ (found by the
+// parser fuzzer, which also compiles and runs what parses).
+fn første(grense: Int, tall: [Int]) -> Int?? {
+    for t in tall {
+        if t > grense { return t }
+    }
+    if tall.erTom { return nil }
+    let ingen: Int? = nil
+    return ingen
+}
+
+fn navn(n: Int) -> String?? {
+    if n == 0 { return "null" }
+    if n == 1 { return nil }
+    let tom: String? = nil
+    return tom
+}
+
+fn main() {
+    let a = første(grense: 1, tall: [0, 5])
+    let b = første(grense: 9, tall: [])
+    let c = første(grense: 9, tall: [1])
+    print("\(a) \(b) \(c) \(a == nil) \(b == nil) \(c == nil)")
+    print("\(navn(n: 0)) \(navn(n: 1)) \(navn(n: 2))")
+    if let x = a, let y = x { print("fikk \(y)") }
+}

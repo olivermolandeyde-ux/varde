@@ -3653,17 +3653,26 @@ impl<'a> Lowerer<'_, 'a> {
         let Some(inner) = self.optional_inner(to) else {
             return;
         };
-        if self.optional_inner(from).is_some() || self.repr(from) == Repr::Void {
+        if self.repr(from) == Repr::Void || self.layers(from) >= self.layers(to) {
             return;
         }
+        // `Int` into `Int??` goes through `Int?` first.
+        self.coerce(f, from, inner, span);
         match self.repr(inner) {
             Repr::Ptr if self.optional_inner(inner).is_none() => {}
-            Repr::Ptr => {
-                let _ = span;
-                self.box_ptr(f);
-            }
+            Repr::Ptr => self.box_ptr(f),
             repr => self.box_scalar(f, repr),
         }
+    }
+
+    /// How many `?` wrap a type: 0 for `Int`, 2 for `Int??`.
+    fn layers(&self, mut t: TyId) -> usize {
+        let mut n = 0;
+        while let Some(i) = self.optional_inner(t) {
+            n += 1;
+            t = i;
+        }
+        n
     }
 
     /// Puts the owned pointer (or nil) on the stack in a box that owns it:

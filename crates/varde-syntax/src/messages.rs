@@ -739,6 +739,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt",
     ),
     (
+        "E1129",
+        "'nil' only matches an optional value; this is '{}'",
+        "'nil' passer bare til en valgfri verdi; dette er '{}'",
+    ),
+    (
         "E1092",
         "'.{}' is a case of several error types; write one of: {}",
         "'.{}' er et tilfelle i flere feiltyper; skriv én av: {}",

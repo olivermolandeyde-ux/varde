@@ -2099,7 +2099,20 @@ impl Body<'_, '_> {
                     );
                 }
                 let lt = self.expr(e, Some(ty));
-                if !self.fits(lt, ty) && !matches!(e.kind, ExprKind::Nil) {
+                // `nil` matches only an optional value.
+                let rty = self.resolve(ty);
+                let nil_ok = matches!(e.kind, ExprKind::Nil)
+                    && matches!(
+                        self.env.types.get(rty),
+                        Ty::Optional(_) | Ty::Var(_) | Ty::Error
+                    );
+                if matches!(e.kind, ExprKind::Nil) && !nil_ok {
+                    let y = self.show(ty);
+                    self.error(
+                        p.span,
+                        format!("'nil' only matches an optional value; this is '{y}'"),
+                    );
+                } else if !self.fits(lt, ty) && !nil_ok {
                     let (x, y) = (self.show(lt), self.show(ty));
                     self.error(
                         p.span,
