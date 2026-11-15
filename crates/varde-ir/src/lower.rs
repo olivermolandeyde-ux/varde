@@ -18,6 +18,8 @@ use varde_types::env::{Decl, Env, FileId, FnInfo, Kind, ParamInfo, Res};
 use varde_types::ty::{DeclId, Prim, Ty, TyId, Types};
 use varde_types::{Checked, USER, self_type};
 
+#[path = "lower_async.rs"]
+mod asyn;
 #[path = "lower_ui.rs"]
 mod ui;
 
@@ -101,6 +103,7 @@ pub fn lower_unit(
         cmp_fns: HashMap::new(),
         eq_fns: HashMap::new(),
         handle_drops: HashMap::new(),
+        arts: None,
         dirty: None,
         cbs: None,
         overrides: HashMap::new(),
@@ -181,6 +184,8 @@ struct Lowerer<'c, 'a> {
     eq_fns: HashMap<TyId, FuncId>,
     /// Table index of the close function per kind of handle.
     handle_drops: HashMap<&'static str, i32>,
+    /// The shared async runtime, once something needs it.
+    arts: Option<asyn::AsyncRt>,
     /// Set when `@tilstand` is written (apps).
     dirty: Option<crate::ir::GlobalId>,
     /// The table of event handlers of the current picture (apps).
@@ -320,6 +325,8 @@ struct Fx<'a> {
     temps: Vec<u32>,
     /// While a `vis` block is lowered: where the next node goes (D30).
     view: Option<ViewState>,
+    /// In an async function: its task and state (D31).
+    async_ctx: Option<asyn::AsyncCtx>,
 }
 
 /// Where the next UI node goes: the parent's id (a local) and how many
@@ -618,6 +625,18 @@ fn case_args<'e>(
     out
 }
 
+/// Where a statement is (for messages).
+fn stmt_span(s: &Stmt) -> Span {
+    match s {
+        Stmt::Let { pattern, .. } => pattern.span,
+        Stmt::Return(_, span) | Stmt::Break(span) | Stmt::Continue(span) => *span,
+        Stmt::Throw(e) | Stmt::Expr(e) => e.span,
+        Stmt::While { body, .. } | Stmt::Guard { body, .. } | Stmt::For { body, .. } => body.span,
+        Stmt::Defer(b) => b.span,
+        Stmt::Assign { target, .. } => target.span,
+    }
+}
+
 /// Bits in an integer type.
 fn width(p: Prim) -> i64 {
     match p {
@@ -744,6 +763,10 @@ impl<'a> Lowerer<'_, 'a> {
         if info.mutating {
             results.extend(self_repr.val());
         }
+        // An async function, when called, gives its task.
+        if info.is_async && !info.builtin {
+            results = vec![ValType::I32];
+        }
         let f = self.m.add_func(Func {
             name: info.name.clone(),
             params,
@@ -762,6 +785,10 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn function(&mut self, id: FuncId, decl: DeclId, subst: HashMap<DeclId, TyId>) {
         let info = self.env.fn_info(decl).cloned().expect("function");
+        if info.is_async && !info.builtin {
+            self.async_function(id, decl, subst);
+            return;
+        }
         let (params, results) = {
             let func = self.m.func(id);
             (func.params.clone(), func.results.clone())
@@ -783,6 +810,7 @@ impl<'a> Lowerer<'_, 'a> {
             receiver: None,
             temps: Vec::new(),
             view: None,
+            async_ctx: None,
             mut_self: info.mutating,
             owner: info.owner,
         };
@@ -844,6 +872,10 @@ impl<'a> Lowerer<'_, 'a> {
         for depth in (0..f.scopes.len()).rev() {
             self.cleanup_scope(f, depth);
         }
+        if f.async_ctx.is_some() {
+            self.async_exit(f, repr, false, tmp);
+            return;
+        }
         if let Some(l) = tmp {
             f.b.get(l);
         }
@@ -900,6 +932,34 @@ impl<'a> Lowerer<'_, 'a> {
         let mut produced = false;
         let n = b.stmts.len();
         for (i, s) in b.stmts.iter().enumerate() {
+            let tail = matches!((s, want), (Stmt::Expr(_), Some(_))) && i + 1 == n;
+            // In an async function every statement runs only if the function
+            // is running normally or resuming inside that statement (D31).
+            if let Some(ctx) = f.async_ctx.clone()
+                && !tail
+            {
+                let range = asyn::await_range(&ctx.numbers, s);
+                if range.is_some() && self.needs_rewind(s) {
+                    self.not_yet(f, stmt_span(s));
+                }
+                f.b.get(ctx.state);
+                f.b.op(Op::I32Eqz);
+                if let Some((lo, hi)) = range {
+                    f.b.get(ctx.state);
+                    f.b.i32(lo as i32);
+                    f.b.op(Op::I32GeU);
+                    f.b.get(ctx.state);
+                    f.b.i32(hi as i32);
+                    f.b.op(Op::I32LeU);
+                    f.b.op(Op::I32And);
+                    f.b.op(Op::I32Or);
+                }
+                f.b.open();
+                self.stmt(f, s);
+                let body = f.b.close();
+                f.b.emit(Instr::If(BlockType::Empty, body, vec![]));
+                continue;
+            }
             let diverged = match (s, want) {
                 (Stmt::Expr(e), Some(w)) if i + 1 == n => {
                     let t = self.expr(f, e);
@@ -929,6 +989,22 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(l);
         }
         want.unwrap_or(Types::VOID)
+    }
+
+    /// Whether a statement with an `await` inside needs the rewinding of
+    /// control flow (`if`, loops, `match`, `do`), which is not done yet.
+    fn needs_rewind(&self, s: &Stmt) -> bool {
+        match s {
+            Stmt::While { .. } | Stmt::For { .. } | Stmt::Guard { .. } => true,
+            Stmt::Expr(e) => matches!(
+                e.kind,
+                ExprKind::If { .. }
+                    | ExprKind::Match { .. }
+                    | ExprKind::Do { .. }
+                    | ExprKind::Block(_)
+            ),
+            _ => false,
+        }
     }
 
     /// A block used as a statement. Returns true if it never finishes.
@@ -2595,6 +2671,7 @@ impl<'a> Lowerer<'_, 'a> {
             receiver: None,
             temps: Vec::new(),
             view: None,
+            async_ctx: None,
             mut_self: false,
             owner: None,
         }
@@ -4486,6 +4563,7 @@ impl<'a> Lowerer<'_, 'a> {
             }
             // Async code runs to completion until V5 connects the host, and
             // comptime values are computed when used (docs/STUBS.md).
+            UnOp::Await if f.async_ctx.is_some() => self.await_expr(f, span, inner, ty),
             UnOp::Await | UnOp::Comptime => self.expr(f, inner),
             // The calls inside check the register themselves.
             UnOp::Try => self.expr(f, inner),
@@ -5441,7 +5519,8 @@ impl<'a> Lowerer<'_, 'a> {
                 f.temps.truncate(mark);
                 f.b.get(c);
                 f.b.call(self.rt.release);
-                match self.env.types.get(ct) {
+                match self.env.types.get(ct).clone() {
+                    Ty::Fn(ft) if ft.is_async => self.task_ty(ft.ret),
                     Ty::Fn(ft) => ft.ret,
                     _ => ty,
                 }
@@ -5558,8 +5637,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
         params.push(ValType::I32);
         let results: Vec<ValType> = self.repr(ft.ret).val().into_iter().collect();
+        let is_async = ft.is_async;
         let mut g = Fx {
-            b: FuncBuilder::new(&params, &results),
+            b: if is_async {
+                // The step function takes the task; the arguments are locals.
+                FuncBuilder::new(&[ValType::I32], &[])
+            } else {
+                FuncBuilder::new(&params, &results)
+            },
             subst: f.subst.clone(),
             scopes: vec![Scope::default()],
             loops: Vec::new(),
@@ -5576,8 +5661,19 @@ impl<'a> Lowerer<'_, 'a> {
             receiver: None,
             temps: Vec::new(),
             view: None,
+            async_ctx: None,
         };
-        let env_param = params.len() as u32 - 1;
+        let (env_param, arg_locals) = if is_async {
+            let mut arg_locals = Vec::new();
+            for pt in &ft.params {
+                if let Some(vt) = self.repr(*pt).val() {
+                    arg_locals.push(g.b.local(vt));
+                }
+            }
+            (g.b.local(ValType::I32), arg_locals)
+        } else {
+            (params.len() as u32 - 1, Vec::new())
+        };
         for (off, v, repr) in &stores {
             let Some(vt) = repr.val() else { continue };
             let l = g.b.local(vt);
@@ -5614,10 +5710,15 @@ impl<'a> Lowerer<'_, 'a> {
         for (p, pt) in c.params.iter().zip(&ft.params) {
             let repr = self.repr(*pt);
             if repr != Repr::Void {
+                let local = if is_async {
+                    arg_locals[index as usize]
+                } else {
+                    index
+                };
                 g.bind(
                     &p.name.name,
                     Var {
-                        local: index,
+                        local,
                         ty: *pt,
                         repr,
                     },
@@ -5625,12 +5726,32 @@ impl<'a> Lowerer<'_, 'a> {
                 index += 1;
             }
         }
+        if is_async {
+            let state = g.b.local(ValType::I32);
+            g.async_ctx = Some(asyn::AsyncCtx {
+                task: 0,
+                state,
+                numbers: asyn::number_awaits(&c.body),
+                // The call borrows the closure's block; the frame keeps it.
+                release_on_exit: vec![env_param],
+            });
+        }
         let value = self.block_value(&mut g, &c.body, Some(ft.ret));
         if value != Types::NEVER {
             let repr = self.repr(ft.ret);
             self.return_from(&mut g, repr);
         }
-        let id = self.m.add_func(g.b.finish("closure", None));
+        let id = if is_async {
+            let (step, slots) = asyn::to_frame(g.b.finish("closure_step", None));
+            let step_id = self.m.add_func(step);
+            let body_index = self.m.table_index(step_id) as i32;
+            // What callers call: the arguments and the block, giving the task.
+            let retain = vec![params.len() - 1];
+            let start = self.async_start("closure", &params, slots, body_index, &retain);
+            self.m.add_func(start)
+        } else {
+            self.m.add_func(g.b.finish("closure", None))
+        };
         let index = self.m.table_index(id) as i32;
         // Build the value.
         f.b.i32(SLOT as i32 * (n as i32 + 1));
@@ -5668,13 +5789,18 @@ impl<'a> Lowerer<'_, 'a> {
             params.extend(self.repr(*p).val());
         }
         params.push(ValType::I32);
-        let results: Vec<ValType> = self.repr(ft.ret).val().into_iter().collect();
+        let results: Vec<ValType> = if ft.is_async {
+            // Calling an async function value gives its task.
+            vec![ValType::I32]
+        } else {
+            self.repr(ft.ret).val().into_iter().collect()
+        };
         f.b.get(c);
         f.b.get(c);
         f.b.load(Mem::I32, HEADER);
         f.b.emit(Instr::CallIndirect { params, results });
         // The thunk of a throwing function leaves its error in the register.
-        if ft.throws {
+        if ft.throws && !ft.is_async {
             self.check_error(f);
         }
     }
@@ -6151,6 +6277,11 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(s);
             f.b.call(self.rt.release);
         }
+        // An async function only makes its task here; its error comes out
+        // of the `await`.
+        if info.is_async {
+            return self.task_ty(ret);
+        }
         if info.throws {
             self.check_error(f);
         }
@@ -6233,6 +6364,14 @@ impl<'a> Lowerer<'_, 'a> {
                     self.cleanup_scope(f, d);
                 }
                 f.b.br(label);
+            }
+            None if f.async_ctx.is_some() => {
+                // The error ends the task.
+                self.release_temps(f, 0);
+                for depth in (0..f.scopes.len()).rev() {
+                    self.cleanup_scope(f, depth);
+                }
+                self.async_exit(f, Repr::Void, true, None);
             }
             None => {
                 self.release_temps(f, 0);

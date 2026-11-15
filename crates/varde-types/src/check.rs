@@ -21,6 +21,7 @@ const STD_SOURCES: &[&str] = &[
 
 /// Library declarations the checker refers to by name.
 const KNOWN: &[&str] = &[
+    "Task",
     "Int",
     "Int8",
     "Int16",

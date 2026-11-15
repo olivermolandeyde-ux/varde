@@ -29,6 +29,7 @@ pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
     ("ui_commit", &[I32], &[]),
     ("clock_now", &[I32], &[I64]),
     ("clock_monotonic", &[I32], &[I64]),
+    ("clock_sleep", &[I32, I64], &[I32]),
     ("dir_close", &[I32], &[]),
     ("file_close", &[I32], &[]),
     ("response_close", &[I32], &[]),
@@ -271,6 +272,22 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.call(self.rt.release);
                 f.b.get(r);
             }
+            // `await klokke.vent(ms)`: an operation the host answers later.
+            ("Clock", "vent") => {
+                let ms = f.b.local(I64);
+                f.b.set(ms);
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(ms);
+                self.call_host(f, "clock_sleep");
+                self.host_task(f);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            // The task itself is what `await` waits for.
+            ("Task", "verdi") => {}
             ("Tidspunkt", "timer") => {
                 // Hours of the day, UTC.
                 let ms = f.b.local(I64);
@@ -285,6 +302,23 @@ impl<'a> Lowerer<'_, 'a> {
             _ => return false,
         }
         true
+    }
+
+    /// Turns the operation id on the stack into a task the host will
+    /// complete (through `resume`); leaves the task.
+    fn host_task(&mut self, f: &mut Fx<'a>) {
+        let rt = self.async_rt();
+        let op = f.b.local(I32);
+        f.b.set(op);
+        let t = f.b.local(I32);
+        f.b.i32(-1);
+        f.b.i32(0);
+        f.b.call(rt.task_new);
+        f.b.set(t);
+        f.b.get(t);
+        f.b.get(op);
+        f.b.call(rt.op_register);
+        f.b.get(t);
     }
 
     /// The milliseconds in the `Tidspunkt` on the stack (consumed), floored
@@ -533,6 +567,7 @@ impl<'a> Lowerer<'_, 'a> {
             .ty_info(decl)
             .map(|i| i.views.clone())
             .unwrap_or_default();
+        let art = self.async_rt();
 
         // render(): the whole tree, from the app's state.
         let render = self.m.add_func(Func {
@@ -589,8 +624,22 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(inst);
         f.b.global_set(app);
         f.b.call(render);
+        f.b.call(art.run);
+        f.b.global_get(dirty);
+        f.b.if_(|b| b.call(render));
         let start = self.m.add_func(f.b.finish("start", Some("start")));
         let _ = start;
+
+        // resume(op, status, value): the host answers an operation.
+        let mut b = FuncBuilder::new(&[I32, I32, I64], &[]);
+        b.get(0);
+        b.get(1);
+        b.get(2);
+        b.call(art.complete_op);
+        b.call(art.run);
+        b.global_get(dirty);
+        b.if_(|b| b.call(render));
+        self.m.add_func(b.finish("resume", Some("resume")));
 
         // alloc(len): room for event data; the host writes it at the address.
         let mut b = FuncBuilder::new(&[I32], &[I32]);
@@ -603,7 +652,13 @@ impl<'a> Lowerer<'_, 'a> {
 
         // ui_event(callback, ptr, len): run the handler, redraw if state changed.
         let mut b = FuncBuilder::new(&[I32, I32, I32], &[]);
-        let (idx, kind, c, s) = (b.local(I32), b.local(I32), b.local(I32), b.local(I32));
+        let (idx, kind, c, s, task) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
         b.get(0);
         b.i32(2);
         b.op(Op::I32ShrU);
@@ -632,13 +687,18 @@ impl<'a> Lowerer<'_, 'a> {
             b.i32(1);
             b.op(Op::I32Eq);
             b.if_(|b| {
+                // The handler is an async closure: it gives a task to run.
                 b.get(c);
                 b.get(c);
                 b.load(Mem::I32, HEADER);
                 b.emit(Instr::CallIndirect {
                     params: vec![I32],
-                    results: vec![],
+                    results: vec![I32],
                 });
+                b.tee(task);
+                b.call(art.enqueue);
+                b.get(task);
+                b.call(self.rt.release);
             });
             b.get(kind);
             b.i32(2);
@@ -659,8 +719,12 @@ impl<'a> Lowerer<'_, 'a> {
                 b.load(Mem::I32, HEADER);
                 b.emit(Instr::CallIndirect {
                     params: vec![I32, I32],
-                    results: vec![],
+                    results: vec![I32],
                 });
+                b.tee(task);
+                b.call(art.enqueue);
+                b.get(task);
+                b.call(self.rt.release);
             });
             b.get(c);
             b.call(self.rt.release);
@@ -673,6 +737,7 @@ impl<'a> Lowerer<'_, 'a> {
             b.op(Op::I32Sub);
             b.call(self.rt.release);
         });
+        b.call(art.run);
         b.global_get(dirty);
         b.if_(|b| b.call(render));
         self.m.add_func(b.finish("ui_event", Some("ui_event")));

@@ -102,6 +102,8 @@ fn component_tree_is_stable() {
 #[test]
 fn redraws_do_not_leak() {
     let mut a = app(&example("01_teller.varde"));
+    // The first press makes the task queue; after that nothing may grow.
+    a.press("Øk").unwrap();
     let base = a.live().unwrap();
     for _ in 0..20 {
         a.press("Øk").unwrap();
@@ -131,4 +133,44 @@ fn clock_and_dates() {
         a.start().unwrap();
         assert_eq!(a.tree(), format!("Tekst \"{want}\"\n"));
     }
+}
+
+// ----- async -----
+
+fn app_with(src: &str, uses: &[varde_host_mock::host::Handle]) -> App {
+    let wasm = varde_cli::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut app = App::load(&wasm, true, uses).expect("loads");
+    app.start().expect("starts");
+    app
+}
+
+#[test]
+fn awaiting_a_sleep_suspends_and_resumes() {
+    use varde_host_mock::host::Handle;
+    let src = "app Vente {
+    uses klokke: Clock
+    @tilstand var tekst = \"start\"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp(\"Vent\") { await ventOgSett() }
+        }
+    }
+    async fn ventOgSett() {
+        tekst = \"venter\"
+        await klokke.vent(millisekunder: 100)
+        tekst = \"ferdig\"
+    }
+}
+";
+    let mut a = app_with(src, &[Handle::Clock]);
+    assert!(a.tree().contains("Tekst \"start\""));
+    a.press("Vent").unwrap();
+    assert!(a.tree().contains("Tekst \"venter\""), "{}", a.tree());
+    assert_eq!(a.pending_ops(), 1);
+    a.advance(99).unwrap();
+    assert!(a.tree().contains("Tekst \"venter\""), "{}", a.tree());
+    a.advance(1).unwrap();
+    assert!(a.tree().contains("Tekst \"ferdig\""), "{}", a.tree());
+    assert_eq!(a.pending_ops(), 0);
 }

@@ -49,6 +49,18 @@ struct State {
     drawing: bool,
     /// Milliseconds the test has moved the clock to.
     now: i64,
+    /// Operations the app started and the host has not answered yet.
+    pending: Vec<Pending>,
+    next_op: i32,
+}
+
+/// An asynchronous host operation that is waiting for its time.
+struct Pending {
+    op: i32,
+    /// The time it completes at (for sleeps); `None` waits for the test.
+    due: Option<i64>,
+    status: i32,
+    value: i64,
 }
 
 /// A running app (or service) module on the mock host.
@@ -284,6 +296,26 @@ impl App {
                 )
                 .map_err(link)?;
         }
+        linker
+            .func_wrap(
+                host,
+                "clock_sleep",
+                |mut c: Caller<'_, State>, h: i32, ms: i64| -> Result<i32, wasmi::Error> {
+                    check(&c, h, &Handle::Clock).map_err(trap)?;
+                    let s = c.data_mut();
+                    s.next_op += 1;
+                    let op = s.next_op;
+                    let due = s.now + ms.max(0);
+                    s.pending.push(Pending {
+                        op,
+                        due: Some(due),
+                        status: 0,
+                        value: 0,
+                    });
+                    Ok(op)
+                },
+            )
+            .map_err(link)?;
         let instance = linker
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| format!("instantiation failed: {e}"))?;
@@ -444,6 +476,49 @@ impl App {
     /// Moves the clock to `ms` milliseconds since 1970 (what `Clock.nå` gives).
     pub fn set_time(&mut self, ms: i64) {
         self.store.data_mut().now = ms;
+    }
+
+    /// Moves the clock forward by `ms` and answers every sleep that is due,
+    /// earliest first (the app may start new ones, which are answered too
+    /// if they are due as well).
+    pub fn advance(&mut self, ms: i64) -> R<()> {
+        let target = self.store.data().now + ms;
+        loop {
+            let next = {
+                let s = self.store.data();
+                s.pending
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| p.due.is_some_and(|d| d <= target))
+                    .min_by_key(|(_, p)| (p.due, p.op))
+                    .map(|(i, _)| i)
+            };
+            let Some(i) = next else { break };
+            let p = self.store.data_mut().pending.remove(i);
+            // Time stands at the moment the sleep was due while it is answered.
+            if let Some(d) = p.due {
+                let s = self.store.data_mut();
+                s.now = s.now.max(d);
+            }
+            self.answer(p.op, p.status, p.value)?;
+        }
+        self.store.data_mut().now = target;
+        Ok(())
+    }
+
+    /// Calls the module's `resume` for an operation.
+    fn answer(&mut self, op: i32, status: i32, value: i64) -> R<()> {
+        let f = self
+            .instance
+            .get_typed_func::<(i32, i32, i64), ()>(&self.store, "resume")
+            .map_err(|e| format!("no usable 'resume' export: {e}"))?;
+        f.call(&mut self.store, (op, status, value))
+            .map_err(|e| format!("trap: {e}"))
+    }
+
+    /// How many operations the app is waiting for.
+    pub fn pending_ops(&self) -> usize {
+        self.store.data().pending.len()
     }
 
     /// How many heap objects the module still holds (it reports this

@@ -54,6 +54,20 @@ enum Stil { normal, dempet, uthevet }
     var vedTrykk: async () -> ()
 }
 
+// ----- errors from the host -----
+
+/// What a failed host operation throws; one case for each status code of
+/// the contract (docs/tindr-api.md), in order from 1.
+enum VertsFeil: Error {
+    finnesIkke
+    ikkeTillatt
+    ugyldigArgument
+    ioFeil
+    lukket
+    tidsavbrudd
+    tjenesteKrasjet
+}
+
 // ----- capability handles -----
 
 @handle class Log {
