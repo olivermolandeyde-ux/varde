@@ -921,9 +921,7 @@ impl<'a> Env<'a> {
             if !keep(self.decl(*id)) {
                 continue;
             }
-            let d = varde_syntax::edit_distance(word, name);
-            if d > 0
-                && d <= (word.chars().count() / 3).max(1)
+            if let Some(d) = crate::near(word, name)
                 && best.is_none_or(|(b, n)| (d, name) < (b, n))
             {
                 best = Some((d, name));

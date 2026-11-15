@@ -286,12 +286,9 @@ impl Body<'_, '_> {
                 let locals: Vec<String> = self.local_names();
                 let hint = locals
                     .iter()
-                    .filter(|n| {
-                        let d = varde_syntax::edit_distance(name, n);
-                        d > 0 && name.chars().count() >= 3 && d <= (name.chars().count() / 3).max(1)
-                    })
-                    .min_by_key(|n| varde_syntax::edit_distance(name, n))
-                    .cloned()
+                    .filter_map(|n| crate::near(name, n).map(|d| (d, n)))
+                    .min()
+                    .map(|(_, n)| n.clone())
                     .or_else(|| self.env.closest(name, |_| true));
                 let mut message = format!("unknown name '{name}'");
                 if let Some(h) = &hint {
@@ -492,12 +489,9 @@ impl Body<'_, '_> {
         let names = self.member_names(recv);
         let hint = names
             .iter()
-            .filter(|n| {
-                let d = varde_syntax::edit_distance(name, n);
-                d > 0 && name.chars().count() >= 3 && d <= (name.chars().count() / 3).max(1)
-            })
-            .min_by_key(|n| varde_syntax::edit_distance(name, n))
-            .cloned();
+            .filter_map(|n| crate::near(name, n).map(|d| (d, n)))
+            .min()
+            .map(|(_, n)| n.clone());
         let mut message = format!("'{shown}' has no member '{name}'");
         if let Some(h) = &hint {
             message.push_str(&format!("; did you mean '{h}'?"));

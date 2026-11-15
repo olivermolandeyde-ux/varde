@@ -94,6 +94,12 @@ pub fn check_program(user: &File) -> Checked<'_> {
         }
     }
     errors.sort_by_key(|d| d.span.start);
+    // Like the parser, stop at 50; the rest are usually follow-ups.
+    if errors.len() > 50 {
+        let at = errors[50].span;
+        errors.truncate(50);
+        errors.push(Diagnostic::new(at, "too many errors; stopping after 50"));
+    }
     Checked {
         env,
         types: table,
@@ -257,6 +263,9 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                         env.error(*span, format!("'uses {name}' needs a capability handle or a service, not '{shown}'"));
                     }
                 }
+                if info.file != STD {
+                    requirements(env, id);
+                }
                 for field in &info.fields {
                     if field.state && !matches!(info.kind, Kind::App | Kind::Component) {
                         env.error(
@@ -317,4 +326,87 @@ fn sendable(env: &mut Env, f: &crate::env::FnInfo, span: Span) {
         env.error(span, format!("message '{}' cannot send '{shown}'; messages carry values and handles, not class instances or closures", f.name));
     }
     let _: HashMap<(), ()> = HashMap::new();
+}
+
+/// A type that says it conforms to a protocol must have every function the
+/// protocol requires and gives no default for, with the same signature.
+fn requirements(env: &mut Env, id: DeclId) {
+    let Some(info) = env.ty_info(id).cloned() else {
+        return;
+    };
+    if info.kind == Kind::Protocol {
+        return;
+    }
+    let mut protocols: Vec<DeclId> = Vec::new();
+    let mut stack: Vec<TyId> = info.conforms.clone();
+    while let Some(c) = stack.pop() {
+        let Ty::Named(p, _) = env.types.get(c).clone() else {
+            continue;
+        };
+        let Some(pinfo) = env.ty_info(p).cloned() else {
+            continue;
+        };
+        if pinfo.kind != Kind::Protocol {
+            let shown = env.show(c);
+            env.error(
+                info.span,
+                format!(
+                    "'{}' can only conform to protocols; '{shown}' is not one",
+                    info.name
+                ),
+            );
+            continue;
+        }
+        // Generic protocols (Sequence<Element>) are checked by the library.
+        if !protocols.contains(&p) && pinfo.generics.is_empty() {
+            protocols.push(p);
+            stack.extend(pinfo.conforms.clone());
+        }
+    }
+    for p in protocols {
+        let Some(pinfo) = env.ty_info(p).cloned() else {
+            continue;
+        };
+        let mut required: Vec<(String, DeclId)> =
+            pinfo.members.iter().map(|(n, d)| (n.clone(), *d)).collect();
+        required.sort();
+        for (name, req) in required {
+            let Some(rf) = env.fn_info(req).cloned() else {
+                continue;
+            };
+            // A requirement with a default body, or an alias of another name.
+            if rf.body.is_some() || rf.name != name {
+                continue;
+            }
+            let found = info.members.get(&name).copied();
+            let Some(imp) = found.and_then(|d| env.fn_info(d).cloned()) else {
+                env.error(
+                    info.span,
+                    format!(
+                        "'{}' says it conforms to '{}', but has no function '{}'",
+                        info.name, pinfo.name, name
+                    ),
+                );
+                continue;
+            };
+            let sig = |f: &crate::env::FnInfo, env: &mut Env| {
+                let params = f.params.iter().map(|p| p.ty).collect();
+                env.types.func(crate::ty::FnTy {
+                    params,
+                    ret: f.ret,
+                    is_async: f.is_async,
+                    blocking: f.blocking,
+                    throws: f.throws,
+                })
+            };
+            let (want, have) = (sig(&rf, env), sig(&imp, env));
+            if want != have || rf.mutating != imp.mutating || rf.is_static != imp.is_static {
+                let (w, h) = (env.show(want), env.show(have));
+                env.error(
+                    imp.span,
+                    format!("'{}' in '{}' does not match the requirement in '{}': expected '{w}', found '{h}'", name, info.name, pinfo.name),
+                );
+            }
+        }
+    }
 }

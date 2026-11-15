@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: 'K' says it conforms to 'Form', but has no function 'navn'
+protocol Form {
+    fn navn() -> String
+}
+protocol Skalerbar: Form {
+    mut fn skaler(f: Float)
+}
+struct K: Skalerbar {
+    var s: Float
+    mut fn skaler(f: Float) { s *= f }
+}

@@ -818,6 +818,21 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'{}' is static; call it on the type: {}.{}()",
         "'{}' er statisk; kall den på typen: {}.{}()",
     ),
+    (
+        "E1108",
+        "'{}' says it conforms to '{}', but has no function '{}'",
+        "'{}' sier den følger '{}', men har ingen funksjon '{}'",
+    ),
+    (
+        "E1109",
+        "'{}' in '{}' does not match the requirement in '{}': expected '{}', found '{}'",
+        "'{}' i '{}' passer ikke med kravet i '{}': forventet '{}', fant '{}'",
+    ),
+    (
+        "E1110",
+        "'{}' can only conform to protocols; '{}' is not one",
+        "'{}' kan bare følge protokoller; '{}' er ikke en",
+    ),
     // Lowering (only reachable if the checker was skipped)
     (
         "E0301",
@@ -906,6 +921,12 @@ const PHRASES: &[(&str, &str)] = &[
     ),
     ("an attribute name after '@'", "et attributtnavn etter '@'"),
 ];
+
+/// Every entry: `(code, English template, Norwegian template)`, with `{}`
+/// for the parts that vary.
+pub fn catalogue() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
+    CATALOGUE.iter().copied()
+}
 
 /// A message's entry in the catalogue.
 pub struct Entry {

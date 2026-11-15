@@ -759,6 +759,9 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1105 | wrong number of closure parameters: expected …, found … | feil antall parametre i closure: forventet …, fant … |
 | E1106 | internal compiler error in the standard library: … | intern kompilatorfeil i standardbiblioteket: … |
 | E1107 | '…' is static; call it on the type: ….…() | '…' er statisk; kall den på typen: ….…() |
+| E1108 | '…' says it conforms to '…', but has no function '…' | '…' sier den følger '…', men har ingen funksjon '…' |
+| E1109 | '…' in '…' does not match the requirement in '…': expected '…', found '…' | '…' i '…' passer ikke med kravet i '…': forventet '…', fant '…' |
+| E1110 | '…' can only conform to protocols; '…' is not one | '…' kan bare følge protokoller; '…' er ikke en |
 
 ## 15. Compilation model
 

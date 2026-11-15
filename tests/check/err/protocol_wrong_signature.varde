@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: 'areal' in 'K' does not match the requirement in 'Form': expected '() -> Float', found '() -> Int'
+protocol Form {
+    fn areal() -> Float
+}
+struct K: Form {
+    fn areal() -> Int { 1 }
+}

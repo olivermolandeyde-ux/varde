@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: 'K' says it conforms to 'Form', but has no function 'areal'
+// at: 4:1
+protocol Form {
+    fn areal() -> Float
+}
+struct K: Form {
+    var s: Float
+}
