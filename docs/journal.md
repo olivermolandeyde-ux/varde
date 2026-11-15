@@ -235,3 +235,11 @@
   2. `cbz` la registerfeltet i `imm19`-feltet (Rt hører i bit 0–4). Løkka i `memory.fill`/`memory.copy` testet dermed `x0` i stedet for lengden, så resultatet avhang av søppel i `x0`.
 - Lærdom: en emulator som bare bruker trygge standardverdier (base 0, nullstilte registre) kan skjule ekte feil. Begge feilene ble funnet av den native kjøringen, ikke av emulatoren.
 - 40 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 4 x86-byte, 12 emulator, 11 ARM64). `just check`, clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 4): fellesperre og stakkgrense
+- Trap-kontrakten (D46): i stedet for `ud2`/`brk #0` skriver hver felle en kode i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen og returnerer. Hvert kallssted leser ordet og hopper til sin egen stub, så fella forplanter seg utover som en retur; verten leser koden etter det ytterste kallet. Emulatoren gjør det samme og returnerer `Err("trap N")`.
+- Kodene: 1 minne utenfor grensene, 2 `unreachable`, 3 divisjon på null, 4 heltallsoverløp, 5 stakken er brukt opp.
+- Instansord 2 er stakkgrensen (0 = ingen grense). Prologen sammenligner `rsp`/`sp` med den, så løpsk rekursjon feller kontrollert; testen kaller en funksjon som kaller seg selv og krever kode 5.
+- Divisjon sjekkes eksplisitt: x86-64 `idiv` feller ellers med `#DE`, og ARM64 returnerer 0 eller `INT_MIN` uten å felle, mens spesifikasjonen krever felle i begge tilfeller.
+- Feil funnet av testene: `ctx.read` returnerer verdens hjemregister, ikke skrapregisteret, så den første divisjonssjekken sammenlignet `r11`/`x12` i stedet for divisor. Rettet i begge backendene.
+- `ud2`- og `brk`-metodene er slettet, og `GLOBALS` er flyttet til ord 4 (byte 32) i begge backender. 47 tester grønne (6 lib, 3 aot, 4 alloc, 16 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

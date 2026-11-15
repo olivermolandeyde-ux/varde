@@ -476,11 +476,11 @@ mod arm64 {
     }
 
     #[test]
-    fn bounds_checks_are_emitted() {
-        // A load traps through brk; a constant-only function has no brk.
-        let with_load = one(
+    fn bounds_checks_trap_into_the_instance() {
+        // A four-byte load at 4095 runs past the end of 4096 bytes.
+        let program = one(
             vec![
-                konst(0, 0),
+                konst(4095, 0),
                 Inst {
                     op: Op::Load(
                         LoadOp::I32,
@@ -496,18 +496,54 @@ mod arm64 {
             ],
             1,
         );
-        assert!(
-            compile(&with_load, 0)
-                .expect("encodes")
-                .words
-                .contains(&0xD420_0000)
-        );
-        let plain = one(vec![konst(1, 0)], 0);
-        assert!(
-            !compile(&plain, 0)
-                .expect("encodes")
-                .words
-                .contains(&0xD420_0000)
-        );
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        jit.call(&[], instance.as_mut_ptr());
+        assert_eq!(instance[3], varde_aot::TRAP_BOUNDS as u64);
+    }
+
+    #[test]
+    fn division_by_zero_traps() {
+        let program = one(vec![konst(7, 0), konst(0, 1), num(0x6D, 0, 1, 2)], 2);
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        jit.call(&[], instance.as_mut_ptr());
+        assert_eq!(instance[3], varde_aot::TRAP_DIV_ZERO as u64);
+    }
+
+    #[test]
+    fn the_stack_limit_traps() {
+        // A limit above the real stack means the prologue must refuse.
+        let program = one(vec![konst(7, 0)], 0);
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        instance[2] = u64::MAX;
+        jit.call(&[], instance.as_mut_ptr());
+        assert_eq!(instance[3], varde_aot::TRAP_STACK as u64);
+    }
+
+    #[test]
+    fn a_plain_function_reports_no_trap() {
+        let program = one(vec![konst(1, 0)], 0);
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        assert_eq!(jit.call(&[], instance.as_mut_ptr()), 1);
+        assert_eq!(instance[3], 0);
     }
 }

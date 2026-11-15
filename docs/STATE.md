@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–5 ferdige
-- **Oppgave:** 6 i `docs/milestones/v7.md`: sikkerhet – fellesperre, stakkgrense og fuzz med muterte moduler
-- **Sist gjort:** ARM64-backenden (oppgave 5) har samme dekning som x86-64: konstanter, heltallsregning, skift/rotasjon, sammenligning, `select`, globale, kontrollflyt, kall, minne med grensesjekk og `memory.size`/`grow`/`copy`/`fill`. Koden kjøres nativt i `tests/jit.rs` (JIT via `mmap`, `mprotect`, `sys_icache_invalidate`, trampolin som setter `x28` til instansen) – 11 tester. To ekte feil kom først fram med en ekte minnepeker: grensesjekken sammenlignet absolutt adresse med minnets størrelse (emulatoren brukte base 0), og `cbz` la registerfeltet i `imm19`. Begge rettet i begge backendene, med ny emulatortest som bruker base 1024. 40 tester i `varde-aot` grønne; `just check` og `just nostd` grønne
-- **Neste steg:** flyttall (`f32`/`f64`) på begge arkitekturer og `call_indirect` med tabellgrensesjekk, deretter fellesperren med stakkgrense (oppgave 6): fellene går i dag til `ud2`/`brk #0`, og kjøretiden skal fange dem og returnere `Trap`
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–5 ferdige, oppgave 6 påbegynt
+- **Oppgave:** 6 i `docs/milestones/v7.md` – fellesperre, stakkgrense og divisjonsfeller er ferdige; fuzz-delen gjenstår
+- **Sist gjort:** Trap-kontrakten (D46): hver felle skriver kode 1–5 i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen og returnerer; hvert kallssted leser ordet og forplanter seg, og verten leser koden etter det ytterste kallet. Instansord 2 er stakkgrensen som prologen sammenligner `rsp`/`sp` med. `ud2`/`brk` og metodene deres er borte, `GLOBALS` er flyttet til ord 4, og deling på null samt `INT_MIN / -1` sjekkes eksplisitt på begge arkitekturer. 47 tester i `varde-aot` grønne; clippy `-D warnings` og `just nostd` grønne
+- **Neste steg:** fuzz-delen av oppgave 6: muter modulbytes, valider dem og krev at kjøringen gir en verdi eller en felle – aldri krasj eller heng. Deretter oppgave 7 (koble `varde-aot` til `varde-wasm`-instansene)
 - **Blokkert:** ingenting
 
 ## Husk

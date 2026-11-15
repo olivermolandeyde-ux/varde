@@ -41,6 +41,14 @@ impl Reg {
 /// An index into `Function::blocks`.
 pub type BlockId = u32;
 
+/// Trap codes written to instance word 3 (D45). Zero means no trap; the
+/// runtime turns anything else into a `Trap` at the call boundary.
+pub const TRAP_BOUNDS: u8 = 1;
+pub const TRAP_UNREACHABLE: u8 = 2;
+pub const TRAP_DIV_ZERO: u8 = 3;
+pub const TRAP_INT_OVERFLOW: u8 = 4;
+pub const TRAP_STACK: u8 = 5;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Const {
     I32(i32),

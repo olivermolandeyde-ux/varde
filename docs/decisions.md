@@ -165,3 +165,8 @@ Vi eier ABI-en, siden all Varde-kode kalles fra `varde-rt` og aldri fra C. Valg:
 - Alle allokerbare registre er *callee-saved*: prologen pusher dem funksjonen bruker, epilogen popper dem. Da kan registerfordelingen se bort fra kall, og en verdi som er levende over et kall kan aldri ødelegges. Prisen er noen push/pop per funksjon.
 - `r15` er instanspeker (`[r15]` = minnebase, globalene fra `[r15+8]`, åtte byte hver), `rbp` er rammepeker, `rax`/`rcx`/`rdx`/`r11` er skrap (divisjon, skifttelling, adresser). Det gir ni allokerbare heltallsregistre (D42 er oppdatert).
 - Blokkparametre og returverdier flyttes via stakken (push alt, pop i motsatt rekkefølge). Det koster to stack-operasjoner per kant, men fjerner enhver sykel i en parallell flytting – og en feil der ville vært lydløs.
+
+## D46 – Trap-kontrakten
+Alle feller skriver en kode i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen med den vanlige epilogen og returnerer. Hvert kallssted leser ordet og hopper til sin egen stub, så en felle forplanter seg utover som en retur, og verten leser koden etter det ytterste kallet. Kodene: 1 minne utenfor grensene, 2 `unreachable`, 3 divisjon på null, 4 heltallsoverløp (`INT_MIN / -1`), 5 stakken er brukt opp.
+Instansord 2 er stakkgrensen (0 = ingen grense). Prologen sammenligner `rsp`/`sp` med den, så løpsk rekursjon feller i stedet for å gå i vakt-siden. Globale verdier starter dermed på ord 4 (byte 32).
+Ingen fysisk register er reservert for fellekoden, så begge backendene beholder ni allokerbare heltallsregistre; prisen er én lesing og én forgrening per kallssted.

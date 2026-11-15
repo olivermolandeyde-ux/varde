@@ -4,8 +4,9 @@
 //! It lives in the tests, is written against the manual rather than against
 //! the encoder, and refuses anything it does not know. Together with the
 //! instruction-byte tests it is how x86-64 is proven on an ARM64 machine.
-//! The instance table stands in for `r15`: word 0 is the memory base and the
-//! globals follow from word 2.
+//! The instance table stands in for `r15`: word 0 is the memory base, word 1
+//! its size, word 2 the stack limit and word 3 the trap code, so the globals
+//! start at word 4.
 
 use varde_aot::x86_64::Code;
 
@@ -585,6 +586,11 @@ pub fn run(
         if emu.exec()? == Step::Done {
             instance.copy_from_slice(&emu.instance);
             memory.copy_from_slice(&emu.memory);
+            // Word 3 is the trap code (D45): the runtime reports a trap instead
+            // of a result that was never produced.
+            if instance[3] != 0 {
+                return Err(format!("trap {}", instance[3]));
+            }
             return Ok(emu.r[0]);
         }
     }
@@ -845,9 +851,10 @@ mod tests {
         let mut memory = vec![0u8; 1 << 16];
         let v = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
         assert_eq!(v, 6);
-        // Word 0 is the memory base, word 1 its size, globals from word 2.
-        assert_eq!(instance[2], 5);
-        assert_eq!(instance[3], 6);
+        // Word 0 is the memory base, word 1 its size, word 2 the stack limit,
+        // word 3 the trap code and globals from word 4.
+        assert_eq!(instance[4], 5);
+        assert_eq!(instance[5], 6);
     }
 
     fn one_block(insts: Vec<Inst>, result: u32) -> Program {
@@ -1034,7 +1041,7 @@ mod tests {
         let program = one_block(insts, 2);
         let mut memory = vec![0u8; 4096];
         let err = run_memory(&program, &mut memory).expect_err("must trap");
-        assert!(err.contains("unreachable"), "{err}");
+        assert!(err.contains("trap 1"), "{err}");
 
         // And a store past the end.
         let mut insts = vec![address_inst(4096, 1)];
@@ -1172,6 +1179,92 @@ mod tests {
         let program = one_block(insts, 3);
         let code = compile(&program, 0).expect("encodes");
         let err = run(&code, 0, &[], &mut instance, &mut memory).expect_err("must trap");
-        assert!(err.contains("unreachable"), "{err}");
+        assert!(err.contains("trap 1"), "{err}");
+    }
+    #[test]
+    fn division_traps_instead_of_faulting() {
+        let div =
+            |a: i32, b: i32| one_block(vec![konst(a, 0), konst(b, 1), num(0x6D, [0, 1], 2)], 2);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&div(7, 0), &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 3"), "{err}");
+        let err = run_memory(&div(i32::MIN, -1), &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 4"), "{err}");
+        assert_eq!(run_memory(&div(7, 2), &mut memory).expect("runs"), 3);
+    }
+
+    #[test]
+    fn unreachable_traps_with_its_own_code() {
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: vec![],
+                    param_types: vec![],
+                    insts: vec![],
+                    term: Terminator::Unreachable,
+                }],
+            }],
+        };
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 2"), "{err}");
+    }
+
+    #[test]
+    fn runaway_recursion_stops_at_the_stack_limit() {
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: vec![],
+                    param_types: vec![],
+                    insts: vec![Inst {
+                        op: Op::Call(0),
+                        src: vec![],
+                        dst: vec![],
+                        dst_ty: vec![],
+                    }],
+                    term: Terminator::Return(vec![]),
+                }],
+            }],
+        };
+        let code = compile(&program, 0).expect("encodes");
+        let mut instance = [0u64; 64];
+        // Word 2 is the lowest stack address the generated code may use.
+        instance[2] = (STACK - 8192) as u64;
+        let mut memory = vec![0u8; 4096];
+        let err = run(&code, 0, &[], &mut instance, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 5"), "{err}");
+    }
+
+    #[test]
+    fn memory_copy_checks_both_ranges() {
+        // Copy 16 bytes from 4090: the source runs past the end.
+        let insts = vec![
+            konst(0, 0),
+            konst(4090, 1),
+            konst(16, 2),
+            Inst {
+                op: Op::MemoryCopy,
+                src: vec![Reg(0), Reg(1), Reg(2)],
+                dst: vec![],
+                dst_ty: vec![],
+            },
+        ];
+        let program = one_block(insts, 0);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
     }
 }

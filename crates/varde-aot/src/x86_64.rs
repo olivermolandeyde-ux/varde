@@ -15,15 +15,22 @@
 //!   scratch, and `rbp` holds the frame pointer. Spill slots live below the
 //!   saved registers at `[rbp-8*(saved+k+1)]`.
 //!
-//! Float values, memory access (`load`/`store`, `memory.*`), `clz`/`ctz`/
-//! `popcnt`, `call_indirect`, host calls and the float conversions are not
-//! encoded yet; they are listed in `docs/STUBS.md`.
+//! A trap writes a code to instance word 3 and jumps to the function's trap
+//! stub, which restores the frame and returns. Every call site checks the code,
+//! so a trap unwinds like a return and the host reads the code once the
+//! outermost call is back.
+//!
+//! Float values, `clz`/`ctz`/`popcnt`, `call_indirect`, host calls and the
+//! float conversions are not encoded yet; they are listed in `docs/STUBS.md`.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::regalloc::{self, Allocation};
-use crate::{Const, Function, Op, Program, Reg, Terminator, Unsupported};
+use crate::{
+    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_STACK,
+    TRAP_UNREACHABLE, Terminator, Unsupported,
+};
 use varde_wasm::ValType;
 use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
 
@@ -42,9 +49,13 @@ pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 1
 /// Where a call returns its results, in order.
 const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
 
-/// Byte offset of the first global in the instance: word 0 is the memory
-/// base, word 1 the memory size in bytes, then one word per global.
-const GLOBALS: i32 = 16;
+/// Byte offset of the first global in the instance. The words before it are
+/// shared with the runtime and with ARM64: 0 the memory base, 1 the memory
+/// size in bytes, 2 the lowest stack address the code may use (0 disables the
+/// check) and 3 the trap code, which zero means "no trap".
+const GLOBALS: i32 = 32;
+const LIMIT: i32 = 16;
+const TRAP_SLOT: i32 = 24;
 
 /// The whole program's machine code.
 #[derive(Debug, Clone, Default)]
@@ -175,6 +186,14 @@ impl Asm {
         self.rex(w, reg, base);
         self.emit(0x3B);
         self.modrm_mem(reg, base, disp);
+    }
+
+    /// `cmp dword [base+disp], imm8`.
+    fn cmp_mem_imm8(&mut self, base: u8, disp: i32, imm: i8, w: bool) {
+        self.rex(w, 0, base);
+        self.emit(0x83);
+        self.modrm_mem(7, base, disp);
+        self.emit(imm as u8);
     }
 
     fn test_rr(&mut self, a: u8, b: u8, w: bool) {
@@ -348,11 +367,6 @@ impl Asm {
         self.emit(0xC3);
     }
 
-    fn ud2(&mut self) {
-        self.emit(0x0F);
-        self.emit(0x0B);
-    }
-
     fn label(&mut self) -> u32 {
         self.labels.push(None);
         (self.labels.len() - 1) as u32
@@ -396,6 +410,25 @@ enum Loc {
 struct Ctx<'a> {
     alloc: &'a Allocation,
     saved: &'a [u8],
+    /// The trap stub at the end of the function.
+    trap: u32,
+}
+
+/// Writes a trap code to the instance and leaves through the trap stub, which
+/// restores the frame; a trap therefore looks like a return to every caller.
+fn trap(asm: &mut Asm, code: u8, target: u32) {
+    asm.mov_imm(R11, code as i64, false);
+    asm.store_mem(R11, R15, TRAP_SLOT, false);
+    asm.jmp_label(target);
+}
+
+/// Continues in place unless a trap code is pending, then leaves the function.
+fn trap_check(asm: &mut Asm, target: u32) {
+    asm.cmp_mem_imm8(R15, TRAP_SLOT, 0, false);
+    let clear = asm.label();
+    asm.jcc_label(0x4, clear);
+    asm.jmp_label(target);
+    asm.place(clear);
 }
 
 impl Ctx<'_> {
@@ -483,9 +516,11 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
             "more saved registers than the frame allows",
         ));
     }
+    let trap_label = asm.label();
     let ctx = Ctx {
         alloc: &alloc,
         saved: &saved,
+        trap: trap_label,
     };
 
     // Prologue: frame pointer, saved registers, spill area, arguments.
@@ -495,6 +530,13 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         asm.push_r(*r);
     }
     asm.sub_rsp(alloc.frame.size);
+    // `rsp` must stay above the limit the runtime installed; a runaway
+    // recursion traps instead of walking into guard pages.
+    asm.cmp_reg_mem(RSP, R15, LIMIT, true);
+    let fits = asm.label();
+    asm.jcc_label(0x3, fits);
+    trap(asm, TRAP_STACK, trap_label);
+    asm.place(fits);
     for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
         let at = 16 + 8 * i as i32;
         asm.load_mem(RAX, RBP, at, ctx.wide(*p));
@@ -512,6 +554,10 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         }
         encode_term(asm, &ctx, fun, &block.term, &labels)?;
     }
+    // The one exit every trap uses. The frame is intact at every trap site, so
+    // the ordinary epilogue unwinds correctly from anywhere.
+    asm.place(trap_label);
+    epilogue(asm, &ctx);
     Ok(())
 }
 
@@ -565,7 +611,7 @@ fn encode_inst(
             asm.store_mem(src, R15, GLOBALS + 8 * *i as i32, ctx.wide(inst.src[0]));
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
-        Op::Unreachable => asm.ud2(),
+        Op::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
         Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
         Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
         Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
@@ -683,7 +729,25 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
     let a = ctx.read(asm, inst.src[0], RAX);
     asm.mov_rr(RAX, a, wide);
     let b = ctx.read(asm, inst.src[1], R11);
+    // The hardware faults on a zero divisor and on the one signed overflow
+    // case; both have to become a trap instead of killing the process.
+    asm.test_rr(b, b, wide);
+    let nonzero = asm.label();
+    asm.jcc_label(0x5, nonzero);
+    trap(asm, TRAP_DIV_ZERO, ctx.trap);
+    asm.place(nonzero);
     if signed {
+        asm.mov_imm(RCX, if wide { i64::MIN } else { i32::MIN as i64 }, wide);
+        asm.alu(0x39, RAX, RCX, wide);
+        let not_min = asm.label();
+        asm.jcc_label(0x5, not_min);
+        asm.mov_imm(RCX, -1, wide);
+        asm.alu(0x39, b, RCX, wide);
+        let not_negative_one = asm.label();
+        asm.jcc_label(0x5, not_negative_one);
+        trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        asm.place(not_negative_one);
+        asm.place(not_min);
         asm.cdq(wide);
     } else {
         asm.alu(0x31, RDX, RDX, wide);
@@ -721,7 +785,7 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) {
     asm.cmp_reg_mem(RDX, R15, 8, true);
     let ok = asm.label();
     asm.jcc_label(0x6, ok);
-    asm.ud2();
+    trap(asm, TRAP_BOUNDS, ctx.trap);
     asm.place(ok);
     asm.load_mem(R11, R15, 0, true);
     asm.alu(0x01, R11, RAX, true);
@@ -818,7 +882,7 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
         asm.cmp_reg_mem(RDX, R15, 8, true);
         let ok = asm.label();
         asm.jcc_label(0x6, ok);
-        asm.ud2();
+        trap(asm, TRAP_BOUNDS, ctx.trap);
         asm.place(ok);
     }
     asm.load_mem(RDX, R15, 0, true);
@@ -838,7 +902,7 @@ fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.cmp_reg_mem(RDX, R15, 8, true);
     let ok = asm.label();
     asm.jcc_label(0x6, ok);
-    asm.ud2();
+    trap(asm, TRAP_BOUNDS, ctx.trap);
     asm.place(ok);
     asm.load_mem(RDX, R15, 0, true);
     asm.alu(0x01, RAX, RDX, true);
@@ -876,6 +940,9 @@ fn encode_call(
     }
     let at = asm.call();
     asm.calls.push((at, index));
+    // A callee that trapped returns normally with the trap code set; leaving
+    // here keeps the caller from reading results that were never produced.
+    trap_check(asm, ctx.trap);
     // Results arrive in registers shared with regular code, so they go through
     // the stack: no parallel move can clobber one on the way to a home.
     for i in (0..inst.dst.len()).rev() {
@@ -964,7 +1031,7 @@ fn encode_term(
             }
             epilogue(asm, ctx);
         }
-        Terminator::Unreachable => asm.ud2(),
+        Terminator::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
     }
     Ok(())
 }

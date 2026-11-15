@@ -7,15 +7,23 @@
 //! (`[x28]` = memory base, `[x28+8]` = size in bytes, globals from `[x28+16]`).
 //!
 //! Two differences from x86-64 are worth knowing. The instruction cache has to
-//! be flushed after the code is written (the tests do that), and a trap is
-//! `brk #0` rather than `ud2`. Registers `x9`–`x13` are scratch and are never
-//! live across a call.
+//! be flushed after the code is written (the tests do that), and ARM64 returns
+//! a value instead of faulting on division by zero, so both the zero divisor
+//! and the `INT_MIN / -1` overflow are checked explicitly. Registers `x9`–`x13`
+//! are scratch and are never live across a call.
+//!
+//! A trap writes a code to instance word 3 and jumps to the function's trap
+//! stub, which restores the frame and returns; every call site checks the code,
+//! so a trap unwinds like a return and the host reads the code.
 
 use alloc::vec;
 use alloc::vec::Vec;
 
 use crate::regalloc::{self, Allocation};
-use crate::{Const, Function, Op, Program, Reg, Terminator, Unsupported};
+use crate::{
+    Const, Function, Op, Program, Reg, TRAP_BOUNDS, TRAP_DIV_ZERO, TRAP_INT_OVERFLOW, TRAP_STACK,
+    TRAP_UNREACHABLE, Terminator, Unsupported,
+};
 use varde_wasm::ValType;
 use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
 
@@ -35,8 +43,13 @@ pub const ZR: u8 = 31;
 pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [19, 20, 21, 22, 23, 24, 25, 26, 27];
 
 const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
-/// Byte offset of the first global in the instance.
-const GLOBALS: u32 = 16;
+/// Byte offset of the first global in the instance. The words before it are
+/// shared with the runtime and with x86-64: 0 the memory base, 1 the size in
+/// bytes, 2 the lowest stack address the code may use (0 disables the check)
+/// and 3 the trap code, where zero means "no trap".
+const GLOBALS: u32 = 32;
+const LIMIT: u32 = 16;
+const TRAP_SLOT: u32 = 24;
 
 const EQ: u8 = 0;
 const NE: u8 = 1;
@@ -266,10 +279,6 @@ impl Asm {
         self.emit(0xD65F_03C0);
     }
 
-    fn brk(&mut self) {
-        self.emit(0xD420_0000);
-    }
-
     /// `sxtw rd, rn`: sign-extend the low 32 bits.
     fn sxtw(&mut self, rd: u8, rn: u8) {
         self.emit(0x9340_7C00 | ((rn as u32) << 5) | rd as u32);
@@ -348,6 +357,8 @@ struct Ctx<'a> {
     alloc: &'a Allocation,
     saved: &'a [u8],
     total: i32,
+    /// The trap stub at the end of the function.
+    trap: u32,
 }
 
 impl Ctx<'_> {
@@ -440,10 +451,12 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     }
     saved.sort_unstable();
     let total = (((8 * saved.len() + alloc.frame.size as usize) + 15) & !15) as i32;
+    let trap_label = asm.label();
     let ctx = Ctx {
         alloc: &alloc,
         saved: &saved,
         total,
+        trap: trap_label,
     };
 
     asm.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
@@ -454,6 +467,15 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     for (i, r) in saved.iter().enumerate() {
         asm.str(*r, SP, (8 * i) as u32, 8);
     }
+    // `sp` must stay above the limit the runtime installed; runaway recursion
+    // traps instead of walking into the guard page.
+    asm.add_imm(SCRATCH5, SP, 0, false, true); // mov x13, sp
+    asm.ldr(SCRATCH4, INSTANCE, LIMIT, 8);
+    asm.cmp_reg(SCRATCH5, SCRATCH4, true);
+    let fits = asm.label();
+    asm.b_cond_label(HI, fits);
+    trap(asm, TRAP_STACK, trap_label);
+    asm.place(fits);
     for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
         asm.ldr(
             SCRATCH2,
@@ -475,6 +497,10 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         }
         encode_term(asm, &ctx, fun, &block.term, &labels)?;
     }
+    // The one exit every trap uses. The frame is intact at every trap site, so
+    // the ordinary epilogue unwinds correctly from anywhere.
+    asm.place(trap_label);
+    epilogue(asm, &ctx);
     Ok(())
 }
 
@@ -536,7 +562,7 @@ fn encode_inst(
             );
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
-        Op::Unreachable => asm.brk(),
+        Op::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
         Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
         Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
         Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
@@ -675,6 +701,31 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
     let a = ctx.read(asm, inst.src[0], SCRATCH2);
     asm.mov_reg(SCRATCH3, a, wide);
     let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    // ARM64 returns 0 for division by zero and `INT_MIN` for the one overflow
+    // case; the specification says both are traps, so they are checked here.
+    asm.cmp_zero(b, wide);
+    let nonzero = asm.label();
+    asm.b_cond_label(NE, nonzero);
+    trap(asm, TRAP_DIV_ZERO, ctx.trap);
+    asm.place(nonzero);
+    if signed {
+        let min = if wide {
+            i64::MIN as u64
+        } else {
+            i32::MIN as u32 as u64
+        };
+        asm.mov_imm(SCRATCH5, min, wide);
+        asm.cmp_reg(SCRATCH3, SCRATCH5, wide);
+        let not_min = asm.label();
+        asm.b_cond_label(NE, not_min);
+        asm.mov_imm(SCRATCH5, if wide { u64::MAX } else { 0xFFFF_FFFF }, wide);
+        asm.cmp_reg(b, SCRATCH5, wide);
+        let not_one = asm.label();
+        asm.b_cond_label(NE, not_one);
+        trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        asm.place(not_one);
+        asm.place(not_min);
+    }
     if quotient {
         asm.divide(SCRATCH3, SCRATCH3, b, signed, wide);
     } else {
@@ -698,7 +749,7 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: u32) {
     asm.cmp_reg(SCRATCH, SCRATCH4, true);
     let ok = asm.label();
     asm.b_cond_label(LS, ok);
-    asm.brk();
+    trap(asm, TRAP_BOUNDS, ctx.trap);
     asm.place(ok);
     asm.ldr(SCRATCH3, INSTANCE, 0, 8);
     asm.add_reg(SCRATCH3, SCRATCH3, SCRATCH2, false, true);
@@ -772,7 +823,7 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
         asm.cmp_reg(SCRATCH3, SCRATCH4, true);
         let ok = asm.label();
         asm.b_cond_label(LS, ok);
-        asm.brk();
+        trap(asm, TRAP_BOUNDS, ctx.trap);
         asm.place(ok);
     }
     asm.ldr(SCRATCH3, INSTANCE, 0, 8);
@@ -805,7 +856,7 @@ fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.cmp_reg(SCRATCH3, SCRATCH4, true);
     let ok = asm.label();
     asm.b_cond_label(LS, ok);
-    asm.brk();
+    trap(asm, TRAP_BOUNDS, ctx.trap);
     asm.place(ok);
     asm.ldr(SCRATCH3, INSTANCE, 0, 8);
     asm.add_reg(SCRATCH, SCRATCH, SCRATCH3, false, true);
@@ -844,10 +895,28 @@ fn encode_call(
     if !inst.src.is_empty() {
         asm.add_imm(SP, SP, 16 * inst.src.len() as u32, false, true);
     }
+    // A callee that trapped returns normally with the trap code set; leaving
+    // here keeps the caller from reading results that were never produced.
+    trap_check(asm, ctx.trap);
     for (i, dst) in inst.dst.iter().enumerate() {
         ctx.write(asm, *dst, RESULT_REGS[i]);
     }
     Ok(())
+}
+
+fn trap(asm: &mut Asm, code: u8, target: u32) {
+    asm.mov_imm(SCRATCH, code as u64, false);
+    asm.str(SCRATCH, INSTANCE, TRAP_SLOT, 4);
+    asm.b_label(target);
+}
+
+/// Continues in place unless a trap code is pending, then leaves the function.
+fn trap_check(asm: &mut Asm, target: u32) {
+    asm.ldr(SCRATCH4, INSTANCE, TRAP_SLOT, 4);
+    let clear = asm.label();
+    asm.cbz_x(SCRATCH4, clear);
+    asm.b_label(target);
+    asm.place(clear);
 }
 
 fn epilogue(asm: &mut Asm, ctx: &Ctx) {
@@ -922,7 +991,7 @@ fn encode_term(
             }
             epilogue(asm, ctx);
         }
-        Terminator::Unreachable => asm.brk(),
+        Terminator::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
     }
     Ok(())
 }
