@@ -84,6 +84,8 @@ fn d24(x: f64) -> String {
 }
 
 #[test]
+// The values test the text form; they are not meant as constants.
+#[allow(clippy::approx_constant, clippy::excessive_precision)]
 fn floats_follow_d24() {
     let values = [
         5.0,
