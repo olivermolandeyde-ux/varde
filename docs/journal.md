@@ -163,3 +163,8 @@
 - `wasmi` er fjernet fra workspace-`Cargo.toml`, profileringsblokkene, `varde-host-mock`, `varde-cli`s dev-avhengigheter og testkoden; `Cargo.lock` er pruned ved bygg. `docs/third-party.md` sier nå at repoet ikke har tredjepartsavhengigheter, og `docs/STUBS.md` har ikke lenger raden om at `wasmi` kjører testene.
 - Benchmarken fra oppgave 12 (`bench::engine_against_wasmi`) er slettet sammen med `wasmi`-avhengigheten; tallene er førte i journalen (26,04 ms mot 10,88 ms for 49 programmer × 3, altså 2,39x) og skal i `docs/reports/v6.md`. Kompileringstids-benchmarkene i samme fil står.
 - Etter fjerningen er hele testsuiten (kjøre-, lekkasje-, felle-, UI-, tjeneste- og vertsgrensetestene) grønn uten en eneste tredjepartsavhengighet – V6s hovedkrav fra roadmapen er dermed oppfylt: alle Varde-tester kjører på vår egen motor.
+
+## 2026-11-15 – V6 oppgave 5 og 7 krysset av
+- Oppgave 5 (tolken) var ferdig og testet da den ble skrevet, men avkryssingen ble glemt: alle numeriske operasjoner 0x45–0xC4, minne, globale, kall, kontrollflyt, `memory.copy`/`fill` og drivstoff, bevist av 49/49 kjøretester, felle-suiten og fuzzeren.
+- Oppgave 7 (vertsgrensen i motoren) er også ferdig: `Host`-trait, minne, `alloc`, `resume`, `ui_event` og `gate_message` går gjennom `Instance::invoke`, og `varde-rt`-layoutet (data ved `DATA_BASE`, heap-globalt, `varde_live`) virker for programmer, apper og tjenester – bevist av kjøre-, lekkasje-, UI- og tjenestetestene på egen motor.
+- Dermed står bare oppgave 3 (det offisielle `.wast`-korpuset) og 13 (rapporten) igjen i V6.
