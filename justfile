@@ -18,6 +18,8 @@ test: check nostd
 nostd:
     cargo build -q -p varde-rt --target x86_64-unknown-none
     cargo build -q -p varde-rt --target aarch64-unknown-none
+    cargo build -q -p varde-wasm --target x86_64-unknown-none
+    cargo build -q -p varde-wasm --target aarch64-unknown-none
 
 # short fuzz run in release mode
 fuzz iters="300000":

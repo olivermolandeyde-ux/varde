@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The mock host of docs/tindr-api.md for apps and services (D33): the UI
 //! is a text tree the test reads and presses, handles are numbers checked
-//! on every call.
+//! on every call. Apps and services run on `varde-wasm`, Varde's own engine.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use wasmi::{Caller, Config, Engine, Instance, Linker, Memory, Module, Store};
+
+use varde_wasm::{Host, Instance, LoadError, Memory, Trap, Value};
 
 /// What a handle number stands for in one module.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -88,6 +89,9 @@ struct State {
     root: PathBuf,
     /// Pages the fake network knows: url to (status, body).
     pages: HashMap<String, (i32, Vec<u8>)>,
+    /// This instance's number in the world, for gate replies.
+    id: usize,
+    world: World,
 }
 
 impl State {
@@ -140,10 +144,8 @@ struct Pending {
 
 /// A running app (or service) module on the mock host.
 pub struct App {
-    store: Store<State>,
-    instance: Instance,
-    id: usize,
-    world: World,
+    state: State,
+    instance: Instance<'static>,
 }
 
 /// What happens to a service that crashes (the `restart` of its source).
@@ -204,32 +206,55 @@ pub struct World {
 
 impl Drop for App {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.store.data().root);
+        let _ = std::fs::remove_dir_all(&self.state.root);
     }
 }
 
 type R<T> = Result<T, String>;
 
-fn memory(caller: &mut Caller<'_, State>) -> R<Memory> {
-    caller
-        .get_export("memory")
-        .and_then(|e| e.into_memory())
-        .ok_or_else(|| "the module has no memory".to_string())
+/// What a host function sees: the app's state and its memory.
+struct Ctx<'a> {
+    state: &'a mut State,
+    mem: &'a mut Memory,
 }
 
-fn read_text(caller: &mut Caller<'_, State>, ptr: i32, len: i32) -> R<String> {
-    let mem = memory(caller)?;
+fn arg_i32(args: &[Value], i: usize) -> R<i32> {
+    args.get(i)
+        .and_then(|v| v.as_i32())
+        .ok_or_else(|| format!("argument {i} is not an i32"))
+}
+
+fn arg_i64(args: &[Value], i: usize) -> R<i64> {
+    args.get(i)
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| format!("argument {i} is not an i64"))
+}
+
+fn read_text(ctx: &mut Ctx, ptr: i32, len: i32) -> R<String> {
     let (ptr, len) = (ptr as u32 as usize, len as u32 as usize);
-    let data = mem.data(&*caller);
-    let end = ptr
-        .checked_add(len)
-        .filter(|e| *e <= data.len())
-        .ok_or("text is outside memory")?;
-    String::from_utf8(data[ptr..end].to_vec()).map_err(|_| "text is not UTF-8".to_string())
+    let bytes = ctx
+        .mem
+        .read(ptr, len)
+        .map_err(|_| "text is outside memory".to_string())?;
+    String::from_utf8(bytes.to_vec()).map_err(|_| "text is not UTF-8".to_string())
 }
 
-fn check(caller: &Caller<'_, State>, handle: i32, want: &Handle) -> R<()> {
-    match caller.data().handles.get(&handle) {
+fn read_bytes(ctx: &mut Ctx, ptr: i32, len: i32) -> R<Vec<u8>> {
+    let (ptr, len) = (ptr as u32 as usize, len as u32 as usize);
+    ctx.mem
+        .read(ptr, len)
+        .map(|b| b.to_vec())
+        .map_err(|_| "buffer is outside memory".to_string())
+}
+
+fn write_mem(ctx: &mut Ctx, ptr: i32, bytes: &[u8]) -> R<()> {
+    ctx.mem
+        .write(ptr as u32 as usize, bytes)
+        .map_err(|_| "buffer is outside memory".to_string())
+}
+
+fn check(state: &State, handle: i32, want: &Handle) -> R<()> {
+    match state.handles.get(&handle) {
         Some(h) if h.kind() == want.kind() => Ok(()),
         Some(h) => Err(format!(
             "handle {handle} is a {}, not a {}",
@@ -241,9 +266,9 @@ fn check(caller: &Caller<'_, State>, handle: i32, want: &Handle) -> R<()> {
 }
 
 /// The handle itself (a clone), after checking its kind.
-fn get(caller: &Caller<'_, State>, handle: i32, want: &Handle) -> R<Handle> {
-    check(caller, handle, want)?;
-    Ok(caller.data().handles[&handle].clone())
+fn get(state: &State, handle: i32, want: &Handle) -> R<Handle> {
+    check(state, handle, want)?;
+    Ok(state.handles[&handle].clone())
 }
 
 /// A name from the app: relative, no `..`, no NUL.
@@ -254,26 +279,405 @@ fn safe_name(name: &str) -> bool {
         && !name.split('/').any(|p| p == "..")
 }
 
-fn write_mem(caller: &mut Caller<'_, State>, ptr: i32, bytes: &[u8]) -> R<()> {
-    let mem = memory(caller)?;
-    let at = ptr as u32 as usize;
-    mem.write(&mut *caller, at, bytes)
-        .map_err(|_| "buffer is outside memory".to_string())
+impl Host for State {
+    fn call(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[Value],
+        memory: &mut Memory,
+    ) -> Result<Vec<Value>, Trap> {
+        if module != varde_rt::HOST_MODULE {
+            return Err(Trap::UnsupportedImport);
+        }
+        let mut ctx = Ctx {
+            state: self,
+            mem: memory,
+        };
+        dispatch(&mut ctx, name, args).map_err(Trap::Host)
+    }
 }
 
-fn read_bytes(caller: &mut Caller<'_, State>, ptr: i32, len: i32) -> R<Vec<u8>> {
-    let mem = memory(caller)?;
-    let (ptr, len) = (ptr as u32 as usize, len as u32 as usize);
-    let data = mem.data(&*caller);
-    let end = ptr
-        .checked_add(len)
-        .filter(|e| *e <= data.len())
-        .ok_or("buffer is outside memory")?;
-    Ok(data[ptr..end].to_vec())
+/// Every function of docs/tindr-api.md, by name.
+fn none() -> Vec<Value> {
+    Vec::new()
 }
 
-fn trap(message: String) -> wasmi::Error {
-    wasmi::Error::new(message)
+fn dispatch(ctx: &mut Ctx, name: &str, args: &[Value]) -> R<Vec<Value>> {
+    match name {
+        // ----- log -----
+        "log_write" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Log)?;
+            let text = read_text(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            let log = &mut ctx.state.log;
+            log.push_str(&text);
+            log.push('\n');
+            Ok(none())
+        }
+        // ----- UI -----
+        "ui_begin" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            ctx.state.next.clear();
+            ctx.state.drawing = true;
+            Ok(none())
+        }
+        "ui_node" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            let (id, parent, kind) = (arg_i32(args, 1)?, arg_i32(args, 2)?, arg_i32(args, 3)?);
+            let s = &mut *ctx.state;
+            if !s.drawing {
+                return Err("ui_node outside ui_begin".into());
+            }
+            if !(1..=6).contains(&kind) {
+                return Err(format!("unknown node kind {kind}"));
+            }
+            if s.next.iter().any(|n| n.id == id) {
+                return Err(format!("node id {id} is used twice"));
+            }
+            if parent != 0 && !s.next.iter().any(|n| n.id == parent) {
+                return Err(format!("node {id} has an unknown parent {parent}"));
+            }
+            s.next.push(Node {
+                id,
+                parent,
+                kind,
+                ..Node::default()
+            });
+            Ok(none())
+        }
+        "ui_text" | "ui_hint" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            let id = arg_i32(args, 1)?;
+            let text = read_text(ctx, arg_i32(args, 2)?, arg_i32(args, 3)?)?;
+            let node = ctx
+                .state
+                .next
+                .iter_mut()
+                .find(|n| n.id == id)
+                .ok_or_else(|| format!("{name}: no node {id}"))?;
+            if name == "ui_text" {
+                node.text = text;
+            } else {
+                node.hint = text;
+            }
+            Ok(none())
+        }
+        "ui_prop" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            let id = arg_i32(args, 1)?;
+            let (prop, value) = (arg_i32(args, 2)?, arg_i32(args, 3)?);
+            let node = ctx
+                .state
+                .next
+                .iter_mut()
+                .find(|n| n.id == id)
+                .ok_or_else(|| format!("ui_prop: no node {id}"))?;
+            node.props.push((prop, value));
+            Ok(none())
+        }
+        "ui_on" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            let id = arg_i32(args, 1)?;
+            let (event, callback) = (arg_i32(args, 2)?, arg_i32(args, 3)?);
+            let node = ctx
+                .state
+                .next
+                .iter_mut()
+                .find(|n| n.id == id)
+                .ok_or_else(|| format!("ui_on: no node {id}"))?;
+            node.on.push((event, callback));
+            Ok(none())
+        }
+        "ui_commit" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Ui)?;
+            let s = &mut *ctx.state;
+            s.tree = std::mem::take(&mut s.next);
+            s.drawing = false;
+            Ok(none())
+        }
+        // ----- clock -----
+        "clock_now" | "clock_monotonic" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Clock)?;
+            let ms = ctx.state.now;
+            let value = if name == "clock_now" {
+                ms
+            } else {
+                ms * 1_000_000
+            };
+            Ok(vec![Value::i64(value)])
+        }
+        "clock_sleep" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Clock)?;
+            let ms = arg_i64(args, 1)?;
+            let s = &mut *ctx.state;
+            s.next_op += 1;
+            let op = s.next_op;
+            let due = s.now + ms.max(0);
+            s.pending.push(Pending {
+                gate: false,
+                op,
+                due: Some(due),
+                status: 0,
+                value: 0,
+            });
+            Ok(vec![Value::i32(op)])
+        }
+        // A blocking sleep holds the instance while time passes.
+        "clock_sleep_blocking" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Clock)?;
+            let ms = arg_i64(args, 1)?;
+            ctx.state.now += ms.max(0);
+            Ok(none())
+        }
+        // ----- files -----
+        "files_dir" | "dir_subdir" => {
+            let h = arg_i32(args, 0)?;
+            let base = if name == "files_dir" {
+                get(ctx.state, h, &Handle::Files)?;
+                ctx.state.root.clone()
+            } else {
+                match get(ctx.state, h, &Handle::Dir(PathBuf::new()))? {
+                    Handle::Dir(p) => p,
+                    _ => unreachable!("get checked the kind"),
+                }
+            };
+            let text = read_text(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            // A bad name gives 0, not a trap (the contract's rule).
+            if !safe_name(&text) {
+                return Ok(vec![Value::i32(0)]);
+            }
+            let path = base.join(&text);
+            if std::fs::create_dir_all(&path).is_err() {
+                return Ok(vec![Value::i32(0)]);
+            }
+            Ok(vec![Value::i32(ctx.state.new_handle(Handle::Dir(path)))])
+        }
+        "dir_close" | "file_close" | "response_close" | "gate_close" => {
+            let h = arg_i32(args, 0)?;
+            if ctx.state.handles.remove(&h).is_none() {
+                return Err(format!("{name}: handle {h} does not exist"));
+            }
+            Ok(none())
+        }
+        "dir_open" | "dir_create" | "dir_remove" => {
+            let h = arg_i32(args, 0)?;
+            let dir = match get(ctx.state, h, &Handle::Dir(PathBuf::new()))? {
+                Handle::Dir(p) => p,
+                _ => unreachable!("get checked the kind"),
+            };
+            let text = read_text(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            if !safe_name(&text) {
+                return Ok(vec![Value::i32(ctx.state.op(3, 0))]);
+            }
+            let path = dir.join(&text);
+            let (status, value) = match name {
+                "dir_open" if path.is_file() => {
+                    (0, i64::from(ctx.state.new_handle(Handle::File(path))))
+                }
+                "dir_open" => (1, 0),
+                "dir_create" => match std::fs::write(&path, b"") {
+                    Ok(()) => (0, i64::from(ctx.state.new_handle(Handle::File(path)))),
+                    Err(_) => (4, 0),
+                },
+                _ => match std::fs::remove_file(&path) {
+                    Ok(()) => (0, 0),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, 0),
+                    Err(_) => (4, 0),
+                },
+            };
+            Ok(vec![Value::i32(ctx.state.op(status, value))])
+        }
+        "file_read" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::File(path) = get(ctx.state, h, &Handle::File(PathBuf::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            let data = std::fs::read(&path).map_err(|e| e.to_string())?;
+            let from = (arg_i64(args, 3)?.max(0) as usize).min(data.len());
+            let n = (arg_i32(args, 2)?.max(0) as usize).min(data.len() - from);
+            write_mem(ctx, arg_i32(args, 1)?, &data[from..from + n])?;
+            Ok(vec![Value::i32(ctx.state.op(0, n as i64))])
+        }
+        "file_write" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::File(path) = get(ctx.state, h, &Handle::File(PathBuf::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            let bytes = read_bytes(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            let offset = arg_i64(args, 3)?;
+            let mut data = std::fs::read(&path).unwrap_or_default();
+            let at = offset.max(0) as usize;
+            if data.len() < at + bytes.len() {
+                data.resize(at + bytes.len(), 0);
+            }
+            data[at..at + bytes.len()].copy_from_slice(&bytes);
+            let (status, value) = match std::fs::write(&path, &data) {
+                Ok(()) => (0, bytes.len() as i64),
+                Err(_) => (4, 0),
+            };
+            Ok(vec![Value::i32(ctx.state.op(status, value))])
+        }
+        "file_size" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::File(path) = get(ctx.state, h, &Handle::File(PathBuf::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            let (status, value) = match std::fs::metadata(&path) {
+                Ok(m) => (0, m.len() as i64),
+                Err(_) => (1, 0),
+            };
+            Ok(vec![Value::i32(ctx.state.op(status, value))])
+        }
+        // The blocking forms (services only). A negative result is
+        // -(status code), the contract's rule for `blocking fn`.
+        "file_size_now" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::File(path) = get(ctx.state, h, &Handle::File(PathBuf::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            Ok(vec![Value::i64(match std::fs::metadata(&path) {
+                Ok(m) => m.len() as i64,
+                // Not there: status 1 (`finnesIkke`).
+                Err(_) => -1,
+            })])
+        }
+        "file_read_now" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::File(path) = get(ctx.state, h, &Handle::File(PathBuf::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            let Ok(data) = std::fs::read(&path) else {
+                return Ok(vec![Value::i32(-4)]);
+            };
+            let from = (arg_i64(args, 3)?.max(0) as usize).min(data.len());
+            let n = (arg_i32(args, 2)?.max(0) as usize).min(data.len() - from);
+            write_mem(ctx, arg_i32(args, 1)?, &data[from..from + n])?;
+            Ok(vec![Value::i32(n as i32)])
+        }
+        // ----- net -----
+        "net_get" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Net)?;
+            let url = read_text(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            let page = ctx.state.pages.get(&url).cloned();
+            let (status, value) = match page {
+                Some((code, body)) => (
+                    0,
+                    i64::from(ctx.state.new_handle(Handle::Response {
+                        status: code,
+                        body,
+                        pos: 0,
+                    })),
+                ),
+                // The fake network knows no such address.
+                None => (4, 0),
+            };
+            Ok(vec![Value::i32(ctx.state.op(status, value))])
+        }
+        "response_status" => {
+            let h = arg_i32(args, 0)?;
+            match get(
+                ctx.state,
+                h,
+                &Handle::Response {
+                    status: 0,
+                    body: vec![],
+                    pos: 0,
+                },
+            )? {
+                Handle::Response { status, .. } => Ok(vec![Value::i32(status)]),
+                _ => unreachable!("get checked the kind"),
+            }
+        }
+        "response_read" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::Response { body, pos, .. } = get(
+                ctx.state,
+                h,
+                &Handle::Response {
+                    status: 0,
+                    body: vec![],
+                    pos: 0,
+                },
+            )?
+            else {
+                unreachable!("get checked the kind")
+            };
+            let n = (arg_i32(args, 2)?.max(0) as usize).min(body.len() - pos);
+            write_mem(ctx, arg_i32(args, 1)?, &body[pos..pos + n])?;
+            if let Some(Handle::Response { pos, .. }) = ctx.state.handles.get_mut(&h) {
+                *pos += n;
+            }
+            Ok(vec![Value::i32(ctx.state.op(0, n as i64))])
+        }
+        // ----- gates -----
+        "gate_call" => {
+            let h = arg_i32(args, 0)?;
+            let Handle::Gate(service) = get(ctx.state, h, &Handle::Gate(String::new()))? else {
+                unreachable!("get checked the kind")
+            };
+            let bytes = read_bytes(ctx, arg_i32(args, 1)?, arg_i32(args, 2)?)?;
+            let (rptr, rcap) = (arg_i32(args, 3)?, arg_i32(args, 4)?);
+            let op = ctx.state.gate_op();
+            let world = ctx.state.world.clone();
+            let request = {
+                let mut sh = world.shared.lock().expect("world");
+                sh.next_request += 1;
+                let request = sh.next_request;
+                sh.calls.insert(
+                    request,
+                    Call {
+                        client: ctx.state.id,
+                        op,
+                        service: service.clone(),
+                        reply_ptr: rptr,
+                        reply_cap: rcap,
+                    },
+                );
+                request
+            };
+            world.deliver(&service, request, &bytes);
+            Ok(vec![Value::i32(op)])
+        }
+        "gate_reply" => {
+            let h = arg_i32(args, 0)?;
+            check(ctx.state, h, &Handle::Gate(String::new()))?;
+            let request = arg_i32(args, 1)?;
+            let status = arg_i32(args, 2)?;
+            let len = arg_i32(args, 4)?;
+            let bytes = if len > 0 {
+                read_bytes(ctx, arg_i32(args, 3)?, len)?
+            } else {
+                Vec::new()
+            };
+            let world = ctx.state.world.clone();
+            let mut sh = world.shared.lock().expect("world");
+            let call = sh
+                .calls
+                .remove(&request)
+                .ok_or_else(|| format!("gate_reply: no request {request}"))?;
+            sh.replies.push(Reply {
+                client: call.client,
+                op: call.op,
+                status,
+                bytes,
+                reply_ptr: call.reply_ptr,
+                reply_cap: call.reply_cap,
+            });
+            Ok(none())
+        }
+        other => Err(format!("unsupported import {other}")),
+    }
 }
 
 impl App {
@@ -290,18 +694,19 @@ impl App {
             sh.next_id += 1;
             sh.next_id
         };
-        let mut config = Config::default();
-        config.consume_fuel(true);
-        let engine = Engine::new(&config);
-        let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
-        let mut state = State::default();
         static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        state.root = std::env::temp_dir().join(format!(
+        let root = std::env::temp_dir().join(format!(
             "varde-mock-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
-        std::fs::create_dir_all(&state.root).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+        let mut state = State {
+            id,
+            world: world.clone(),
+            root,
+            ..State::default()
+        };
         state.handles.insert(1, Handle::Log);
         let mut next = 2;
         if has_window {
@@ -313,596 +718,29 @@ impl App {
             next += 1;
         }
         state.next_handle = next;
-        let mut store = Store::new(&engine, state);
-        store.set_fuel(crate::FUEL).map_err(|e| e.to_string())?;
-        let mut linker: Linker<State> = Linker::new(&engine);
-        let host = varde_rt::HOST_MODULE;
-        fn link(e: impl std::fmt::Display) -> String {
-            format!("link error: {e}")
-        }
+        // The engine borrows the module bytes, so the mock keeps them for
+        // as long as the instance lives (test-only; see docs/STUBS.md).
+        let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
+        let instance = Instance::load(bytes, crate::FUEL).map_err(|e| match e {
+            LoadError::Decode(e) => format!("invalid module: {e:?}"),
+            LoadError::Invalid(e) => format!("invalid module: {e}"),
+            LoadError::Trap(t) => format!("trap: {t}"),
+        })?;
+        Ok(App { state, instance })
+    }
 
-        linker
-            .func_wrap(
-                host,
-                "log_write",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 ptr: i32,
-                 len: i32|
-                 -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Log).map_err(trap)?;
-                    let text = read_text(&mut c, ptr, len).map_err(trap)?;
-                    let log = &mut c.data_mut().log;
-                    log.push_str(&text);
-                    log.push('\n');
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "ui_begin",
-                |mut c: Caller<'_, State>, h: i32| -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Ui).map_err(trap)?;
-                    let s = c.data_mut();
-                    s.next.clear();
-                    s.drawing = true;
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "ui_node",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 id: i32,
-                 parent: i32,
-                 kind: i32|
-                 -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Ui).map_err(trap)?;
-                    let s = c.data_mut();
-                    if !s.drawing {
-                        return Err(trap("ui_node outside ui_begin".into()));
-                    }
-                    if !(1..=6).contains(&kind) {
-                        return Err(trap(format!("unknown node kind {kind}")));
-                    }
-                    if s.next.iter().any(|n| n.id == id) {
-                        return Err(trap(format!("node id {id} is used twice")));
-                    }
-                    if parent != 0 && !s.next.iter().any(|n| n.id == parent) {
-                        return Err(trap(format!("node {id} has an unknown parent {parent}")));
-                    }
-                    s.next.push(Node {
-                        id,
-                        parent,
-                        kind,
-                        ..Node::default()
-                    });
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        for name in ["ui_text", "ui_hint"] {
-            linker
-                .func_wrap(
-                    host,
-                    name,
-                    move |mut c: Caller<'_, State>,
-                          h: i32,
-                          id: i32,
-                          ptr: i32,
-                          len: i32|
-                          -> Result<(), wasmi::Error> {
-                        check(&c, h, &Handle::Ui).map_err(trap)?;
-                        let text = read_text(&mut c, ptr, len).map_err(trap)?;
-                        let node = c
-                            .data_mut()
-                            .next
-                            .iter_mut()
-                            .find(|n| n.id == id)
-                            .ok_or_else(|| trap(format!("{name}: no node {id}")))?;
-                        if name == "ui_text" {
-                            node.text = text;
-                        } else {
-                            node.hint = text;
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(link)?;
-        }
-        linker
-            .func_wrap(
-                host,
-                "ui_prop",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 id: i32,
-                 prop: i32,
-                 value: i32|
-                 -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Ui).map_err(trap)?;
-                    let node = c
-                        .data_mut()
-                        .next
-                        .iter_mut()
-                        .find(|n| n.id == id)
-                        .ok_or_else(|| trap(format!("ui_prop: no node {id}")))?;
-                    node.props.push((prop, value));
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "ui_on",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 id: i32,
-                 event: i32,
-                 callback: i32|
-                 -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Ui).map_err(trap)?;
-                    let node = c
-                        .data_mut()
-                        .next
-                        .iter_mut()
-                        .find(|n| n.id == id)
-                        .ok_or_else(|| trap(format!("ui_on: no node {id}")))?;
-                    node.on.push((event, callback));
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "ui_commit",
-                |mut c: Caller<'_, State>, h: i32| -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Ui).map_err(trap)?;
-                    let s = c.data_mut();
-                    s.tree = std::mem::take(&mut s.next);
-                    s.drawing = false;
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        for name in ["clock_now", "clock_monotonic"] {
-            linker
-                .func_wrap(
-                    host,
-                    name,
-                    move |c: Caller<'_, State>, h: i32| -> Result<i64, wasmi::Error> {
-                        check(&c, h, &Handle::Clock).map_err(trap)?;
-                        let ms = c.data().now;
-                        Ok(if name == "clock_now" {
-                            ms
-                        } else {
-                            ms * 1_000_000
-                        })
-                    },
-                )
-                .map_err(link)?;
-        }
-        linker
-            .func_wrap(
-                host,
-                "clock_sleep",
-                |mut c: Caller<'_, State>, h: i32, ms: i64| -> Result<i32, wasmi::Error> {
-                    check(&c, h, &Handle::Clock).map_err(trap)?;
-                    let s = c.data_mut();
-                    s.next_op += 1;
-                    let op = s.next_op;
-                    let due = s.now + ms.max(0);
-                    s.pending.push(Pending {
-                        gate: false,
-                        op,
-                        due: Some(due),
-                        status: 0,
-                        value: 0,
-                    });
-                    Ok(op)
-                },
-            )
-            .map_err(link)?;
-        // A blocking sleep holds the instance while time passes.
-        linker
-            .func_wrap(
-                host,
-                "clock_sleep_blocking",
-                |mut c: Caller<'_, State>, h: i32, ms: i64| -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Clock).map_err(trap)?;
-                    c.data_mut().now += ms.max(0);
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        // ----- files -----
-        for name in ["files_dir", "dir_subdir"] {
-            linker
-                .func_wrap(
-                    host,
-                    name,
-                    move |mut c: Caller<'_, State>,
-                          h: i32,
-                          ptr: i32,
-                          len: i32|
-                          -> Result<i32, wasmi::Error> {
-                        let base = if name == "files_dir" {
-                            get(&c, h, &Handle::Files).map_err(trap)?;
-                            c.data().root.clone()
-                        } else {
-                            match get(&c, h, &Handle::Dir(PathBuf::new())).map_err(trap)? {
-                                Handle::Dir(p) => p,
-                                _ => unreachable!(),
-                            }
-                        };
-                        let text = read_text(&mut c, ptr, len).map_err(trap)?;
-                        // A bad name gives 0, not a trap (the contract's rule).
-                        if !safe_name(&text) {
-                            return Ok(0);
-                        }
-                        let path = base.join(&text);
-                        if std::fs::create_dir_all(&path).is_err() {
-                            return Ok(0);
-                        }
-                        Ok(c.data_mut().new_handle(Handle::Dir(path)))
-                    },
-                )
-                .map_err(link)?;
-        }
-        for name in ["dir_close", "file_close", "response_close", "gate_close"] {
-            linker
-                .func_wrap(
-                    host,
-                    name,
-                    move |mut c: Caller<'_, State>, h: i32| -> Result<(), wasmi::Error> {
-                        if c.data_mut().handles.remove(&h).is_none() {
-                            return Err(trap(format!("{name}: handle {h} does not exist")));
-                        }
-                        Ok(())
-                    },
-                )
-                .map_err(link)?;
-        }
-        for name in ["dir_open", "dir_create", "dir_remove"] {
-            linker
-                .func_wrap(
-                    host,
-                    name,
-                    move |mut c: Caller<'_, State>,
-                          h: i32,
-                          ptr: i32,
-                          len: i32|
-                          -> Result<i32, wasmi::Error> {
-                        let dir = match get(&c, h, &Handle::Dir(PathBuf::new())).map_err(trap)? {
-                            Handle::Dir(p) => p,
-                            _ => unreachable!(),
-                        };
-                        let text = read_text(&mut c, ptr, len).map_err(trap)?;
-                        if !safe_name(&text) {
-                            return Ok(c.data_mut().op(3, 0));
-                        }
-                        let path = dir.join(&text);
-                        let (status, value) = match name {
-                            "dir_open" if path.is_file() => {
-                                (0, i64::from(c.data_mut().new_handle(Handle::File(path))))
-                            }
-                            "dir_open" => (1, 0),
-                            "dir_create" => match std::fs::write(&path, b"") {
-                                Ok(()) => {
-                                    (0, i64::from(c.data_mut().new_handle(Handle::File(path))))
-                                }
-                                Err(_) => (4, 0),
-                            },
-                            _ => match std::fs::remove_file(&path) {
-                                Ok(()) => (0, 0),
-                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, 0),
-                                Err(_) => (4, 0),
-                            },
-                        };
-                        Ok(c.data_mut().op(status, value))
-                    },
-                )
-                .map_err(link)?;
-        }
-        linker
-            .func_wrap(
-                host,
-                "file_read",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 buf: i32,
-                 len: i32,
-                 offset: i64|
-                 -> Result<i32, wasmi::Error> {
-                    let Handle::File(path) =
-                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let data = std::fs::read(&path).map_err(|e| trap(e.to_string()))?;
-                    let from = (offset.max(0) as usize).min(data.len());
-                    let n = (len.max(0) as usize).min(data.len() - from);
-                    write_mem(&mut c, buf, &data[from..from + n]).map_err(trap)?;
-                    Ok(c.data_mut().op(0, n as i64))
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "file_write",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 ptr: i32,
-                 len: i32,
-                 offset: i64|
-                 -> Result<i32, wasmi::Error> {
-                    let Handle::File(path) =
-                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let bytes = read_bytes(&mut c, ptr, len).map_err(trap)?;
-                    let mut data = std::fs::read(&path).unwrap_or_default();
-                    let at = offset.max(0) as usize;
-                    if data.len() < at + bytes.len() {
-                        data.resize(at + bytes.len(), 0);
-                    }
-                    data[at..at + bytes.len()].copy_from_slice(&bytes);
-                    let (status, value) = match std::fs::write(&path, &data) {
-                        Ok(()) => (0, bytes.len() as i64),
-                        Err(_) => (4, 0),
-                    };
-                    Ok(c.data_mut().op(status, value))
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "file_size",
-                |mut c: Caller<'_, State>, h: i32| -> Result<i32, wasmi::Error> {
-                    let Handle::File(path) =
-                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let (status, value) = match std::fs::metadata(&path) {
-                        Ok(m) => (0, m.len() as i64),
-                        Err(_) => (1, 0),
-                    };
-                    Ok(c.data_mut().op(status, value))
-                },
-            )
-            .map_err(link)?;
-        // The blocking forms (services only). A negative result is
-        // -(status code), the contract's rule for `blocking fn`.
-        linker
-            .func_wrap(
-                host,
-                "file_size_now",
-                |c: Caller<'_, State>, h: i32| -> Result<i64, wasmi::Error> {
-                    let Handle::File(path) =
-                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    Ok(match std::fs::metadata(&path) {
-                        Ok(m) => m.len() as i64,
-                        // Not there: status 1 (`finnesIkke`).
-                        Err(_) => -1,
-                    })
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "file_read_now",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 buf: i32,
-                 len: i32,
-                 offset: i64|
-                 -> Result<i32, wasmi::Error> {
-                    let Handle::File(path) =
-                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let Ok(data) = std::fs::read(&path) else {
-                        return Ok(-4);
-                    };
-                    let from = (offset.max(0) as usize).min(data.len());
-                    let n = (len.max(0) as usize).min(data.len() - from);
-                    write_mem(&mut c, buf, &data[from..from + n]).map_err(trap)?;
-                    Ok(n as i32)
-                },
-            )
-            .map_err(link)?;
-        // ----- net -----
-        linker
-            .func_wrap(
-                host,
-                "net_get",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 ptr: i32,
-                 len: i32|
-                 -> Result<i32, wasmi::Error> {
-                    check(&c, h, &Handle::Net).map_err(trap)?;
-                    let url = read_text(&mut c, ptr, len).map_err(trap)?;
-                    let page = c.data().pages.get(&url).cloned();
-                    let (status, value) = match page {
-                        Some((code, body)) => (
-                            0,
-                            i64::from(c.data_mut().new_handle(Handle::Response {
-                                status: code,
-                                body,
-                                pos: 0,
-                            })),
-                        ),
-                        // The fake network knows no such address.
-                        None => (4, 0),
-                    };
-                    Ok(c.data_mut().op(status, value))
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "response_status",
-                |c: Caller<'_, State>, h: i32| -> Result<i32, wasmi::Error> {
-                    match get(
-                        &c,
-                        h,
-                        &Handle::Response {
-                            status: 0,
-                            body: vec![],
-                            pos: 0,
-                        },
-                    )
-                    .map_err(trap)?
-                    {
-                        Handle::Response { status, .. } => Ok(status),
-                        _ => unreachable!(),
-                    }
-                },
-            )
-            .map_err(link)?;
-        linker
-            .func_wrap(
-                host,
-                "response_read",
-                |mut c: Caller<'_, State>,
-                 h: i32,
-                 buf: i32,
-                 len: i32|
-                 -> Result<i32, wasmi::Error> {
-                    let Handle::Response { body, pos, .. } = get(
-                        &c,
-                        h,
-                        &Handle::Response {
-                            status: 0,
-                            body: vec![],
-                            pos: 0,
-                        },
-                    )
-                    .map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let n = (len.max(0) as usize).min(body.len() - pos);
-                    write_mem(&mut c, buf, &body[pos..pos + n]).map_err(trap)?;
-                    if let Some(Handle::Response { pos, .. }) = c.data_mut().handles.get_mut(&h) {
-                        *pos += n;
-                    }
-                    Ok(c.data_mut().op(0, n as i64))
-                },
-            )
-            .map_err(link)?;
-        // ----- gates -----
-        let w = world.clone();
-        linker
-            .func_wrap(
-                host,
-                "gate_call",
-                move |mut c: Caller<'_, State>,
-                      h: i32,
-                      ptr: i32,
-                      len: i32,
-                      rptr: i32,
-                      rcap: i32|
-                      -> Result<i32, wasmi::Error> {
-                    let Handle::Gate(service) =
-                        get(&c, h, &Handle::Gate(String::new())).map_err(trap)?
-                    else {
-                        unreachable!()
-                    };
-                    let bytes = read_bytes(&mut c, ptr, len).map_err(trap)?;
-                    let op = c.data_mut().gate_op();
-                    let request = {
-                        let mut sh = w.shared.lock().expect("world");
-                        sh.next_request += 1;
-                        let request = sh.next_request;
-                        sh.calls.insert(
-                            request,
-                            Call {
-                                client: id,
-                                op,
-                                service: service.clone(),
-                                reply_ptr: rptr,
-                                reply_cap: rcap,
-                            },
-                        );
-                        request
-                    };
-                    w.deliver(&service, request, &bytes);
-                    Ok(op)
-                },
-            )
-            .map_err(link)?;
-        let w = world.clone();
-        linker
-            .func_wrap(
-                host,
-                "gate_reply",
-                move |mut c: Caller<'_, State>,
-                      h: i32,
-                      request: i32,
-                      status: i32,
-                      ptr: i32,
-                      len: i32|
-                      -> Result<(), wasmi::Error> {
-                    check(&c, h, &Handle::Gate(String::new())).map_err(trap)?;
-                    let bytes = if len > 0 {
-                        read_bytes(&mut c, ptr, len).map_err(trap)?
-                    } else {
-                        Vec::new()
-                    };
-                    let mut sh = w.shared.lock().expect("world");
-                    let call = sh
-                        .calls
-                        .remove(&request)
-                        .ok_or_else(|| trap(format!("gate_reply: no request {request}")))?;
-                    sh.replies.push(Reply {
-                        client: call.client,
-                        op: call.op,
-                        status,
-                        bytes,
-                        reply_ptr: call.reply_ptr,
-                        reply_cap: call.reply_cap,
-                    });
-                    Ok(())
-                },
-            )
-            .map_err(link)?;
-        let instance = linker
-            .instantiate_and_start(&mut store, &module)
-            .map_err(|e| format!("instantiation failed: {e}"))?;
-        Ok(App {
-            store,
-            instance,
-            id,
-            world: world.clone(),
-        })
+    /// Calls an export with the given arguments.
+    fn invoke(&mut self, name: &str, args: &[Value]) -> R<Vec<Value>> {
+        self.instance
+            .export_func(name)
+            .ok_or_else(|| format!("no usable '{name}' export: no such export"))?;
+        self.instance
+            .invoke(&mut self.state, name, args)
+            .map_err(|t| format!("trap: {t}"))
     }
 
     fn call0(&mut self, name: &str) -> R<()> {
-        let f = self
-            .instance
-            .get_typed_func::<(), ()>(&self.store, name)
-            .map_err(|e| format!("no usable '{name}' export: {e}"))?;
-        f.call(&mut self.store, ())
-            .map_err(|e| format!("trap: {e}"))
+        self.invoke(name, &[]).map(|_| ())
     }
 
     /// Calls `start`: the app draws its first picture.
@@ -912,12 +750,12 @@ impl App {
 
     /// Everything the app logged (with `print` or a `Log` handle).
     pub fn log(&self) -> &str {
-        &self.store.data().log
+        &self.state.log
     }
 
     /// The current UI tree.
     pub fn nodes(&self) -> &[Node] {
-        &self.store.data().tree
+        &self.state.tree
     }
 
     /// The UI tree as text, one node per line, children indented.
@@ -962,53 +800,49 @@ impl App {
             }
         }
         let mut out = String::new();
-        walk(&self.store.data().tree, 0, 0, &mut out);
+        walk(&self.state.tree, 0, 0, &mut out);
         out
     }
 
     fn fire(&mut self, event: i32, callback: i32, data: Option<&str>) -> R<()> {
+        let _ = event;
         match data {
-            None => {
-                let f = self
-                    .instance
-                    .get_typed_func::<(i32, i32, i32), ()>(&self.store, "ui_event")
-                    .map_err(|e| format!("no usable 'ui_event' export: {e}"))?;
-                let _ = event;
-                f.call(&mut self.store, (callback, 0, 0))
-                    .map_err(|e| format!("trap: {e}"))
-            }
+            None => self
+                .invoke(
+                    "ui_event",
+                    &[Value::i32(callback), Value::i32(0), Value::i32(0)],
+                )
+                .map(|_| ()),
             Some(text) => {
-                let alloc = self
-                    .instance
-                    .get_typed_func::<i32, i32>(&self.store, "alloc")
-                    .map_err(|e| format!("no usable 'alloc' export: {e}"))?;
-                let ptr = alloc
-                    .call(&mut self.store, text.len() as i32)
-                    .map_err(|e| format!("trap: {e}"))?;
-                let mem = self
-                    .instance
-                    .get_memory(&self.store, "memory")
-                    .ok_or("no memory")?;
-                mem.write(&mut self.store, ptr as usize, text.as_bytes())
-                    .map_err(|e| e.to_string())?;
-                let f = self
-                    .instance
-                    .get_typed_func::<(i32, i32, i32), ()>(&self.store, "ui_event")
-                    .map_err(|e| format!("no usable 'ui_event' export: {e}"))?;
-                f.call(&mut self.store, (callback, ptr, text.len() as i32))
-                    .map_err(|e| format!("trap: {e}"))
+                let ptr = self
+                    .invoke("alloc", &[Value::i32(text.len() as i32)])?
+                    .first()
+                    .and_then(|v| v.as_i32())
+                    .ok_or("alloc returned nothing")?;
+                self.instance
+                    .memory_mut()
+                    .write(ptr as u32 as usize, text.as_bytes())
+                    .map_err(|_| "buffer is outside memory".to_string())?;
+                self.invoke(
+                    "ui_event",
+                    &[
+                        Value::i32(callback),
+                        Value::i32(ptr),
+                        Value::i32(text.len() as i32),
+                    ],
+                )
+                .map(|_| ())
             }
         }
     }
 
     /// Calls `ui_event` with any numbers at all (for tests that attack the module).
     pub fn event_raw(&mut self, callback: i32, ptr: i32, len: i32) -> R<()> {
-        let f = self
-            .instance
-            .get_typed_func::<(i32, i32, i32), ()>(&self.store, "ui_event")
-            .map_err(|e| format!("no usable 'ui_event' export: {e}"))?;
-        f.call(&mut self.store, (callback, ptr, len))
-            .map_err(|e| format!("trap: {e}"))
+        self.invoke(
+            "ui_event",
+            &[Value::i32(callback), Value::i32(ptr), Value::i32(len)],
+        )
+        .map(|_| ())
     }
 
     /// The callback a node (found by `find`) registered for `event`.
@@ -1045,10 +879,9 @@ impl App {
     /// Toggles the checkbox that is the `index`-th one on screen.
     pub fn toggle(&mut self, index: usize) -> R<()> {
         let boxes: Vec<&Node> = self.nodes().iter().filter(|n| n.kind == 6).collect();
-        let node = boxes
+        let cb = boxes
             .get(index)
-            .ok_or_else(|| format!("no checkbox {index} on screen"))?;
-        let cb = node
+            .ok_or_else(|| format!("no checkbox {index} on screen"))?
             .on
             .iter()
             .find(|(e, _)| *e == 1)
@@ -1059,48 +892,50 @@ impl App {
 
     /// Moves the clock to `ms` milliseconds since 1970 (what `Clock.nå` gives).
     pub fn set_time(&mut self, ms: i64) {
-        self.store.data_mut().now = ms;
+        self.state.now = ms;
     }
 
     /// Moves the clock forward by `ms` and answers every sleep that is due,
     /// earliest first (the app may start new ones, which are answered too
     /// if they are due as well).
     pub fn advance(&mut self, ms: i64) -> R<()> {
-        let target = self.store.data().now + ms;
-        self.world.clone().advance_services(ms);
+        self.state.world.clone().advance_services(ms);
+        self.advance_own(ms)
+    }
+
+    /// Moves this instance's clock and answers its own sleeps, without
+    /// moving the world (the services' own clocks are moved this way).
+    fn advance_own(&mut self, ms: i64) -> R<()> {
+        let target = self.state.now + ms;
         self.settle()?;
         loop {
-            let next = {
-                let s = self.store.data();
-                s.pending
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, p)| p.due.is_some_and(|d| d <= target))
-                    .min_by_key(|(_, p)| (p.due, p.op))
-                    .map(|(i, _)| i)
-            };
+            let next = self
+                .state
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.due.is_some_and(|d| d <= target))
+                .min_by_key(|(_, p)| (p.due, p.op))
+                .map(|(i, _)| i);
             let Some(i) = next else { break };
-            let p = self.store.data_mut().pending.remove(i);
+            let p = self.state.pending.remove(i);
             // Time stands at the moment the sleep was due while it is answered.
             if let Some(d) = p.due {
-                let s = self.store.data_mut();
-                s.now = s.now.max(d);
+                self.state.now = self.state.now.max(d);
             }
             self.answer(p.op, p.status, p.value)?;
         }
-        self.store.data_mut().now = target;
+        self.state.now = target;
         Ok(())
     }
 
-    /// Calls the module's `resume` for an operation.
     /// Answers an operation with anything at all (for tests that attack the module).
     pub fn answer(&mut self, op: i32, status: i32, value: i64) -> R<()> {
-        let f = self
-            .instance
-            .get_typed_func::<(i32, i32, i64), ()>(&self.store, "resume")
-            .map_err(|e| format!("no usable 'resume' export: {e}"))?;
-        f.call(&mut self.store, (op, status, value))
-            .map_err(|e| format!("trap: {e}"))
+        self.invoke(
+            "resume",
+            &[Value::i32(op), Value::i32(status), Value::i64(value)],
+        )
+        .map(|_| ())
     }
 
     /// Answers every operation that is ready (file and network operations
@@ -1109,12 +944,10 @@ impl App {
     pub fn settle(&mut self) -> R<()> {
         loop {
             // Services may have work of their own, and replies may be waiting.
-            let world = self.world.clone();
-            world.settle_services();
+            self.state.world.clone().settle_services();
             let got = self.take_replies()?;
             let next = self
-                .store
-                .data()
+                .state
                 .pending
                 .iter()
                 .enumerate()
@@ -1123,7 +956,7 @@ impl App {
                 .map(|(i, _)| i);
             match next {
                 Some(i) => {
-                    let p = self.store.data_mut().pending.remove(i);
+                    let p = self.state.pending.remove(i);
                     self.answer(p.op, p.status, p.value)?;
                 }
                 None if got => {}
@@ -1135,28 +968,26 @@ impl App {
     /// Hands the replies the services have sent to the calls of this app.
     fn take_replies(&mut self) -> R<bool> {
         let mine: Vec<Reply> = {
-            let mut sh = self.world.shared.lock().expect("world");
+            let mut sh = self.state.world.shared.lock().expect("world");
             let (mine, rest) = std::mem::take(&mut sh.replies)
                 .into_iter()
-                .partition(|r| r.client == self.id);
+                .partition(|r| r.client == self.state.id);
             sh.replies = rest;
             mine
         };
         let any = !mine.is_empty();
         for r in mine {
-            self.store.data_mut().pending.retain(|p| p.op != r.op);
+            self.state.pending.retain(|p| p.op != r.op);
             if r.status != 0 {
                 self.answer(r.op, r.status, 0)?;
             } else if r.bytes.len() as i64 > i64::from(r.reply_cap) {
                 // A reply that does not fit the room the caller made.
                 self.answer(r.op, 4, 0)?;
             } else {
-                let mem = self
-                    .instance
-                    .get_memory(&self.store, "memory")
-                    .ok_or("no memory")?;
-                mem.write(&mut self.store, r.reply_ptr as u32 as usize, &r.bytes)
-                    .map_err(|e| e.to_string())?;
+                self.instance
+                    .memory_mut()
+                    .write(r.reply_ptr as u32 as usize, &r.bytes)
+                    .map_err(|_| "buffer is outside memory".to_string())?;
                 self.answer(r.op, 0, r.bytes.len() as i64)?;
             }
         }
@@ -1168,60 +999,53 @@ impl App {
     /// Delivers a request with these exact bytes (for tests that attack the module).
     pub fn deliver_request(&mut self, request: i32, bytes: &[u8]) -> R<()> {
         // A service may block: every message gets a big budget of its own.
-        self.store
-            .set_fuel(crate::SERVICE_FUEL)
-            .map_err(|e| e.to_string())?;
-        let gate = self
-            .store
-            .data_mut()
-            .new_handle(Handle::Gate(String::new()));
-        let alloc = self
-            .instance
-            .get_typed_func::<i32, i32>(&self.store, "alloc")
-            .map_err(|e| format!("no usable 'alloc' export: {e}"))?;
-        let ptr = alloc
-            .call(&mut self.store, bytes.len() as i32)
-            .map_err(|e| format!("trap: {e}"))?;
-        let mem = self
-            .instance
-            .get_memory(&self.store, "memory")
-            .ok_or("no memory")?;
-        mem.write(&mut self.store, ptr as usize, bytes)
-            .map_err(|e| e.to_string())?;
-        let f = self
-            .instance
-            .get_typed_func::<(i32, i32, i32, i32), ()>(&self.store, "gate_message")
-            .map_err(|e| format!("no usable 'gate_message' export: {e}"))?;
-        f.call(&mut self.store, (gate, request, ptr, bytes.len() as i32))
-            .map_err(|e| format!("trap: {e}"))
+        self.instance.set_fuel(crate::SERVICE_FUEL);
+        let gate = self.state.new_handle(Handle::Gate(String::new()));
+        let ptr = self
+            .invoke("alloc", &[Value::i32(bytes.len() as i32)])?
+            .first()
+            .and_then(|v| v.as_i32())
+            .ok_or("alloc returned nothing")?;
+        self.instance
+            .memory_mut()
+            .write(ptr as u32 as usize, bytes)
+            .map_err(|_| "buffer is outside memory".to_string())?;
+        self.invoke(
+            "gate_message",
+            &[
+                Value::i32(gate),
+                Value::i32(request),
+                Value::i32(ptr),
+                Value::i32(bytes.len() as i32),
+            ],
+        )
+        .map(|_| ())
     }
 
     /// The app's own storage area on disk (what `Files` is).
     pub fn files_path(&self) -> &std::path::Path {
-        &self.store.data().root
+        &self.state.root
     }
 
     /// Makes `url` known to the fake network.
     pub fn set_page(&mut self, url: &str, status: i32, body: &str) {
-        self.store
-            .data_mut()
+        self.state
             .pages
             .insert(url.to_string(), (status, body.as_bytes().to_vec()));
     }
 
     /// How many operations the app is waiting for.
     pub fn pending_ops(&self) -> usize {
-        self.store.data().pending.len()
+        self.state.pending.len()
     }
 
     /// How many heap objects the module still holds (it reports this
     /// itself), for leak tests.
     pub fn live(&mut self) -> Option<i32> {
-        let f = self
-            .instance
-            .get_typed_func::<(), i32>(&self.store, varde_rt::LIVE_EXPORT)
-            .ok()?;
-        f.call(&mut self.store, ()).ok()
+        self.instance.export_func(varde_rt::LIVE_EXPORT)?;
+        self.invoke(varde_rt::LIVE_EXPORT, &[])
+            .ok()
+            .and_then(|v| v.first().and_then(|v| v.as_i32()))
     }
 }
 
@@ -1420,11 +1244,9 @@ impl World {
                 sh.services.get_mut(&name).and_then(|s| s.app.take())
             };
             let Some(mut app) = taken else { continue };
-            // The service's own clock moves with the world's (without
-            // advancing the world twice).
-            let world = std::mem::take(&mut app.world);
-            let result = app.advance(ms);
-            app.world = world;
+            // The service's own clock moves with the world's, but the world
+            // itself is not moved again (and stays reachable in `state`).
+            let result = app.advance_own(ms);
             match result {
                 Ok(()) => {
                     if let Some(slot) = self.shared.lock().expect("world").services.get_mut(&name) {
