@@ -142,6 +142,13 @@ fn note_type(types: &mut Vec<ValType>, n_regs: &mut usize, r: Reg, ty: ValType) 
 
 /// Allocates registers and frame slots for one lowered function.
 pub fn allocate(fun: &Function) -> Allocation {
+    allocate_with(fun, INT_REGISTERS, FLOAT_REGISTERS)
+}
+
+/// The same, with a given number of registers per class. A backend that keeps
+/// float values in the frame only passes zero float registers, which turns
+/// every float value into a slot.
+pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usize) -> Allocation {
     let n_blocks = fun.blocks.len();
     let mut n_regs = 0usize;
     let mut types: Vec<ValType> = Vec::new();
@@ -310,8 +317,8 @@ pub fn allocate(fun: &Function) -> Allocation {
     order.sort_by_key(|r| (intervals[r.0 as usize].start, r.0));
     let mut regs: Vec<Option<PhysReg>> = vec![None; n_regs];
     let mut slots: Vec<Option<u32>> = vec![None; n_regs];
-    let mut free_int: Vec<u8> = (0..INT_REGISTERS as u8).rev().collect();
-    let mut free_float: Vec<u8> = (0..FLOAT_REGISTERS as u8).rev().collect();
+    let mut free_int: Vec<u8> = (0..int_registers as u8).rev().collect();
+    let mut free_float: Vec<u8> = (0..float_registers as u8).rev().collect();
     struct Active {
         end: u32,
         reg: Reg,

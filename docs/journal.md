@@ -275,3 +275,10 @@
 - Testene dekker også minne rundt (`store`/`load` av 2.5), et kall som returnerer 6.25, og en `f64`-parameter som kommer fram gjennom trampolinen.
 - `f32` og x86-64-flyttall avvises fortsatt eksplisitt med `Unsupported`.
 - 57 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 9): f64 på x86-64
+- Flyttall på x86-64 (D50) med SSE: `movsd`, `addsd`/`subsd`/`mulsd`/`divsd`, `sqrtsd`, `andpd`/`xorpd` for `abs`/`neg`, `ucomisd` for sammenligningene, `min`/`max` som en liten grein (NaN gir NaN, og `orpd`/`andpd` velger riktig nullfortegn), og `movsd` for minne og globale.
+- Ingen SSE-register allokeres: flyttall ligger i rammen og går gjennom `xmm14`/`xmm15`, så prolog og epilog er uendret. `regalloc` fikk `allocate_with(fun, ints, floats)`, og x86-64 ber om null flyttallregistre.
+- Emulatoren dekker nå `movsd` (både veier), `addsd`/`subsd`/`mulsd`/`divsd`, `sqrtsd`, `andpd`/`orpd`/`xorpd`, `ucomisd` og `movq` mellom heltalls- og SSE-register. `ucomisd` lagrer CF/ZF/PF for seg, fordi heltallsflaggtuppelen ikke kan uttrykke «uordnet».
+- To ekte feil underveis: `fcmp` ble nullet ved starten av hver instruksjon, så `setnp` etter `ucomisd` mistet paritetsflagget (nå nuller heltallsflaggskaperne det i stedet), og emulatoren manglet `0x5E`, så `divsd` ble kjørt som `maxsd`.
+- 60 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 22 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

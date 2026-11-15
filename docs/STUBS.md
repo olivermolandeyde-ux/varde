@@ -38,11 +38,12 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
-- flyttall: konstanter, regning, sammenligning, konverteringer (oppgave 3 for ARM64-pariteten, se `docs/milestones/v7.md`)
+- flyttall på x86-64 er kodet for `f64` (D50); `f32`, `copysign` og konverteringene mangler
 - `clz`, `ctz`, `popcnt`
-- `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`/`f64`-last og -lagring avvises fortsatt sammen med resten av flyttallene
+- `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`-last og -lagring avvises fortsatt sammen med resten av `f32`
 - kall av importerte vertsfunksjoner (oppgave 7)
 - flere enn seks argumenter eller seks resultater i ett kall
 - feller skriver en kode i instansord 3 og returnerer gjennom funksjonens trap-stub (D46); kodene er dokumentert i `crates/varde-aot/src/lib.rs`
 - tabellen for `call_indirect` fylles av kjøretiden (oppgave 7); koderen leser adresse og lengde fra instansord 4 og 5
 - x86-64-emulatoren i `crates/varde-aot/tests/emu.rs` dekker bare det koderen sender ut i dag (heltall, ramme, kall); den utvides i takt med memory, flyttall og sikkerhet
+- **V7, x86-64-flyttall:** flyttall går via rammen med to skrapregistre (D50). Det er riktig, men hver operasjon koster to `movsd` ekstra; en allokator med SSE-registre er optimalisering for senere.

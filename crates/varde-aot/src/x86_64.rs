@@ -20,8 +20,10 @@
 //! so a trap unwinds like a return and the host reads the code once the
 //! outermost call is back.
 //!
-//! Float values, `clz`/`ctz`/`popcnt`, `call_indirect`, host calls and the
-//! float conversions are not encoded yet; they are listed in `docs/STUBS.md`.
+//! Float values live in the frame and are moved through two scratch SSE
+//! registers, so no SSE register has to be saved around a call (D50). `f32`,
+//! `clz`/`ctz`/`popcnt`, host calls and the float conversions are not encoded
+//! yet; they are listed in `docs/STUBS.md`.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -48,6 +50,13 @@ pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 1
 
 /// Where a call returns its results, in order.
 const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
+
+/// The scratch SSE registers: the first and second operand of an instruction.
+const XMM_A: u8 = 14;
+const XMM_B: u8 = 15;
+
+/// Where a call returns its float results, in order.
+const FLOAT_RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with ARM64: 0 the memory base, 1 the memory
@@ -303,6 +312,76 @@ impl Asm {
         self.emit(0x58 + (r & 7));
     }
 
+    /// An SSE instruction with two register operands.
+    fn sse_rr(&mut self, prefix: u8, opcode: u8, reg: u8, rm: u8) {
+        self.emit(prefix);
+        self.rex(false, reg, rm);
+        self.emit(0x0F);
+        self.emit(opcode);
+        self.modrm_rr(reg, rm);
+    }
+
+    fn movsd_rr(&mut self, dst: u8, src: u8) {
+        self.sse_rr(0xF2, 0x10, dst, src);
+    }
+
+    fn movsd_load(&mut self, dst: u8, base: u8, disp: i32) {
+        self.emit(0xF2);
+        self.rex(false, dst, base);
+        self.emit(0x0F);
+        self.emit(0x10);
+        self.modrm_mem(dst, base, disp);
+    }
+
+    fn movsd_store(&mut self, src: u8, base: u8, disp: i32) {
+        self.emit(0xF2);
+        self.rex(false, src, base);
+        self.emit(0x0F);
+        self.emit(0x11);
+        self.modrm_mem(src, base, disp);
+    }
+
+    /// `movq xmm, r64`, which carries a float as raw bits.
+    fn movq_xmm_gpr(&mut self, xmm: u8, gpr: u8) {
+        self.emit(0x66);
+        self.rex(true, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x6E);
+        self.modrm_rr(xmm, gpr);
+    }
+
+    /// `movq r64, xmm`.
+    fn movq_gpr_xmm(&mut self, gpr: u8, xmm: u8) {
+        self.emit(0x66);
+        self.rex(true, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x7E);
+        self.modrm_rr(xmm, gpr);
+    }
+
+    /// A packed-double instruction, used for the bit tricks behind `abs`,
+    /// `neg` and the equal case of `min`/`max`.
+    fn pd(&mut self, opcode: u8, dst: u8, src: u8) {
+        self.sse_rr(0x66, opcode, dst, src);
+    }
+
+    /// A scalar-double instruction such as `addsd`, `minsd` or `sqrtsd`.
+    fn sd(&mut self, opcode: u8, dst: u8, src: u8) {
+        self.sse_rr(0xF2, opcode, dst, src);
+    }
+
+    fn ucomisd(&mut self, a: u8, b: u8) {
+        self.pd(0x2E, a, b);
+    }
+
+    /// `movzx r32, r8` for the byte a `setcc` wrote.
+    fn movzx8(&mut self, dst: u8) {
+        self.rex(false, dst, dst);
+        self.emit(0x0F);
+        self.emit(0xB6);
+        self.modrm_rr(dst, dst);
+    }
+
     fn sub_rsp(&mut self, n: u32) {
         if n == 0 {
             return;
@@ -458,8 +537,29 @@ impl Ctx<'_> {
         self.alloc.types[r.0 as usize] == ValType::I64
     }
 
+    fn is_float(&self, r: Reg) -> bool {
+        !self.is_int(r)
+    }
+
+    /// Loads a float into `xmm`. Float values always live in the frame, so
+    /// they are never in an integer register.
+    fn read_float(&self, asm: &mut Asm, r: Reg, xmm: u8) {
+        match self.loc(r) {
+            Loc::Slot(off) => asm.movsd_load(xmm, RBP, off),
+            Loc::Reg(_) => unreachable!("a float in an integer register"),
+        }
+    }
+
+    fn write_float(&self, asm: &mut Asm, r: Reg, xmm: u8) {
+        match self.loc(r) {
+            Loc::Slot(off) => asm.movsd_store(xmm, RBP, off),
+            Loc::Reg(_) => unreachable!("a float in an integer register"),
+        }
+    }
+
     /// Loads a value into `scratch`, returning the register to read it from.
     fn read(&self, asm: &mut Asm, r: Reg, scratch: u8) -> u8 {
+        assert!(!self.is_float(r), "a float read on the integer path");
         match self.loc(r) {
             Loc::Reg(x) => x,
             Loc::Slot(off) => {
@@ -471,6 +571,7 @@ impl Ctx<'_> {
 
     /// Stores `src` into the value's home.
     fn write(&self, asm: &mut Asm, r: Reg, src: u8) {
+        assert!(!self.is_float(r), "a float written on the integer path");
         match self.loc(r) {
             Loc::Reg(x) => {
                 if x != src {
@@ -506,15 +607,18 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
 }
 
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
-    if fun.ty.params.iter().any(|t| !is_integer(*t)) {
-        return Err(Unsupported::new("a float argument"));
+    if fun.ty.params.contains(&ValType::F32) || fun.ty.results.contains(&ValType::F32) {
+        return Err(Unsupported::new("an f32 argument or result"));
     }
-    if fun.ty.results.iter().any(|t| !is_integer(*t)) {
-        return Err(Unsupported::new("a float result"));
-    }
-    let alloc = regalloc::allocate(fun);
+    // No SSE register is allocatable: a float value lives in its frame slot
+    // and passes through the scratch registers (D50).
+    let alloc = regalloc::allocate_with(fun, regalloc::INT_REGISTERS, 0);
     let mut saved: Vec<u8> = Vec::new();
-    for p in alloc.regs.iter().flatten() {
+    for (i, p) in alloc.regs.iter().enumerate() {
+        let Some(p) = p else { continue };
+        if !is_integer(alloc.types[i]) {
+            continue;
+        }
         let x = INT_MAP[p.0 as usize];
         if !saved.contains(&x) {
             saved.push(x);
@@ -549,8 +653,13 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     asm.place(fits);
     for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
         let at = 16 + 8 * i as i32;
-        asm.load_mem(RAX, RBP, at, ctx.wide(*p));
-        ctx.write(asm, *p, RAX);
+        if ctx.is_int(*p) {
+            asm.load_mem(RAX, RBP, at, ctx.wide(*p));
+            ctx.write(asm, *p, RAX);
+        } else {
+            asm.movsd_load(XMM_A, RBP, at);
+            ctx.write_float(asm, *p, XMM_A);
+        }
     }
 
     let mut labels: Vec<u32> = Vec::new();
@@ -581,27 +690,45 @@ fn encode_inst(
     inst: &crate::Inst,
     imports: u32,
 ) -> Result<(), Unsupported> {
-    if inst.dst_ty.iter().any(|t| !is_integer(*t)) {
-        return Err(Unsupported::new("a float value"));
+    if inst
+        .dst_ty
+        .iter()
+        .chain(inst.src.iter().map(|r| &ctx.alloc.types[r.0 as usize]))
+        .any(|t| *t == ValType::F32)
+    {
+        return Err(Unsupported::new("an f32 value"));
     }
     match &inst.op {
-        Op::Const(c) => {
-            let (imm, w) = match c {
-                Const::I32(v) => (*v as i64, false),
-                Const::I64(v) => (*v, true),
-                Const::F32(_) | Const::F64(_) => {
-                    return Err(Unsupported::new("a float constant"));
-                }
-            };
-            asm.mov_imm(RAX, imm, w);
-            ctx.write(asm, inst.dst[0], RAX);
-        }
+        Op::Const(c) => match c {
+            Const::F32(_) => return Err(Unsupported::new("an f32 constant")),
+            Const::F64(v) => {
+                asm.mov_imm(RAX, *v as i64, true);
+                asm.movq_xmm_gpr(XMM_A, RAX);
+                ctx.write_float(asm, inst.dst[0], XMM_A);
+            }
+            Const::I32(v) => {
+                asm.mov_imm(RAX, *v as i64, false);
+                ctx.write(asm, inst.dst[0], RAX);
+            }
+            Const::I64(v) => {
+                asm.mov_imm(RAX, *v, true);
+                ctx.write(asm, inst.dst[0], RAX);
+            }
+        },
         Op::Copy => {
-            let src = ctx.read(asm, inst.src[0], RAX);
-            ctx.write(asm, inst.dst[0], src);
+            if ctx.is_float(inst.dst[0]) {
+                ctx.read_float(asm, inst.src[0], XMM_A);
+                ctx.write_float(asm, inst.dst[0], XMM_A);
+            } else {
+                let src = ctx.read(asm, inst.src[0], RAX);
+                ctx.write(asm, inst.dst[0], src);
+            }
         }
         Op::Num(op) => encode_num(asm, ctx, inst, *op)?,
         Op::Select => {
+            if ctx.is_float(inst.dst[0]) {
+                return Err(Unsupported::new("a float select"));
+            }
             let wide = ctx.wide(inst.dst[0]);
             let a = ctx.read(asm, inst.src[0], RAX);
             asm.mov_rr(R11, a, wide);
@@ -613,12 +740,22 @@ fn encode_inst(
         }
         Op::GlobalGet(i) => {
             let dst = inst.dst[0];
-            asm.load_mem(RAX, R15, GLOBALS + 8 * *i as i32, ctx.wide(dst));
-            ctx.write(asm, dst, RAX);
+            if ctx.is_float(dst) {
+                asm.movsd_load(XMM_A, R15, GLOBALS + 8 * *i as i32);
+                ctx.write_float(asm, dst, XMM_A);
+            } else {
+                asm.load_mem(RAX, R15, GLOBALS + 8 * *i as i32, ctx.wide(dst));
+                ctx.write(asm, dst, RAX);
+            }
         }
         Op::GlobalSet(i) => {
-            let src = ctx.read(asm, inst.src[0], RAX);
-            asm.store_mem(src, R15, GLOBALS + 8 * *i as i32, ctx.wide(inst.src[0]));
+            if ctx.is_float(inst.src[0]) {
+                ctx.read_float(asm, inst.src[0], XMM_A);
+                asm.movsd_store(XMM_A, R15, GLOBALS + 8 * *i as i32);
+            } else {
+                let src = ctx.read(asm, inst.src[0], RAX);
+                asm.store_mem(src, R15, GLOBALS + 8 * *i as i32, ctx.wide(inst.src[0]));
+            }
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
         Op::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
@@ -661,6 +798,12 @@ fn compare(op: u8) -> Option<u8> {
 }
 
 fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
+    if (0x8B..=0x98).contains(&op) {
+        return Err(Unsupported::new("an f32 operation"));
+    }
+    if (0x99..=0xA6).contains(&op) || (0x61..=0x66).contains(&op) {
+        return encode_float_num(asm, ctx, inst, op);
+    }
     let dst = inst.dst[0];
     let wide = match op {
         0x50..=0x5A | 0x79..=0x8A => true,
@@ -724,6 +867,128 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         }
         _ => return Err(Unsupported::new("this numeric operation")),
     }
+    Ok(())
+}
+
+/// `setcc cc` masked with "ordered", which is what `eq`, `lt` and `le` need:
+/// `ucomisd` sets CF and ZF for an unordered pair, and only parity tells the
+/// two cases apart.
+fn ordered(asm: &mut Asm, cc: u8, combine: u8) {
+    asm.setcc(0xB);
+    asm.movzx8(RAX);
+    asm.mov_rr(R11, RAX, false);
+    asm.setcc(cc);
+    asm.movzx8(RAX);
+    asm.alu(combine, RAX, R11, false);
+}
+
+/// `setcc cc` combined with "unordered", which is what `ne` needs.
+fn unordered_or(asm: &mut Asm, cc: u8, combine: u8) {
+    asm.setcc(0xA);
+    asm.movzx8(RAX);
+    asm.mov_rr(R11, RAX, false);
+    asm.setcc(cc);
+    asm.movzx8(RAX);
+    asm.alu(combine, RAX, R11, false);
+}
+
+/// The float instructions: `f64` arithmetic, `abs`/`neg`/`sqrt`, the six
+/// comparisons with their NaN rules, and `min`/`max`.
+fn encode_float_num(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: u8,
+) -> Result<(), Unsupported> {
+    let dst = inst.dst[0];
+    match op {
+        0x61..=0x66 => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            ctx.read_float(asm, inst.src[1], XMM_B);
+            asm.ucomisd(XMM_A, XMM_B);
+            match op {
+                // equal and ordered
+                0x61 => ordered(asm, 0x4, 0x21),
+                // not equal or unordered
+                0x62 => unordered_or(asm, 0x5, 0x09),
+                // below and ordered
+                0x63 => ordered(asm, 0x2, 0x21),
+                // above; `seta` is already false for an unordered pair
+                0x64 => {
+                    asm.setcc(0x7);
+                    asm.movzx8(RAX);
+                }
+                // below or equal, and ordered
+                0x65 => ordered(asm, 0x6, 0x21),
+                // above or equal
+                0x66 => {
+                    asm.setcc(0x3);
+                    asm.movzx8(RAX);
+                }
+                _ => unreachable!(),
+            }
+            ctx.write(asm, dst, RAX);
+            return Ok(());
+        }
+        0x99 | 0x9A => {
+            // `abs` clears the sign bit, `neg` flips it.
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            let mask: i64 = if op == 0x99 {
+                0x7FFF_FFFF_FFFF_FFFF
+            } else {
+                i64::MIN
+            };
+            asm.mov_imm(RAX, mask, true);
+            asm.movq_xmm_gpr(XMM_B, RAX);
+            asm.pd(if op == 0x99 { 0x54 } else { 0x57 }, XMM_A, XMM_B);
+        }
+        0x9F => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            asm.sd(0x51, XMM_A, XMM_A);
+        }
+        0xA0..=0xA3 => {
+            let opcode = match op {
+                0xA0 => 0x58,
+                0xA1 => 0x5C,
+                0xA2 => 0x59,
+                _ => 0x5E,
+            };
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            ctx.read_float(asm, inst.src[1], XMM_B);
+            asm.sd(opcode, XMM_A, XMM_B);
+        }
+        0xA4 | 0xA5 => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            ctx.read_float(asm, inst.src[1], XMM_B);
+            asm.ucomisd(XMM_A, XMM_B);
+            let take_b = asm.label();
+            let unordered = asm.label();
+            let done = asm.label();
+            asm.jcc_label(0xA, unordered);
+            // `jb` is a < b and `ja` is a > b; the equal case falls through to
+            // the bit trick that picks the zero sign the specification asks
+            // for: the union keeps -0 for min, the intersection keeps +0 for
+            // max.
+            if op == 0xA4 {
+                asm.jcc_label(0x2, done);
+                asm.jcc_label(0x7, take_b);
+                asm.pd(0x56, XMM_A, XMM_B);
+            } else {
+                asm.jcc_label(0x7, done);
+                asm.jcc_label(0x2, take_b);
+                asm.pd(0x54, XMM_A, XMM_B);
+            }
+            asm.jmp_label(done);
+            asm.place(take_b);
+            asm.movsd_rr(XMM_A, XMM_B);
+            asm.jmp_label(done);
+            asm.place(unordered);
+            asm.sd(0x58, XMM_A, XMM_B);
+            asm.place(done);
+        }
+        _ => return Err(Unsupported::new("this float operation")),
+    }
+    ctx.write_float(asm, dst, XMM_A);
     Ok(())
 }
 
@@ -821,7 +1086,13 @@ fn encode_load(
         LoadOp::I64U16 => (2, false, true),
         LoadOp::I64S32 => (4, true, true),
         LoadOp::I64U32 => (4, false, true),
-        LoadOp::F32 | LoadOp::F64 => return Err(Unsupported::new("a float load")),
+        LoadOp::F32 => return Err(Unsupported::new("an f32 load")),
+        LoadOp::F64 => {
+            address(asm, ctx, inst.src[0], mem.offset, 8);
+            asm.movsd_load(XMM_A, R11, 0);
+            ctx.write_float(asm, inst.dst[0], XMM_A);
+            return Ok(());
+        }
     };
     address(asm, ctx, inst.src[0], mem.offset, bytes);
     match (bytes, signed) {
@@ -848,7 +1119,13 @@ fn encode_store(
         StoreOp::I64 => 8,
         StoreOp::I32_8 | StoreOp::I64_8 => 1,
         StoreOp::I32_16 | StoreOp::I64_16 => 2,
-        StoreOp::F32 | StoreOp::F64 => return Err(Unsupported::new("a float store")),
+        StoreOp::F32 => return Err(Unsupported::new("an f32 store")),
+        StoreOp::F64 => {
+            address(asm, ctx, inst.src[0], mem.offset, 8);
+            ctx.read_float(asm, inst.src[1], XMM_A);
+            asm.movsd_store(XMM_A, R11, 0);
+            return Ok(());
+        }
     };
     // The address needs the scratch registers, so the value is read after it.
     address(asm, ctx, inst.src[0], mem.offset, bytes);
@@ -945,8 +1222,14 @@ fn encode_call(
         return Err(Unsupported::new("a call with more than six values"));
     }
     for v in inst.src.iter().rev() {
-        let x = ctx.read(asm, *v, RAX);
-        asm.push_r(x);
+        if ctx.is_float(*v) {
+            ctx.read_float(asm, *v, XMM_A);
+            asm.movq_gpr_xmm(RAX, XMM_A);
+            asm.push_r(RAX);
+        } else {
+            let x = ctx.read(asm, *v, RAX);
+            asm.push_r(x);
+        }
     }
     let at = asm.call();
     asm.calls.push((at, index));
@@ -956,14 +1239,30 @@ fn encode_call(
     // Results arrive in registers shared with regular code, so they go through
     // the stack: no parallel move can clobber one on the way to a home.
     for i in (0..inst.dst.len()).rev() {
-        asm.push_r(RESULT_REGS[i]);
+        if ctx.is_float(inst.dst[i]) {
+            asm.movq_gpr_xmm(RAX, FLOAT_RESULT_REGS[i]);
+            asm.push_r(RAX);
+        } else {
+            asm.push_r(RESULT_REGS[i]);
+        }
     }
-    for (i, dst) in inst.dst.iter().enumerate() {
-        asm.load_mem(RAX, RSP, 8 * i as i32, ctx.wide(*dst));
-        ctx.write(asm, *dst, RAX);
-    }
+    write_results(asm, ctx, &inst.dst);
     asm.add_rsp(8 * (inst.src.len() + inst.dst.len()) as u32);
     Ok(())
+}
+
+/// Moves results from the stack into their homes. They never go straight to a
+/// register, because the results share registers with the code around them.
+fn write_results(asm: &mut Asm, ctx: &Ctx, dst: &[Reg]) {
+    for (i, dst) in dst.iter().enumerate() {
+        asm.load_mem(RAX, RSP, 8 * i as i32, true);
+        if ctx.is_float(*dst) {
+            asm.movq_xmm_gpr(XMM_A, RAX);
+            ctx.write_float(asm, *dst, XMM_A);
+        } else {
+            ctx.write(asm, *dst, RAX);
+        }
+    }
 }
 
 fn encode_call_indirect(
@@ -986,8 +1285,14 @@ fn encode_call_indirect(
     }
     let (args, index) = inst.src.split_at(inst.src.len() - 1);
     for v in args.iter().rev() {
-        let x = ctx.read(asm, *v, RAX);
-        asm.push_r(x);
+        if ctx.is_float(*v) {
+            ctx.read_float(asm, *v, XMM_A);
+            asm.movq_gpr_xmm(RAX, XMM_A);
+            asm.push_r(RAX);
+        } else {
+            let x = ctx.read(asm, *v, RAX);
+            asm.push_r(x);
+        }
     }
     let i = ctx.read(asm, index[0], RAX);
     asm.mov_rr(RAX, i, false);
@@ -1011,12 +1316,14 @@ fn encode_call_indirect(
     asm.call_reg(R11);
     trap_check(asm, ctx.trap);
     for i in (0..inst.dst.len()).rev() {
-        asm.push_r(RESULT_REGS[i]);
+        if ctx.is_float(inst.dst[i]) {
+            asm.movq_gpr_xmm(RAX, FLOAT_RESULT_REGS[i]);
+            asm.push_r(RAX);
+        } else {
+            asm.push_r(RESULT_REGS[i]);
+        }
     }
-    for (i, dst) in inst.dst.iter().enumerate() {
-        asm.load_mem(RAX, RSP, 8 * i as i32, ctx.wide(*dst));
-        ctx.write(asm, *dst, RAX);
-    }
+    write_results(asm, ctx, &inst.dst);
     asm.add_rsp(8 * (args.len() + inst.dst.len()) as u32);
     Ok(())
 }
@@ -1088,11 +1395,22 @@ fn encode_term(
                 return Err(Unsupported::new("more than six results"));
             }
             for v in args {
-                let x = ctx.read(asm, *v, RAX);
-                asm.push_r(x);
+                if ctx.is_float(*v) {
+                    ctx.read_float(asm, *v, XMM_A);
+                    asm.movq_gpr_xmm(RAX, XMM_A);
+                    asm.push_r(RAX);
+                } else {
+                    let x = ctx.read(asm, *v, RAX);
+                    asm.push_r(x);
+                }
             }
             for i in (0..args.len()).rev() {
-                asm.pop_r(RESULT_REGS[i]);
+                if ctx.is_float(args[i]) {
+                    asm.pop_r(RAX);
+                    asm.movq_xmm_gpr(FLOAT_RESULT_REGS[i], RAX);
+                } else {
+                    asm.pop_r(RESULT_REGS[i]);
+                }
             }
             epilogue(asm, ctx);
         }
@@ -1114,15 +1432,23 @@ fn pass_args(
     let params = &fun.blocks[target as usize].params;
     debug_assert_eq!(params.len(), args.len());
     for v in args {
-        if !ctx.is_int(*v) {
-            return Err(Unsupported::new("a float block parameter"));
+        if ctx.is_float(*v) {
+            ctx.read_float(asm, *v, XMM_A);
+            asm.movq_gpr_xmm(RAX, XMM_A);
+            asm.push_r(RAX);
+        } else {
+            let x = ctx.read(asm, *v, RAX);
+            asm.push_r(x);
         }
-        let x = ctx.read(asm, *v, RAX);
-        asm.push_r(x);
     }
     for i in (0..args.len()).rev() {
         asm.pop_r(RAX);
-        ctx.write(asm, params[i], RAX);
+        if ctx.is_float(params[i]) {
+            asm.movq_xmm_gpr(XMM_A, RAX);
+            ctx.write_float(asm, params[i], XMM_A);
+        } else {
+            ctx.write(asm, params[i], RAX);
+        }
     }
     Ok(())
 }

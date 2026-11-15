@@ -59,6 +59,10 @@ struct Emu {
     rip: usize,
     /// The last `cmp a, b` (and `sub`, which sets the same flags).
     flags: (u64, u64, bool),
+    /// The sixteen SSE registers, as raw bits.
+    xmm: [u64; 16],
+    /// CF, ZF and PF from the last `ucomisd`; `None` means integer flags.
+    fcmp: Option<(bool, bool, bool)>,
 }
 
 impl Emu {
@@ -161,6 +165,14 @@ impl Emu {
         }
     }
 
+    /// Reads an SSE operand: a register gives its bits, memory eight bytes.
+    fn xmm_bits(&mut self, o: Operand) -> u64 {
+        match o {
+            Operand::Reg(n) => self.xmm[n as usize],
+            _ => self.read(o, true),
+        }
+    }
+
     fn write(&mut self, o: Operand, v: u64, w: bool) {
         self.write_bytes(o, v, if w { 8 } else { 4 })
     }
@@ -230,7 +242,26 @@ impl Emu {
         v
     }
 
+    /// Integer flags; an SSE comparison's flags no longer apply.
+    fn set_flags(&mut self, a: u64, b: u64, w: bool) {
+        self.fcmp = None;
+        self.flags = (a, b, w);
+    }
+
     fn condition(&self, cc: u8) -> bool {
+        if let Some((cf, zf, pf)) = self.fcmp {
+            return match cc {
+                0x4 => zf,
+                0x5 => !zf,
+                0x2 | 0xC => cf,
+                0x3 | 0xD => !cf,
+                0x6 | 0xE => cf || zf,
+                0x7 | 0xF => !cf && !zf,
+                0xA => pf,
+                0xB => !pf,
+                _ => unreachable!("condition code {cc:#x}"),
+            };
+        }
         let (a, b, w) = self.flags;
         let (a, b) = (a & Self::mask(w), b & Self::mask(w));
         let signed = |v: u64| {
@@ -301,8 +332,13 @@ impl Emu {
     fn exec(&mut self) -> Result<Step, String> {
         let mut first = self.byte();
         let mut size16 = false;
-        if first == 0x66 {
-            size16 = true;
+        let mut f2 = false;
+        while matches!(first, 0x66 | 0xF2 | 0xF3) {
+            match first {
+                0x66 => size16 = true,
+                0xF2 => f2 = true,
+                _ => {}
+            }
             first = self.byte();
         }
         let mut rex = Rex::default();
@@ -371,6 +407,70 @@ impl Emu {
                     }
                     return Ok(Step::Next);
                 }
+                0x10 | 0x11 if f2 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    if second == 0x10 {
+                        let bits = self.xmm_bits(rm);
+                        self.xmm[reg as usize] = bits;
+                    } else {
+                        let bits = self.xmm[reg as usize];
+                        self.write(rm, bits, true);
+                    }
+                    return Ok(Step::Next);
+                }
+                0x51 if f2 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f64::from_bits(self.xmm_bits(rm));
+                    self.xmm[reg as usize] = a.sqrt().to_bits();
+                    return Ok(Step::Next);
+                }
+                0x58 | 0x59 | 0x5C | 0x5D | 0x5E if f2 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f64::from_bits(self.xmm[reg as usize]);
+                    let b = f64::from_bits(self.xmm_bits(rm));
+                    let v = match second {
+                        0x58 => a + b,
+                        0x59 => a * b,
+                        0x5C => a - b,
+                        0x5D => a.min(b),
+                        _ => a / b,
+                    };
+                    self.xmm[reg as usize] = v.to_bits();
+                    return Ok(Step::Next);
+                }
+                0x54 | 0x56 | 0x57 if size16 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = self.xmm[reg as usize];
+                    let b = self.xmm_bits(rm);
+                    self.xmm[reg as usize] = match second {
+                        0x54 => a & b,
+                        0x56 => a | b,
+                        _ => a ^ b,
+                    };
+                    return Ok(Step::Next);
+                }
+                0x2E | 0x2F if size16 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f64::from_bits(self.xmm[reg as usize]);
+                    let b = f64::from_bits(self.xmm_bits(rm));
+                    self.fcmp = Some(if a.is_nan() || b.is_nan() {
+                        (true, true, true)
+                    } else {
+                        (a < b, a == b, false)
+                    });
+                    return Ok(Step::Next);
+                }
+                0x6E | 0x7E if size16 && rex.w => {
+                    let (reg, rm) = self.modrm(&rex);
+                    if second == 0x6E {
+                        let v = self.read(rm, true);
+                        self.xmm[reg as usize] = v;
+                    } else {
+                        let v = self.xmm[reg as usize];
+                        self.write(rm, v, true);
+                    }
+                    return Ok(Step::Next);
+                }
                 0x0B => return Err("unreachable executed".into()),
                 other => return Err(format!("unknown 0F {other:02X}")),
             }
@@ -421,13 +521,13 @@ impl Emu {
                 let (reg, rm) = self.modrm(&rex);
                 let a = self.r[reg as usize];
                 let b = self.read(rm, rex.w);
-                self.flags = (a, b, rex.w);
+                self.set_flags(a, b, rex.w);
             }
             0x85 => {
                 let (reg, rm) = self.modrm(&rex);
                 let a = self.read(rm, rex.w);
                 let b = self.r[reg as usize];
-                self.flags = (a & b, 0, rex.w);
+                self.set_flags(a & b, 0, rex.w);
             }
             0xFF => {
                 let (ext, rm) = self.modrm(&rex);
@@ -462,12 +562,12 @@ impl Emu {
                 let b = self.r[reg as usize];
                 if op == 0x39 {
                     // A comparison sets flags and writes nothing.
-                    self.flags = (a, b, rex.w);
+                    self.set_flags(a, b, rex.w);
                 } else {
                     let r = self.alu(op, a, b, rex.w);
                     self.write(rm, r, rex.w);
                     if op == 0x29 {
-                        self.flags = (a, b, rex.w);
+                        self.set_flags(a, b, rex.w);
                     }
                 }
             }
@@ -572,6 +672,8 @@ pub fn run(
         text: code.text.clone(),
         rip: 0,
         flags: (0, 0, true),
+        xmm: [0; 16],
+        fcmp: None,
     };
     // The runtime keeps the memory base in word 0 and its size in bytes in
     // word 1; every bounds check reads the latter.
@@ -634,6 +736,252 @@ mod tests {
         let mut instance = [0u64; 64];
         let mut memory = vec![0u8; 1 << 16];
         run(&code, 0, args, &mut instance, &mut memory).expect("runs")
+    }
+
+    fn f64c(v: f64, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::F64(v.to_bits())),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    fn fop(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    fn fun(op: u8, a: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    /// An f64 comparison leaves an i32.
+    fn fcmp(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    /// `op(a, b) == want`, as an i32 the caller can add up.
+    fn pair(insts: &mut Vec<Inst>, next: &mut u32, op: u8, a: f64, b: f64, want: f64) -> u32 {
+        let ra = *next;
+        let rb = *next + 1;
+        let rd = *next + 2;
+        let re = *next + 3;
+        let rq = *next + 4;
+        *next += 5;
+        insts.push(f64c(a, ra));
+        insts.push(f64c(b, rb));
+        insts.push(fop(op, ra, rb, rd));
+        insts.push(f64c(want, re));
+        insts.push(fcmp(0x61, rd, re, rq));
+        rq
+    }
+
+    /// `op(a) == want`, as an i32.
+    fn single(insts: &mut Vec<Inst>, next: &mut u32, op: u8, a: f64, want: f64) -> u32 {
+        let ra = *next;
+        let rd = *next + 1;
+        let re = *next + 2;
+        let rq = *next + 3;
+        *next += 4;
+        insts.push(f64c(a, ra));
+        insts.push(fun(op, ra, rd));
+        insts.push(f64c(want, re));
+        insts.push(fcmp(0x61, rd, re, rq));
+        rq
+    }
+
+    /// One function whose entry block returns `ret`.
+    fn function(
+        index: u32,
+        params: Vec<ValType>,
+        results: Vec<ValType>,
+        insts: Vec<Inst>,
+        ret: u32,
+    ) -> Function {
+        let base: Vec<Reg> = (0..params.len() as u32).map(Reg).collect();
+        Function {
+            index,
+            ty: FuncType {
+                params: params.clone(),
+                results,
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: base,
+                param_types: params,
+                insts,
+                term: Terminator::Return(vec![Reg(ret)]),
+            }],
+        }
+    }
+
+    #[test]
+    fn floating_point_arithmetic_and_comparisons() {
+        let binary = [
+            ("add", 0xA0, 1.5, 2.25, 3.75),
+            ("sub", 0xA1, 1.0, 0.25, 0.75),
+            ("mul", 0xA2, 2.0, 3.5, 7.0),
+            ("div", 0xA3, 1.0, 4.0, 0.25),
+            ("min", 0xA4, 3.0, 2.0, 2.0),
+            ("max", 0xA5, 3.0, 2.0, 3.0),
+        ];
+        for (name, op, a, b, want) in binary {
+            let mut insts = Vec::new();
+            let mut next = 100u32;
+            let check = pair(&mut insts, &mut next, op, a, b, want);
+            check_one(name, insts, check);
+        }
+        let unary = [
+            ("abs", 0x99, -3.5, 3.5),
+            ("neg", 0x9A, 2.5, -2.5),
+            ("sqrt", 0x9F, 9.0, 3.0),
+        ];
+        for (name, op, a, want) in unary {
+            let mut insts = Vec::new();
+            let mut next = 100u32;
+            let check = single(&mut insts, &mut next, op, a, want);
+            check_one(name, insts, check);
+        }
+    }
+
+    /// Runs one function that returns `check` and demands a true result.
+    fn check_one(name: &str, insts: Vec<Inst>, check: u32) {
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, check)],
+        };
+        assert_eq!(run_program(&program, &[]), 1, "{name}");
+    }
+
+    #[test]
+    fn an_unordered_comparison_is_false() {
+        let mut insts = Vec::new();
+        let mut next = 100u32;
+        let nanr = next;
+        let oner = next + 1;
+        next += 2;
+        insts.push(f64c(f64::NAN, nanr));
+        insts.push(f64c(1.0, oner));
+        let mut checks = Vec::new();
+        for op in [0x63u8, 0x65, 0x64] {
+            let c = next;
+            next += 1;
+            insts.push(fcmp(op, nanr, oner, c));
+            checks.push(c);
+        }
+        // The three are false, so they leave the count at three.
+        let acc = next;
+        next += 1;
+        insts.push(konst(3, acc));
+        insts.push(num(0x6B, [acc, checks[0]], next));
+        let mut acc = next;
+        next += 1;
+        for c in &checks[1..] {
+            let d = next;
+            next += 1;
+            insts.push(num(0x6B, [acc, *c], d));
+            acc = d;
+        }
+        // `ne` is true for a NaN.
+        let ne = next;
+        next += 1;
+        insts.push(fcmp(0x62, nanr, nanr, ne));
+        let total = next;
+        insts.push(num(0x6A, [acc, ne], total));
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, total)],
+        };
+        assert_eq!(run_program(&program, &[]), 4);
+    }
+
+    #[test]
+    fn floats_travel_through_memory_and_calls() {
+        let mut insts = Vec::new();
+        let mut next = 100u32;
+        let addr = next;
+        let v = next + 1;
+        let back = next + 2;
+        let want = next + 3;
+        let q1 = next + 4;
+        next += 5;
+        insts.push(konst(0, addr));
+        insts.push(f64c(2.5, v));
+        insts.push(Inst {
+            op: Op::Store(
+                StoreOp::F64,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr), Reg(v)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        });
+        insts.push(Inst {
+            op: Op::Load(
+                LoadOp::F64,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr)],
+            dst: vec![Reg(back)],
+            dst_ty: vec![ValType::F64],
+        });
+        insts.push(f64c(2.5, want));
+        insts.push(fcmp(0x61, back, want, q1));
+        let got = next;
+        let two = next + 1;
+        let q2 = next + 2;
+        next += 3;
+        insts.push(Inst {
+            op: Op::Call(1),
+            src: Vec::new(),
+            dst: vec![Reg(got)],
+            dst_ty: vec![ValType::F64],
+        });
+        insts.push(f64c(6.25, two));
+        insts.push(fcmp(0x61, got, two, q2));
+        let both = next;
+        insts.push(num(0x6A, [q1, q2], both));
+        // The callee returns an f64, and a float parameter arrives as bits.
+        let program = Program {
+            functions: vec![
+                function(0, vec![], vec![ValType::I32], insts, both),
+                function(
+                    1,
+                    vec![ValType::F64],
+                    vec![ValType::F64],
+                    vec![f64c(6.25, 0)],
+                    0,
+                ),
+                function(
+                    2,
+                    vec![ValType::F64],
+                    vec![ValType::I32],
+                    vec![f64c(1.5, 1), fcmp(0x61, 0, 1, 2)],
+                    2,
+                ),
+            ],
+        };
+        let mut memory = vec![0u8; 4096];
+        assert_eq!(run_memory(&program, &mut memory).expect("runs"), 2);
     }
 
     #[test]

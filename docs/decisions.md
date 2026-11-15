@@ -183,3 +183,8 @@ Verten eier minnet og koden og oppgir adressene; `varde-aot` tar aldri stilling 
 `f64` har fått egne registre: `d6`–`d19` er allokerbare og `d0`–`d5` er reservert for resultater, av samme grunn som `x0`–`x7` ikke er allokerbare – epilogen gjenoppretter de lagrede registrene etter at resultatene er skrevet. `d30` og `d31` er skrape.
 Flyttall går på stakken som bitmønster, 8 byte per verdi (også `f32`, når den kommer), så rammen og argumentoverføringen er den samme som for heltall. `f64.lt` og `f64.le` sammenlignes med operandene byttet om, slik at `GT`/`GE` blir falske for NaN; `eq` og `ne` virker direkte fordi `fcmp` setter `Z=0` når paret er uordnet.
 `f32` og hele x86-64-flyttall er fortsatt avvist med `Unsupported`, ikke stilltiende feilkodet.
+
+### D50 – Flyttall på x86-64
+Ingen SSE-register er allokerbar: hver flyttallverdi ligger i rammen, og hver instruksjon henter operandene inn i `xmm14` og `xmm15`. Da trengs ingen redning av SSE-registre i prologen eller epilogen, og enkeltverdier koster to `movsd` ekstra. Resultatene kommer tilbake i `xmm0`–`xmm5` og går via stakken, som heltallsresultatene.
+`abs` og `neg` gjøres med `andpd`/`xorpd` mot en maske som bygges med `mov imm64` + `movq`, så ingen konstanttabell trengs i kjøretiden. `min`/`max` er en liten grein: `ucomisd` skiller mindre, større og likt, og for likt velger `orpd` (min) eller `andpd` (max) riktig fortegn på null. Sammenligningene bruker `setcc` pluss paritetsflagget: `ucomisd` setter CF og ZF også når paret er uordnet, så `eq`, `lt` og `le` maskes med `setnp`.
+`f32` og konverteringene er fortsatt avvist med `Unsupported`.
