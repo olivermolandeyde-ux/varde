@@ -31,11 +31,15 @@ fn checked(program: &varde_syntax::File) -> Result<varde_types::Checked<'_>, Vec
 
 /// Compiles Varde source text to a WebAssembly module.
 pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    Ok(varde_wasmgen::emit(&compile_module(src, true)?))
+}
+
+/// Compiles to the IR, with or without the optimisations.
+pub fn compile_module(src: &str, optimize: bool) -> Result<varde_ir::ir::Module, Vec<Diagnostic>> {
     let (program, errors) = varde_syntax::parse_all(src);
     if !errors.is_empty() {
         return Err(errors);
     }
     let mut checked = checked(&program)?;
-    let module = varde_ir::lower::lower(&mut checked).map_err(|e| vec![e])?;
-    Ok(varde_wasmgen::emit(&module))
+    varde_ir::lower::lower_with(&mut checked, optimize).map_err(|e| vec![e])
 }

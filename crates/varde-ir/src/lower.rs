@@ -55,8 +55,14 @@ impl Repr {
 /// Message E0294.
 pub const NOT_YET: &str = "this is valid Varde, but the compiler cannot generate code for it yet";
 
-/// Lowers the checked program to an IR module whose export `main` runs it.
+/// Lowers the checked program to an optimised IR module whose export
+/// `main` runs it.
 pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
+    lower_with(checked, true)
+}
+
+/// `lower`, with the optimisations on or off (tests compare both).
+pub fn lower_with(checked: &mut Checked<'_>, optimize: bool) -> Result<Module, Diagnostic> {
     let Checked { env, types, .. } = checked;
     let mut m = Module::default();
     let rt = Rt::new(&mut m);
@@ -123,6 +129,14 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         f.export = Some(varde_rt::ENTRY.to_string());
     }
     l.rt.finish(&mut l.m);
+    if optimize {
+        let checked = crate::opt::Checked {
+            add: l.rt.add_ovf,
+            sub: l.rt.sub_ovf,
+            mul: l.rt.mul_ovf,
+        };
+        crate::opt::optimize(&mut l.m, checked);
+    }
     Ok(l.m)
 }
 

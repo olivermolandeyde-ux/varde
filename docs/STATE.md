@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 13 i `docs/milestones/v4.md` (optimaliseringer: konstantfolding, inlining, død kode), så 14–15 (≥40 kjøretester, alle 15 eksempler, lekkasjer, fuzz, benchmark)
-- **Sist gjort:** oppgave 12: feilregister (D27), `throw`/`try`/`try?`/`try!`/`do`-`catch` med mønstre, tekstform for protokollverdier, typer som verdier (`felter(Bruker)`). Typesjekken slår nå opp typen i `catch Type.case`. Eksempel 09, 19 og 20 kjører; alle 15 eksempler med `main` kjører nå. Kjøretestene `errors` og `comptime_values`.
-- **Neste steg:** optimaliseringspass på IR (folding, inlining av små funksjoner, fjerne død kode) med tester `optimize::*`; så kjøretester opp til ≥40, `examples::all_main_examples_run`, codegen-fuzz og benchmark.
+- **Oppgave:** 14–15 i `docs/milestones/v4.md`: ≥40 kjøretester, `examples::all_main_examples_run`, codegen-fuzz, benchmark med hele kjeden; så rapport og karakter
+- **Sist gjort:** oppgave 13: `varde-ir/src/opt.rs` (konstantfolding som aldri fjerner en felle, utflating av blokker og død kode, inlining av funksjoner med én bruker eller svært små, fjerning av ubrukte funksjoner). Akseptansetester `optimize::*`; alle kjøretester gir samme utdata med og uten optimalisering, og modulene blir mindre. Rettet: tellere i `for` over tekst/lister ble ikke nullstilt i en ytre løkke.
+- **Neste steg:** flere kjøretester (mål ≥40), test som kjører alle 15 eksempler med forventet utdata, fuzz som kjører generert kode, benchmark.
 - **Blokkert:** ingenting
 
 ## Husk
