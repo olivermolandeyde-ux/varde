@@ -22,14 +22,15 @@ fn every_checker_message_is_in_the_catalogue() {
     let programs = [
         "",
         "fn main() {}\nfn main() {}",
-        "fn print() {}\nfn main() {}",
+        "struct S { let x: Int }\nfn main() { let s = S(x: 1) }",
         "fn main() { print() }",
         "fn main() { skriv(\"a\") }",
         "fn main() { main(\"a\") }",
         "import a\nfn main() {}",
-        "struct S {}\nfn main() {}",
-        "fn main() { let a = 1 }",
-        "fn main() { print(\"\\(1)\") }",
+        "fn main() { let a: Int = \"x\" }",
+        // Valid, but not lowered yet (E0294).
+        "fn main() { let a = [1] }",
+        "fn main() { print(\"\\([1])\") }",
     ];
     for src in programs {
         for d in varde_cli::compile(src).unwrap_err() {

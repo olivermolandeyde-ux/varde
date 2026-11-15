@@ -5,7 +5,9 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 
 | Hva | Hvor | Fjernes |
 |---|---|---|
-| Kodegenerering dekker bare V0-delsettet; alt annet typesjekkes, men gir «cannot generate code for it yet» (E0290–E0293) | `varde-types` (V0-porten), `varde-ir` | V4 |
+| Laveringen dekker tall, tekst, variabler, `if`/`while`/`for`/`guard`/`defer`, frie funksjoner, konstanter og `print`; resten typesjekkes, men gir E0294 «cannot generate code for it yet» | `varde-ir/src/lower.rs` | V4 |
+| `async`/`await` kjøres som vanlige kall; `comptime`-uttrykk beregnes der de brukes (samme resultat, siden koden er ren) | `varde-ir/src/lower.rs` | V5 / V4 |
+| `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke | `varde-types` | V8 (pakker) |
 | `@builtin`-funksjonene i `std/` har ingen implementasjon ennå | `std/`, `varde-rt` | V4–V5 |
 | Generiske protokoller (`Sequence<Element>`) sjekkes ikke for krav; `for` virker bare over lister, ordbøker, strenger og områder | `varde-types` | V5 |
@@ -13,6 +15,8 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
 | Mock-verten har bare logg; tid, filer, nett, UI og Gates fra kontrakt 0.2 mangler | `varde-host-mock` | V5 |
 | `wasmi` kjører testene | `varde-host-mock` | V6 |
+
+Fjernet i V4: V0-porten i `varde-types` og V0-formatet i `varde-ir` (meldingene E0290–E0293 er pensjonert).
 
 Fjernet i V3: typesjekken dekker hele språket.
 

@@ -59,3 +59,11 @@
 - Fersk underagent: 2 på standardbibliotek/@handle, capability og blokkering, 3 på structs/mut fn og tjenester. Ekte hull: `@builtin` i brukerkode laget håndtak fra ingenting; tjenestens vanlige funksjoner kunne kalles fra UI og blokkere; blokkerende closures slapp ut av tjenestekode; `mut fn` på `let`. Alt rettet med tester, pluss ti mindre funn.
 - Under rettingen: rekursivt enum gjorde dekningssjekken eksponentiell (11 s); protokollsykler ga stack overflow i medlemsoppslag. Begge rettet. Fuzzeren fant det siste, men kunne ikke si hvilken inndata; `VARDE_FUZZ_TRACE` lagrer nå inndataen.
 - Andre angrep på mål 1 og 3 (fersk underagent, ~200 programmer): `as?` sjekket ingenting og kunne vaske `blocking` bort eller gi håndtak. Rettet; D19 og D20 skrevet. V3 tagget.
+
+## 2026-11-15 – V4 Kodegenerering (del 1)
+- IR med WASM-form, koder, og runtime skrevet som IR-funksjoner i modulen (D21–D24): allokator med frilister, referansetelling, levende-teller, strenger, tall til tekst etter D24.
+- Lavering fase 1: tall med overflytsjekk (også små typer og `UInt64`), flyttall, logikk med kortslutning, tekst og interpolasjon, variabler, `if` som verdi, `while`/`for` over områder og tekst, `break`/`continue`/`guard`/`defer`, rekursjon, konstanter og standardverdier hos den som kaller (D20). Alt annet gir E0294 i stedet for feil kode.
+- Fire nye kjøretester med forventet utdata regnet for hånd; alle stemte første gang. Kjøretestene krever nå 0 levende objekter etter `main`.
+- Felletestene fant en ekte feil: overflytsjekken for `UInt64 * UInt64` hadde `select`-argumentene i feil rekkefølge, så riktige produkter ga felle. Rettet.
+- D25: skift med for stort eller negativt antall gir felle.
+- V0-porten og V0-formatet er fjernet. Testene som bare gjaldt V0-porten er flyttet: «ikke støttet, ikke feilkompilert» gjelder nå laveringen (`tests/lowering.rs`); resten dekkes av typesjekkens testtilfeller. Vertstestene lager nå kallet til `log_write` selv i stedet for å lappe kompilert kode.

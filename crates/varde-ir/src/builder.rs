@@ -123,6 +123,18 @@ impl FuncBuilder {
         self.emit(Instr::BrIf(d));
     }
 
+    /// Opens a nested instruction list (a block, loop or `if` arm) and
+    /// returns its label; `close` returns the list for the caller to wrap.
+    pub fn open(&mut self) -> Label {
+        let label = self.next_label();
+        self.stack.push(Vec::new());
+        label
+    }
+
+    pub fn close(&mut self) -> Vec<Instr> {
+        self.stack.pop().unwrap_or_default()
+    }
+
     pub fn block(&mut self, bt: BlockType, f: impl FnOnce(&mut Self, Label)) {
         let label = self.next_label();
         self.stack.push(Vec::new());

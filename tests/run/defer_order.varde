@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// defer runs at the end of its block, last first, also on return.
+fn rekkefølge() {
+    defer { print("tre") }
+    defer { print("to") }
+    print("en")
+}
+
+fn tidlig(n: Int) -> String {
+    defer { print("ut av tidlig") }
+    for i in 0..<10 {
+        defer { print("runde \(i)") }
+        if i == n { return "fant \(i)" }
+    }
+    return "ingen"
+}
+
+fn main() {
+    rekkefølge()
+    print(tidlig(1))
+}

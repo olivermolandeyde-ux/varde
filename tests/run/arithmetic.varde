@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Integer, float and bit arithmetic, conversions and number text (D24).
+fn main() {
+    let a = 7
+    let b = 3
+    print("\(a + b) \(a - b) \(a * b) \(a / b) \(a % b)")
+    print("\(-a / b) \(-a % b)")
+    let x: Float = 2
+    print("\(x / 4) \(x * 1.5) \(x - 0.5)")
+    print("\(0.1 + 0.2) \(1.0 / 3.0) \(1 + 0.25)")
+    let big: Int64 = 9223372036854775807
+    let minst = -9223372036854775808
+    print("\(big) \(minst)")
+    let small: Int8 = -128
+    let u: UInt8 = 200
+    print("\(small) \(u + 55)")
+    print("\(1 << 4) \(256 >> 2) \(6 & 3) \(6 | 3) \(6 ^ 3) \(~0)")
+    let f = 3.99
+    print("\(Int(f)) \(Float(a)) \(Int(-f))")
+    print("\(true) \(a > b && b > a) \(a == 7 || false) \(!(a < b))")
+}

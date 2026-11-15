@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** lag `docs/milestones/v4.md`, deretter første oppgave der
-- **Sist gjort:** V3 ferdig og tagget `v3`: typesjekken for hele språket. To gjennomganger; alle hull i mål 1 og 3 rettet med tester (se `docs/reports/v3.md`).
-- **Neste steg:** gren `v4`. V4: mellomrepresentasjon fra det typesjekkede treet (typetabellen `Checked.types` gir typen til hvert uttrykk), optimaliseringer (konstantfolding, inlining, død kode), WASM-utdata, runtime med referansetelling og UTF-8-strenger i `varde-rt`. Mål: alle eksempler kjører med forventet utdata, ingen minnelekkasje. Erstatt V0-porten (`varde_types::check`) og `varde-ir` sitt V0-format.
+- **Oppgave:** 7 i `docs/milestones/v4.md` (structs, klasser, `weak`, metoder)
+- **Sist gjort:** V4 oppgave 1–6: IR, koder, runtime i modulen, lavering fase 1 (`crates/varde-ir/src/lower.rs`). V0-koden er fjernet. 8 kjøretester (alle sjekker 0 levende objekter etter `main`) og felletester for overflyt, deling og skift.
+- **Neste steg:** structs og klasser (blokker med felt, copy-on-write, `weak`), metoder med `self`, så enums/`match`/Optional (oppgave 8). Ting som ikke er lavert ennå gir E0294; listen i `crates/varde-cli/tests/lowering.rs` skal krympe.
 - **Blokkert:** ingenting
 
 ## Husk

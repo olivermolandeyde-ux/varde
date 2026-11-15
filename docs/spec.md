@@ -639,10 +639,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0204 | 'print' takes exactly one string | 'print' tar nøyaktig én streng |
 | E0205 | unknown function '…' | ukjent funksjon '…' |
 | E0206 | function '…' takes no arguments | funksjonen '…' tar ingen argumenter |
-| E0290 | 'import' is valid Varde, but the compiler cannot generate code for it yet | 'import' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå |
-| E0291 | this declaration is valid Varde, but the compiler cannot generate code for it yet | denne deklarasjonen er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå |
-| E0292 | function '…' has a statement that is valid Varde, but the compiler cannot generate code for it yet | funksjonen '…' har en setning som er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå |
-| E0293 | this argument to 'print' is valid Varde, but the compiler cannot generate code for it yet; use a plain string | dette argumentet til 'print' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå; bruk en vanlig streng |
+| E0294 | this is valid Varde, but the compiler cannot generate code for it yet | dette er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå |
 | E0301 | file uses declarations that are not supported yet | fila bruker deklarasjoner som ikke er støttet ennå |
 | E0302 | statement is not supported yet | setningen er ikke støttet ennå |
 | E0303 | no 'main' function | ingen 'main'-funksjon |

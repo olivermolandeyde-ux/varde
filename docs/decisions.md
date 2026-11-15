@@ -91,3 +91,6 @@ Valg: **(c)**. (a) krever målet `wasm32-unknown-unknown` og en wasm-linker, som
 
 ## D24 – Tekstform for tall
 Heltall skrives i titallssystem. Flyttall skrives med opptil 15 gjeldende sifre, nuller bakerst fjernet og minst én desimal (`5.0`, `3.14159`, `0.3` for 0.1 + 0.2). Tall med eksponent under −5 eller fra 16 og opp skrives som `1.5e20`. 15 sifre er det `f64` alltid kan gjengi riktig, så samme tall gir alltid samme tekst. Kortest mulig runde-tur (Ryu) gir færre overraskelser i siste siffer, men er mye mer kode; kan byttes inn senere uten å endre de vanlige tilfellene.
+
+## D25 – Skift
+Spec sier at regning aldri går rundt i stillhet, men sier ikke hva `<<` og `>>` gjør. Valg: skift med et negativt antall eller med typens bredde eller mer gir felle (trap), som deling på null. Biter som skyves ut, forsvinner uten felle: et skift er en bitoperasjon, ikke regning, og `x << 1` på `UInt8` skal gi de lave 8 bitene. `>>` er aritmetisk for typer med fortegn og logisk for usignerte.
