@@ -201,3 +201,42 @@ fn bad_modules_are_rejected_with_a_position() {
     leb.extend_from_slice(&[1, 0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     assert_eq!(decode(&leb).unwrap_err().kind, ErrorKind::BadLeb);
 }
+
+/// `memory.copy` and `memory.fill` carry reserved zero memory indices; when
+/// the decoder forgot them, the zeros read back as `unreachable`.
+#[test]
+fn bulk_memory_immediates_are_consumed() {
+    let mut body = vec![0x00]; // no locals
+    body.extend_from_slice(&[0x41, 0, 0x41, 0, 0x41, 4, 0xfc, 10, 0, 0]);
+    body.extend_from_slice(&[0x41, 0, 0x41, 1, 0x41, 4, 0xfc, 11, 0]);
+    body.push(0x0b);
+
+    let mut wasm = b"\0asm\x01\0\0\0".to_vec();
+    wasm.extend_from_slice(&[0x01, 0x04, 0x01, 0x60, 0x00, 0x00]); // () -> ()
+    wasm.extend_from_slice(&[0x03, 0x02, 0x01, 0x00]); // one function, type 0
+    wasm.push(0x0a);
+    wasm.push(body.len() as u8 + 2);
+    wasm.push(1);
+    wasm.push(body.len() as u8);
+    wasm.extend(body);
+
+    let m = decode(&wasm).expect("decodes");
+    let instrs = &m.codes[0].instrs;
+    assert!(
+        !instrs
+            .iter()
+            .any(|i| matches!(i, varde_wasm::Instr::Unreachable)),
+        "stray instructions: {instrs:?}"
+    );
+    assert!(
+        instrs
+            .iter()
+            .any(|i| matches!(i, varde_wasm::Instr::MemoryCopy))
+    );
+    assert!(
+        instrs
+            .iter()
+            .any(|i| matches!(i, varde_wasm::Instr::MemoryFill))
+    );
+    assert_eq!(instrs.len(), 9, "{instrs:?}");
+}

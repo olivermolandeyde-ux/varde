@@ -33,3 +33,5 @@ Fjernet i V4: V0-porten i `varde-types` og V0-formatet i `varde-ir` (meldingene 
 Fjernet i V3: typesjekken dekker hele språket.
 
 Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger finnes på norsk og engelsk med forslag.
+- **V6, importerte minner/globale/tabeller:** tolken tar bare importerte funksjoner; en modul som importerer minne, global eller tabell avvises med `UnsupportedImport` ved lasting. Varde-`wasmgen` lager ingen slike, men det offisielle `.wast`-korpuset kan gjøre det. Retting: la `Host` levere minne/globale/tabell, eller avvis eksplisitt i `assert_*`-testene til V6 er ferdig.
+- **V6, `sqrt`:** tolken har egen `sqrt` (Newton, seks steg) fordi `core` ikke har den. Den kan avvike med én ulp fra `std`/`wasmi` på enkelte inndata; ingen Varde-test sammenligner bitmønster for `sqrt`.

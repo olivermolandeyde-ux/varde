@@ -497,8 +497,17 @@ fn instr(r: &mut Reader) -> Result<Instr, Error> {
             let sub = r.u32()?;
             match sub {
                 0..=7 => Instr::TruncSat(sub),
-                10 => Instr::MemoryCopy,
-                11 => Instr::MemoryFill,
+                // Both instructions carry reserved memory indices, which must
+                // be zero and must be consumed.
+                10 => {
+                    zero(r, op)?;
+                    zero(r, op)?;
+                    Instr::MemoryCopy
+                }
+                11 => {
+                    zero(r, op)?;
+                    Instr::MemoryFill
+                }
                 _ => return Err(Error::new(at, ErrorKind::UnsupportedOpcode(op))),
             }
         }
