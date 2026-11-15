@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Loops inside loops start over every round.
+fn main() {
+    for i in 0..<2 {
+        for c in "ab" {
+            print("\(i)\(c)")
+        }
+        for x in [7, 8] {
+            print("\(i):\(x)")
+        }
+        var n = 0
+        while n < 1 {
+            n += 1
+            print("w\(i)")
+        }
+    }
+    var stabel = [1]
+    for _ in 0..<2 {
+        print("\(stabel.fjernSiste() ?? 0)")
+    }
+}

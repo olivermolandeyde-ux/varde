@@ -1499,7 +1499,10 @@ impl<'a> Lowerer<'_, 'a> {
                         repr: Repr::Ptr,
                     },
                 );
+                // Set every time: the loop may itself be inside a loop.
                 let at = f.b.local(ValType::I32);
+                f.b.i32(0);
+                f.b.set(at);
                 Kind::Array { a, at, elem }
             }
             _ if self.prim(seq_ty) == Some(Prim::String) => {
@@ -1516,6 +1519,8 @@ impl<'a> Lowerer<'_, 'a> {
                     },
                 );
                 let at = f.b.local(ValType::I32);
+                f.b.i32(0);
+                f.b.set(at);
                 Kind::Text { s, at }
             }
             _ => {
@@ -3090,6 +3095,8 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.call(self.rt.arr_reserve);
                 f.b.set(a);
                 let r = f.b.local(ValType::I32);
+                f.b.i32(0);
+                f.b.set(r);
                 len(f, a);
                 f.b.open();
                 let n = f.b.local(ValType::I32);
