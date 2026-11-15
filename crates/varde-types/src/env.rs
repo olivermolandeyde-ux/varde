@@ -116,6 +116,26 @@ pub enum Decl<'a> {
     Generic { name: String, bounds: Vec<TyId> },
 }
 
+/// What a call, a property read or a function used as a value refers to,
+/// for code generation. Keyed by the span of the call (or of the name).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Res {
+    /// A function or method, with the solved generic arguments of its
+    /// owner and itself.
+    Fn {
+        id: DeclId,
+        subst: Vec<(DeclId, TyId)>,
+    },
+    /// `Type(...)`: the memberwise constructor.
+    Construct(TyId),
+    /// `.case(...)`: an enum case with data.
+    Case { ty: TyId, index: usize },
+    /// `Int(x)`, `Float("1.5")`.
+    Convert(TyId),
+    /// A call of a function value (closure, field, local).
+    Value,
+}
+
 /// One error, with the file it belongs to.
 #[derive(Debug, Clone)]
 pub struct Located {
@@ -139,6 +159,8 @@ pub struct Env<'a> {
     pub file: FileId,
     /// Library declarations the checker needs by name.
     pub known: HashMap<&'static str, DeclId>,
+    /// Calls and references resolved for code generation.
+    pub resolved: HashMap<(FileId, usize, usize), Res>,
 }
 
 fn attr<'b>(attrs: &'b [Attr], name: &str) -> Option<&'b Attr> {
@@ -171,6 +193,7 @@ impl<'a> Env<'a> {
             errors: Vec::new(),
             file: STD,
             known: HashMap::new(),
+            resolved: HashMap::new(),
         }
     }
 

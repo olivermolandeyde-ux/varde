@@ -9,6 +9,7 @@ use varde_syntax::{
 };
 
 use crate::body::{Body, Ctx};
+use crate::env::Res;
 use crate::env::{Decl, Kind};
 use crate::ty::{DeclId, FnTy, Prim, Ty, TyId, Types};
 
@@ -27,6 +28,7 @@ pub(crate) enum Found {
 
 /// Something that can be called, after generic arguments are instantiated.
 struct Callable {
+    target: Res,
     name: String,
     params: Vec<(Option<String>, TyId, bool)>,
     ret: TyId,
@@ -271,6 +273,10 @@ impl Body<'_, '_> {
             Some(id) => match self.env.decl(id).clone() {
                 Decl::Fn(f) => {
                     let subst = self.instantiate(&f.generics);
+                    let mut pairs: Vec<(DeclId, TyId)> =
+                        subst.iter().map(|(k, v)| (*k, *v)).collect();
+                    pairs.sort();
+                    self.resolution(span, Res::Fn { id, subst: pairs });
                     let params: Vec<TyId> = f
                         .params
                         .iter()
@@ -351,7 +357,12 @@ impl Body<'_, '_> {
                 let ret = self.env.types.subst(f.ret, &subst);
                 if f.property {
                     // Reading a property runs it: the same rules as a call.
+                    let mut pairs: Vec<(DeclId, TyId)> =
+                        subst.iter().map(|(k, v)| (*k, *v)).collect();
+                    pairs.sort();
+                    self.resolution(span, Res::Fn { id, subst: pairs });
                     let c = Callable {
+                        target: Res::Value,
                         name: name.to_string(),
                         params: vec![],
                         ret,
@@ -1189,6 +1200,7 @@ impl Body<'_, '_> {
             }
         };
         let ret = callable.ret;
+        self.resolution(span, callable.target.clone());
         // The expected type picks generic arguments first, so a mistake is
         // reported where it is made: `let s: Stabel<Int> = Stabel()`. An
         // expected `()` (a statement) says nothing about the result.
@@ -1429,6 +1441,7 @@ impl Body<'_, '_> {
         let t = self.resolve(t);
         match self.env.types.get(t).clone() {
             Ty::Fn(f) => Some(Callable {
+                target: Res::Value,
                 name: name.to_string(),
                 params: f.params.iter().map(|p| (None, *p, false)).collect(),
                 ret: f.ret,
@@ -1470,7 +1483,10 @@ impl Body<'_, '_> {
         let ret = self.env.types.subst(f.ret, &subst);
         self.pending_bounds
             .push((f.generics.clone(), subst.clone()));
+        let mut pairs: Vec<(DeclId, TyId)> = subst.iter().map(|(k, v)| (*k, *v)).collect();
+        pairs.sort();
         Callable {
+            target: Res::Fn { id, subst: pairs },
             name: f.name.clone(),
             params,
             ret,
@@ -1538,6 +1554,7 @@ impl Body<'_, '_> {
             })
             .collect();
         Some(Callable {
+            target: Res::Construct(ty),
             name: info.name.clone(),
             params,
             ret: ty,
@@ -1564,6 +1581,7 @@ impl Body<'_, '_> {
         let _ = span;
         // The argument was checked above; the callable takes it as-is.
         Some(Callable {
+            target: Res::Convert(to),
             name: self.env.show(to),
             params: vec![(None, from, false)],
             ret,
@@ -1591,7 +1609,9 @@ impl Body<'_, '_> {
                 .iter()
                 .map(|(n, ty)| (n.clone(), self.env.types.subst(*ty, &subst), false))
                 .collect();
+            let index = info.cases.iter().position(|c| c.name == name).unwrap_or(0);
             return Some(Callable {
+                target: Res::Case { ty: t, index },
                 name: name.to_string(),
                 params,
                 ret: t,
