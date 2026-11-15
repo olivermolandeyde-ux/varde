@@ -22,7 +22,7 @@ fn every_checker_message_is_in_the_catalogue() {
     let programs = [
         "",
         "fn main() {}\nfn main() {}",
-        "fn main() { let a: Int? = 1\nif let b = a { print(\"\\(b)\") } }",
+        "fn main() { let f = { (x: Int) -> Int in x } }",
         "fn main() { print() }",
         "fn main() { skriv(\"a\") }",
         "fn main() { main(\"a\") }",

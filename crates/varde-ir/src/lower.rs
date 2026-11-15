@@ -10,7 +10,7 @@ use std::collections::{HashMap, VecDeque};
 
 use varde_rt::layout::{HEADER, RC, SLOT};
 use varde_syntax::{
-    Arg, AssignOp, BinOp, Block, Closure, Cond, Diagnostic, Expr, ExprKind, Ident, Pattern,
+    Arg, Arm, AssignOp, BinOp, Block, Closure, Cond, Diagnostic, Expr, ExprKind, Ident, Pattern,
     PatternKind, Span, Stmt, StrPart, UnOp,
 };
 use varde_types::body::ExprTypes;
@@ -70,6 +70,7 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         strings: HashMap::new(),
         failed: None,
         type_fns: HashMap::new(),
+        box_drop: None,
     };
     let main = l
         .env
@@ -113,6 +114,8 @@ struct Lowerer<'c, 'a> {
     failed: Option<Diagnostic>,
     /// Per struct or class type: how to drop and how to copy its block.
     type_fns: HashMap<TyId, TypeFns>,
+    /// Table index of the drop function of a box around a pointer.
+    box_drop: Option<i32>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -250,6 +253,37 @@ fn match_args<'e>(names: &[&str], args: &'e [Arg]) -> Vec<Option<&'e Arg>> {
     out
 }
 
+/// An enum case: its name and its (labelled) fields.
+type Case = (String, Vec<(Option<String>, TyId)>);
+
+/// Where field `j` of an enum case is stored; slot 0 holds the case.
+fn case_offset(j: usize) -> u32 {
+    HEADER + SLOT * (j as u32 + 1)
+}
+
+/// Which case field each pattern argument is for: by label, else in order.
+fn case_args<'e>(
+    fields: &[(Option<String>, TyId)],
+    args: &'e [varde_syntax::PatArg],
+) -> Vec<(usize, &'e varde_syntax::PatArg)> {
+    let mut out = Vec::new();
+    for (i, a) in args.iter().enumerate() {
+        let j = a
+            .label
+            .as_ref()
+            .and_then(|l| {
+                fields
+                    .iter()
+                    .position(|(n, _)| n.as_deref() == Some(&l.name))
+            })
+            .unwrap_or(i);
+        if j < fields.len() {
+            out.push((j, a));
+        }
+    }
+    out
+}
+
 /// Bits in an integer type.
 fn width(p: Prim) -> i64 {
     match p {
@@ -290,6 +324,13 @@ impl<'a> Lowerer<'_, 'a> {
             Ty::Prim(Prim::Bool | Prim::Char) => Repr::I32,
             Ty::Prim(Prim::String) => Repr::Ptr,
             Ty::Prim(_) => Repr::I64,
+            Ty::Named(d, _) => match self.env.ty_info(*d) {
+                // An enum whose cases carry no data is just its case number.
+                Some(t) if t.kind == Kind::Enum && t.cases.iter().all(|c| c.fields.is_empty()) => {
+                    Repr::I32
+                }
+                _ => Repr::Ptr,
+            },
             _ => Repr::Ptr,
         }
     }
@@ -595,6 +636,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let depth = f.scopes.len();
                 let exit = f.b.open();
                 let again = f.b.open();
+                // The variables of `while let`, fresh in every round.
+                f.scopes.push(Scope::default());
                 self.cond_tests(f, conds, exit);
                 f.loops.push(LoopCtx {
                     exit,
@@ -604,6 +647,7 @@ impl<'a> Lowerer<'_, 'a> {
                 });
                 self.block_stmts(f, body);
                 f.loops.pop();
+                self.pop_scope(f);
                 f.b.br(again);
                 f.close_loop();
                 f.close_block(BlockType::Empty);
@@ -637,16 +681,413 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     /// Branches to `fail` unless every condition holds.
+    /// Branches to `fail` unless every condition holds. The variables of
+    /// `let` conditions go into the innermost scope.
     fn cond_tests(&mut self, f: &mut Fx<'a>, conds: &'a [Cond], fail: Label) {
+        // Declared (and zeroed) first, so a failing condition can release
+        // what the ones before it bound.
+        let mark = f.scopes.last().map_or(0, |s| s.vars.len());
+        for c in conds {
+            if let Cond::Let(p, _) = c {
+                self.declare_binds(f, p);
+            }
+        }
+        let declared: Vec<Var> = f
+            .scopes
+            .last()
+            .map(|s| s.vars[mark..].iter().map(|(_, v)| *v).collect())
+            .unwrap_or_default();
+        let passed = f.b.open();
+        let failed = f.b.open();
         for c in conds {
             match c {
                 Cond::Expr(e) => {
                     self.expr(f, e);
                     f.b.op(Op::I32Eqz);
+                    f.b.br_if(failed);
+                }
+                Cond::Let(p, e) => self.cond_let(f, p, e, failed),
+            }
+        }
+        f.b.br(passed);
+        f.close_block(BlockType::Empty);
+        self.unbind(f, &declared);
+        f.b.br(fail);
+        f.close_block(BlockType::Empty);
+    }
+
+    /// Releases bound variables on a failure path and zeroes them, so the
+    /// scope's own cleanup finds nothing more to release.
+    fn unbind(&mut self, f: &mut Fx<'a>, vars: &[Var]) {
+        for v in vars.iter().filter(|v| v.repr == Repr::Ptr) {
+            f.b.get(v.local);
+            f.b.call(self.rt.release);
+            f.b.i32(0);
+            f.b.set(v.local);
+        }
+    }
+
+    /// `let pattern = e` as a condition. On an optional value whose
+    /// pattern is for the wrapped type, the value must not be nil.
+    fn cond_let(&mut self, f: &mut Fx<'a>, p: &'a Pattern, e: &'a Expr, failed: Label) {
+        let st = self.expr(f, e);
+        let Some(vt) = self.repr(st).val() else {
+            return;
+        };
+        let s = f.b.local(vt);
+        f.b.set(s);
+        let pt = self.type_at(f, p.span);
+        let ok = f.b.open();
+        let bad = f.b.open();
+        let (v, vty) = match self.optional_inner(st) {
+            Some(inner) if inner == pt || matches!(p.kind, PatternKind::Bind(_)) => {
+                f.b.get(s);
+                f.b.op(Op::I32Eqz);
+                f.b.br_if(bad);
+                (self.unwrap_into(f, s, inner), inner)
+            }
+            _ => (s, st),
+        };
+        self.test(f, p, v, vty, bad);
+        f.b.br(ok);
+        f.close_block(BlockType::Empty);
+        f.b.get(s);
+        self.discard(f, st);
+        f.b.br(failed);
+        f.close_block(BlockType::Empty);
+        self.bind(f, p, v, vty);
+        f.b.get(s);
+        self.discard(f, st);
+    }
+
+    /// Creates the variables a pattern binds, in the innermost scope,
+    /// holding nothing yet.
+    fn declare_binds(&mut self, f: &mut Fx<'a>, p: &'a Pattern) {
+        match &p.kind {
+            PatternKind::Bind(name) => {
+                let ty = self.type_at(f, p.span);
+                let repr = self.repr(ty);
+                if let Some(t) = repr.val() {
+                    let local = f.b.local(t);
+                    if repr == Repr::Ptr {
+                        f.b.i32(0);
+                        f.b.set(local);
+                    }
+                    f.bind(name, Var { local, ty, repr });
+                }
+            }
+            PatternKind::Tuple(ps) => {
+                for q in ps {
+                    self.declare_binds(f, q);
+                }
+            }
+            PatternKind::Case { args, .. } => {
+                for a in args {
+                    self.declare_binds(f, &a.pattern);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The value inside the optional in local `o` (not nil), borrowed,
+    /// in a new local.
+    fn unwrap_into(&mut self, f: &mut Fx<'a>, o: u32, inner: TyId) -> u32 {
+        let repr = self.repr(inner);
+        let t = repr.val().unwrap_or(ValType::I32);
+        let v = f.b.local(t);
+        f.b.get(o);
+        if self.opt_boxed(inner) {
+            f.b.load(mem(repr), HEADER);
+        }
+        f.b.set(v);
+        v
+    }
+
+    /// Whether `T?` is a box around the value (D21): for anything that is
+    /// not a pointer, and for `T??`, where nil and `.some(nil)` differ.
+    fn opt_boxed(&self, inner: TyId) -> bool {
+        self.repr(inner) != Repr::Ptr || self.optional_inner(inner).is_some()
+    }
+
+    /// Replaces the owned optional on the stack (not nil) by its owned
+    /// value.
+    fn unwrap_owned(&mut self, f: &mut Fx<'a>, inner: TyId) {
+        if !self.opt_boxed(inner) {
+            return;
+        }
+        let o = f.b.local(ValType::I32);
+        f.b.set(o);
+        let v = self.unwrap_into(f, o, inner);
+        f.b.get(v);
+        if self.repr(inner) == Repr::Ptr {
+            f.b.get(v);
+            f.b.call(self.rt.retain);
+        }
+        f.b.get(o);
+        f.b.call(self.rt.release);
+    }
+
+    /// The cases of an enum type with their field types made concrete.
+    fn enum_cases(&mut self, ty: TyId) -> Option<Vec<Case>> {
+        let Ty::Named(d, args) = self.env.types.get(ty).clone() else {
+            return None;
+        };
+        let info = self.env.ty_info(d).filter(|t| t.kind == Kind::Enum)?;
+        let subst: HashMap<DeclId, TyId> = info.generics.iter().copied().zip(args).collect();
+        let cases = info.cases.clone();
+        Some(
+            cases
+                .into_iter()
+                .map(|c| {
+                    let fields = c
+                        .fields
+                        .into_iter()
+                        .map(|(l, t)| (l, self.concrete(t, &subst)))
+                        .collect();
+                    (c.name, fields)
+                })
+                .collect(),
+        )
+    }
+
+    /// Fails to `fail` unless the borrowed value in local `v` (of type
+    /// `ty`) matches. Binds nothing and runs no code with effects.
+    fn test(&mut self, f: &mut Fx<'a>, p: &'a Pattern, v: u32, ty: TyId, fail: Label) {
+        match &p.kind {
+            PatternKind::Wildcard | PatternKind::Bind(_) => {}
+            PatternKind::Literal(e) if matches!(e.kind, ExprKind::Nil) => {
+                f.b.get(v);
+                f.b.br_if(fail);
+            }
+            PatternKind::Literal(e) => {
+                let (v, ty) = match self.optional_inner(ty) {
+                    Some(inner) => {
+                        f.b.get(v);
+                        f.b.op(Op::I32Eqz);
+                        f.b.br_if(fail);
+                        (self.unwrap_into(f, v, inner), inner)
+                    }
+                    None => (v, ty),
+                };
+                self.owned_copy(f, v, ty);
+                let t = self.expr(f, e);
+                self.coerce(f, t, ty, e.span);
+                self.compare(f, BinOp::Eq, ty, e.span);
+                f.b.op(Op::I32Eqz);
+                f.b.br_if(fail);
+            }
+            PatternKind::Range {
+                low,
+                high,
+                inclusive,
+            } => {
+                for (bound, op) in [
+                    (low, BinOp::Ge),
+                    (high, if *inclusive { BinOp::Le } else { BinOp::Lt }),
+                ] {
+                    self.owned_copy(f, v, ty);
+                    let t = self.expr(f, bound);
+                    self.coerce(f, t, ty, bound.span);
+                    self.compare(f, op, ty, bound.span);
+                    f.b.op(Op::I32Eqz);
                     f.b.br_if(fail);
                 }
-                Cond::Let(p, _) => self.not_yet(f, p.span),
             }
+            PatternKind::Tuple(ps) => {
+                let Some(slots) = self.slots(ty) else {
+                    self.not_yet(f, p.span);
+                    return;
+                };
+                for (q, slot) in ps.iter().zip(slots) {
+                    let x = self.field_into(f, v, slot.repr, slot.offset);
+                    self.test(f, q, x, slot.ty, fail);
+                }
+            }
+            PatternKind::Case { name, args, .. } => {
+                if let Some(inner) = self.optional_inner(ty) {
+                    f.b.get(v);
+                    if name.name == "none" {
+                        f.b.br_if(fail);
+                        return;
+                    }
+                    f.b.op(Op::I32Eqz);
+                    f.b.br_if(fail);
+                    if let Some(a) = args.first() {
+                        let x = self.unwrap_into(f, v, inner);
+                        self.test(f, &a.pattern, x, inner, fail);
+                    }
+                    return;
+                }
+                let Some(cases) = self.enum_cases(ty) else {
+                    self.not_yet(f, p.span);
+                    return;
+                };
+                let Some(index) = cases.iter().position(|c| c.0 == name.name) else {
+                    self.not_yet(f, p.span);
+                    return;
+                };
+                f.b.get(v);
+                if self.repr(ty) == Repr::Ptr {
+                    f.b.load(Mem::I32, HEADER);
+                }
+                f.b.i32(index as i32);
+                f.b.op(Op::I32Ne);
+                f.b.br_if(fail);
+                let fields = &cases[index].1;
+                for (j, a) in case_args(fields, args) {
+                    let ft = fields[j].1;
+                    let x = self.field_into(f, v, self.repr(ft), case_offset(j));
+                    self.test(f, &a.pattern, x, ft, fail);
+                }
+            }
+            PatternKind::Is(_) => self.not_yet(f, p.span),
+        }
+    }
+
+    /// Fills the variables a matched pattern binds (declared before),
+    /// from the borrowed value in local `v`.
+    fn bind(&mut self, f: &mut Fx<'a>, p: &'a Pattern, v: u32, ty: TyId) {
+        match &p.kind {
+            PatternKind::Bind(name) => {
+                if let Some(var) = f.lookup(name) {
+                    self.owned_copy(f, v, var.ty);
+                    f.b.set(var.local);
+                }
+            }
+            PatternKind::Tuple(ps) => {
+                let slots = self.slots(ty).unwrap_or_default();
+                for (q, slot) in ps.iter().zip(slots) {
+                    let x = self.field_into(f, v, slot.repr, slot.offset);
+                    self.bind(f, q, x, slot.ty);
+                }
+            }
+            PatternKind::Case { args, name, .. } => {
+                if let Some(inner) = self.optional_inner(ty) {
+                    if let Some(a) = args.first() {
+                        let x = self.unwrap_into(f, v, inner);
+                        self.bind(f, &a.pattern, x, inner);
+                    }
+                    return;
+                }
+                let cases = self.enum_cases(ty).unwrap_or_default();
+                let Some(index) = cases.iter().position(|c| c.0 == name.name) else {
+                    return;
+                };
+                let fields = &cases[index].1;
+                for (j, a) in case_args(fields, args) {
+                    let ft = fields[j].1;
+                    let x = self.field_into(f, v, self.repr(ft), case_offset(j));
+                    self.bind(f, &a.pattern, x, ft);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Loads a field of the borrowed instance in `v` into a new local
+    /// (borrowed too).
+    fn field_into(&mut self, f: &mut Fx<'a>, v: u32, repr: Repr, offset: u32) -> u32 {
+        let t = repr.val().unwrap_or(ValType::I32);
+        let x = f.b.local(t);
+        if repr != Repr::Void {
+            f.b.get(v);
+            f.b.load(mem(repr), offset);
+            f.b.set(x);
+        }
+        x
+    }
+
+    /// Pushes an owned copy of the borrowed value in local `v`.
+    fn owned_copy(&mut self, f: &mut Fx<'a>, v: u32, ty: TyId) {
+        let repr = self.repr(ty);
+        if repr == Repr::Void {
+            return;
+        }
+        f.b.get(v);
+        if repr == Repr::Ptr {
+            f.b.get(v);
+            f.b.call(self.rt.retain);
+        }
+    }
+
+    /// `match subject { arms }`: the first arm whose pattern (and guard)
+    /// holds gives the value.
+    fn match_expr(&mut self, f: &mut Fx<'a>, subject: &'a Expr, arms: &'a [Arm], ty: TyId) -> TyId {
+        let st = self.expr(f, subject);
+        let vt = self.repr(st).val().unwrap_or(ValType::I32);
+        let s = f.b.local(vt);
+        if self.repr(st) == Repr::Void {
+            f.b.i32(0);
+        }
+        f.b.set(s);
+        // The subject lives in a scope of its own, released on every exit.
+        f.scopes.push(Scope::default());
+        if self.repr(st) == Repr::Ptr {
+            f.bind(
+                "",
+                Var {
+                    local: s,
+                    ty: st,
+                    repr: Repr::Ptr,
+                },
+            );
+        }
+        let repr = self.repr(ty);
+        let want = (repr != Repr::Void).then_some(ty);
+        let end = f.b.open();
+        let mut all_never = true;
+        for arm in arms {
+            let next = f.b.open();
+            f.scopes.push(Scope::default());
+            if let Some(first) = arm.patterns.first() {
+                self.declare_binds(f, first);
+            }
+            let declared: Vec<Var> = f
+                .scopes
+                .last()
+                .map(|sc| sc.vars.iter().map(|(_, v)| *v).collect())
+                .unwrap_or_default();
+            let matched = f.b.open();
+            for p in &arm.patterns {
+                let attempt = f.b.open();
+                self.test(f, p, s, st, attempt);
+                self.bind(f, p, s, st);
+                f.b.br(matched);
+                f.close_block(BlockType::Empty);
+            }
+            f.b.br(next);
+            f.close_block(BlockType::Empty);
+            if let Some(g) = &arm.guard {
+                let ok = f.b.open();
+                self.expr(f, g);
+                f.b.br_if(ok);
+                self.unbind(f, &declared);
+                f.b.br(next);
+                f.close_block(BlockType::Empty);
+            }
+            let t = self.expr(f, &arm.body);
+            if t == Types::NEVER {
+                f.scopes.pop();
+            } else {
+                all_never = false;
+                match want {
+                    Some(w) => self.coerce(f, t, w, arm.body.span),
+                    None => self.discard(f, t),
+                }
+                self.pop_scope(f);
+                f.b.br(end);
+            }
+            f.close_block(BlockType::Empty);
+        }
+        // The checker proved the arms cover every value.
+        f.b.trap();
+        f.close_block(repr.block());
+        self.pop_scope(f);
+        if all_never {
+            Types::NEVER
+        } else {
+            want.unwrap_or(Types::VOID)
         }
     }
 
@@ -778,8 +1219,14 @@ impl<'a> Lowerer<'_, 'a> {
             }
             PatternKind::Wildcard => self.discard(f, ty),
             _ => {
+                // `let (x, y) = ...`: always matches (the checker made sure).
+                let Some(t) = self.repr(ty).val() else { return };
+                let s = f.b.local(t);
+                f.b.set(s);
+                self.declare_binds(f, p);
+                self.bind(f, p, s, ty);
+                f.b.get(s);
                 self.discard(f, ty);
-                self.not_yet(f, p.span);
             }
         }
     }
@@ -990,8 +1437,26 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// The stored fields of a struct or class type, in order.
     fn slots(&mut self, ty: TyId) -> Option<Vec<Slot<'a>>> {
-        let Ty::Named(decl, args) = self.env.types.get(ty).clone() else {
-            return None;
+        let (decl, args) = match self.env.types.get(ty).clone() {
+            Ty::Named(d, a) => (d, a),
+            // A tuple is laid out like a struct with fields 0, 1, ...
+            Ty::Tuple(items) => {
+                return Some(
+                    items
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, t)| Slot {
+                            name: i.to_string(),
+                            ty: t,
+                            repr: self.repr(t),
+                            weak: false,
+                            offset: HEADER + SLOT * i as u32,
+                            init: None,
+                        })
+                        .collect(),
+                );
+            }
+            _ => return None,
         };
         let info = self.env.ty_info(decl)?;
         if !matches!(info.kind, Kind::Struct | Kind::Class) {
@@ -1166,6 +1631,19 @@ impl<'a> Lowerer<'_, 'a> {
             });
             values.push(local);
         }
+        self.alloc_instance(f, ty, &slots, values);
+        ty
+    }
+
+    /// A new block for an instance of `ty` with the owned field values in
+    /// the locals `values`; leaves it on the stack.
+    fn alloc_instance(
+        &mut self,
+        f: &mut Fx<'a>,
+        ty: TyId,
+        slots: &[Slot<'a>],
+        values: Vec<Option<u32>>,
+    ) {
         let fns = self.type_fns(ty);
         let p = f.b.local(ValType::I32);
         f.b.i32(SLOT as i32 * slots.len() as i32);
@@ -1180,7 +1658,118 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
         f.b.get(p);
+    }
+
+    /// An enum value: `.punkt`, `.sirkel(radius: 1.0)`, or `.none`.
+    fn case_value(
+        &mut self,
+        f: &mut Fx<'a>,
+        ty: TyId,
+        name: &str,
+        args: &'a [Arg],
+        span: Span,
+    ) -> TyId {
+        if self.optional_inner(ty).is_some() && name == "none" {
+            f.b.i32(0);
+            return ty;
+        }
+        let cases = self.enum_cases(ty);
+        let Some((index, fields)) = cases.and_then(|cs| {
+            cs.into_iter()
+                .enumerate()
+                .find(|(_, c)| c.0 == name)
+                .map(|(i, c)| (i, c.1))
+        }) else {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        };
+        if self.repr(ty) == Repr::I32 {
+            f.b.i32(index as i32);
+            return ty;
+        }
+        let names: Vec<&str> = fields
+            .iter()
+            .map(|(l, _)| l.as_deref().unwrap_or(""))
+            .collect();
+        let given = match_args(&names, args);
+        let mut values = Vec::new();
+        for ((_, ft), arg) in fields.iter().zip(given) {
+            match arg {
+                Some(a) => {
+                    let t = self.expr(f, &a.value);
+                    self.coerce(f, t, *ft, a.value.span);
+                }
+                None => self.zero(f, *ft),
+            }
+            values.push(self.repr(*ft).val().map(|vt| {
+                let l = f.b.local(vt);
+                f.b.set(l);
+                l
+            }));
+        }
+        let drop = self.enum_drop(ty);
+        let width = self
+            .enum_cases(ty)
+            .map_or(0, |cs| cs.iter().map(|c| c.1.len()).max().unwrap_or(0));
+        let p = f.b.local(ValType::I32);
+        f.b.i32(SLOT as i32 * (width as i32 + 1));
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        f.b.tee(p);
+        f.b.i32(index as i32);
+        f.b.store(Mem::I32, HEADER);
+        for (j, ((_, ft), v)) in fields.iter().zip(values).enumerate() {
+            if let Some(v) = v {
+                f.b.get(p);
+                f.b.get(v);
+                f.b.store(mem(self.repr(*ft)), case_offset(j));
+            }
+        }
+        f.b.get(p);
         ty
+    }
+
+    /// The drop function of an enum with data: releases the pointer
+    /// fields of whichever case the value is.
+    fn enum_drop(&mut self, ty: TyId) -> i32 {
+        if let Some(t) = self.type_fns.get(&ty) {
+            return t.drop;
+        }
+        let cases = self.enum_cases(ty).unwrap_or_default();
+        let mut b = FuncBuilder::new(&[ValType::I32], &[]);
+        let mut any = false;
+        for (i, (_, fields)) in cases.iter().enumerate() {
+            let ptrs: Vec<usize> = (0..fields.len())
+                .filter(|j| self.repr(fields[*j].1) == Repr::Ptr)
+                .collect();
+            if ptrs.is_empty() {
+                continue;
+            }
+            any = true;
+            b.get(0);
+            b.load(Mem::I32, HEADER);
+            b.i32(i as i32);
+            b.op(Op::I32Eq);
+            let release = self.rt.release;
+            b.if_(|b| {
+                for j in ptrs {
+                    b.get(0);
+                    b.load(Mem::I32, case_offset(j));
+                    b.call(release);
+                }
+            });
+        }
+        let drop = if any {
+            let id = self.m.add_func(b.finish("drop_enum", None));
+            self.m.table_index(id) as i32
+        } else {
+            -1
+        };
+        // Enum values are never changed in place, so they need no copy.
+        let unique = FuncId(u32::MAX);
+        self.type_fns.insert(ty, TypeFns { drop, unique });
+        drop
     }
 
     /// A constant declared in a type: `Rektangel.KANTER`.
@@ -1214,9 +1803,40 @@ impl<'a> Lowerer<'_, 'a> {
         }
         match self.repr(inner) {
             Repr::Ptr if self.optional_inner(inner).is_none() => {}
-            Repr::Ptr => self.not_yet(f, span),
+            Repr::Ptr => {
+                let _ = span;
+                self.box_ptr(f);
+            }
             repr => self.box_scalar(f, repr),
         }
+    }
+
+    /// Puts the owned pointer (or nil) on the stack in a box that owns it:
+    /// `T??` where `.some(nil)` is not nil.
+    fn box_ptr(&mut self, f: &mut Fx<'a>) {
+        let drop = match self.box_drop {
+            Some(d) => d,
+            None => {
+                let mut b = FuncBuilder::new(&[ValType::I32], &[]);
+                b.get(0);
+                b.load(Mem::I32, HEADER);
+                b.call(self.rt.release);
+                let id = self.m.add_func(b.finish("drop_box", None));
+                let d = self.m.table_index(id) as i32;
+                self.box_drop = Some(d);
+                d
+            }
+        };
+        let v = f.b.local(ValType::I32);
+        f.b.set(v);
+        f.b.i32(SLOT as i32);
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        let p = f.b.local(ValType::I32);
+        f.b.tee(p);
+        f.b.get(v);
+        f.b.store(Mem::I32, HEADER);
+        f.b.get(p);
     }
 
     /// Puts the scalar on the stack in a one-slot block.
@@ -1283,6 +1903,42 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             },
             ExprKind::Member(base, name) => self.member(f, base, name, ty),
+            ExprKind::OptMember(base, name) => self.member(f, base, name, ty),
+            ExprKind::Match { subject, arms } => self.match_expr(f, subject, arms, ty),
+            ExprKind::Force(inner) => {
+                let t = self.expr(f, inner);
+                let Some(w) = self.optional_inner(t) else {
+                    return t;
+                };
+                // `!` on nil is a bug in the program: trap (spec §11).
+                let o = f.b.local(ValType::I32);
+                f.b.tee(o);
+                f.b.op(Op::I32Eqz);
+                f.b.if_(|b| b.trap());
+                f.b.get(o);
+                self.unwrap_owned(f, w);
+                w
+            }
+            ExprKind::ImplicitMember(name) => self.case_value(f, ty, &name.name, &[], e.span),
+            ExprKind::Tuple(items) => {
+                let Some(slots) = self.slots(ty) else {
+                    self.not_yet(f, e.span);
+                    self.zero(f, ty);
+                    return ty;
+                };
+                let mut values = Vec::new();
+                for (x, slot) in items.iter().zip(&slots) {
+                    let t = self.expr(f, x);
+                    self.coerce(f, t, slot.ty, x.span);
+                    values.push(slot.repr.val().map(|vt| {
+                        let l = f.b.local(vt);
+                        f.b.set(l);
+                        l
+                    }));
+                }
+                self.alloc_instance(f, ty, &slots, values);
+                ty
+            }
             ExprKind::Ident(name) => self.ident(f, name, e.span, ty),
             ExprKind::Unary(op, inner) => self.unary(f, *op, inner, ty, e.span),
             ExprKind::Binary(op, a, b) => self.binary(f, *op, a, b, ty, e.span),
@@ -1313,6 +1969,13 @@ impl<'a> Lowerer<'_, 'a> {
     fn ident(&mut self, f: &mut Fx<'a>, name: &str, span: Span, ty: TyId) -> TyId {
         if let Some(var) = f.lookup(name) {
             self.read_var(f, var);
+            // After `x != nil`, the checker lets `x` be the wrapped value.
+            if let Some(inner) = self.optional_inner(var.ty)
+                && inner == ty
+            {
+                self.unwrap_owned(f, inner);
+                return inner;
+            }
             return var.ty;
         }
         // A field of `self`, read without `self.`.
@@ -1358,6 +2021,12 @@ impl<'a> Lowerer<'_, 'a> {
         }
         let bt = self.type_at(f, base.span);
         if let Ty::Meta(t) = self.env.types.get(bt).clone() {
+            if self
+                .enum_cases(t)
+                .is_some_and(|cs| cs.iter().any(|c| c.0 == name.name))
+            {
+                return self.case_value(f, t, &name.name, &[], name.span);
+            }
             let found = match self.env.types.get(t) {
                 Ty::Named(d, _) => self.member_const(*d, &name.name),
                 _ => None,
@@ -1374,6 +2043,31 @@ impl<'a> Lowerer<'_, 'a> {
                     ty
                 }
             };
+        }
+        if let Some(inner) = self.optional_inner(bt) {
+            // `a?.b` (or `.b` later in such a chain): nil stays nil.
+            let Some(slot) = self.slot(inner, &name.name) else {
+                self.not_yet(f, name.span);
+                self.zero(f, ty);
+                return ty;
+            };
+            self.expr(f, base);
+            let o = f.b.local(ValType::I32);
+            f.b.set(o);
+            f.b.get(o);
+            f.b.open();
+            let v = self.unwrap_into(f, o, inner);
+            f.b.get(v);
+            self.load_field(f, &slot);
+            self.coerce(f, slot.ty, ty, name.span);
+            f.b.get(o);
+            f.b.call(self.rt.release);
+            let then = f.b.close();
+            f.b.open();
+            self.zero(f, ty);
+            let els = f.b.close();
+            f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+            return ty;
         }
         let Some(slot) = self.slot(bt, &name.name) else {
             self.not_yet(f, name.span);
@@ -1731,6 +2425,88 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 ty
             }
+            BinOp::Coalesce => {
+                let ta = self.expr(f, a);
+                let Some(inner) = self.optional_inner(ta) else {
+                    return ta;
+                };
+                let o = f.b.local(ValType::I32);
+                f.b.tee(o);
+                f.b.open();
+                f.b.get(o);
+                // `a ?? b` with an optional `b` stays optional.
+                if ty != ta {
+                    self.unwrap_owned(f, inner);
+                }
+                let then = f.b.close();
+                f.b.open();
+                let tb = self.expr(f, b);
+                self.coerce(f, tb, ty, b.span);
+                let els = f.b.close();
+                f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+                ty
+            }
+            BinOp::Eq | BinOp::Ne
+                if matches!(a.kind, ExprKind::Nil) || matches!(b.kind, ExprKind::Nil) =>
+            {
+                // `x == nil`: only whether there is a value.
+                let x = if matches!(a.kind, ExprKind::Nil) {
+                    b
+                } else {
+                    a
+                };
+                let t = self.expr(f, x);
+                let o = f.b.local(ValType::I32);
+                f.b.tee(o);
+                f.b.op(Op::I32Eqz);
+                if op == BinOp::Ne {
+                    f.b.op(Op::I32Eqz);
+                }
+                f.b.get(o);
+                self.discard(f, t);
+                ty
+            }
+            BinOp::Eq | BinOp::Ne if self.optional_operands(f, a, b).is_some() => {
+                let opt = self.optional_operands(f, a, b).unwrap_or(ty);
+                let inner = self.optional_inner(opt).unwrap_or(opt);
+                let mut locals = [0; 2];
+                for (i, x) in [a, b].into_iter().enumerate() {
+                    let t = self.expr(f, x);
+                    self.coerce(f, t, opt, x.span);
+                    locals[i] = f.b.local(ValType::I32);
+                    f.b.set(locals[i]);
+                }
+                let [oa, ob] = locals;
+                // Equal if both are nil, or both have equal values.
+                f.b.get(oa);
+                f.b.op(Op::I32Eqz);
+                f.b.get(ob);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Or);
+                f.b.open();
+                f.b.get(oa);
+                f.b.op(Op::I32Eqz);
+                f.b.get(ob);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32And);
+                let then = f.b.close();
+                f.b.open();
+                for o in [oa, ob] {
+                    let v = self.unwrap_into(f, o, inner);
+                    self.owned_copy(f, v, inner);
+                }
+                self.compare(f, BinOp::Eq, inner, span);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+                if op == BinOp::Ne {
+                    f.b.op(Op::I32Eqz);
+                }
+                for o in [oa, ob] {
+                    f.b.get(o);
+                    f.b.call(self.rt.release);
+                }
+                ty
+            }
             BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                 let operand = self.type_at(f, a.span);
                 let other = self.type_at(f, b.span);
@@ -1752,6 +2528,14 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
         }
+    }
+
+    /// The optional type of `a == b` if either side is optional.
+    fn optional_operands(&mut self, f: &Fx<'a>, a: &Expr, b: &Expr) -> Option<TyId> {
+        let (ta, tb) = (self.type_at(f, a.span), self.type_at(f, b.span));
+        [ta, tb]
+            .into_iter()
+            .find(|t| self.optional_inner(*t).is_some())
     }
 
     /// Compares the two values of type `t` on the stack, leaving a Bool.
@@ -1891,8 +2675,15 @@ impl<'a> Lowerer<'_, 'a> {
         let want = (repr != Repr::Void).then_some(ty);
         let end = f.b.open();
         let fail = f.b.open();
+        // The variables of `if let` live in the `then` branch.
+        f.scopes.push(Scope::default());
         self.cond_tests(f, conds, fail);
         let then_never = self.block_value(f, then, want) == Types::NEVER;
+        if then_never {
+            f.scopes.pop();
+        } else {
+            self.pop_scope(f);
+        }
         f.b.br(end);
         f.close_block(BlockType::Empty);
         let else_never = match els {
@@ -1940,6 +2731,14 @@ impl<'a> Lowerer<'_, 'a> {
                     _ => None,
                 };
                 self.fn_call(f, e.span, receiver, id, subst, args, ty)
+            }
+            Some(Res::Case { ty: t, index }) if trailing.is_none() => {
+                let t = self.concrete(t, &f.subst);
+                let name = self
+                    .enum_cases(t)
+                    .and_then(|cs| cs.get(index).map(|c| c.0.clone()))
+                    .unwrap_or_default();
+                self.case_value(f, t, &name, args, e.span)
             }
             Some(Res::Construct(t)) if trailing.is_none() => {
                 let t = self.concrete(t, &f.subst);

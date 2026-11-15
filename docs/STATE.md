@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 8 i `docs/milestones/v4.md` (enums, `match`, Optional); deretter siste rest av 7
-- **Sist gjort:** oppgave 7 nesten ferdig: structs med copy-on-write, klasser, metoder (`self` lånes, `mut fn` gir `self` tilbake), konstruktører med standardverdier, typekonstanter, `weak`-felt (svak celle), `Float.sqrt` m.fl. Kjøretestene `structs` og `classes`, lekkasjetestene `leaks.rs` (sterk sykel lekker 2, `weak` gir 0).
-- **Neste steg:** Optional (`if let`, `??`, `!`, `?.`, `== nil`), enums med data og `match`. Når Optional virker: test at et `weak`-felt leses som `nil` etter at objektet er borte, og kryss av oppgave 7.
+- **Oppgave:** 9 i `docs/milestones/v4.md` (lister, ordbøker, områder, `@builtin`-funksjoner)
+- **Sist gjort:** oppgave 7 og 8: structs/klasser/`weak`, enums med og uten data, `match` med alle mønstre (unntatt `is`), tupler, Optional (`if let`, `guard let`, `while let`, `??`, `!`, `?.`, `== nil`, smart cast). Kjøretestene `optionals` og `enums`; `weak` leses som nil når objektet er borte.
+- **Neste steg:** lister (`[T]`, indeksering med felle, `leggTil`, `antall`, `for`), ordbøker, `Range`-verdier, så resten av `@builtin`-funksjonene i `std/`. Da kjører eksempel 05, 08 og 12.
 - **Blokkert:** ingenting
 
 ## Husk

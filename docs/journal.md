@@ -67,3 +67,9 @@
 - Felletestene fant en ekte feil: overflytsjekken for `UInt64 * UInt64` hadde `select`-argumentene i feil rekkefølge, så riktige produkter ga felle. Rettet.
 - D25: skift med for stort eller negativt antall gir felle.
 - V0-porten og V0-formatet er fjernet. Testene som bare gjaldt V0-porten er flyttet: «ikke støttet, ikke feilkompilert» gjelder nå laveringen (`tests/lowering.rs`); resten dekkes av typesjekkens testtilfeller. Vertstestene lager nå kallet til `log_write` selv i stedet for å lappe kompilert kode.
+
+## 2026-11-15 – V4 Kodegenerering (del 2)
+- Structs med copy-on-write: en skriving går gjennom en `unique`-funksjon per type som kopierer blokken hvis den er delt. Metoder låner `self`; en `mut fn` får `self` og gir den tilbake som ekstra resultat.
+- `weak`-felt holder objektets svake celle; `free` nuller cellen. Lekkasjetest: sterk sykel lekker 2 objekter (som spec sier), med `weak` 0.
+- Enums uten data er bare casenummeret (`i32`); med data en blokk med case og felt. `match` tester først og binder etterpå, så et mislykket mønster aldri må rydde. Variabler fra `if let` deklareres og nulles først, så en senere betingelse som feiler kan slippe dem.
+- Fire nye kjøretester (structs, klasser, Optional, enums) med forventet utdata regnet for hånd; alle stemte første gang, også lekkasjesjekken.
