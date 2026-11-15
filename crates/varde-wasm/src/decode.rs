@@ -548,6 +548,11 @@ fn mem_arg(r: &mut Reader) -> Result<MemArg, Error> {
     if align & 0x40 != 0 {
         return Err(Error::new(r.offset(), ErrorKind::UnsupportedOpcode(0x28)));
     }
+    // Bits above the flag byte are not defined: the text format calls this
+    // malformed, and `align.wast` checks it.
+    if align >= 0x80 {
+        return Err(Error::new(r.offset(), ErrorKind::BadMemArgFlags(align)));
+    }
     Ok(MemArg {
         align,
         offset: r.u32()?,

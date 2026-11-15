@@ -96,6 +96,8 @@ pub enum Trap {
     OutOfFuel,
     DivideByZero,
     IntegerOverflow,
+    /// A float that cannot become an integer (NaN) was truncated.
+    InvalidConversion,
     /// A load, store or bulk memory operation outside the memory.
     OutOfBounds,
     /// A table index outside the table.
@@ -124,6 +126,7 @@ impl core::fmt::Display for Trap {
             Trap::OutOfFuel => "fuel exhausted",
             Trap::DivideByZero => "division by zero",
             Trap::IntegerOverflow => "integer overflow",
+            Trap::InvalidConversion => "invalid conversion to integer",
             Trap::OutOfBounds => "out of bounds memory access",
             Trap::InvalidTableIndex => "undefined element",
             Trap::UninitializedElement => "uninitialized element",
@@ -1067,12 +1070,18 @@ fn f64_max(a: f64, b: f64) -> f64 {
 
 /// `core` has no `floor`/`ceil`/`sqrt` for floats (they are `std`), so the
 /// engine brings its own: truncation by integer casts, rounding from the
-/// fraction, and square root by Newton's method.
+/// fraction, and an exact integer square root.
 fn trunc_impl(v: f64) -> f64 {
     if !v.is_finite() || v.abs() >= 4_503_599_627_370_496.0 {
         return v;
     }
-    (v as i64) as f64
+    let t = (v as i64) as f64;
+    if t == 0.0 {
+        // Truncating a small negative number gives negative zero.
+        f64::from_bits(v.to_bits() & (1u64 << 63))
+    } else {
+        t
+    }
 }
 
 fn floor_impl(v: f64) -> f64 {
@@ -1105,52 +1114,122 @@ fn nearest_impl(v: f64) -> f64 {
     if negative { -r } else { r }
 }
 
+/// The integer square root, exactly, by the digit-by-digit method.
+fn isqrt(n: u128) -> u128 {
+    let mut x = n;
+    let mut r = 0u128;
+    let mut bit = 1u128 << 126;
+    while bit > n {
+        bit >>= 2;
+    }
+    while bit != 0 {
+        if x >= r + bit {
+            x -= r + bit;
+            r = (r >> 1) + bit;
+        } else {
+            r >>= 1;
+        }
+        bit >>= 2;
+    }
+    r
+}
+
+/// The square root rounded to nearest even: the significand is scaled up by
+/// 2^60, its integer root is exact to 57 bits, and one rounding step gives the
+/// 53 bits of the result (Newton's method missed the last bit on some inputs).
 fn sqrt_impl(v: f64) -> f64 {
-    if v.is_nan() || v == 0.0 {
+    if v.is_nan() {
         return v;
     }
+    if v == 0.0 {
+        return v;
+    }
+    // `-inf` and every negative number have no real root.
     if v < 0.0 {
         return f64::NAN;
     }
     if v.is_infinite() {
         return v;
     }
-    // Halving the exponent is within a few percent, and each Newton step
-    // doubles the digits, so six steps reach the last bit.
-    let mut x = f64::from_bits((v.to_bits() >> 1) + (1023u64 << 51));
-    for _ in 0..6 {
-        x = 0.5 * (x + v / x);
+    let bits = v.to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64;
+    let mut m = bits & ((1u64 << 52) - 1);
+    let mut e = if exp == 0 {
+        -1074
+    } else {
+        m |= 1u64 << 52;
+        exp - 1075
+    };
+    if e % 2 != 0 {
+        m <<= 1;
+        e -= 1;
     }
-    x
+    // Scale the significand so that its integer root has at least 53 bits,
+    // keeping the total inside 128 bits (the shift is even, so the exponent
+    // stays whole).
+    let bm = (64 - m.leading_zeros()) as i64;
+    let mut scale = 126 - bm;
+    if scale % 2 != 0 {
+        scale -= 1;
+    }
+    let n = (m as u128) << scale as u32;
+    let s = isqrt(n);
+    let bs = (128 - s.leading_zeros()) as i64;
+    let mut shift = bs - 53;
+    let mut keep = (s >> shift) as u64;
+    let rem = s & ((1u128 << shift) - 1);
+    let half = 1u128 << (shift - 1);
+    if rem > half || (rem == half && (s * s != n || keep & 1 == 1)) {
+        keep += 1;
+    }
+    if keep >> 53 != 0 {
+        keep >>= 1;
+        shift += 1;
+    }
+    let unbiased = 52 + shift + (e - scale) / 2;
+    let field = (unbiased + 1023) as u64;
+    f64::from_bits((field << 52) | (keep & ((1u64 << 52) - 1)))
 }
 
 fn trunc_i32_s(v: f64) -> Result<i32, Trap> {
+    if v.is_nan() {
+        return Err(Trap::InvalidConversion);
+    }
     let t = trunc_impl(v);
-    if v.is_nan() || !(-2_147_483_648.0..2_147_483_648.0).contains(&t) {
+    if !(-2_147_483_648.0..2_147_483_648.0).contains(&t) {
         return Err(Trap::IntegerOverflow);
     }
     Ok(t as i32)
 }
 
 fn trunc_i32_u(v: f64) -> Result<u32, Trap> {
+    if v.is_nan() {
+        return Err(Trap::InvalidConversion);
+    }
     let t = trunc_impl(v);
-    if v.is_nan() || !(0.0..4_294_967_296.0).contains(&t) {
+    if !(0.0..4_294_967_296.0).contains(&t) {
         return Err(Trap::IntegerOverflow);
     }
     Ok(t as u32)
 }
 
 fn trunc_i64_s(v: f64) -> Result<i64, Trap> {
+    if v.is_nan() {
+        return Err(Trap::InvalidConversion);
+    }
     let t = trunc_impl(v);
-    if v.is_nan() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&t) {
+    if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&t) {
         return Err(Trap::IntegerOverflow);
     }
     Ok(t as i64)
 }
 
 fn trunc_i64_u(v: f64) -> Result<u64, Trap> {
+    if v.is_nan() {
+        return Err(Trap::InvalidConversion);
+    }
     let t = trunc_impl(v);
-    if v.is_nan() || !(0.0..18_446_744_073_709_551_616.0).contains(&t) {
+    if !(0.0..18_446_744_073_709_551_616.0).contains(&t) {
         return Err(Trap::IntegerOverflow);
     }
     Ok(t as u64)

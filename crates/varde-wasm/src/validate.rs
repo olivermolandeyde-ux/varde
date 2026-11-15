@@ -61,15 +61,24 @@ impl core::fmt::Display for Invalid {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InvalidKind {
     StackUnderflow,
-    StackHeight { expected: usize, found: usize },
-    TypeMismatch { expected: ValType, found: ValType },
+    StackHeight {
+        expected: usize,
+        found: usize,
+    },
+    TypeMismatch {
+        expected: ValType,
+        found: ValType,
+    },
     UnknownType(u32),
     UnknownFunc(u32),
     UnknownLocal(u32),
     UnknownGlobal(u32),
     UnknownLabel(u32),
     ImmutableGlobal(u32),
-    UnknownExport { kind: &'static str, index: u32 },
+    UnknownExport {
+        kind: &'static str,
+        index: u32,
+    },
     BadStartFunction,
     BadConstExpr,
     DataOffsetNotI32,
@@ -78,6 +87,16 @@ pub enum InvalidKind {
     ElseWithoutIf,
     IfWithoutElse,
     BadBrTable,
+    /// A memory access asking for a larger alignment than its type allows.
+    AlignmentTooLarge {
+        align: u32,
+        natural: u32,
+    },
+    /// Memory limits that cannot exist: over 65536 pages, or min above max.
+    BadMemoryLimits {
+        min: u32,
+        max: Option<u32>,
+    },
     TooManyFrames,
 }
 
@@ -118,6 +137,17 @@ impl core::fmt::Display for InvalidKind {
             InvalidKind::ElseWithoutIf => write!(f, "'else' without 'if'"),
             InvalidKind::IfWithoutElse => write!(f, "'if' produces a value but has no 'else'"),
             InvalidKind::BadBrTable => write!(f, "'br_table' labels produce different types"),
+            InvalidKind::AlignmentTooLarge { align, natural } => write!(
+                f,
+                "alignment 2^{align} is larger than the natural 2^{natural}"
+            ),
+            InvalidKind::BadMemoryLimits { min, max } => match max {
+                Some(max) => write!(
+                    f,
+                    "memory limits {min}..{max} are not valid: the minimum may not be above the maximum, and both are at most 65536 pages"
+                ),
+                None => write!(f, "memory minimum {min} is above the 65536-page limit"),
+            },
             InvalidKind::TooManyFrames => write!(f, "too many nested blocks"),
         }
     }
@@ -153,6 +183,15 @@ pub fn validate(m: &Module<'_>) -> Result<(), Invalid> {
     }
     tables += m.tables.len();
     memories += m.memories.len();
+    for mem in &m.memories {
+        let too_large = |pages: u32| pages > 65_536;
+        if too_large(mem.min) || mem.max.is_some_and(|max| max < mem.min || too_large(max)) {
+            return Err(Invalid::module(InvalidKind::BadMemoryLimits {
+                min: mem.min,
+                max: mem.max,
+            }));
+        }
+    }
     for g in &m.globals {
         globals.push((g.ty.ty, g.ty.mutable));
     }
@@ -577,13 +616,27 @@ impl Body<'_> {
                 }
                 self.pop(t)?;
             }
-            Instr::Load(op, _) => {
+            Instr::Load(op, m) => {
                 self.need_memory()?;
+                let natural = load_align(*op);
+                if m.align > natural {
+                    return Err(InvalidKind::AlignmentTooLarge {
+                        align: m.align,
+                        natural,
+                    });
+                }
                 self.pop(I32)?;
                 self.push(load_type(*op));
             }
-            Instr::Store(op, _) => {
+            Instr::Store(op, m) => {
                 self.need_memory()?;
+                let natural = store_align(*op);
+                if m.align > natural {
+                    return Err(InvalidKind::AlignmentTooLarge {
+                        align: m.align,
+                        natural,
+                    });
+                }
                 self.pop(store_type(*op))?;
                 self.pop(I32)?;
             }
@@ -655,6 +708,28 @@ fn store_type(op: StoreOp) -> ValType {
         StoreOp::I64 | StoreOp::I64_8 | StoreOp::I64_16 | StoreOp::I64_32 => I64,
         StoreOp::F32 => F32,
         StoreOp::F64 => F64,
+    }
+}
+
+/// The largest alignment, as a power of two, a load may ask for.
+fn load_align(op: LoadOp) -> u32 {
+    match op {
+        LoadOp::I32 | LoadOp::F32 => 2,
+        LoadOp::I64 | LoadOp::F64 => 3,
+        LoadOp::I32S8 | LoadOp::I32U8 | LoadOp::I64S8 | LoadOp::I64U8 => 0,
+        LoadOp::I32S16 | LoadOp::I32U16 | LoadOp::I64S16 | LoadOp::I64U16 => 1,
+        LoadOp::I64S32 | LoadOp::I64U32 => 2,
+    }
+}
+
+/// The largest alignment, as a power of two, a store may ask for.
+fn store_align(op: StoreOp) -> u32 {
+    match op {
+        StoreOp::I32 | StoreOp::F32 => 2,
+        StoreOp::I64 | StoreOp::F64 => 3,
+        StoreOp::I32_8 | StoreOp::I64_8 => 0,
+        StoreOp::I32_16 | StoreOp::I64_16 => 1,
+        StoreOp::I64_32 => 2,
     }
 }
 

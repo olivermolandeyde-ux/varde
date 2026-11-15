@@ -77,6 +77,8 @@ pub enum ErrorKind {
     BadImportKind(u8),
     /// A block type this engine does not read (a type index, not a value).
     UnsupportedBlockType(u8),
+    /// A memory access whose alignment field has bits above the flags set.
+    BadMemArgFlags(u32),
     /// An instruction this engine does not read yet.
     UnsupportedOpcode(u8),
     /// A section this engine does not read.
@@ -148,6 +150,9 @@ impl fmt::Display for Error {
             }
             ErrorKind::UnsupportedOpcode(op) => {
                 write!(f, "unsupported opcode 0x{op:02x} at byte {}", self.offset)
+            }
+            ErrorKind::BadMemArgFlags(flags) => {
+                write!(f, "bad memory flags {flags} at byte {}", self.offset)
             }
             ErrorKind::UnsupportedSection(id) => {
                 write!(f, "unsupported section {id} at byte {}", self.offset)

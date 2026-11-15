@@ -7,7 +7,7 @@ Repoet har ingen tredjepartsavhengigheter i bygget: verken kompilatoren, motoren
 
 | Navn | Versjon | Lisens | Brukes til | Hvor |
 |---|---|---|---|---|
-| WebAssemblys spec-testkorpus | `main`, hentet 2026-11-15 | Apache-2.0 (`test/`) | Offisielle `.wast`-tester (data, ikke kode) | `tests/spec/` |
+| WebAssemblys spec-testkorpus | `main`, hentet 2026-11-15 (38 filer) | Apache-2.0 (`test/`) | Offisielle `.wast`-tester (data, ikke kode) | `tests/spec/` |
 
 Krates som skal inn i Tindr (`varde-rt`, senere `varde-wasm` og `varde-aot`) har ingen avhengigheter.
 
