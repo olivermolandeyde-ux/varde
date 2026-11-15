@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V6 Egen WASM-motor (V0–V5 er ferdige og tagget)
-- **Oppgave:** 6 i `docs/milestones/v6.md`: felle-testene (overflyt, utenfor minnet, `unreachable`, `call_indirect`-typefeil, stakkutømmelse). Deretter 9: apper og tjenester på vår motor
-- **Sist gjort:** `varde-host-mock` kjører nå `fn main`-programmer på `varde-wasm` (oppgave 8): `run`, `run_with_fuel` og `run_logged` laster og validerer modulen, kaller `main` og deretter `varde_live` med en `MainHost` som bare gir `log_write` – med samme feiltekster som før («handle 2 is not a log handle», «outside memory», «invalid module», «trap»). Under dette fant testene en validatorfeil: kode etter `return` er utilgjengelig, men `pop` godtok bare `i32` der, så `br` som trengte `i64` ble avvist i optimalisert kode. `pop` tar nå imot forventet type når rammen er utilgjengelig, med regresjonstest. Alle kjøre-, lekkasje-, felle-, verts- og optimaliseringstestene går på egen motor
-- **Neste steg:** Utvide fellesuiten (oppgave 6) med én test per felle: heltallsoverflyt, utenfor minnet, `unreachable`, `call_indirect` med feil type og stakkutømmelse; deretter oppgave 9: flytt `host.rs` (UI, filer, klokke, Gates) fra `wasmi` til `varde-wasm`, slik at app- og tjenestetestene også går på egen motor
+- **Oppgave:** 9 i `docs/milestones/v6.md`: apper og tjenester på `varde-wasm` (`host.rs`: UI, filer, klokke, nett, Gates, supervisjon)
+- **Sist gjort:** Fellesuiten er komplett (oppgave 6): `crates/varde-wasm/tests/traps.rs` beviser at hver kjørefeil er en felle og ikke `panic` – lesing utenfor minnet, deling på null, `MIN / -1`, `unreachable`, `call_indirect` med feil type, null element, indeks utenfor tabellen og stakkutømmelse. Den delte testbyggeren ligger i `tests/common/mod.rs`. Kjøre-, lekkasje-, felle-, verts- og optimaliseringstestene går allerede på egen motor via `varde-host-mock` (oppgave 8)
+- **Neste steg:** Oppgave 9: la `crates/varde-host-mock/src/host.rs` bruke `Instance`/`Host` fra `varde-wasm` i stedet for `wasmi` (UI-treet, filer i midlertidig mappe, klokke, nett, Gates, oppgavekø og automatisk omstart), slik at app-, async-, tjeneste- og vertsgrensetestene også går på vår motor. Deretter 10 (fjern `wasmi`), 11 (fuzz), 12 (benchmark) og 13 (rapport); oppgave 3 (det offisielle `.wast`-korpuset) tas når vertskoblingen er ferdig
 - **Blokkert:** ingenting
 
 ## Husk
