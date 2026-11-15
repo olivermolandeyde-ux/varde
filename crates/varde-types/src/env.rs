@@ -251,6 +251,17 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Whether `ty` is a class or an optional class: what a `weak` field
+    /// may hold (spec §6).
+    fn is_class_ref(&self, ty: TyId) -> bool {
+        let ty = match self.types.get(ty) {
+            Ty::Optional(t) => *t,
+            _ => ty,
+        };
+        matches!(self.types.get(ty), Ty::Named(d, _)
+            if self.ty_info(*d).is_some_and(|i| i.kind == Kind::Class))
+    }
+
     pub fn ty_info_mut(&mut self, id: DeclId) -> Option<&mut TypeInfo<'a>> {
         match &mut self.decls[id.0 as usize] {
             Decl::Type(t) => Some(t),
@@ -657,6 +668,18 @@ impl<'a> Env<'a> {
                         self.error(
                             f.name.span,
                             format!("field '{}' needs a type or an initial value", f.name.name),
+                        );
+                    }
+                    // A weak field holds the object's weak cell (spec §6), so
+                    // it must refer to a class; lowering would store a
+                    // number in a pointer slot otherwise.
+                    if f.weak && !self.is_class_ref(ty) {
+                        self.error(
+                            f.name.span,
+                            format!(
+                                "'{}' cannot be weak: only a reference to a class can be weak",
+                                f.name.name
+                            ),
                         );
                     }
                     if table.contains_key(&f.name.name)

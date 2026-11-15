@@ -182,3 +182,67 @@ fn compile_100k_lines_of_varied_code() {
     assert_eq!(out.live, Some(0));
     assert!(elapsed.as_secs_f64() < 5.0, "goal 6 broken: {elapsed:?}");
 }
+
+/// V5: the host boundary. Ignored by default; `just bench` runs it.
+#[test]
+#[ignore = "benchmark, run with `just bench`"]
+fn ui_redraws_and_service_messages() {
+    use std::path::Path;
+    use varde_host_mock::host::{App, Handle, Restart, World};
+
+    let teller = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/01_teller.varde"),
+    )
+    .unwrap();
+    let wasm = varde_cli::compile(&teller).unwrap();
+    let mut app = App::load(&wasm, true, &[]).unwrap();
+    app.start().unwrap();
+    let n = 5_000;
+    let start = Instant::now();
+    for _ in 0..n {
+        app.press("Øk").unwrap();
+    }
+    let elapsed = start.elapsed();
+    println!(
+        "bench: {n} UI presses (a full redraw each) in {elapsed:.2?}, {:.0}/s",
+        n as f64 / elapsed.as_secs_f64()
+    );
+
+    // A message to a service and the reply back: the whole host boundary.
+    let src = "tjeneste Ekko {
+    melding ekko(n: Int) -> Int { n + 1 }
+}
+
+app K {
+    uses ekko: Ekko
+    @tilstand var n = 0
+    vis { Kolonne { Tekst(\"\\(n)\")
+        Knapp(\"Kjør\") { await kjør() } } }
+    async fn kjør() {
+        do { n = try await ekko.ekko(n) } catch { n = -1 }
+    }
+}
+";
+    let world = World::new();
+    let service = varde_cli::compile_unit(src, Some("Ekko")).unwrap();
+    world
+        .add_service("Ekko", &service, &[], Restart::Never)
+        .unwrap();
+    let client = varde_cli::compile_unit(src, Some("K")).unwrap();
+    let mut app = App::load_in(&world, &client, true, &[Handle::Gate("Ekko".into())]).unwrap();
+    app.start().unwrap();
+    // The mock gives each instance a fixed fuel budget; a message costs
+    // far more of it than a press, so this part runs fewer rounds.
+    let m = 1_000;
+    let start = Instant::now();
+    for _ in 0..m {
+        app.press("Kjør").unwrap();
+        app.settle().unwrap();
+    }
+    let elapsed = start.elapsed();
+    assert!(app.tree().contains("Tekst \"1000\""), "{}", app.tree());
+    println!(
+        "bench: {m} service messages (encode, gate, reply, redraw) in {elapsed:.2?}, {:.0}/s",
+        m as f64 / elapsed.as_secs_f64()
+    );
+}

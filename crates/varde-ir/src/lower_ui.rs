@@ -42,6 +42,8 @@ pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
     ("dir_create", &[I32, I32, I32], &[I32]),
     ("dir_remove", &[I32, I32, I32], &[I32]),
     ("file_read", &[I32, I32, I32, I64], &[I32]),
+    ("file_read_now", &[I32, I32, I32, I64], &[I32]),
+    ("file_size_now", &[I32], &[I64]),
     ("file_write", &[I32, I32, I32, I64], &[I32]),
     ("file_size", &[I32], &[I32]),
     ("net_get", &[I32, I32, I32], &[I32]),
@@ -421,6 +423,44 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(h);
                 f.b.call(self.rt.release);
             }
+            // `fil.lesAltNå()` in a service: the blocking form (D34).
+            ("File", "lesAltNå") => {
+                let h = f.b.local(I32);
+                f.b.set(h);
+                let hn = f.b.local(I32);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.set(hn);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+                let n = f.b.local(I64);
+                f.b.get(hn);
+                self.call_host(f, "file_size_now");
+                f.b.set(n);
+                self.blocking_error_wide(f, n);
+                let buf = f.b.local(I32);
+                f.b.get(n);
+                f.b.op(Op::I32WrapI64);
+                f.b.call(self.rt.str_new);
+                f.b.set(buf);
+                let r = f.b.local(I32);
+                f.b.get(hn);
+                f.b.get(buf);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(n);
+                f.b.op(Op::I32WrapI64);
+                f.b.i64(0);
+                self.call_host(f, "file_read_now");
+                f.b.set(r);
+                self.blocking_error(f, r, Some(buf));
+                // Fewer bytes than the file size is possible; the text is
+                // as long as what the host actually wrote.
+                f.b.get(buf);
+                f.b.get(r);
+                f.b.store(Mem::I32, STR_LEN);
+                f.b.get(buf);
+            }
             // The task itself is what `await` waits for.
             ("Task", "verdi") => {}
             ("Tidspunkt", "timer") => {
@@ -463,6 +503,51 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(op);
         f.b.call(rt.op_register);
         f.b.get(t);
+    }
+
+    /// The error path of a blocking host call that gave `r` (an `i32`): a
+    /// negative result is a status code (`-status`), and throws the same
+    /// `VertsFeil` the async form would. `drop` is freed first.
+    fn blocking_error(&mut self, f: &mut Fx<'a>, r: u32, drop: Option<u32>) {
+        let host_error = self.host_error_fn();
+        let err = self.err;
+        f.b.get(r);
+        f.b.i32(0);
+        f.b.op(Op::I32LtS);
+        f.b.open();
+        if let Some(l) = drop {
+            f.b.get(l);
+            f.b.call(self.rt.release);
+        }
+        f.b.i32(0);
+        f.b.get(r);
+        f.b.op(Op::I32Sub);
+        f.b.call(host_error);
+        f.b.global_set(err);
+        self.propagate(f);
+        f.b.emit(Instr::Unreachable);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+    }
+
+    /// `blocking_error` for a result that came as an `i64`.
+    fn blocking_error_wide(&mut self, f: &mut Fx<'a>, n: u32) {
+        let host_error = self.host_error_fn();
+        let err = self.err;
+        f.b.get(n);
+        f.b.i64(0);
+        f.b.op(Op::I64LtS);
+        f.b.open();
+        f.b.i32(0);
+        f.b.get(n);
+        f.b.op(Op::I32WrapI64);
+        f.b.op(Op::I32Sub);
+        f.b.call(host_error);
+        f.b.global_set(err);
+        self.propagate(f);
+        f.b.emit(Instr::Unreachable);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
     }
 
     /// The milliseconds in the `Tidspunkt` on the stack (consumed), floored

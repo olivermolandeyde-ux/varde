@@ -682,6 +682,51 @@ impl App {
                 },
             )
             .map_err(link)?;
+        // The blocking forms (services only). A negative result is
+        // -(status code), the contract's rule for `blocking fn`.
+        linker
+            .func_wrap(
+                host,
+                "file_size_now",
+                |c: Caller<'_, State>, h: i32| -> Result<i64, wasmi::Error> {
+                    let Handle::File(path) =
+                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    Ok(match std::fs::metadata(&path) {
+                        Ok(m) => m.len() as i64,
+                        // Not there: status 1 (`finnesIkke`).
+                        Err(_) => -1,
+                    })
+                },
+            )
+            .map_err(link)?;
+        linker
+            .func_wrap(
+                host,
+                "file_read_now",
+                |mut c: Caller<'_, State>,
+                 h: i32,
+                 buf: i32,
+                 len: i32,
+                 offset: i64|
+                 -> Result<i32, wasmi::Error> {
+                    let Handle::File(path) =
+                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let Ok(data) = std::fs::read(&path) else {
+                        return Ok(-4);
+                    };
+                    let from = (offset.max(0) as usize).min(data.len());
+                    let n = (len.max(0) as usize).min(data.len() - from);
+                    write_mem(&mut c, buf, &data[from..from + n]).map_err(trap)?;
+                    Ok(n as i32)
+                },
+            )
+            .map_err(link)?;
         // ----- net -----
         linker
             .func_wrap(

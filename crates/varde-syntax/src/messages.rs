@@ -933,6 +933,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "a '{}' can never be a '{}'; 'as?' and 'is' test protocol values and numbers",
         "en '{}' kan aldri være en '{}'; 'as?' og 'is' tester protokollverdier og tall",
     ),
+    (
+        "E1131",
+        "'{}' cannot be weak: only a reference to a class can be weak",
+        "'{}' kan ikke være weak: bare en referanse til en klasse kan være weak",
+    ),
     // Lowering (only reachable if the checker was skipped)
     (
         "E0301",

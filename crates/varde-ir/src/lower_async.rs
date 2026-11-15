@@ -487,7 +487,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `host_error(status) -> error box`: the error a failed host
     /// operation throws (`VertsFeil`, one case per status code).
-    fn host_error_fn(&mut self) -> FuncId {
+    pub(super) fn host_error_fn(&mut self) -> FuncId {
         let id = self.m.add_func(Func {
             name: "host_error".into(),
             params: vec![I32],

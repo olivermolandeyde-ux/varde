@@ -228,6 +228,58 @@ app Klient {
 }
 
 #[test]
+fn blocking_file_read_in_a_service() {
+    let dir = std::env::temp_dir().join(format!("varde-blokk-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let fil = dir.join("a.txt");
+    std::fs::write(&fil, "hei fra fil").unwrap();
+    let mangler = dir.join("finnes-ikke.txt");
+    let src = "tjeneste Leser {
+    uses fil: File
+    melding les() throws -> String {
+        try fil.lesAltNå()
+    }
+}
+
+app K {
+    uses leser: Leser
+    @tilstand var tekst = \"\"
+    vis { Kolonne { Tekst(tekst)
+        Knapp(\"Les\") { await les() } } }
+    async fn les() {
+        do { tekst = try await leser.les() } catch { tekst = \"feil \\(feil)\" }
+    }
+}
+";
+    // A blocking read never suspends: the reply arrives without the test
+    // advancing anything.
+    let read = |path: &std::path::Path| {
+        let world = World::new();
+        let service =
+            varde_cli::compile_unit(src, Some("Leser")).unwrap_or_else(|e| panic!("{e:?}"));
+        world
+            .add_service(
+                "Leser",
+                &service,
+                &[Handle::File(path.to_path_buf())],
+                Restart::Never,
+            )
+            .expect("service starts");
+        let client = varde_cli::compile_unit(src, Some("K")).unwrap();
+        let mut a =
+            App::load_in(&world, &client, true, &[Handle::Gate("Leser".into())]).expect("loads");
+        a.start().unwrap();
+        a.press("Les").unwrap();
+        a.settle().unwrap();
+        shown(&a)
+    };
+    assert_eq!(read(&fil), "Tekst \"hei fra fil\"");
+    // A file that is not there gives the same error the async form gives.
+    assert_eq!(read(&mangler), "Tekst \"feil finnesIkke\"");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn blocking_sleep_in_a_service() {
     let src = "tjeneste Sover {
     uses klokke: Clock

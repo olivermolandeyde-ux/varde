@@ -786,6 +786,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1128 | a 'defer' block cannot 'break' or 'continue' out of its scope | en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt |
 | E1129 | 'nil' only matches an optional value; this is '…' | 'nil' passer bare til en valgfri verdi; dette er '…' |
 | E1130 | '…' is not a protocol, so it cannot be a bound | '…' er ikke en protokoll, så den kan ikke være en grense |
+| E1131 | '…' cannot be weak: only a reference to a class can be weak | '…' kan ikke være weak: bare en referanse til en klasse kan være weak |
 
 ## 15. Compilation model
 

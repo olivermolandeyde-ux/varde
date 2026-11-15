@@ -25,3 +25,8 @@ async fn file_read(file: File, buf_ptr: i32, buf_len: i32, offset: i64) -> i32
 async fn file_write(file: File, ptr: i32, len: i32, offset: i64) -> i32
 async fn file_size(file: File) -> i64
 fn file_close(file: File)
+
+// Services only: the blocking forms. A negative result is -(status code),
+// the same codes an async operation gives through `resume`.
+blocking fn file_size_now(file: File) -> i64
+blocking fn file_read_now(file: File, buf_ptr: i32, buf_len: i32, offset: i64) -> i32

@@ -116,5 +116,14 @@ WASM har ingen koroutiner, så en `async fn` kompileres slik at den kan stoppe o
 ## D32 – Meldinger til tjenester
 En melding er en forespørsel over en `Gate`: meldingsnummer (i32) og argumentene i et enkelt binært format uten typetegn (begge sider kjenner typene): heltall 8 byte i små-ende, `Float` 8 byte, `Bool` og `Char` 4 byte, tekst som 4 byte lengde + UTF-8, lister og ordbøker som 4 byte antall + elementene, structs og tupler felt for felt, enum som 4 byte tilfelle + feltene, valgfri verdi som 1 byte (0/1) + verdien, håndtak via `gate_attach` (nummeret i strømmen). Svaret har samme format med en statusbyte først (0 = ok, ellers feilkode; ved feil kastet av tjenesten følger feilen som protokollverdi-tilfelle). Tjenesten tar én melding om gangen, også når en melding venter på `await`.
 
+## D34 – Blokkerende vertsfunksjoner og hvordan de feiler
+En `blocking fn` i kontrakten returnerer når den er ferdig, uten `resume`, så den har ingen statuskanal som `async fn`. Alternativer: (a) et eget feilregister i modulen som verten skriver til, (b) negative resultater der `-status` er feilkoden, (c) blokkerende funksjoner kan ikke feile.
+Valg: **(b)**. Det krever ingen ekstra eksport og ingen delt tilstand, og `file_size_now`/`file_read_now` (kontrakt 0.3) bruker det: et negativt resultat er `-status`, med samme koder som `resume`. Da blir `VertsFeil` den samme feilen uansett om kallet var asynkront eller blokkerende, og `try fil.lesAltNå()` kaster `finnesIkke` når filen mangler. (c) er uærlig: en fil kan mangle. (a) ville gjort verten avhengig av rekkefølgen mellom to kall.
+
+## D35 – Avbrytelse av oppgaver utsettes
+Spec §8 og D31 sier at en oppgave som ikke lenger er referert, avbrytes ved neste `await`, slik at `defer` kjører. I V5 blir en slik oppgave frigitt uten at `defer` kjører; minnet blir riktig (`leaks::tasks_and_services_free_everything`).
+Alternativer: (a) utsette det til V6 og føre det i `docs/STUBS.md`, (b) bygge avbrytelse nå, (c) fjerne løftet fra spec.
+Valg: **(a)**. Avbrytelse krever at tilstandsmaskinen kan sendes inn i feilveien ved hvert gjenopptakspunkt med riktig handler-stakk, altså en utvidelse av laveringen som ikke står i roadmapen for V5. (c) svekker språket. Når V6 har egen WASM-motor og kjøretid, tas det der sammen med oppgavekøen, med testen `async::cancel_runs_defer`. Til da står gapet i `docs/STUBS.md`.
+
 ## D33 – Mock-verten
 `varde-host-mock` får en `Host` som eier modulene og simulerer klokke (testen flytter tiden), filer (temp-mappe), nett (en tabell testen fyller) og tjenester (egne instanser, drepes og startes på nytt etter `restart`-regelen). UI er et tekst-tre som testen leser og trykker på. Gammel `run` for programmer med `main` beholdes.
