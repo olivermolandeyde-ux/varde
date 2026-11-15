@@ -256,7 +256,10 @@ fn parser_never_panics() {
             Ok(wasm) => {
                 accepted += 1;
                 if let Err(e) = varde_host_mock::run(&wasm) {
-                    assert!(e.starts_with("trap"), "iteration {i}: {e}\nsource: {src:?}");
+                    assert!(
+                        e.starts_with("trap") || e.starts_with("no 'main' export"),
+                        "iteration {i}: {e}\nsource: {src:?}"
+                    );
                 }
             }
         }

@@ -46,6 +46,10 @@ fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String>
     config.consume_fuel(true);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
+    // Apps and services are run through `host::App`, not by `main`.
+    if module.get_export(ENTRY).is_none() {
+        return Err(format!("no '{ENTRY}' export (this is an app or a service)"));
+    }
     let mut store = Store::new(&engine, Output::default());
     store.set_fuel(fuel).map_err(|e| e.to_string())?;
 
