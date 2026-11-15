@@ -15,6 +15,10 @@
 
 extern crate alloc;
 
+pub mod regalloc;
+
+pub use regalloc::{Allocation, FrameLayout, Interval, PhysReg, allocate};
+
 use alloc::vec;
 use alloc::vec::Vec;
 
@@ -24,6 +28,12 @@ use varde_wasm::{Body, ExternType, FuncType, Instr, Module, ValType};
 /// A virtual register, numbered per function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Reg(pub u32);
+impl Reg {
+    /// The register as an index, for tables in the allocator and backends.
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
 
 /// An index into `Function::blocks`.
 pub type BlockId = u32;
