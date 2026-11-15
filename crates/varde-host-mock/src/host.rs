@@ -4,6 +4,7 @@
 //! on every call.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use wasmi::{Caller, Config, Engine, Instance, Linker, Memory, Module, Store};
 
 /// What a handle number stands for in one module.
@@ -12,6 +13,31 @@ pub enum Handle {
     Log,
     Ui,
     Clock,
+    Files,
+    Dir(PathBuf),
+    File(PathBuf),
+    Net,
+    Response {
+        status: i32,
+        body: Vec<u8>,
+        pos: usize,
+    },
+}
+
+impl Handle {
+    /// The kind of handle, for the messages and for the check on use.
+    fn kind(&self) -> &'static str {
+        match self {
+            Handle::Log => "Log",
+            Handle::Ui => "Ui",
+            Handle::Clock => "Clock",
+            Handle::Files => "Files",
+            Handle::Dir(_) => "Dir",
+            Handle::File(_) => "File",
+            Handle::Net => "Net",
+            Handle::Response { .. } => "Response",
+        }
+    }
 }
 
 /// One node of the UI tree the app described.
@@ -52,6 +78,33 @@ struct State {
     /// Operations the app started and the host has not answered yet.
     pending: Vec<Pending>,
     next_op: i32,
+    next_handle: i32,
+    /// The app's own storage area (`Files`).
+    root: PathBuf,
+    /// Pages the fake network knows: url to (status, body).
+    pages: HashMap<String, (i32, Vec<u8>)>,
+}
+
+impl State {
+    fn new_handle(&mut self, h: Handle) -> i32 {
+        let n = self.next_handle;
+        self.next_handle += 1;
+        self.handles.insert(n, h);
+        n
+    }
+
+    /// Starts an operation the host answers when the test settles it.
+    fn op(&mut self, status: i32, value: i64) -> i32 {
+        self.next_op += 1;
+        let op = self.next_op;
+        self.pending.push(Pending {
+            op,
+            due: None,
+            status,
+            value,
+        });
+        op
+    }
 }
 
 /// An asynchronous host operation that is waiting for its time.
@@ -67,6 +120,12 @@ struct Pending {
 pub struct App {
     store: Store<State>,
     instance: Instance,
+}
+
+impl Drop for App {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.store.data().root);
+    }
 }
 
 type R<T> = Result<T, String>;
@@ -91,10 +150,46 @@ fn read_text(caller: &mut Caller<'_, State>, ptr: i32, len: i32) -> R<String> {
 
 fn check(caller: &Caller<'_, State>, handle: i32, want: &Handle) -> R<()> {
     match caller.data().handles.get(&handle) {
-        Some(h) if h == want => Ok(()),
-        Some(h) => Err(format!("handle {handle} is a {h:?}, not a {want:?}")),
+        Some(h) if h.kind() == want.kind() => Ok(()),
+        Some(h) => Err(format!(
+            "handle {handle} is a {}, not a {}",
+            h.kind(),
+            want.kind()
+        )),
         None => Err(format!("handle {handle} does not exist")),
     }
+}
+
+/// The handle itself (a clone), after checking its kind.
+fn get(caller: &Caller<'_, State>, handle: i32, want: &Handle) -> R<Handle> {
+    check(caller, handle, want)?;
+    Ok(caller.data().handles[&handle].clone())
+}
+
+/// A name from the app: relative, no `..`, no NUL.
+fn safe_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('/')
+        && !name.contains('\0')
+        && !name.split('/').any(|p| p == "..")
+}
+
+fn write_mem(caller: &mut Caller<'_, State>, ptr: i32, bytes: &[u8]) -> R<()> {
+    let mem = memory(caller)?;
+    let at = ptr as u32 as usize;
+    mem.write(&mut *caller, at, bytes)
+        .map_err(|_| "buffer is outside memory".to_string())
+}
+
+fn read_bytes(caller: &mut Caller<'_, State>, ptr: i32, len: i32) -> R<Vec<u8>> {
+    let mem = memory(caller)?;
+    let (ptr, len) = (ptr as u32 as usize, len as u32 as usize);
+    let data = mem.data(&*caller);
+    let end = ptr
+        .checked_add(len)
+        .filter(|e| *e <= data.len())
+        .ok_or("buffer is outside memory")?;
+    Ok(data[ptr..end].to_vec())
 }
 
 fn trap(message: String) -> wasmi::Error {
@@ -110,6 +205,13 @@ impl App {
         let engine = Engine::new(&config);
         let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
         let mut state = State::default();
+        static COUNTER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        state.root = std::env::temp_dir().join(format!(
+            "varde-mock-{}-{}",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&state.root).map_err(|e| e.to_string())?;
         state.handles.insert(1, Handle::Log);
         let mut next = 2;
         if has_window {
@@ -120,6 +222,7 @@ impl App {
             state.handles.insert(next, h.clone());
             next += 1;
         }
+        state.next_handle = next;
         let mut store = Store::new(&engine, state);
         store.set_fuel(crate::FUEL).map_err(|e| e.to_string())?;
         let mut linker: Linker<State> = Linker::new(&engine);
@@ -316,6 +419,248 @@ impl App {
                 },
             )
             .map_err(link)?;
+        // ----- files -----
+        for name in ["files_dir", "dir_subdir"] {
+            linker
+                .func_wrap(
+                    host,
+                    name,
+                    move |mut c: Caller<'_, State>,
+                          h: i32,
+                          ptr: i32,
+                          len: i32|
+                          -> Result<i32, wasmi::Error> {
+                        let base = if name == "files_dir" {
+                            get(&c, h, &Handle::Files).map_err(trap)?;
+                            c.data().root.clone()
+                        } else {
+                            match get(&c, h, &Handle::Dir(PathBuf::new())).map_err(trap)? {
+                                Handle::Dir(p) => p,
+                                _ => unreachable!(),
+                            }
+                        };
+                        let text = read_text(&mut c, ptr, len).map_err(trap)?;
+                        // A bad name gives 0, not a trap (the contract's rule).
+                        if !safe_name(&text) {
+                            return Ok(0);
+                        }
+                        let path = base.join(&text);
+                        if std::fs::create_dir_all(&path).is_err() {
+                            return Ok(0);
+                        }
+                        Ok(c.data_mut().new_handle(Handle::Dir(path)))
+                    },
+                )
+                .map_err(link)?;
+        }
+        for name in ["dir_close", "file_close", "response_close", "gate_close"] {
+            linker
+                .func_wrap(
+                    host,
+                    name,
+                    move |mut c: Caller<'_, State>, h: i32| -> Result<(), wasmi::Error> {
+                        if c.data_mut().handles.remove(&h).is_none() {
+                            return Err(trap(format!("{name}: handle {h} does not exist")));
+                        }
+                        Ok(())
+                    },
+                )
+                .map_err(link)?;
+        }
+        for name in ["dir_open", "dir_create", "dir_remove"] {
+            linker
+                .func_wrap(
+                    host,
+                    name,
+                    move |mut c: Caller<'_, State>,
+                          h: i32,
+                          ptr: i32,
+                          len: i32|
+                          -> Result<i32, wasmi::Error> {
+                        let dir = match get(&c, h, &Handle::Dir(PathBuf::new())).map_err(trap)? {
+                            Handle::Dir(p) => p,
+                            _ => unreachable!(),
+                        };
+                        let text = read_text(&mut c, ptr, len).map_err(trap)?;
+                        if !safe_name(&text) {
+                            return Ok(c.data_mut().op(3, 0));
+                        }
+                        let path = dir.join(&text);
+                        let (status, value) = match name {
+                            "dir_open" if path.is_file() => {
+                                (0, i64::from(c.data_mut().new_handle(Handle::File(path))))
+                            }
+                            "dir_open" => (1, 0),
+                            "dir_create" => match std::fs::write(&path, b"") {
+                                Ok(()) => {
+                                    (0, i64::from(c.data_mut().new_handle(Handle::File(path))))
+                                }
+                                Err(_) => (4, 0),
+                            },
+                            _ => match std::fs::remove_file(&path) {
+                                Ok(()) => (0, 0),
+                                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (1, 0),
+                                Err(_) => (4, 0),
+                            },
+                        };
+                        Ok(c.data_mut().op(status, value))
+                    },
+                )
+                .map_err(link)?;
+        }
+        linker
+            .func_wrap(
+                host,
+                "file_read",
+                |mut c: Caller<'_, State>,
+                 h: i32,
+                 buf: i32,
+                 len: i32,
+                 offset: i64|
+                 -> Result<i32, wasmi::Error> {
+                    let Handle::File(path) =
+                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let data = std::fs::read(&path).map_err(|e| trap(e.to_string()))?;
+                    let from = (offset.max(0) as usize).min(data.len());
+                    let n = (len.max(0) as usize).min(data.len() - from);
+                    write_mem(&mut c, buf, &data[from..from + n]).map_err(trap)?;
+                    Ok(c.data_mut().op(0, n as i64))
+                },
+            )
+            .map_err(link)?;
+        linker
+            .func_wrap(
+                host,
+                "file_write",
+                |mut c: Caller<'_, State>,
+                 h: i32,
+                 ptr: i32,
+                 len: i32,
+                 offset: i64|
+                 -> Result<i32, wasmi::Error> {
+                    let Handle::File(path) =
+                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let bytes = read_bytes(&mut c, ptr, len).map_err(trap)?;
+                    let mut data = std::fs::read(&path).unwrap_or_default();
+                    let at = offset.max(0) as usize;
+                    if data.len() < at + bytes.len() {
+                        data.resize(at + bytes.len(), 0);
+                    }
+                    data[at..at + bytes.len()].copy_from_slice(&bytes);
+                    let (status, value) = match std::fs::write(&path, &data) {
+                        Ok(()) => (0, bytes.len() as i64),
+                        Err(_) => (4, 0),
+                    };
+                    Ok(c.data_mut().op(status, value))
+                },
+            )
+            .map_err(link)?;
+        linker
+            .func_wrap(
+                host,
+                "file_size",
+                |mut c: Caller<'_, State>, h: i32| -> Result<i32, wasmi::Error> {
+                    let Handle::File(path) =
+                        get(&c, h, &Handle::File(PathBuf::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let (status, value) = match std::fs::metadata(&path) {
+                        Ok(m) => (0, m.len() as i64),
+                        Err(_) => (1, 0),
+                    };
+                    Ok(c.data_mut().op(status, value))
+                },
+            )
+            .map_err(link)?;
+        // ----- net -----
+        linker
+            .func_wrap(
+                host,
+                "net_get",
+                |mut c: Caller<'_, State>,
+                 h: i32,
+                 ptr: i32,
+                 len: i32|
+                 -> Result<i32, wasmi::Error> {
+                    check(&c, h, &Handle::Net).map_err(trap)?;
+                    let url = read_text(&mut c, ptr, len).map_err(trap)?;
+                    let page = c.data().pages.get(&url).cloned();
+                    let (status, value) = match page {
+                        Some((code, body)) => (
+                            0,
+                            i64::from(c.data_mut().new_handle(Handle::Response {
+                                status: code,
+                                body,
+                                pos: 0,
+                            })),
+                        ),
+                        // The fake network knows no such address.
+                        None => (4, 0),
+                    };
+                    Ok(c.data_mut().op(status, value))
+                },
+            )
+            .map_err(link)?;
+        linker
+            .func_wrap(
+                host,
+                "response_status",
+                |c: Caller<'_, State>, h: i32| -> Result<i32, wasmi::Error> {
+                    match get(
+                        &c,
+                        h,
+                        &Handle::Response {
+                            status: 0,
+                            body: vec![],
+                            pos: 0,
+                        },
+                    )
+                    .map_err(trap)?
+                    {
+                        Handle::Response { status, .. } => Ok(status),
+                        _ => unreachable!(),
+                    }
+                },
+            )
+            .map_err(link)?;
+        linker
+            .func_wrap(
+                host,
+                "response_read",
+                |mut c: Caller<'_, State>,
+                 h: i32,
+                 buf: i32,
+                 len: i32|
+                 -> Result<i32, wasmi::Error> {
+                    let Handle::Response { body, pos, .. } = get(
+                        &c,
+                        h,
+                        &Handle::Response {
+                            status: 0,
+                            body: vec![],
+                            pos: 0,
+                        },
+                    )
+                    .map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let n = (len.max(0) as usize).min(body.len() - pos);
+                    write_mem(&mut c, buf, &body[pos..pos + n]).map_err(trap)?;
+                    if let Some(Handle::Response { pos, .. }) = c.data_mut().handles.get_mut(&h) {
+                        *pos += n;
+                    }
+                    Ok(c.data_mut().op(0, n as i64))
+                },
+            )
+            .map_err(link)?;
         let instance = linker
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| format!("instantiation failed: {e}"))?;
@@ -483,6 +828,7 @@ impl App {
     /// if they are due as well).
     pub fn advance(&mut self, ms: i64) -> R<()> {
         let target = self.store.data().now + ms;
+        self.settle()?;
         loop {
             let next = {
                 let s = self.store.data();
@@ -514,6 +860,39 @@ impl App {
             .map_err(|e| format!("no usable 'resume' export: {e}"))?;
         f.call(&mut self.store, (op, status, value))
             .map_err(|e| format!("trap: {e}"))
+    }
+
+    /// Answers every operation that is ready (file and network operations
+    /// are, and sleeps that are due), in the order they were started,
+    /// until nothing more is ready.
+    pub fn settle(&mut self) -> R<()> {
+        loop {
+            let next = self
+                .store
+                .data()
+                .pending
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.due.is_none())
+                .min_by_key(|(_, p)| p.op)
+                .map(|(i, _)| i);
+            let Some(i) = next else { return Ok(()) };
+            let p = self.store.data_mut().pending.remove(i);
+            self.answer(p.op, p.status, p.value)?;
+        }
+    }
+
+    /// The app's own storage area on disk (what `Files` is).
+    pub fn files_path(&self) -> &std::path::Path {
+        &self.store.data().root
+    }
+
+    /// Makes `url` known to the fake network.
+    pub fn set_page(&mut self, url: &str, status: i32, body: &str) {
+        self.store
+            .data_mut()
+            .pages
+            .insert(url.to_string(), (status, body.as_bytes().to_vec()));
     }
 
     /// How many operations the app is waiting for.

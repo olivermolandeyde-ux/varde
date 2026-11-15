@@ -930,8 +930,17 @@ impl<'a> Lowerer<'_, 'a> {
         f.scopes.push(Scope::default());
         let want = want.filter(|w| self.repr(*w) != Repr::Void);
         let mut produced = false;
-        let n = b.stmts.len();
-        for (i, s) in b.stmts.iter().enumerate() {
+        // An `await` in a condition becomes a `let` of its own (D31).
+        let stmts: Vec<&'a Stmt> = if f.async_ctx.is_some() {
+            b.stmts
+                .iter()
+                .flat_map(|s| asyn::hoist_awaits(s).unwrap_or_else(|| vec![s]))
+                .collect()
+        } else {
+            b.stmts.iter().collect()
+        };
+        let n = stmts.len();
+        for (i, s) in stmts.iter().copied().enumerate() {
             let tail = matches!((s, want), (Stmt::Expr(_), Some(_))) && i + 1 == n;
             // In an async function every statement runs only if the function
             // is running normally or resuming inside that statement (D31).
@@ -939,7 +948,9 @@ impl<'a> Lowerer<'_, 'a> {
                 && !tail
             {
                 let range = asyn::await_range(&ctx.numbers, s);
-                if range.is_some() && self.needs_rewind(s) {
+                if range.is_some() && !asyn::stmt_await_ok(s) {
+                    // An `await` where resuming would repeat work: the
+                    // user can put it in a `let` of its own.
                     self.not_yet(f, stmt_span(s));
                 }
                 f.b.get(ctx.state);
@@ -989,14 +1000,6 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(l);
         }
         want.unwrap_or(Types::VOID)
-    }
-
-    /// Whether a statement with an `await` inside needs the rewinding of
-    /// control flow (`if`, loops, `match`, `do`), which is not done yet.
-    fn needs_rewind(&self, s: &Stmt) -> bool {
-        match s {
-            _ => false,
-        }
     }
 
     /// A block used as a statement. Returns true if it never finishes.

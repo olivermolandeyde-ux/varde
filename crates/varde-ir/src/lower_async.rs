@@ -31,6 +31,8 @@ const TASK_SIZE: i32 = 64;
 const QUEUED: i32 = 1;
 const STARTED: i32 = 2;
 const PTR_RESULT: i32 = 4;
+/// Set on tasks the host completes.
+const HOST_OP: i32 = 8;
 
 /// What an async function body knows about itself.
 #[derive(Debug, Clone)]
@@ -383,6 +385,12 @@ impl<'a> Lowerer<'_, 'a> {
         b.get(0);
         b.get(1);
         b.store(Mem::I32, T_OP);
+        b.get(0);
+        b.get(0);
+        b.load(Mem::I32, T_FLAGS);
+        b.i32(HOST_OP);
+        b.op(Op::I32Or);
+        b.store(Mem::I32, T_FLAGS);
         b.get(0);
         b.call(rt.retain);
         push_task(&mut b, &rt, ops, q, n, 0, ptr_drop);
@@ -757,7 +765,10 @@ impl<'a> Lowerer<'_, 'a> {
         then: &'a Block,
         els: Option<&'a Expr>,
     ) {
-        let (rt, re) = (self.awaits_in_block(f, then), els.and_then(|e| self.awaits_in_expr(f, e)));
+        let (rt, re) = (
+            self.awaits_in_block(f, then),
+            els.and_then(|e| self.awaits_in_expr(f, e)),
+        );
         let Some(ctx) = f.async_ctx.clone().filter(|_| rt.is_some() || re.is_some()) else {
             return self.cond_tests(f, conds, fail);
         };
@@ -835,7 +846,40 @@ impl<'a> Lowerer<'_, 'a> {
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         let repr = self.repr(ty);
+        // A host operation gives a number: a handle for `åpne`, the byte
+        // count for a read (the bytes are in the task's buffer).
+        let is_handle = matches!(self.env.types.get(ty), Ty::Named(d, _)
+            if self.env.ty_info(*d).is_some_and(|i| i.kind == Kind::Handle));
+        let is_text = self.prim(ty) == Some(Prim::String);
+        let mut host_branch: Vec<Instr> = Vec::new();
         if repr != Repr::Void {
+            if is_handle || is_text {
+                f.b.get(tl);
+                f.b.load(Mem::I32, T_FLAGS);
+                f.b.i32(HOST_OP);
+                f.b.op(Op::I32And);
+                f.b.open();
+                if is_handle {
+                    f.b.get(tl);
+                    f.b.load(Mem::I64, T_RESULT);
+                    f.b.op(Op::I32WrapI64);
+                    self.new_handle(f, ty);
+                } else {
+                    // The bytes read are in the buffer; its length is now known.
+                    let buf = f.b.local(I32);
+                    f.b.get(tl);
+                    f.b.load(Mem::I32, T_FRAME);
+                    f.b.tee(buf);
+                    f.b.call(self.rt.retain);
+                    f.b.get(buf);
+                    f.b.get(tl);
+                    f.b.load(Mem::I32, T_RESULT);
+                    f.b.store(Mem::I32, varde_rt::layout::STR_LEN);
+                    f.b.get(buf);
+                }
+                host_branch = f.b.close();
+                f.b.open();
+            }
             f.b.get(tl);
             f.b.load(Mem::I64, T_RESULT);
             match repr {
@@ -848,6 +892,10 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.tee(p);
                 f.b.get(p);
                 f.b.call(self.rt.retain);
+            }
+            if is_handle || is_text {
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(I32), host_branch, els));
             }
         }
         f.b.get(tl);
@@ -952,11 +1000,7 @@ pub(super) fn await_range_expr(
     range
 }
 
-fn note_await(
-    numbers: &BTreeMap<(usize, usize), u32>,
-    e: &Expr,
-    range: &mut Option<(u32, u32)>,
-) {
+fn note_await(numbers: &BTreeMap<(usize, usize), u32>, e: &Expr, range: &mut Option<(u32, u32)>) {
     if matches!(e.kind, ExprKind::Unary(UnOp::Await, _))
         && let Some(&k) = numbers.get(&(e.span.start, e.span.end))
     {
@@ -1188,4 +1232,164 @@ pub(super) fn to_frame(mut func: Func) -> (Func, u32) {
     }
     renumber(&mut func.body, first_new, 1);
     (func, n)
+}
+
+// ----- which awaits are supported where -----
+
+fn has_await(e: &Expr) -> bool {
+    let mut found = false;
+    visit_expr(e, &mut |x| {
+        if matches!(x.kind, ExprKind::Unary(UnOp::Await, _)) {
+            found = true;
+        }
+    });
+    found
+}
+
+/// Whether `e` can be resumed in the middle of: the `await` is evaluated
+/// first (everything to its left is only text or the wrappers around it),
+/// so running the statement again from the top on resume repeats nothing
+/// that has an effect (D31).
+pub(super) fn await_form_ok(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Await, inner) => !has_await(inner),
+        ExprKind::Paren(x)
+        | ExprKind::Unary(_, x)
+        | ExprKind::Force(x)
+        | ExprKind::Member(x, _)
+        | ExprKind::OptMember(x, _)
+        | ExprKind::Is(x, _) => await_form_ok(x),
+        ExprKind::Cast { expr, .. } => await_form_ok(expr),
+        // The left side first; whatever comes after is evaluated once.
+        ExprKind::Binary(_, a, b) => await_form_ok(a) && !has_await(b),
+        ExprKind::Str(parts) => {
+            let mut seen = false;
+            parts.iter().all(|p| match p {
+                StrPart::Text(_) => true,
+                StrPart::Expr(x) if seen => !has_await(x),
+                StrPart::Expr(x) => {
+                    let ok = !has_await(x) || await_form_ok(x);
+                    if has_await(x) {
+                        seen = true;
+                    }
+                    // Before the await, only text may stand: an expression
+                    // there would be evaluated again.
+                    ok && (seen || matches!(x.kind, ExprKind::Int(_) | ExprKind::Str(_)))
+                }
+            })
+        }
+        _ => !has_await(e),
+    }
+}
+
+/// Whether a statement with an `await` in it is one this compiler can
+/// resume into.
+pub(super) fn stmt_await_ok(s: &Stmt) -> bool {
+    match s {
+        Stmt::Let { init, .. } => init.as_ref().is_none_or(await_form_ok),
+        Stmt::Assign { target, value, .. } => !has_await(target) && await_form_ok(value),
+        Stmt::Return(e, _) => e.as_ref().is_none_or(await_form_ok),
+        Stmt::Throw(e) => await_form_ok(e),
+        Stmt::Defer(b) => {
+            let mut found = false;
+            visit_block(b, &mut |x| {
+                found |= matches!(x.kind, ExprKind::Unary(UnOp::Await, _));
+            });
+            !found
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => true,
+        Stmt::While { conds, .. } => !conds_have_await(conds),
+        Stmt::For { seq, .. } => !has_await(seq),
+        Stmt::Guard { conds, .. } => !conds_have_await(conds),
+        Stmt::Expr(e) => match &e.kind {
+            ExprKind::If { conds, .. } => !conds_have_await(conds),
+            ExprKind::Match { subject, .. } => await_form_ok(subject),
+            ExprKind::Do { .. } | ExprKind::Block(_) => true,
+            _ => await_form_ok(e),
+        },
+    }
+}
+
+fn conds_have_await(conds: &[Cond]) -> bool {
+    conds.iter().any(|c| match c {
+        Cond::Expr(e) | Cond::Let(_, e) => has_await(e),
+    })
+}
+
+/// A statement whose `await` sits in a condition (`if let x = await f()`)
+/// or in the sequence of a `for`: the awaited expression becomes a `let`
+/// of its own just before it, and the statement uses the new name. The
+/// copies keep their spans, so the checker's types still apply.
+pub(super) fn hoist_awaits<'x>(s: &Stmt) -> Option<Vec<&'x Stmt>> {
+    let hoist = |e: &Expr| -> (Stmt, Expr) {
+        let name = format!("$h{}", e.span.start);
+        let lets = Stmt::Let {
+            mutable: false,
+            pattern: Pattern {
+                kind: PatternKind::Bind(name.clone()),
+                span: e.span,
+            },
+            ty: None,
+            init: Some(e.clone()),
+        };
+        let ident = Expr {
+            kind: ExprKind::Ident(name),
+            span: e.span,
+        };
+        (lets, ident)
+    };
+    let leak = |s: Stmt| -> &'x Stmt { Box::leak(Box::new(s)) };
+    // Only the first condition can move before the statement: the others
+    // are tested only if it holds.
+    let first_cond = |conds: &[Cond]| -> Option<(Stmt, Vec<Cond>)> {
+        let c = conds.first()?;
+        let e = match c {
+            Cond::Expr(e) | Cond::Let(_, e) => e,
+        };
+        if !has_await(e) {
+            return None;
+        }
+        let (lets, ident) = hoist(e);
+        let mut new = conds.to_vec();
+        new[0] = match c {
+            Cond::Expr(_) => Cond::Expr(ident),
+            Cond::Let(p, _) => Cond::Let(p.clone(), ident),
+        };
+        Some((lets, new))
+    };
+    match s {
+        Stmt::Expr(Expr {
+            kind: ExprKind::If { conds, then, els },
+            span,
+        }) => {
+            let (lets, conds) = first_cond(conds)?;
+            let rewritten = Stmt::Expr(Expr {
+                kind: ExprKind::If {
+                    conds,
+                    then: then.clone(),
+                    els: els.clone(),
+                },
+                span: *span,
+            });
+            Some(vec![leak(lets), leak(rewritten)])
+        }
+        Stmt::Guard { conds, body } => {
+            let (lets, conds) = first_cond(conds)?;
+            let rewritten = Stmt::Guard {
+                conds,
+                body: body.clone(),
+            };
+            Some(vec![leak(lets), leak(rewritten)])
+        }
+        Stmt::For { pattern, seq, body } if has_await(seq) => {
+            let (lets, ident) = hoist(seq);
+            let rewritten = Stmt::For {
+                pattern: pattern.clone(),
+                seq: ident,
+                body: body.clone(),
+            };
+            Some(vec![leak(lets), leak(rewritten)])
+        }
+        _ => None,
+    }
 }

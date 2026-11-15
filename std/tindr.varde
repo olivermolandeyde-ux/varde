@@ -99,7 +99,12 @@ struct Tidspunkt {
 }
 
 @handle class File {
-    @builtin @alias("readAll") async fn lesAlt() throws -> String {}
+    /// Reads up to `antall` bytes from `forskyvning`.
+    @builtin async fn lesDel(forskyvning: Int, antall: Int) throws -> String {}
+    @alias("readAll") async fn lesAlt() throws -> String {
+        let n = try await størrelse()
+        return try await lesDel(forskyvning: 0, antall: n)
+    }
     @builtin @alias("write") async fn skriv(tekst: String) throws {}
     @builtin @alias("size") async fn størrelse() throws -> Int {}
     /// Services only: reads without suspending.
@@ -112,7 +117,17 @@ struct Tidspunkt {
 
 @handle class Response {
     @builtin @property fn status() -> Int {}
-    @builtin @alias("text") async fn tekst() throws -> String {}
+    /// Reads up to `antall` bytes of the body; empty at the end.
+    @builtin async fn lesDel(antall: Int) throws -> String {}
+    @alias("text") async fn tekst() throws -> String {
+        var ut = ""
+        while true {
+            let del = try await lesDel(antall: 4096)
+            if del.erTom { break }
+            ut += del
+        }
+        return ut
+    }
 }
 
 @handle class Camera {

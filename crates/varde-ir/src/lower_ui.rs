@@ -37,6 +37,14 @@ pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
     ("files_dir", &[I32, I32, I32], &[I32]),
     ("dir_subdir", &[I32, I32, I32], &[I32]),
     ("response_status", &[I32], &[I32]),
+    ("dir_open", &[I32, I32, I32], &[I32]),
+    ("dir_create", &[I32, I32, I32], &[I32]),
+    ("dir_remove", &[I32, I32, I32], &[I32]),
+    ("file_read", &[I32, I32, I32, I64], &[I32]),
+    ("file_write", &[I32, I32, I32, I64], &[I32]),
+    ("file_size", &[I32], &[I32]),
+    ("net_get", &[I32, I32, I32], &[I32]),
+    ("response_read", &[I32, I32, I32], &[I32]),
 ];
 
 /// The window of an app is handle 2 (D29).
@@ -286,6 +294,114 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(h);
                 f.b.call(self.rt.release);
             }
+            // Files and the network: each starts an operation the host
+            // answers later. A string or buffer the host uses stays alive
+            // in the task until it is done.
+            ("Dir", "åpne" | "opprett" | "fjern") => {
+                let import = match name {
+                    "åpne" => "dir_open",
+                    "opprett" => "dir_create",
+                    _ => "dir_remove",
+                };
+                let (s, h) = (f.b.local(I32), f.b.local(I32));
+                f.b.set(s);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(s);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(s);
+                f.b.load(Mem::I32, STR_LEN);
+                self.call_host(f, import);
+                self.host_task_with(f, Some(s));
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            ("Net", "hent") => {
+                let (s, h) = (f.b.local(I32), f.b.local(I32));
+                f.b.set(s);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(s);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(s);
+                f.b.load(Mem::I32, STR_LEN);
+                self.call_host(f, "net_get");
+                self.host_task_with(f, Some(s));
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            ("File", "størrelse") => {
+                let h = f.b.local(I32);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                self.call_host(f, "file_size");
+                self.host_task_with(f, None);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            ("File", "skriv") => {
+                let (s, h) = (f.b.local(I32), f.b.local(I32));
+                f.b.set(s);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(s);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(s);
+                f.b.load(Mem::I32, STR_LEN);
+                f.b.i64(0);
+                self.call_host(f, "file_write");
+                self.host_task_with(f, Some(s));
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
+            ("File", "lesDel") | ("Response", "lesDel") => {
+                // Reads up to `antall` bytes into a new string.
+                let file = owner == "File";
+                let (n, off, h) = (f.b.local(I64), f.b.local(I64), f.b.local(I32));
+                f.b.set(n);
+                if file {
+                    f.b.set(off);
+                }
+                f.b.set(h);
+                let n32 = f.b.local(I32);
+                f.b.get(n);
+                f.b.i64(0);
+                f.b.op(Op::I64LtS);
+                f.b.get(n);
+                f.b.i64(0x7fff_ffff);
+                f.b.op(Op::I64GtS);
+                f.b.op(Op::I32Or);
+                f.b.if_(|b| b.trap());
+                f.b.get(n);
+                f.b.op(Op::I32WrapI64);
+                f.b.set(n32);
+                let buf = f.b.local(I32);
+                f.b.get(n32);
+                f.b.call(self.rt.str_new);
+                f.b.set(buf);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(buf);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(n32);
+                if file {
+                    f.b.get(off);
+                    self.call_host(f, "file_read");
+                } else {
+                    self.call_host(f, "response_read");
+                }
+                self.host_task_with(f, Some(buf));
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
             // The task itself is what `await` waits for.
             ("Task", "verdi") => {}
             ("Tidspunkt", "timer") => {
@@ -307,12 +423,21 @@ impl<'a> Lowerer<'_, 'a> {
     /// Turns the operation id on the stack into a task the host will
     /// complete (through `resume`); leaves the task.
     fn host_task(&mut self, f: &mut Fx<'a>) {
+        self.host_task_with(f, None);
+    }
+
+    /// `host_task`, with a string or buffer (owned, in a local) the host
+    /// works on: the task takes it over and frees it when it is freed.
+    fn host_task_with(&mut self, f: &mut Fx<'a>, keep: Option<u32>) {
         let rt = self.async_rt();
         let op = f.b.local(I32);
         f.b.set(op);
         let t = f.b.local(I32);
         f.b.i32(-1);
-        f.b.i32(0);
+        match keep {
+            Some(l) => f.b.get(l),
+            None => f.b.i32(0),
+        }
         f.b.call(rt.task_new);
         f.b.set(t);
         f.b.get(t);

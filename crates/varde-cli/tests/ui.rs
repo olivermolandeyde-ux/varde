@@ -284,3 +284,91 @@ app Feil {
     assert_eq!(shown(&a), "Tekst \"a1 sent ikke null\"");
     assert_eq!(a.pending_ops(), 0);
 }
+
+const FILES_APP: &str = "app Filer {
+    uses filer: Files
+    uses nett: Net
+    @tilstand var tekst = \"-\"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp(\"Skriv\") { await skriv() }
+            Knapp(\"Les\") { await les() }
+            Knapp(\"Mangler\") { await mangler() }
+            Knapp(\"Hent\") { await hent(\"https://tindr.example/nytt\") }
+            Knapp(\"Hent mangler\") { await hent(\"https://tindr.example/borte\") }
+        }
+    }
+    async fn skriv() {
+        let mappe = filer.mappe(navn: \"notater\")
+        do {
+            let fil = try await mappe.opprett(\"a.txt\")
+            try await fil.skriv(\"hei fra varde\")
+            tekst = \"skrevet\"
+        } catch {
+            tekst = \"feil \\(feil)\"
+        }
+    }
+    async fn les() {
+        let mappe = filer.mappe(navn: \"notater\")
+        do {
+            let fil = try await mappe.åpne(\"a.txt\")
+            tekst = try await fil.lesAlt()
+        } catch {
+            tekst = \"feil \\(feil)\"
+        }
+    }
+    async fn mangler() {
+        let mappe = filer.mappe(navn: \"notater\")
+        do {
+            let fil = try await mappe.åpne(\"finnes-ikke.txt\")
+            tekst = try await fil.lesAlt()
+        } catch {
+            tekst = \"feil \\(feil)\"
+        }
+    }
+    async fn hent(adresse: String) {
+        do {
+            let svar = try await nett.hent(adresse)
+            let t = try await svar.tekst()
+            tekst = \"\\(svar.status): \\(t)\"
+        } catch {
+            tekst = \"feil \\(feil)\"
+        }
+    }
+}
+";
+
+#[test]
+fn files_and_network_through_the_host() {
+    use varde_host_mock::host::Handle;
+    let mut a = app_with(FILES_APP, &[Handle::Files, Handle::Net]);
+    let shown = |a: &App| a.tree().lines().nth(1).unwrap().trim().to_string();
+    a.set_page("https://tindr.example/nytt", 200, &"hallo ".repeat(1000));
+    a.press("Skriv").unwrap();
+    assert_eq!(a.pending_ops(), 1);
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"skrevet\"", "{}", a.tree());
+    assert_eq!(
+        std::fs::read_to_string(a.files_path().join("notater/a.txt")).unwrap(),
+        "hei fra varde"
+    );
+    a.press("Les").unwrap();
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"hei fra varde\"");
+    a.press("Mangler").unwrap();
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"feil finnesIkke\"");
+    a.press("Hent").unwrap();
+    a.settle().unwrap();
+    let t = shown(&a);
+    assert!(
+        t.starts_with("Tekst \"200: hallo hallo") && t.len() > 6000,
+        "{}",
+        &t[..40]
+    );
+    a.press("Hent mangler").unwrap();
+    a.settle().unwrap();
+    assert_eq!(shown(&a), "Tekst \"feil ioFeil\"");
+    assert_eq!(a.pending_ops(), 0);
+}
