@@ -9,7 +9,13 @@ pub fn check(src: &str) -> Result<varde_syntax::File, Vec<Diagnostic>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    let checked = varde_types::check_program(&program);
+    checked(&program)?;
+    Ok(program)
+}
+
+/// Type-checks a parsed program.
+fn checked(program: &varde_syntax::File) -> Result<varde_types::Checked<'_>, Vec<Diagnostic>> {
+    let checked = varde_types::check_program(program);
     if let Some(d) = checked.std_errors.first() {
         let message = format!(
             "internal compiler error in the standard library: {}",
@@ -20,15 +26,20 @@ pub fn check(src: &str) -> Result<varde_syntax::File, Vec<Diagnostic>> {
     if !checked.errors.is_empty() {
         return Err(checked.errors);
     }
-    drop(checked);
-    Ok(program)
+    Ok(checked)
 }
 
 /// Compiles Varde source text to a WebAssembly module.
 pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
-    let program = check(src)?;
-    // Code generation still covers only the V0 subset (docs/STUBS.md).
-    varde_types::check(&program)?;
-    let module = varde_ir::lower(&program).map_err(|e| vec![e])?;
-    Ok(varde_wasmgen::emit(&module))
+    Ok(varde_wasmgen::emit(&compile_module(src, true)?))
+}
+
+/// Compiles to the IR, with or without the optimisations.
+pub fn compile_module(src: &str, optimize: bool) -> Result<varde_ir::ir::Module, Vec<Diagnostic>> {
+    let (program, errors) = varde_syntax::parse_all(src);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    let mut checked = checked(&program)?;
+    varde_ir::lower::lower_with(&mut checked, optimize).map_err(|e| vec![e])
 }

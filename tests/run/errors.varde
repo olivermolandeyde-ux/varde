@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// throw, try, try?, try!, do/catch with patterns, defer on the error path.
+enum Feil: Error {
+    tom
+    forStor(grense: Int)
+}
+
+struct Teller {
+    var n: Int = 0
+
+    mut fn øk(med: Int) throws {
+        guard med <= 10 else { throw Feil.forStor(grense: 10) }
+        n += med
+    }
+}
+
+fn sjekk(s: String) throws -> String {
+    guard !s.erTom else { throw Feil.tom }
+    defer { print("sjekket \(s)") }
+    s.store()
+}
+
+fn begge(a: String, b: String) throws -> String {
+    let x = try sjekk(a)
+    let y = try sjekk(b)
+    x + y
+}
+
+fn main() {
+    print((try? begge("a", "b")) ?? "-")
+    print((try? begge("a", "")) ?? "-")
+    var t = Teller()
+    do {
+        try t.øk(med: 3)
+        try t.øk(med: 20)
+        print("ikke her")
+    } catch .forStor(grense) {
+        print("for stor, grense \(grense), n \(t.n)")
+    } catch {
+        print("annet")
+    }
+    print("\(try! sjekk("z"))")
+    do {
+        try begge("", "x")
+    } catch {
+        print("feil: \(feil)")
+    }
+}

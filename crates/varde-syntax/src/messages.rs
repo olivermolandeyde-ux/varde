@@ -274,24 +274,9 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "funksjonen '{}' tar ingen argumenter",
     ),
     (
-        "E0290",
-        "'import' is valid Varde, but the compiler cannot generate code for it yet",
-        "'import' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå",
-    ),
-    (
-        "E0291",
-        "this declaration is valid Varde, but the compiler cannot generate code for it yet",
-        "denne deklarasjonen er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå",
-    ),
-    (
-        "E0292",
-        "function '{}' has a statement that is valid Varde, but the compiler cannot generate code for it yet",
-        "funksjonen '{}' har en setning som er gyldig Varde, men kompilatoren kan ikke lage kode for den ennå",
-    ),
-    (
-        "E0293",
-        "this argument to 'print' is valid Varde, but the compiler cannot generate code for it yet; use a plain string",
-        "dette argumentet til 'print' er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå; bruk en vanlig streng",
+        "E0294",
+        "this is valid Varde, but the compiler cannot generate code for it yet",
+        "dette er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå",
     ),
     // Type checker (V3)
     (
@@ -737,6 +722,31 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "E1091",
         "no error type has a case '{}'",
         "ingen feiltype har tilfellet '{}'",
+    ),
+    (
+        "E1126",
+        "'{}' is not an error type",
+        "'{}' er ikke en feiltype",
+    ),
+    (
+        "E1127",
+        "a 'defer' block cannot 'return'; it runs while the scope is being left",
+        "en 'defer'-blokk kan ikke bruke 'return'; den kjører mens skopet forlates",
+    ),
+    (
+        "E1128",
+        "a 'defer' block cannot 'break' or 'continue' out of its scope",
+        "en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt",
+    ),
+    (
+        "E1129",
+        "'nil' only matches an optional value; this is '{}'",
+        "'nil' passer bare til en valgfri verdi; dette er '{}'",
+    ),
+    (
+        "E1130",
+        "'{}' is not a protocol, so it cannot be a bound",
+        "'{}' er ikke en protokoll, så den kan ikke være en grense",
     ),
     (
         "E1092",

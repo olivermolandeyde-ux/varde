@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: Apache-2.0
+// A catch that does not match throws the error on.
+enum E: Error {
+    a
+    b
+}
+
+fn kast(n: Int) throws -> Int {
+    if n == 1 { throw E.a }
+    if n == 2 { throw E.b }
+    n
+}
+
+fn mellom(n: Int) throws -> Int {
+    do {
+        return try kast(n: n)
+    } catch E.a {
+        return -1
+    }
+}
+
+fn main() {
+    for n in 0...2 {
+        do {
+            print("\(try mellom(n: n))")
+        } catch {
+            print("videre \(feil)")
+        }
+    }
+}

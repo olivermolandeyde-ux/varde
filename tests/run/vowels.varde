@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// Going through text one character at a time.
+fn main() {
+    var v = 0
+    for c in "Blåbær og øl" {
+        if "aeiouyæøå".inneholder("\(c)") {
+            v += 1
+        }
+    }
+    print("\(v)")
+}

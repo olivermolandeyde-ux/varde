@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// error: a 'defer' block cannot 'return'; it runs while the scope is being left
+// at: 2:13
+fn f() {
+    defer { return }
+}

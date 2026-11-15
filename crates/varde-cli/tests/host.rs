@@ -1,8 +1,36 @@
 // SPDX-License-Identifier: Apache-2.0
 //! The mock host must enforce the contract, not just the compiler.
 
+/// A module whose `main` calls `log_write(1, 16, 3)` on "hei" at address
+/// 16, built by hand so the patches below hit known bytes.
 fn hello() -> Vec<u8> {
-    varde_cli::compile("fn main() { print(\"hei\") }").unwrap()
+    use varde_ir::ir::{Func, Import, Instr, Module, ValType::I32};
+    let mut m = Module::default();
+    m.imports.push(Import {
+        module: varde_rt::HOST_MODULE.into(),
+        name: varde_rt::LOG_WRITE.into(),
+        params: vec![I32, I32, I32],
+        results: vec![],
+    });
+    assert_eq!(m.add_data(b"hei"), 16);
+    m.add_func(Func {
+        name: "main".into(),
+        params: vec![],
+        results: vec![],
+        locals: vec![],
+        body: vec![
+            Instr::I32Const(varde_rt::LOG_HANDLE),
+            Instr::I32Const(16),
+            Instr::I32Const(3),
+            Instr::CallImport(0),
+        ],
+        export: Some(varde_rt::ENTRY.into()),
+    });
+    m.memory_pages = 1;
+    m.memory_export = Some(varde_rt::MEMORY.into());
+    let wasm = varde_wasmgen::emit(&m);
+    assert_eq!(varde_host_mock::run(&wasm).unwrap().log, "hei\n");
+    wasm
 }
 
 /// Replaces the one occurrence of `from` in `wasm` with `to`.

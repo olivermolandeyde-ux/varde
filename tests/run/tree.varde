@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// A tree of class instances with weak parents.
+class Node {
+    var verdi: Int
+    var barn: [Node] = []
+    weak var forelder: Node?
+
+    fn sum() -> Int {
+        var s = verdi
+        for b in barn {
+            s += b.sum()
+        }
+        s
+    }
+
+    fn dybde() -> Int {
+        if let f = forelder {
+            1 + f.dybde()
+        } else {
+            0
+        }
+    }
+}
+
+fn main() {
+    let rot = Node(verdi: 1)
+    let a = Node(verdi: 2)
+    let b = Node(verdi: 3)
+    rot.barn.leggTil(a)
+    a.barn.leggTil(b)
+    a.forelder = rot
+    b.forelder = a
+    print("\(rot.sum()) \(b.dybde()) \(rot.barn.antall)")
+}

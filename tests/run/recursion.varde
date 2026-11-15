@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: Apache-2.0
+// Recursion, also mutual.
+fn fib(n: Int) -> Int {
+    if n < 2 { n } else { fib(n: n - 1) + fib(n: n - 2) }
+}
+
+fn ack(m: Int, n: Int) -> Int {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m: m - 1, n: 1) }
+    ack(m: m - 1, n: ack(m: m, n: n - 1))
+}
+
+fn partall(n: Int) -> Bool {
+    if n == 0 { true } else { oddetall(n: n - 1) }
+}
+
+fn oddetall(n: Int) -> Bool {
+    if n == 0 { false } else { partall(n: n - 1) }
+}
+
+fn main() {
+    print("\(fib(n: 20)) \(ack(m: 2, n: 3)) \(partall(n: 10)) \(oddetall(n: 7))")
+}

@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// comptime values and types as values (computed where used until V5).
+struct Punkt {
+    let x: Int
+    let y: Int
+    let navn: String
+}
+
+comptime fn felter(T: Type) -> [String] {
+    T.felter.map { f in f.navn }
+}
+
+fn kvadrat(n: Int) -> Int { n * n }
+
+const TABELL = comptime [kvadrat(2), kvadrat(3)]
+
+fn main() {
+    print("\(felter(Punkt)) \(TABELL) \(comptime kvadrat(9) + 1)")
+}

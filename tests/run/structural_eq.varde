@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+// Float32 literals, == and < on user types, .some(x) as an expression
+// (V4 review 2).
+struct P: Equatable {
+    var a: Int
+    var s: String
+}
+
+enum K: Equatable {
+    x
+    y(Int)
+    z(String, Float)
+}
+
+struct V: Comparable {
+    var n: Int
+    var t: String
+}
+
+enum Rang: Comparable {
+    lav
+    høy(Int)
+}
+
+fn idx<T: Equatable>(xs: [T], v: T) -> Int {
+    var i = 0
+    for x in xs {
+        if x == v { return i }
+        i += 1
+    }
+    return -1
+}
+
+fn main() {
+    let x: Float32 = 0.1
+    let big: Float32 = 16777217.0
+    print("\(x) \(x == Float32(1.0) / Float32(10.0)) \(big) \(big == 16777216.0)")
+    print("\(P(a: 1, s: "q") == P(a: 1, s: "q")) \(P(a: 1, s: "q") != P(a: 1, s: "r")) \(P(a: 2, s: "q") == P(a: 1, s: "q"))")
+    print("\(K.x == K.x) \(K.y(1) == K.y(1)) \(K.y(1) == K.y(2)) \(K.z("a", 1.5) == K.z("a", 1.5)) \(K.x != K.y(0))")
+    print("\(V(n: 1, t: "b") < V(n: 2, t: "a")) \(V(n: 1, t: "b") < V(n: 1, t: "c")) \(V(n: 3, t: "") >= V(n: 3, t: "")) \(V(n: 1, t: "z") > V(n: 1, t: "a"))")
+    print("\(Rang.lav < Rang.høy(0)) \(Rang.høy(2) < Rang.høy(5)) \(Rang.høy(9) <= Rang.høy(9))")
+    print("\(idx(xs: [P(a: 1, s: "a"), P(a: 2, s: "b")], v: P(a: 2, s: "b")))")
+    let a: Int? = .some(3)
+    let c: Int?? = .some(nil)
+    let d: Int?? = .some(.some(4))
+    print("\(a) \(c == nil) \(d == nil)")
+}

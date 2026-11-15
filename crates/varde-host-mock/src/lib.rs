@@ -9,24 +9,43 @@ use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
 use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store};
 
 /// Instruction budget per run, so a looping app cannot hang a test.
-const FUEL: u64 = 100_000_000;
+pub const FUEL: u64 = 100_000_000;
 
 /// Everything an app did that the host could observe.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Output {
     /// Lines written to the default log, each ending in `\n`.
     pub log: String,
+    /// Heap blocks still alive after the entry function returned, if the
+    /// module reports it (every compiled Varde program does).
+    pub live: Option<i32>,
 }
 
 /// Instantiates `wasm`, calls its entry function and returns what it logged.
 /// Any trap, contract violation or exhausted budget is an error.
 pub fn run(wasm: &[u8]) -> Result<Output, String> {
+    run_with_fuel(wasm, FUEL)
+}
+
+/// `run` with a smaller budget, for fuzzing, where many programs loop.
+pub fn run_with_fuel(wasm: &[u8], fuel: u64) -> Result<Output, String> {
+    run_logged(wasm, fuel).1
+}
+
+/// `run`, also giving what was logged before a trap (the first part).
+pub fn run_logged(wasm: &[u8], fuel: u64) -> (String, Result<Output, String>) {
+    let mut log = String::new();
+    let result = run_inner(wasm, fuel, &mut log);
+    (log, result)
+}
+
+fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String> {
     let mut config = Config::default();
     config.consume_fuel(true);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
     let mut store = Store::new(&engine, Output::default());
-    store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+    store.set_fuel(fuel).map_err(|e| e.to_string())?;
 
     let mut linker = Linker::new(&engine);
     linker
@@ -38,10 +57,17 @@ pub fn run(wasm: &[u8]) -> Result<Output, String> {
     let entry = instance
         .get_typed_func::<(), ()>(&store, ENTRY)
         .map_err(|e| format!("no usable '{ENTRY}' export: {e}"))?;
-    entry
-        .call(&mut store, ())
-        .map_err(|e| format!("trap: {e}"))?;
-    Ok(store.into_data())
+    entry.call(&mut store, ()).map_err(|e| {
+        log.push_str(&store.data().log);
+        format!("trap: {e}")
+    })?;
+    let live = match instance.get_typed_func::<(), i32>(&store, varde_rt::LIVE_EXPORT) {
+        Ok(f) => Some(f.call(&mut store, ()).map_err(|e| format!("trap: {e}"))?),
+        Err(_) => None,
+    };
+    let mut output = store.into_data();
+    output.live = live;
+    Ok(output)
 }
 
 fn log_write(mut caller: Caller<'_, Output>, handle: i32, ptr: i32, len: i32) -> Result<(), Error> {

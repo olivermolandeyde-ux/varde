@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: Apache-2.0
+// Returning and taking apart tuples.
+fn minmaks(tall: [Int]) -> (Int, Int) {
+    var lo = tall[0]
+    var hi = tall[0]
+    for t in tall {
+        if t < lo { lo = t }
+        if t > hi { hi = t }
+    }
+    (lo, hi)
+}
+
+fn main() {
+    let (a, b) = minmaks(tall: [4, -2, 9, 0])
+    print("\(a) \(b) \(minmaks(tall: [7]))")
+}

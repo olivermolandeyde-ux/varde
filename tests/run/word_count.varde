@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Counting with a dictionary.
+fn main() {
+    let ord = "a b a c b a".splitt(" ")
+    var tell: [String: Int] = [:]
+    for o in ord {
+        tell[o] = (tell[o] ?? 0) + 1
+    }
+    print("\(tell) \(tell.sortert())")
+}

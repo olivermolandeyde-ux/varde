@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Joining, comparing and interpolating text; constants and defaults.
+const MAKS = 10
+const HILSEN: String = "God dag"
+
+fn hils(navn: String, hilsen: String = "Hei", utrop: Bool = false) -> String {
+    if utrop {
+        "\(hilsen), \(navn)!"
+    } else {
+        "\(hilsen), \(navn)."
+    }
+}
+
+fn main() {
+    let navn = "Varde"
+    var s = "Hei"
+    s += ", " + navn
+    s = s + "!"
+    print(s)
+    print("\("a" < "b") \("abc" == "abc") \("b" >= "c") \("ab" < "abc")")
+    let tom = ""
+    print("[\(tom)]\(3)\(4)")
+    print("\(HILSEN) \(MAKS * 2)")
+    print(hils("Kari"))
+    print(hils("Ola", utrop: true))
+    print(hils("Per", hilsen: "Morn"))
+}

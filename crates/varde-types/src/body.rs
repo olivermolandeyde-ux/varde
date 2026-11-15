@@ -42,6 +42,8 @@ pub struct Ctx {
     /// Set while checking a closure with no expected blocking colour: a
     /// blocking call then makes the closure blocking instead of an error.
     pub closure_blocks: Option<bool>,
+    /// Inside a `defer` block, which may not leave the scope it runs in.
+    pub in_defer: bool,
 }
 
 impl Ctx {
@@ -56,6 +58,7 @@ impl Ctx {
             self_mut: false,
             loops: 0,
             closure_blocks: None,
+            in_defer: false,
         }
     }
 }
@@ -82,6 +85,7 @@ pub struct Body<'e, 'a> {
     pub(crate) pending_bounds: Vec<(Vec<DeclId>, HashMap<DeclId, TyId>)>,
     /// Expressions recorded by this body, resolved when it is finished.
     recorded: Vec<(FileId, usize, usize)>,
+    resolved_keys: Vec<(FileId, usize, usize)>,
 }
 
 impl<'e, 'a> Body<'e, 'a> {
@@ -100,6 +104,7 @@ impl<'e, 'a> Body<'e, 'a> {
             pending_duplicate: None,
             negating: false,
             recorded: Vec::new(),
+            resolved_keys: Vec::new(),
         }
     }
 
@@ -185,14 +190,43 @@ impl<'e, 'a> Body<'e, 'a> {
         result
     }
 
-    /// Replaces every recorded expression type by its final solution.
+    /// Replaces every recorded expression type, and every type in a
+    /// recorded resolution, by its final solution.
     pub fn finish(&mut self) {
+        for key in std::mem::take(&mut self.resolved_keys) {
+            let Some(res) = self.env.resolved.get(&key).cloned() else {
+                continue;
+            };
+            let res = match res {
+                crate::env::Res::Fn { id, subst } => {
+                    let subst = subst
+                        .into_iter()
+                        .map(|(g, t)| (g, self.resolve(t)))
+                        .collect();
+                    crate::env::Res::Fn { id, subst }
+                }
+                crate::env::Res::Construct(t) => crate::env::Res::Construct(self.resolve(t)),
+                crate::env::Res::Case { ty, index } => crate::env::Res::Case {
+                    ty: self.resolve(ty),
+                    index,
+                },
+                crate::env::Res::Convert(t) => crate::env::Res::Convert(self.resolve(t)),
+                other => other,
+            };
+            self.env.resolved.insert(key, res);
+        }
         for key in std::mem::take(&mut self.recorded) {
             if let Some(&t) = self.table.get(&key) {
                 let r = self.resolve(t);
                 self.table.insert(key, r);
             }
         }
+    }
+
+    pub(crate) fn resolution(&mut self, span: Span, res: crate::env::Res) {
+        let key = (self.env.file, span.start, span.end);
+        self.env.resolved.insert(key, res);
+        self.resolved_keys.push(key);
     }
 
     pub(crate) fn record(&mut self, key: (FileId, usize, usize), ty: TyId) {
@@ -543,6 +577,12 @@ impl<'e, 'a> Body<'e, 'a> {
                 Types::VOID
             }
             Stmt::Return(value, span) => {
+                if self.ctx.in_defer {
+                    self.error(
+                        *span,
+                        "a 'defer' block cannot 'return'; it runs while the scope is being left",
+                    );
+                }
                 let ret = self.ctx.ret;
                 match value {
                     Some(e) => {
@@ -563,10 +603,12 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             Stmt::Break(span) | Stmt::Continue(span) => {
                 if self.ctx.loops == 0 {
-                    self.error(
-                        *span,
-                        "'break' and 'continue' can only be used inside a loop",
-                    );
+                    let message = if self.ctx.in_defer {
+                        "a 'defer' block cannot 'break' or 'continue' out of its scope"
+                    } else {
+                        "'break' and 'continue' can only be used inside a loop"
+                    };
+                    self.error(*span, message);
                 }
                 Types::NEVER
             }
@@ -609,7 +651,14 @@ impl<'e, 'a> Body<'e, 'a> {
                 Types::VOID
             }
             Stmt::Defer(b) => {
+                // It runs while the scope is being left: it cannot leave
+                // it again, nor throw out of it.
+                let saved = (self.ctx.in_defer, self.ctx.loops, self.ctx.can_throw);
+                self.ctx.in_defer = true;
+                self.ctx.loops = 0;
+                self.ctx.can_throw = false;
                 self.block(b, None);
+                (self.ctx.in_defer, self.ctx.loops, self.ctx.can_throw) = saved;
                 Types::VOID
             }
             Stmt::Assign { target, op, value } => {

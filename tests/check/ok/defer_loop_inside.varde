@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// A loop inside a defer may break; a closure inside may return.
+fn f() {
+    defer {
+        for _ in 0..<3 {
+            break
+        }
+        let g = { return }
+        g()
+    }
+}
+
+fn main() { f() }

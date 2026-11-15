@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+// Structs are values: copies do not see later changes (copy-on-write).
+struct Punkt {
+    var x: Int
+    var y: Int
+
+    static fn origo() -> Punkt {
+        Punkt(x: 0, y: 0)
+    }
+
+    fn sum() -> Int { x + y }
+
+    mut fn flytt(dx: Int, dy: Int) {
+        x += dx
+        y += dy
+    }
+
+    fn tekst() -> String { "(\(x), \(y))" }
+}
+
+struct Linje {
+    var fra: Punkt
+    var til: Punkt = Punkt(x: 1, y: 1)
+    var navn: String = "linje"
+    const SIDER = 2
+
+    fn lengde2() -> Int {
+        let dx = til.x - fra.x
+        let dy = til.y - fra.y
+        dx * dx + dy * dy
+    }
+
+    mut fn snu() {
+        let t = fra
+        fra = til
+        til = t
+    }
+}
+
+fn flyttet(p: Punkt) -> Punkt {
+    var q = p
+    q.flytt(dx: 10, dy: 10)
+    q
+}
+
+fn main() {
+    var a = Punkt(x: 1, y: 2)
+    let b = a
+    a.flytt(dx: 3, dy: 4)
+    a.x = a.x * 2
+    print("\(a.tekst()) \(b.tekst()) \(a.sum())")
+    let c = flyttet(p: b)
+    print("\(b.tekst()) \(c.tekst())")
+    var l = Linje(fra: Punkt.origo())
+    let kopi = l
+    l.til.x = 3
+    l.til.flytt(dx: 0, dy: 3)
+    print("\(l.lengde2()) \(kopi.lengde2()) \(Linje.SIDER) \(l.navn)")
+    l.snu()
+    print("\(l.fra.tekst()) \(l.til.tekst()) \(kopi.fra.tekst())")
+    l.navn += "!"
+    print(l.navn)
+}

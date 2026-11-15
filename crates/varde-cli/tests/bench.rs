@@ -43,7 +43,11 @@ fn parse_100k_lines_of_the_full_language() {
     // first in a file) until the file is 100 000 lines long.
     while src.lines().count() < 100_000 {
         for entry in std::fs::read_dir(&root).unwrap() {
-            let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|e| e != "varde") {
+                continue;
+            }
+            let text = std::fs::read_to_string(path).unwrap();
             if text.contains("#språk") {
                 continue;
             }
@@ -130,5 +134,51 @@ fn check_100k_lines() {
         );
     }
     println!("bench: type-checked {lines} lines ({i} blocks) in {elapsed:.2?}");
+    assert!(elapsed.as_secs_f64() < 5.0, "goal 6 broken: {elapsed:?}");
+}
+
+/// V4: the whole chain (check, lower, optimise, encode) on 100 000 lines
+/// of varied code that `main` really uses; the module must also run.
+#[test]
+#[ignore = "benchmark, run with `just bench`"]
+fn compile_100k_lines_of_varied_code() {
+    let block_lines = BLOCK.lines().count() + 4;
+    let mut decls = String::new();
+    let mut main = String::from("fn main() {\n");
+    let mut i = 0;
+    while decls.lines().count() + main.lines().count() + block_lines < 100_000 {
+        decls.push_str(&BLOCK.replace("{i}", &i.to_string()));
+        writeln!(main, "    var p{i} = Punkt{i}(x: 1.0, y: 2.0)").unwrap();
+        writeln!(main, "    p{i}.flytt(dx: 3.0)").unwrap();
+        writeln!(
+            main,
+            "    print(tekst{i}(navn: \"n\", n: sum{i}(tall: [1, 2, 3])))"
+        )
+        .unwrap();
+        writeln!(
+            main,
+            "    print(\"\\(areal{i}(f: .rektangel(b: 2.0, h: 3.0)) + p{i}.avstand(til: p{i}))\")"
+        )
+        .unwrap();
+        i += 1;
+    }
+    main.push_str("}\n");
+    let src = decls + &main;
+    let lines = src.lines().count();
+    assert!(lines >= 99_000, "{lines}");
+    let start = Instant::now();
+    let wasm =
+        varde_cli::compile(&src).unwrap_or_else(|e| panic!("{}", e[0].render("bench", &src)));
+    let elapsed = start.elapsed();
+    println!(
+        "bench: compiled {lines} lines ({i} blocks) to {} bytes in {elapsed:.2?}",
+        wasm.len()
+    );
+    let out = varde_host_mock::run(&wasm).expect("the module runs");
+    // sum: 1 + 2 + 3 = 6 from the loop, then fold adds 2 * 2 = 4: "n: 10".
+    // areal 6.0 plus a distance of 0.0.
+    assert_eq!(out.log.lines().count(), 2 * i);
+    assert!(out.log.starts_with("n: 10\n6.0\n"), "{}", &out.log[..20]);
+    assert_eq!(out.live, Some(0));
     assert!(elapsed.as_secs_f64() < 5.0, "goal 6 broken: {elapsed:?}");
 }

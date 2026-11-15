@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+// A throw half way through an expression frees what was already built
+// (V4 review F2); the run tests check that nothing is left alive.
+enum E: Error {
+    x
+}
+
+fn f(n: Int) throws -> String {
+    if n > 0 { throw E.x }
+    return "ok"
+}
+
+fn g(n: Int) throws -> [Int] {
+    if n > 0 { throw E.x }
+    return [n]
+}
+
+fn tekst(i: Int) throws -> String {
+    "a" + "\(i)" + (try f(n: i))
+}
+
+fn liste(i: Int) throws -> [String] {
+    ["før", "\(i)", try f(n: i)]
+}
+
+fn kall(a: String, b: [Int]) -> Int {
+    a.antall + b.antall
+}
+
+fn argumenter(i: Int) throws -> Int {
+    kall(a: "x\(i)", b: try g(n: i))
+}
+
+fn interp(i: Int) throws -> String {
+    "start \(i) \(try f(n: i)) slutt"
+}
+
+fn main() {
+    for i in 0..<3 {
+        print("\((try? tekst(i: i)) ?? "nei") \((try? liste(i: i))?.antall ?? -1) \((try? argumenter(i: i)) ?? -1) \((try? interp(i: i)) ?? "nei")")
+    }
+}

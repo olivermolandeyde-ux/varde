@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: Apache-2.0
+// Enums with and without data, match with every kind of pattern, tuples.
+enum Form {
+    sirkel(radius: Float)
+    rektangel(bredde: Float, høyde: Float)
+    merke(String)
+    punkt
+}
+
+enum Retning { nord, sør, øst, vest }
+
+fn areal(form: Form) -> Float {
+    match form {
+        .sirkel(r) => 3.0 * r * r
+        .rektangel(b, h) => b * h
+        .merke(_) => 0.5
+        .punkt => 0.0
+    }
+}
+
+fn navn(f: Form) -> String {
+    match f {
+        .merke(t) => "merke \(t)"
+        .sirkel(radius: r) if r > 10.0 => "stor sirkel"
+        .sirkel(_) => "sirkel"
+        _ => "annet"
+    }
+}
+
+fn snu(r: Retning) -> Retning {
+    match r {
+        .nord => .sør
+        .sør => .nord
+        .øst => .vest
+        .vest => .øst
+    }
+}
+
+fn beskriv(n: Int) -> String {
+    match n {
+        0 => "null"
+        1 | 2 | 3 => "få"
+        4...9 => "noen"
+        -9..<0 => "under null"
+        x if x % 2 == 0 => "mange (partall)"
+        _ => "mange"
+    }
+}
+
+fn par(p: (Int, Int)) -> String {
+    match p {
+        (0, 0) => "origo"
+        (x, 0) => "x \(x)"
+        (0, y) => "y \(y)"
+        (x, y) => {
+            let sum = x + y
+            "sum \(sum)"
+        }
+    }
+}
+
+fn ord(s: String) -> Int {
+    match s {
+        "en" => 1
+        "to" => 2
+        _ => 0
+    }
+}
+
+fn main() {
+    print("\(areal(.sirkel(radius: 2.0))) \(areal(Form.rektangel(bredde: 2.0, høyde: 3.0))) \(areal(.merke("x"))) \(areal(.punkt))")
+    print("\(navn(.merke("hei"))) \(navn(.sirkel(radius: 11.0))) \(navn(.sirkel(radius: 1.0))) \(navn(.punkt))")
+    print("\(beskriv(0)) \(beskriv(2)) \(beskriv(9)) \(beskriv(-9)) \(beskriv(-10)) \(beskriv(12)) \(beskriv(13))")
+    print("\(par((0, 0))) \(par((3, 0))) \(par((0, 4))) \(par((2, 5)))")
+    let r = snu(.nord)
+    if r == .sør { print("sør") }
+    print("\(r == Retning.nord) \(snu(snu(.øst)) == .øst)")
+    print("\(ord("to")) \(ord("tre"))")
+    let (a, b) = (3, "fire")
+    let t = (1, (2, 3))
+    let (_, (c, d)) = t
+    print("\(a) \(b) \(c + d) \(t.1.0)")
+}

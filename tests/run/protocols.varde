@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: Apache-2.0
+// Protocols with default methods, protocol values, is/as?, generic types.
+protocol Dyr {
+    fn navn() -> String
+    fn lyd() -> String
+    fn hils() -> String {
+        "\(navn()) sier \(lyd())"
+    }
+}
+
+protocol Kjæledyr: Dyr {
+    fn eier() -> String
+}
+
+struct Hund: Kjæledyr {
+    var kallenavn: String
+    fn navn() -> String { kallenavn }
+    fn lyd() -> String { "voff" }
+    fn eier() -> String { "Kari" }
+}
+
+struct Ku: Dyr {
+    fn navn() -> String { "ku" }
+    fn lyd() -> String { "mø" }
+    fn hils() -> String { "kua er stille" }
+}
+
+class Katt: Dyr {
+    var liv: Int = 9
+    fn navn() -> String { "katt" }
+    fn lyd() -> String { "mjau" }
+}
+
+fn alle<T: Dyr>(ting: [T]) -> String {
+    let hilsener = ting.map { t in t.hils() }
+    hilsener.sammen("; ")
+}
+
+struct Boks<T> {
+    var innhold: T
+
+    fn hent() -> T { innhold }
+
+    mut fn bytt(ny: T) -> T {
+        let gammel = innhold
+        innhold = ny
+        return gammel
+    }
+}
+
+fn main() {
+    let dyr: [Dyr] = [Hund(kallenavn: "Fido"), Ku(), Katt()]
+    for d in dyr {
+        print(d.hils())
+    }
+    print(alle(ting: [Hund(kallenavn: "A"), Hund(kallenavn: "B")]))
+    var antall = 0
+    for d in dyr {
+        if d is Kjæledyr { antall += 1 }
+    }
+    let katt = (dyr[2] as? Katt)?.liv ?? 0
+    let ingen = (dyr[0] as? Katt)?.liv ?? -1
+    print("\(antall) \(katt) \(ingen)")
+    match dyr[1] {
+        is Hund => print("hund")
+        is Ku => print("ku")
+        _ => print("annet")
+    }
+    var b = Boks(innhold: "a")
+    let gammel = b.bytt(ny: "b")
+    let tall = Boks(innhold: 5)
+    print("\(gammel) \(b.hent()) \(tall.hent() + 1)")
+}

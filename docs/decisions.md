@@ -77,3 +77,29 @@ Valg: **(b)**. Slik virker capability-systemer: rettigheter gis videre av den so
 
 ## D20 – Hvor standardverdier evalueres
 Standardverdien til en parameter evalueres der kallet skjer (som i Swift). Derfor sjekkes den uten tilgang til `self`, og den kan ikke blokkere, vente eller kaste. Ellers kunne en melding med `a: Int = tungBeregning()` blokkere en app som kaller den uten argument.
+
+## D21 – Hvordan verdier ligger i minnet
+Alternativer: (a) verdityper flatet ut i lokale variabler og i minne (som Rust), (b) alle sammensatte verdier som pekere til blokker med referanseteller, med copy-on-write for verdityper (som Swifts lister og strenger), (c) en sporende GC.
+Valg: **(b)**. Én måte å sende alt på (en `i32`), som gjør generics, closures og protokollverdier enkle, og verdisemantikken holdes ved å kopiere når noen skriver i en delt blokk. (a) er raskere, men gjør kallkonvensjon og monomorfisering mye større. Det kan komme senere for små structs som optimalisering. (c) bryter mål 4.
+
+## D22 – Eierskap i generert kode
+Hvert uttrykk gir en eid referanse (+1). Den som tar imot (variabel, felt, argument), eier den. Funksjoner slipper parametrene sine og returnerer +1. Alternativet, lånte argumenter, gir færre tellinger, men krever en analyse av hva som lever lenge nok; det kan legges på som optimalisering når testene viser at grunnformen er riktig.
+
+## D23 – Runtime i modulen
+Alternativer: (a) runtime i Rust kompilert til WASM og lenket inn, (b) runtime i Varde, (c) runtime som IR-funksjoner bygget av kompilatoren.
+Valg: **(c)**. (a) krever målet `wasm32-unknown-unknown` og en wasm-linker, som ikke finnes på maskinen og må installeres. (b) krever lavnivå-tilgang til minne i språket, som Varde med vilje ikke har. (c) holder alt i kompilatoren og er lett å teste. `varde-rt` beholder ABI og layout som deles med verten.
+
+## D24 – Tekstform for tall
+Heltall skrives i titallssystem. Flyttall skrives med opptil 15 gjeldende sifre, nuller bakerst fjernet og minst én desimal (`5.0`, `3.14159`, `0.3` for 0.1 + 0.2). Tall med eksponent under −5 eller fra 16 og opp skrives som `1.5e20`. 15 sifre er det `f64` alltid kan gjengi riktig, så samme tall gir alltid samme tekst. Kortest mulig runde-tur (Ryu) gir færre overraskelser i siste siffer, men er mye mer kode; kan byttes inn senere uten å endre de vanlige tilfellene.
+
+## D25 – Skift
+Spec sier at regning aldri går rundt i stillhet, men sier ikke hva `<<` og `>>` gjør. Valg: skift med et negativt antall eller med typens bredde eller mer gir felle (trap), som deling på null. Biter som skyves ut, forsvinner uten felle: et skift er en bitoperasjon, ikke regning, og `x << 1` på `UInt8` skal gi de lave 8 bitene. `>>` er aritmetisk for typer med fortegn og logisk for usignerte.
+
+## D26 – Tekstform for sammensatte verdier
+Spec sier at interpolasjon setter inn «tekstformen», men ikke hva den er for lister og andre sammensatte verdier. Valg: lister `[1, 2]`, ordbøker `["a": 1]` (tom: `[:]`), tupler `(1, "en")`, structs `Punkt(x: 1, y: 2)`, enums `sirkel(radius: 1.0)` og `nord`, Optional som verdien eller `nil`. Tekst inne i en samling får anførselstegn (`["a, b"]` og `["a", "b"]` skal ikke se like ut); tekst alene får det ikke. En klasse skrives bare med typenavnet: feltene kan peke tilbake til objektet selv, og da ville teksten aldri ta slutt. Ordbøker beholder rekkefølgen nøklene ble lagt inn i, så samme program gir alltid samme tekst.
+
+## D27 – Feil ved kjøring
+En feil som kastes, legges i et globalt feilregister (en `Error`-protokollverdi). Funksjonen går ut som ved `return`, med `defer` og opprydding, og et nullresultat. Etter hvert kall til en `throws`-funksjon sjekker den som kalte registeret og sender feilen videre til nærmeste mottaker: en `do`-blokk, en `try?` (verdien blir `nil`), en `try!` (felle), ellers ut av funksjonen. Alternativet, et ekstra returresultat fra hver kastende funksjon, gir like mye kode per kall, men endrer signaturen til alle kastende funksjoner og funksjonsverdier. Registeret er enklere, og en tjeneste kjører én melding om gangen, så det trenger ikke deles mellom tråder.
+
+## D28 – == og < på egne typer
+`Equatable` og `Comparable` er tomme protokoller, så spec sier ikke hva `==` og `<` gjør på en struct eller enum. Valg: strukturelt. To structs eller tupler er like når alle felt er like. To enums er like når de er samme tilfelle med like felt. `<` sammenligner felt for felt i den rekkefølgen de står (leksikografisk), og for enums først tilfellet i rekkefølgen de er skrevet, så feltene. En klasse er lik bare seg selv (samme objekt). Flyttall følger IEEE: et felt med NaN gjør at structen ikke er lik seg selv. En egen `==` eller `<`-funksjon kan ikke skrives ennå (protokollene har ingen krav), så avledet oppførsel er den eneste.

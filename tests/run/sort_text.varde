@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// Text sorts by code point: å (U+E5) < æ (U+E6) < ø (U+F8).
+fn main() {
+    let ord = ["b", "å", "a", "ø", "æ"]
+    print("\(ord.sortert()) \(ord)")
+}

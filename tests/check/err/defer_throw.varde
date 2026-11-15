@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// error: 'throw' needs a function marked 'throws' or a surrounding 'do' with 'catch'
+// at: 3:19
+enum E: Error { a }
+fn f() throws {
+    defer { throw E.a }
+}

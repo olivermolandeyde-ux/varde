@@ -11,4 +11,3 @@ workspace = true
 
 [dependencies]
 varde-ir.workspace = true
-varde-rt.workspace = true

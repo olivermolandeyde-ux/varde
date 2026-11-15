@@ -2,102 +2,381 @@
 //! Encodes a `varde_ir::Module` as a WebAssembly binary module.
 //! Written from the WebAssembly Core Specification, binary format chapter.
 
-use varde_ir::{Inst, Module};
-use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
+use varde_ir::ir::{BlockType, Func, Instr, Mem, Module, Op, ValType};
 
-/// String data starts here so that address 0 is never a valid string.
-const DATA_BASE: usize = 16;
-const PAGE: usize = 65536;
+type TypeOf<'a> = dyn FnMut(&[ValType], &[ValType]) -> u32 + 'a;
 
-/// Function index space: import 0 is `log_write`, then the module's own.
-const IMPORTS: usize = 1;
-
+/// Builds the binary.
 pub fn emit(module: &Module) -> Vec<u8> {
-    let mut data = Vec::new();
-    let mut offsets = Vec::new();
-    for s in &module.strings {
-        offsets.push(DATA_BASE + data.len());
-        data.extend_from_slice(s.as_bytes());
+    let mut types: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
+    let mut type_of = |params: &[ValType], results: &[ValType]| -> u32 {
+        match types.iter().position(|(p, r)| p == params && r == results) {
+            Some(i) => i as u32,
+            None => {
+                types.push((params.to_vec(), results.to_vec()));
+                types.len() as u32 - 1
+            }
+        }
+    };
+    let import_types: Vec<u32> = module
+        .imports
+        .iter()
+        .map(|i| type_of(&i.params, &i.results))
+        .collect();
+    let func_types: Vec<u32> = module
+        .funcs
+        .iter()
+        .map(|f| type_of(&f.params, &f.results))
+        .collect();
+    let imports = module.imports.len() as u32;
+    let mut bodies = Vec::new();
+    for f in &module.funcs {
+        bodies.push(code(f, imports, &mut type_of));
+    }
+    let mut globals = Vec::new();
+    for g in &module.globals {
+        globals.push(valtype(g.ty));
+        globals.push(u8::from(g.mutable));
+        instr(&mut globals, &g.init, imports, &mut type_of);
+        globals.push(0x0b);
     }
 
     let mut out = b"\0asm\x01\0\0\0".to_vec();
 
-    // Type section: 0 = (i32, i32, i32) -> (), 1 = () -> ().
-    section(&mut out, 1, &[2, 0x60, 3, 0x7f, 0x7f, 0x7f, 0, 0x60, 0, 0]);
-
-    let mut imports = vec![1];
-    name(&mut imports, HOST_MODULE);
-    name(&mut imports, LOG_WRITE);
-    imports.extend([0x00, 0]); // func, type 0
-    section(&mut out, 2, &imports);
-
-    let mut funcs = Vec::new();
-    uleb(&mut funcs, module.funcs.len());
-    funcs.extend(module.funcs.iter().map(|_| 1u8)); // all type 1
-    section(&mut out, 3, &funcs);
-
-    let mut memory = vec![1, 0x00]; // one memory, no maximum
-    uleb(&mut memory, (DATA_BASE + data.len()).div_ceil(PAGE));
-    section(&mut out, 5, &memory);
-
-    let mut exports = vec![2];
-    name(&mut exports, MEMORY);
-    exports.extend([0x02, 0]);
-    name(&mut exports, ENTRY);
-    exports.push(0x00);
-    uleb(&mut exports, IMPORTS + module.main);
-    section(&mut out, 7, &exports);
-
-    let mut code = Vec::new();
-    uleb(&mut code, module.funcs.len());
-    for f in &module.funcs {
-        let mut body = vec![0]; // no locals
-        for inst in &f.body {
-            match *inst {
-                Inst::Log(s) => {
-                    body.push(0x41); // i32.const
-                    sleb(&mut body, LOG_HANDLE as i64);
-                    body.push(0x41);
-                    sleb(&mut body, offsets[s] as i64);
-                    body.push(0x41);
-                    sleb(&mut body, module.strings[s].len() as i64);
-                    body.extend([0x10, 0]); // call log_write
-                }
-                Inst::Call(target) => {
-                    body.push(0x10);
-                    uleb(&mut body, IMPORTS + target);
-                }
-            }
-        }
-        body.push(0x0b); // end
-        uleb(&mut code, body.len());
-        code.extend(body);
+    let mut sec = Vec::new();
+    uleb(&mut sec, types.len() as u64);
+    for (params, results) in &types {
+        sec.push(0x60);
+        uleb(&mut sec, params.len() as u64);
+        sec.extend(params.iter().map(|t| valtype(*t)));
+        uleb(&mut sec, results.len() as u64);
+        sec.extend(results.iter().map(|t| valtype(*t)));
     }
-    section(&mut out, 10, &code);
+    section(&mut out, 1, &sec);
 
-    if !data.is_empty() {
-        let mut seg = vec![1, 0x00, 0x41]; // one active segment, memory 0, i32.const
-        sleb(&mut seg, DATA_BASE as i64);
-        seg.push(0x0b);
-        uleb(&mut seg, data.len());
-        seg.extend(data);
-        section(&mut out, 11, &seg);
+    if !module.imports.is_empty() {
+        let mut sec = Vec::new();
+        uleb(&mut sec, module.imports.len() as u64);
+        for (imp, ty) in module.imports.iter().zip(&import_types) {
+            name(&mut sec, &imp.module);
+            name(&mut sec, &imp.name);
+            sec.push(0x00);
+            uleb(&mut sec, *ty as u64);
+        }
+        section(&mut out, 2, &sec);
+    }
+
+    let mut sec = Vec::new();
+    uleb(&mut sec, func_types.len() as u64);
+    for t in &func_types {
+        uleb(&mut sec, *t as u64);
+    }
+    section(&mut out, 3, &sec);
+
+    // Always present: `call_indirect` needs table 0 even when it is empty.
+    {
+        let mut sec = vec![1, 0x70, 0x00];
+        uleb(&mut sec, module.table.len() as u64);
+        section(&mut out, 4, &sec);
+    }
+
+    let mut sec = vec![1, 0x00];
+    uleb(&mut sec, module.memory_pages.max(1) as u64);
+    section(&mut out, 5, &sec);
+
+    if !module.globals.is_empty() {
+        let mut sec = Vec::new();
+        uleb(&mut sec, module.globals.len() as u64);
+        sec.extend(globals);
+        section(&mut out, 6, &sec);
+    }
+
+    let mut exports: Vec<(String, u8, u32)> = Vec::new();
+    if let Some(m) = &module.memory_export {
+        exports.push((m.clone(), 0x02, 0));
+    }
+    for (i, f) in module.funcs.iter().enumerate() {
+        if let Some(e) = &f.export {
+            exports.push((e.clone(), 0x00, imports + i as u32));
+        }
+    }
+    let mut sec = Vec::new();
+    uleb(&mut sec, exports.len() as u64);
+    for (n, kind, idx) in &exports {
+        name(&mut sec, n);
+        sec.push(*kind);
+        uleb(&mut sec, *idx as u64);
+    }
+    section(&mut out, 7, &sec);
+
+    if !module.table.is_empty() {
+        let mut sec = vec![1, 0x00, 0x41, 0x00, 0x0b];
+        uleb(&mut sec, module.table.len() as u64);
+        for f in &module.table {
+            uleb(&mut sec, (imports + f.0) as u64);
+        }
+        section(&mut out, 9, &sec);
+    }
+
+    let mut sec = Vec::new();
+    uleb(&mut sec, bodies.len() as u64);
+    for b in bodies {
+        uleb(&mut sec, b.len() as u64);
+        sec.extend(b);
+    }
+    section(&mut out, 10, &sec);
+
+    if !module.data.is_empty() {
+        let mut sec = vec![1, 0x00, 0x41];
+        sleb(&mut sec, varde_ir::ir::DATA_BASE as i64);
+        sec.push(0x0b);
+        uleb(&mut sec, module.data.len() as u64);
+        sec.extend_from_slice(&module.data);
+        section(&mut out, 11, &sec);
     }
     out
 }
 
+fn code(f: &Func, imports: u32, type_of: &mut TypeOf) -> Vec<u8> {
+    let mut body = Vec::new();
+    // Locals, run-length encoded by type.
+    let mut runs: Vec<(u32, ValType)> = Vec::new();
+    for t in &f.locals {
+        match runs.last_mut() {
+            Some((n, last)) if last == t => *n += 1,
+            _ => runs.push((1, *t)),
+        }
+    }
+    uleb(&mut body, runs.len() as u64);
+    for (n, t) in runs {
+        uleb(&mut body, n as u64);
+        body.push(valtype(t));
+    }
+    for i in &f.body {
+        instr(&mut body, i, imports, type_of);
+    }
+    body.push(0x0b);
+    body
+}
+
+fn valtype(t: ValType) -> u8 {
+    match t {
+        ValType::I32 => 0x7f,
+        ValType::I64 => 0x7e,
+        ValType::F64 => 0x7c,
+    }
+}
+
+fn blocktype(out: &mut Vec<u8>, bt: BlockType) {
+    match bt {
+        BlockType::Empty => out.push(0x40),
+        BlockType::Value(t) => out.push(valtype(t)),
+    }
+}
+
+fn instr(out: &mut Vec<u8>, i: &Instr, imports: u32, type_of: &mut TypeOf) {
+    match i {
+        Instr::Unreachable => out.push(0x00),
+        Instr::Nop => out.push(0x01),
+        Instr::Block(bt, body) | Instr::Loop(bt, body) => {
+            out.push(if matches!(i, Instr::Block(..)) {
+                0x02
+            } else {
+                0x03
+            });
+            blocktype(out, *bt);
+            for x in body {
+                instr(out, x, imports, type_of);
+            }
+            out.push(0x0b);
+        }
+        Instr::If(bt, then, els) => {
+            out.push(0x04);
+            blocktype(out, *bt);
+            for x in then {
+                instr(out, x, imports, type_of);
+            }
+            if !els.is_empty() {
+                out.push(0x05);
+                for x in els {
+                    instr(out, x, imports, type_of);
+                }
+            }
+            out.push(0x0b);
+        }
+        Instr::Br(d) => {
+            out.push(0x0c);
+            uleb(out, *d as u64);
+        }
+        Instr::BrIf(d) => {
+            out.push(0x0d);
+            uleb(out, *d as u64);
+        }
+        Instr::Return => out.push(0x0f),
+        Instr::Call(f) => {
+            out.push(0x10);
+            uleb(out, (imports + f.0) as u64);
+        }
+        Instr::CallImport(i) => {
+            out.push(0x10);
+            uleb(out, *i as u64);
+        }
+        Instr::CallIndirect { params, results } => {
+            out.push(0x11);
+            uleb(out, type_of(params, results) as u64);
+            out.push(0x00);
+        }
+        Instr::Drop => out.push(0x1a),
+        Instr::Select => out.push(0x1b),
+        Instr::LocalGet(n) => {
+            out.push(0x20);
+            uleb(out, *n as u64);
+        }
+        Instr::LocalSet(n) => {
+            out.push(0x21);
+            uleb(out, *n as u64);
+        }
+        Instr::LocalTee(n) => {
+            out.push(0x22);
+            uleb(out, *n as u64);
+        }
+        Instr::GlobalGet(g) => {
+            out.push(0x23);
+            uleb(out, g.0 as u64);
+        }
+        Instr::GlobalSet(g) => {
+            out.push(0x24);
+            uleb(out, g.0 as u64);
+        }
+        Instr::Load(m, offset) | Instr::Store(m, offset) => {
+            let load = matches!(i, Instr::Load(..));
+            let (op, align) = match (m, load) {
+                (Mem::I32, true) => (0x28, 2),
+                (Mem::I64, true) => (0x29, 3),
+                (Mem::F64, true) => (0x2b, 3),
+                (Mem::I32U8, _) => (0x2d, 0),
+                (Mem::I32, false) => (0x36, 2),
+                (Mem::I64, false) => (0x37, 3),
+                (Mem::F64, false) => (0x39, 3),
+                (Mem::I32Store8, _) => (0x3a, 0),
+            };
+            out.push(op);
+            uleb(out, align);
+            uleb(out, *offset as u64);
+        }
+        Instr::MemorySize => out.extend([0x3f, 0x00]),
+        Instr::MemoryGrow => out.extend([0x40, 0x00]),
+        Instr::MemoryCopy => out.extend([0xfc, 0x0a, 0x00, 0x00]),
+        Instr::I32Const(v) => {
+            out.push(0x41);
+            sleb(out, *v as i64);
+        }
+        Instr::I64Const(v) => {
+            out.push(0x42);
+            sleb(out, *v);
+        }
+        Instr::F64Const(v) => {
+            out.push(0x44);
+            out.extend_from_slice(&v.to_le_bytes());
+        }
+        Instr::Op(op) => out.push(opcode(*op)),
+    }
+}
+
+fn opcode(op: Op) -> u8 {
+    use Op::*;
+    match op {
+        I32Eqz => 0x45,
+        I32Eq => 0x46,
+        I32Ne => 0x47,
+        I32LtS => 0x48,
+        I32LtU => 0x49,
+        I32GtS => 0x4a,
+        I32GtU => 0x4b,
+        I32LeS => 0x4c,
+        I32LeU => 0x4d,
+        I32GeS => 0x4e,
+        I32GeU => 0x4f,
+        I64Eqz => 0x50,
+        I64Eq => 0x51,
+        I64Ne => 0x52,
+        I64LtS => 0x53,
+        I64LtU => 0x54,
+        I64GtS => 0x55,
+        I64GtU => 0x56,
+        I64LeS => 0x57,
+        I64LeU => 0x58,
+        I64GeS => 0x59,
+        I64GeU => 0x5a,
+        F64Eq => 0x61,
+        F64Ne => 0x62,
+        F64Lt => 0x63,
+        F64Gt => 0x64,
+        F64Le => 0x65,
+        F64Ge => 0x66,
+        I32Add => 0x6a,
+        I32Sub => 0x6b,
+        I32Mul => 0x6c,
+        I32DivU => 0x6e,
+        I32RemU => 0x70,
+        I32And => 0x71,
+        I32Or => 0x72,
+        I32Xor => 0x73,
+        I32Shl => 0x74,
+        I32ShrS => 0x75,
+        I32ShrU => 0x76,
+        I64Add => 0x7c,
+        I64Sub => 0x7d,
+        I64Mul => 0x7e,
+        I64DivS => 0x7f,
+        I64DivU => 0x80,
+        I64RemS => 0x81,
+        I64RemU => 0x82,
+        I64And => 0x83,
+        I64Or => 0x84,
+        I64Xor => 0x85,
+        I64Shl => 0x86,
+        I64ShrS => 0x87,
+        I64ShrU => 0x88,
+        F64Abs => 0x99,
+        F64Neg => 0x9a,
+        F64Ceil => 0x9b,
+        F64Floor => 0x9c,
+        F64Trunc => 0x9d,
+        F64Nearest => 0x9e,
+        F64Sqrt => 0x9f,
+        F64Add => 0xa0,
+        F64Sub => 0xa1,
+        F64Mul => 0xa2,
+        F64Div => 0xa3,
+        I32WrapI64 => 0xa7,
+        I64ExtendI32S => 0xac,
+        I64ExtendI32U => 0xad,
+        I64TruncF64S => 0xb0,
+        F32DemoteF64 => 0xb6,
+        F64ConvertI64S => 0xb9,
+        F64ConvertI64U => 0xba,
+        F64PromoteF32 => 0xbb,
+        I64ReinterpretF64 => 0xbd,
+        F64ReinterpretI64 => 0xbf,
+        I64Extend8S => 0xc2,
+        I64Extend16S => 0xc3,
+        I64Extend32S => 0xc4,
+    }
+}
+
 fn section(out: &mut Vec<u8>, id: u8, body: &[u8]) {
     out.push(id);
-    uleb(out, body.len());
+    uleb(out, body.len() as u64);
     out.extend_from_slice(body);
 }
 
 fn name(out: &mut Vec<u8>, s: &str) {
-    uleb(out, s.len());
+    uleb(out, s.len() as u64);
     out.extend_from_slice(s.as_bytes());
 }
 
-fn uleb(out: &mut Vec<u8>, mut v: usize) {
+fn uleb(out: &mut Vec<u8>, mut v: u64) {
     loop {
         let byte = (v & 0x7f) as u8;
         v >>= 7;
@@ -134,5 +413,8 @@ mod tests {
         let mut small = Vec::new();
         sleb(&mut small, 64);
         assert_eq!(small, [0xc0, 0x00]);
+        let mut big = Vec::new();
+        sleb(&mut big, i64::MIN);
+        assert_eq!(big.len(), 10);
     }
 }

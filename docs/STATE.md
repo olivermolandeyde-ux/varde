@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** lag `docs/milestones/v4.md`, deretter første oppgave der
-- **Sist gjort:** V3 ferdig og tagget `v3`: typesjekken for hele språket. To gjennomganger; alle hull i mål 1 og 3 rettet med tester (se `docs/reports/v3.md`).
-- **Neste steg:** gren `v4`. V4: mellomrepresentasjon fra det typesjekkede treet (typetabellen `Checked.types` gir typen til hvert uttrykk), optimaliseringer (konstantfolding, inlining, død kode), WASM-utdata, runtime med referansetelling og UTF-8-strenger i `varde-rt`. Mål: alle eksempler kjører med forventet utdata, ingen minnelekkasje. Erstatt V0-porten (`varde_types::check`) og `varde-ir` sitt V0-format.
+- **Milepæl:** V5 Vertskontrakt (V0–V4 er ferdige og tagget)
+- **Oppgave:** lag `docs/milestones/v5.md` fra roadmap i `AGENTS.md`, deretter første oppgave der
+- **Sist gjort:** V4 ferdig og tagget `v4`: hele språket utenom async/apper/tjenester/UI kompileres til WASM, 15 eksempler og 48 kjøretester gir riktig utdata uten lekkasjer, optimaliseringer, codegen-fuzz og benchmark (100 000 linjer på ~0,6 s). To uavhengige gjennomganger; alt de fant er rettet med tester (`docs/reports/v4.md`).
+- **Neste steg:** gren `v5`. Les roadmapen for V5 i `AGENTS.md`. Kjente hull fra V4 som hører hjemme her: `async`/`await`, apper, tjenester, UI og handles går fortsatt til E0294; `comptime` regnes ut der den brukes; mock-verten har bare logg.
 - **Blokkert:** ingenting
 
 ## Husk

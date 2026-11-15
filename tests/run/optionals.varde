@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// if let, guard let, while let, ??, !, ?. and weak references that end.
+struct Adresse {
+    var gate: String
+    var postnummer: String?
+}
+
+struct Person {
+    var navn: String
+    var adresse: Adresse?
+}
+
+class Node {
+    var navn: String
+    weak var forelder: Node?
+}
+
+fn postnummer(p: Person) -> String {
+    p.adresse?.postnummer ?? "ukjent"
+}
+
+fn lengde(tekst: String?) -> Int {
+    if let t = tekst {
+        t.antall
+    } else {
+        0
+    }
+}
+
+fn smart(verdi: Int?) -> Int {
+    if verdi != nil {
+        return verdi + 1
+    }
+    0
+}
+
+fn halv(n: Int) -> Int? {
+    if n % 2 == 0 {
+        n / 2
+    } else {
+        nil
+    }
+}
+
+fn kjede(n: Int) -> Int {
+    guard let a = halv(n) else { return -1 }
+    guard let b = halv(a) else { return -2 }
+    a + b
+}
+
+fn koble(b: Node) {
+    let far = Node(navn: "far")
+    b.forelder = far
+    print(b.forelder?.navn ?? "borte")
+}
+
+fn main() {
+    let kari = Person(navn: "Kari", adresse: Adresse(gate: "Storgata 1", postnummer: nil))
+    let ola = Person(navn: "Ola", adresse: Adresse(gate: "Lia 2", postnummer: "0150"))
+    let per = Person(navn: "Per", adresse: nil)
+    print("\(postnummer(kari)) \(postnummer(ola)) \(postnummer(per))")
+    print("\(lengde("blåbær")) \(lengde(nil))")
+    print("\(smart(41)) \(smart(nil))")
+    print("\(kjede(8)) \(kjede(6)) \(kjede(3))")
+    let sikker: Int? = 5
+    let ingen: Int? = nil
+    print("\(sikker!) \(ingen ?? 7) \(sikker == 5) \(ingen == nil) \(sikker != ingen)")
+    match sikker {
+        nil => print("ingenting")
+        .some(n) => print("har \(n)")
+    }
+    var teller = 0
+    var x: Int? = 3
+    while let v = x {
+        teller += v
+        if v > 1 {
+            x = v - 1
+        } else {
+            x = nil
+        }
+    }
+    print("\(teller)")
+    let barn = Node(navn: "barn")
+    koble(b: barn)
+    print(barn.forelder?.navn ?? "borte")
+    let mor = Node(navn: "mor")
+    barn.forelder = mor
+    print(barn.forelder?.navn ?? "borte")
+}

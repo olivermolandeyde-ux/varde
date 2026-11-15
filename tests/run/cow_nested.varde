@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// A list inside a struct is copied on write, not shared.
+struct Liste {
+    var tall: [Int]
+}
+
+fn main() {
+    var a = Liste(tall: [1, 2])
+    var b = a
+    b.tall.leggTil(3)
+    b.tall[0] = 9
+    print("\(a.tall) \(b.tall)")
+}

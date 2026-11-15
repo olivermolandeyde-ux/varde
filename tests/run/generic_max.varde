@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// One generic function, used for three types.
+fn største<T: Comparable>(xs: [T]) -> T {
+    var best = xs[0]
+    for x in xs {
+        if x > best { best = x }
+    }
+    best
+}
+
+fn main() {
+    print("\(største(xs: [3, 9, 2])) \(største(xs: ["b", "c", "a"])) \(største(xs: [1.5, -2.0]))")
+}

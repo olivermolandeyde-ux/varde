@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: Apache-2.0
+// if as a value, while, for over ranges and text, break, continue, guard,
+// recursion.
+fn klassifiser(n: Int) -> String {
+    if n < 0 {
+        "negativ"
+    } else if n == 0 {
+        "null"
+    } else {
+        "positiv"
+    }
+}
+
+fn sumOddetall(opp: Int) -> Int {
+    var sum = 0
+    for i in 1...opp {
+        if i % 2 == 0 { continue }
+        sum += i
+    }
+    sum
+}
+
+fn fakultet(n: Int) -> Int {
+    if n <= 1 { return 1 }
+    return n * fakultet(n - 1)
+}
+
+fn del(a: Int, b: Int) -> Int {
+    guard b != 0 else { return 0 }
+    return a / b
+}
+
+fn main() {
+    print(klassifiser(-3))
+    print(klassifiser(0))
+    print(klassifiser(5))
+    print("\(sumOddetall(9)) \(fakultet(20))")
+    print("\(del(10, 2)) \(del(1, 0))")
+    var i = 0
+    while true {
+        i += 1
+        if i == 3 { continue }
+        if i > 5 { break }
+        print("i=\(i)")
+    }
+    for c in "æøå" {
+        print("\(c)")
+    }
+    for k in 0..<3 {
+        print("k\(k)")
+    }
+    for _ in 5..<5 {
+        print("aldri")
+    }
+}

@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// The generic Result enum.
+fn del(a: Int, b: Int) -> Result<Int, String> {
+    if b == 0 {
+        .err("null")
+    } else {
+        .ok(a / b)
+    }
+}
+
+fn main() {
+    for (a, b) in [(6, 3), (1, 0)] {
+        match del(a: a, b: b) {
+            .ok(v) => print("ok \(v)")
+            .err(m) => print("feil \(m)")
+        }
+    }
+}

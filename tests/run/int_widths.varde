@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Small and unsigned integer types.
+fn main() {
+    let a: Int8 = 100
+    let b: Int16 = 30000
+    let c: UInt32 = 4000000000
+    let d: UInt64 = 18446744073709551615
+    print("\(a + 27) \(b - 30000) \(c / 2) \(d % 10)")
+    let e: Int32 = -5
+    print("\(e * e) \(e >> 1) \(e % 3)")
+    let f = Int(e) + 10
+    print("\(f) \(d / 3)")
+}

@@ -24,7 +24,11 @@ fn all_run_tests_pass() {
         let expected = std::fs::read_to_string(path.with_extension("expected"))
             .unwrap_or_else(|_| panic!("{name}: missing .expected file"));
         let actual = match varde_cli::compile(&src) {
-            Ok(wasm) => varde_host_mock::run(&wasm).map(|o| o.log),
+            // Every object must be freed when `main` returns (D21).
+            Ok(wasm) => varde_host_mock::run(&wasm).and_then(|o| match o.live {
+                Some(0) => Ok(o.log),
+                live => Err(format!("objects still alive after main: {live:?}")),
+            }),
             Err(errors) => Err(errors
                 .iter()
                 .map(|d| d.render(&name, &src))
@@ -37,6 +41,6 @@ fn all_run_tests_pass() {
             Err(e) => failures.push(format!("{name}: {e}")),
         }
     }
-    assert!(ran >= 4, "found only {ran} run tests in {}", dir.display());
+    assert!(ran >= 40, "found only {ran} run tests in {}", dir.display());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

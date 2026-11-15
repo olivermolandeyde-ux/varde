@@ -12,3 +12,4 @@ workspace = true
 [dependencies]
 varde-syntax.workspace = true
 varde-types.workspace = true
+varde-rt.workspace = true

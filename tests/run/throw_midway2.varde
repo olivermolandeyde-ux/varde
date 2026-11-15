@@ -1,0 +1,124 @@
+// SPDX-License-Identifier: Apache-2.0
+// A throw in the middle of an expression frees everything built so far:
+// method receivers and arguments, field assignments, comparisons,
+// closure calls, enum cases, indexing, protocol values (V4 review 2).
+// The run tests check that no object is alive after main.
+enum E: Error {
+    x
+}
+
+fn f(n: Int) throws -> Int {
+    if n > 0 { throw E.x }
+    return n
+}
+
+fn s(n: Int) throws -> String {
+    if n > 0 { throw E.x }
+    return "s"
+}
+
+class Cl {
+    var a: [Int] = []
+    var t: String = "t"
+
+    fn m(x: Int) -> Int { x + 1 }
+}
+
+struct Pi: Pr {
+    var q: String
+
+    fn z(x: Int) -> Int { x + q.antall }
+}
+
+protocol Pr {
+    fn z(x: Int) -> Int
+}
+
+enum En {
+    a(String, Int)
+    b
+}
+
+struct Par {
+    var l: String
+    var r: Int
+}
+
+fn id(a: String, b: Int) -> String { a }
+
+fn t1(i: Int) throws -> Int { Cl().m(x: try f(n: i)) }
+fn t2(i: Int) throws -> Int { Pi(q: "a\(i)").z(x: try f(n: i)) }
+fn t3(i: Int) throws -> Int {
+    let c = Cl()
+    return c.m(x: try f(n: i))
+}
+fn t4(i: Int) throws -> Int {
+    let c = Pi(q: "w")
+    return c.z(x: try f(n: i))
+}
+fn t5(i: Int) throws -> Int {
+    let c = Cl()
+    c.t = try s(n: i)
+    return c.t.antall
+}
+fn t6(i: Int) throws -> Int {
+    let c = Cl()
+    c.a = [try f(n: i)]
+    return c.a.antall
+}
+fn t7(i: Int) throws -> Bool { "a\(i)" == (try s(n: i)) }
+fn t8(i: Int) throws -> Int {
+    let c = { (x: Int) in x + 1 }
+    return c(try f(n: i))
+}
+fn t9(i: Int) throws -> Int {
+    let k = i + 5
+    let c = { (x: Int) in x + k }
+    return c(try f(n: i))
+}
+fn t10(i: Int) throws -> Int {
+    let g = id
+    return g("a\(i)", try f(n: i)).antall
+}
+fn t11(i: Int) throws -> Int {
+    let v = En.a("a\(i)", try f(n: i))
+    return match v {
+        .a(_, n) => n
+        .b => -1
+    }
+}
+fn t12(i: Int) throws -> Int { [10, 20][try f(n: i)] }
+fn t13(i: Int) throws -> Int {
+    let p: Pr = Pi(q: "x\(i)")
+    return p.z(x: try f(n: i))
+}
+fn t14(i: Int) throws -> Int {
+    let p = Par(l: "a\(i)", r: try f(n: i))
+    return p.r
+}
+fn t15(i: Int) throws -> Int {
+    let t = ("a\(i)", try f(n: i))
+    return t.1
+}
+fn t16(i: Int) throws -> Int {
+    let d = ["k\(i)": try f(n: i)]
+    return d.antall
+}
+fn t17(i: Int) throws -> Int {
+    var n = 0
+    n += try f(n: i)
+    return n
+}
+fn t18(i: Int) throws -> Int {
+    var l = ["a\(i)"]
+    l.leggTil(try s(n: i))
+    return l.antall
+}
+
+fn main() {
+    for i in 0..<2 {
+        print("\((try? t1(i: i)) ?? -1) \((try? t2(i: i)) ?? -1) \((try? t3(i: i)) ?? -1) \((try? t4(i: i)) ?? -1) \((try? t5(i: i)) ?? -1) \((try? t6(i: i)) ?? -1)")
+        print("\((try? t7(i: i)) ?? false) \((try? t8(i: i)) ?? -1) \((try? t9(i: i)) ?? -1) \((try? t10(i: i)) ?? -1) \((try? t11(i: i)) ?? -1) \((try? t12(i: i)) ?? -1)")
+        print("\((try? t13(i: i)) ?? -1) \((try? t14(i: i)) ?? -1) \((try? t15(i: i)) ?? -1) \((try? t16(i: i)) ?? -1) \((try? t17(i: i)) ?? -1) \((try? t18(i: i)) ?? -1)")
+    }
+}

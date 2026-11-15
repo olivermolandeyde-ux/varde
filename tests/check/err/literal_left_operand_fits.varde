@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: literals
+// error: the number 300 does not fit in 'UInt8'
+// at: 3:13
+fn f() {
+    let u: UInt8 = 1
+    let v = 300 + u
+}

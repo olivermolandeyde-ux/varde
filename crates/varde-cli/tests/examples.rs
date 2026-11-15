@@ -131,3 +131,34 @@ fn all_examples_type_check() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+/// V4: every example with `main` runs and prints what its `.expected`
+/// file says (written by hand from the source), without leaks.
+#[test]
+fn all_main_examples_run() {
+    let mut ran = 0;
+    let mut failures = Vec::new();
+    for (name, src) in examples() {
+        let path = root()
+            .join("examples")
+            .join(&name)
+            .with_extension("expected");
+        let Ok(expected) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        ran += 1;
+        let result = varde_cli::compile(&src)
+            .map_err(|e| format!("{e:?}"))
+            .and_then(|w| varde_host_mock::run(&w));
+        match result {
+            Ok(o) if o.log == expected && o.live == Some(0) => {}
+            Ok(o) => failures.push(format!(
+                "{name}: live {:?}\n{:?}\nexpected\n{expected:?}",
+                o.live, o.log
+            )),
+            Err(e) => failures.push(format!("{name}: {e}")),
+        }
+    }
+    assert_eq!(ran, 15, "expected 15 examples with main");
+    assert!(failures.is_empty(), "{}", failures.join("\n\n"));
+}

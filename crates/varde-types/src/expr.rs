@@ -9,6 +9,7 @@ use varde_syntax::{
 };
 
 use crate::body::{Body, Ctx};
+use crate::env::Res;
 use crate::env::{Decl, Kind};
 use crate::ty::{DeclId, FnTy, Prim, Ty, TyId, Types};
 
@@ -27,6 +28,7 @@ pub(crate) enum Found {
 
 /// Something that can be called, after generic arguments are instantiated.
 struct Callable {
+    target: Res,
     name: String,
     params: Vec<(Option<String>, TyId, bool)>,
     ret: TyId,
@@ -271,6 +273,10 @@ impl Body<'_, '_> {
             Some(id) => match self.env.decl(id).clone() {
                 Decl::Fn(f) => {
                     let subst = self.instantiate(&f.generics);
+                    let mut pairs: Vec<(DeclId, TyId)> =
+                        subst.iter().map(|(k, v)| (*k, *v)).collect();
+                    pairs.sort();
+                    self.resolution(span, Res::Fn { id, subst: pairs });
                     let params: Vec<TyId> = f
                         .params
                         .iter()
@@ -351,7 +357,12 @@ impl Body<'_, '_> {
                 let ret = self.env.types.subst(f.ret, &subst);
                 if f.property {
                     // Reading a property runs it: the same rules as a call.
+                    let mut pairs: Vec<(DeclId, TyId)> =
+                        subst.iter().map(|(k, v)| (*k, *v)).collect();
+                    pairs.sort();
+                    self.resolution(span, Res::Fn { id, subst: pairs });
                     let c = Callable {
+                        target: Res::Value,
                         name: name.to_string(),
                         params: vec![],
                         ret,
@@ -892,6 +903,12 @@ impl Body<'_, '_> {
                     self.error(span, format!("cannot compare '{x}' with '{y}'"));
                     return bool_ty;
                 }
+                // `x == nil` only asks whether there is a value: any type.
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && (matches!(a.kind, ExprKind::Nil) || matches!(b.kind, ExprKind::Nil))
+                {
+                    return bool_ty;
+                }
                 let needed = if matches!(op, BinOp::Eq | BinOp::Ne) {
                     "Equatable"
                 } else {
@@ -953,6 +970,18 @@ impl Body<'_, '_> {
                 }
                 if !matches!(op, BinOp::Shl | BinOp::Shr) {
                     self.expect(tb, ta, b.span);
+                } else {
+                    // The amount may be any integer type, but an integer.
+                    let rb = self.resolve(tb);
+                    if rb != Types::ERROR
+                        && !matches!(self.env.types.get(rb), Ty::Prim(p) if p.is_integer())
+                    {
+                        let shown = self.show(rb);
+                        self.error(
+                            b.span,
+                            format!("bit operators need integers, found '{shown}'"),
+                        );
+                    }
                 }
                 ta
             }
@@ -964,7 +993,9 @@ impl Body<'_, '_> {
                     if matches!(a.kind, ExprKind::Int(_)) && !matches!(b.kind, ExprKind::Int(_)) {
                         let rb = self.resolve(tb);
                         if matches!(self.env.types.get(rb), Ty::Prim(p) if p.is_number()) {
-                            rb
+                            // Again with the new type: records it for code
+                            // generation and checks that the number fits.
+                            self.expr(a, Some(rb))
                         } else {
                             ta
                         }
@@ -1189,6 +1220,7 @@ impl Body<'_, '_> {
             }
         };
         let ret = callable.ret;
+        self.resolution(span, callable.target.clone());
         // The expected type picks generic arguments first, so a mistake is
         // reported where it is made: `let s: Stabel<Int> = Stabel()`. An
         // expected `()` (a statement) says nothing about the result.
@@ -1429,6 +1461,7 @@ impl Body<'_, '_> {
         let t = self.resolve(t);
         match self.env.types.get(t).clone() {
             Ty::Fn(f) => Some(Callable {
+                target: Res::Value,
                 name: name.to_string(),
                 params: f.params.iter().map(|p| (None, *p, false)).collect(),
                 ret: f.ret,
@@ -1470,7 +1503,10 @@ impl Body<'_, '_> {
         let ret = self.env.types.subst(f.ret, &subst);
         self.pending_bounds
             .push((f.generics.clone(), subst.clone()));
+        let mut pairs: Vec<(DeclId, TyId)> = subst.iter().map(|(k, v)| (*k, *v)).collect();
+        pairs.sort();
         Callable {
+            target: Res::Fn { id, subst: pairs },
             name: f.name.clone(),
             params,
             ret,
@@ -1538,6 +1574,7 @@ impl Body<'_, '_> {
             })
             .collect();
         Some(Callable {
+            target: Res::Construct(ty),
             name: info.name.clone(),
             params,
             ret: ty,
@@ -1564,6 +1601,7 @@ impl Body<'_, '_> {
         let _ = span;
         // The argument was checked above; the callable takes it as-is.
         Some(Callable {
+            target: Res::Convert(to),
             name: self.env.show(to),
             params: vec![(None, from, false)],
             ret,
@@ -1591,7 +1629,9 @@ impl Body<'_, '_> {
                 .iter()
                 .map(|(n, ty)| (n.clone(), self.env.types.subst(*ty, &subst), false))
                 .collect();
+            let index = info.cases.iter().position(|c| c.name == name).unwrap_or(0);
             return Some(Callable {
+                target: Res::Case { ty: t, index },
                 name: name.to_string(),
                 params,
                 ret: t,
@@ -1818,9 +1858,24 @@ impl Body<'_, '_> {
         if self.fits(rt, re) {
             return re;
         }
-        if expected.is_some() {
-            // Each branch was already checked against the expected type.
-            return expected.unwrap_or(rt);
+        if expected == Some(Types::VOID) {
+            // A statement: the values are not used.
+            return Types::VOID;
+        }
+        if let Some(w) = expected {
+            // The expected type only guided the branches; check them now,
+            // each where its value comes from.
+            if !self.fits(rt, w) {
+                self.expect(rt, w, tail_span(then));
+            }
+            if !self.fits(re, w) {
+                let span = match &els.kind {
+                    ExprKind::Block(b) => tail_span(b),
+                    _ => els.span,
+                };
+                self.expect(re, w, span);
+            }
+            return w;
         }
         let (x, y) = (self.show(rt), self.show(re));
         self.error(
@@ -1853,14 +1908,36 @@ impl Body<'_, '_> {
             .get("Error")
             .map(|e| self.env.types.intern(Ty::Named(*e, vec![])))
             .unwrap_or(Types::ERROR);
+        let mut from_catch = None;
         for (pattern, block) in catches {
             self.scoped_pub(|this| {
                 match pattern {
                     Some(p) => this.catch_pattern(p),
                     None => this.bind("feil", error_ty, false),
                 }
-                this.block(block, expected);
+                let c = this.block(block, expected);
+                if this.resolve(c) != Types::NEVER && from_catch.is_none() {
+                    from_catch = Some(c);
+                }
+                // Like the branches of an `if`: each catch gives the value.
+                if let Some(w) = expected.filter(|w| *w != Types::VOID)
+                    && !this.fits(c, w)
+                {
+                    this.expect(c, w, tail_span(block));
+                }
             });
+        }
+        if let Some(w) = expected.filter(|w| *w != Types::VOID)
+            && !self.fits(t, w)
+        {
+            self.expect(t, w, tail_span(body));
+        }
+        // A body that always leaves: the value comes from a catch.
+        if self.resolve(t) == Types::NEVER {
+            return match expected.filter(|w| *w != Types::VOID) {
+                Some(w) => w,
+                None => from_catch.unwrap_or(t),
+            };
         }
         t
     }
@@ -1922,7 +1999,21 @@ impl Body<'_, '_> {
                 }
             }
         } else {
-            Types::ERROR
+            // `catch ParseFeil.tom`: the path names the type.
+            let found = (path.len() == 1)
+                .then(|| self.env.globals.get(&path[0].name).copied())
+                .flatten()
+                .filter(|d| self.env.ty_info(*d).is_some_and(|t| t.kind == Kind::Enum));
+            match found {
+                Some(d) => self.env.types.intern(Ty::Named(d, vec![])),
+                None => {
+                    self.error(
+                        path[0].span,
+                        format!("'{}' is not an error type", path[0].name),
+                    );
+                    Types::ERROR
+                }
+            }
         };
         self.pattern(p, ty, false, true);
     }
@@ -1991,6 +2082,9 @@ impl Body<'_, '_> {
     /// Checks a pattern against a value of type `ty` and binds its names.
     pub fn pattern(&mut self, p: &Pattern, ty: TyId, mutable: bool, refutable: bool) {
         let ty = self.resolve(ty);
+        // Code generation needs the type each pattern matches.
+        let key = (self.env.file, p.span.start, p.span.end);
+        self.record(key, ty);
         match &p.kind {
             PatternKind::Wildcard => {}
             PatternKind::Bind(name) => {
@@ -2005,7 +2099,20 @@ impl Body<'_, '_> {
                     );
                 }
                 let lt = self.expr(e, Some(ty));
-                if !self.fits(lt, ty) && !matches!(e.kind, ExprKind::Nil) {
+                // `nil` matches only an optional value.
+                let rty = self.resolve(ty);
+                let nil_ok = matches!(e.kind, ExprKind::Nil)
+                    && matches!(
+                        self.env.types.get(rty),
+                        Ty::Optional(_) | Ty::Var(_) | Ty::Error
+                    );
+                if matches!(e.kind, ExprKind::Nil) && !nil_ok {
+                    let y = self.show(ty);
+                    self.error(
+                        p.span,
+                        format!("'nil' only matches an optional value; this is '{y}'"),
+                    );
+                } else if !self.fits(lt, ty) && !nil_ok {
                     let (x, y) = (self.show(lt), self.show(ty));
                     self.error(
                         p.span,
@@ -2232,10 +2339,13 @@ impl Body<'_, '_> {
             } else {
                 None
             },
+            in_defer: false,
         };
         let value = self.scoped_pub(|this| {
             for (p, t) in c.params.iter().zip(&params) {
                 this.bind(&p.name.name, *t, false);
+                let key = (this.env.file, p.name.span.start, p.name.span.end);
+                this.record(key, *t);
                 this.report_duplicate(p.name.span);
             }
             this.block(&c.body, Some(ret))
@@ -2405,5 +2515,13 @@ fn in_chain(e: &Expr) -> bool {
         ExprKind::Member(b, _) | ExprKind::Index(b, _) => in_chain(b),
         ExprKind::Call { callee, .. } => in_chain(callee),
         _ => false,
+    }
+}
+
+/// Where a block's value comes from: its last expression, or the block.
+fn tail_span(b: &varde_syntax::Block) -> Span {
+    match b.stmts.last() {
+        Some(varde_syntax::Stmt::Expr(e)) => e.span,
+        _ => b.span,
     }
 }

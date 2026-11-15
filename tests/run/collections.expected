@@ -1,0 +1,14 @@
+[4, 13, 8, 1, 13] 5 13
+5 0 true
+["a", "b", "c"] ["b", "a"] b-a-c
+b c [1, 4, 8, 13, 13]
+2 [1] 1 -1
+Kari er 42
+Per er 12
+["Kari": 42, "Per": 12] 2 true
+[:] ["Kari", "Per"] [42, 12]
+0: [1, 2]
+1: [3]
+2: []
+(1, "en") nil 3 S(x: 1, t: "a")
+sirkel(radius: 1.0) punkt [punkt]

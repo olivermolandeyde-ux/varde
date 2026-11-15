@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: Apache-2.0
+// V4 review: as? between integers and floats, throwing functions as
+// values, code points as numbers, == nil on any optional.
+enum E: Error { x }
+class A {}
+class B {
+    weak var a: A?
+}
+fn f(n: Int) throws -> Int {
+    if n > 5 { throw E.x }
+    n
+}
+fn bruk(g: (Int) throws -> Int) -> Int {
+    (try? g(1)) ?? -1
+}
+fn bruk2(g: (Int) throws -> Int) -> Int {
+    (try? g(9)) ?? -1
+}
+fn main() {
+    let i = 3
+    let big = 9007199254740993
+    let x = 2.0
+    let y = 2.5
+    print("\((i as? Float) ?? -1.0) \((big as? Float) ?? -1.0) \((x as? Int) ?? -1) \((y as? Int) ?? -1) \((1e300 as? Int) ?? -1)")
+    print("\(bruk(g: f)) \(bruk2(g: f))")
+    for c in "A0æ" {
+        print("\(UInt32(c))")
+    }
+    let b = B()
+    let n: Int?? = nil
+    print("\(b.a == nil) \(n == nil)")
+}

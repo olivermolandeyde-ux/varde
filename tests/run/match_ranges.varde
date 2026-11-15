@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Ranges and guards in match.
+fn kategori(alder: Int) -> String {
+    match alder {
+        0...12 => "barn"
+        13...19 => "ungdom"
+        a if a >= 67 => "pensjonist"
+        _ => "voksen"
+    }
+}
+
+fn main() {
+    print("\(kategori(alder: 5)) \(kategori(alder: 15)) \(kategori(alder: 40)) \(kategori(alder: 70))")
+}
