@@ -16,6 +16,9 @@ const FUEL: u64 = 100_000_000;
 pub struct Output {
     /// Lines written to the default log, each ending in `\n`.
     pub log: String,
+    /// Heap blocks still alive after the entry function returned, if the
+    /// module reports it (every compiled Varde program does).
+    pub live: Option<i32>,
 }
 
 /// Instantiates `wasm`, calls its entry function and returns what it logged.
@@ -41,7 +44,13 @@ pub fn run(wasm: &[u8]) -> Result<Output, String> {
     entry
         .call(&mut store, ())
         .map_err(|e| format!("trap: {e}"))?;
-    Ok(store.into_data())
+    let live = match instance.get_typed_func::<(), i32>(&store, varde_rt::LIVE_EXPORT) {
+        Ok(f) => Some(f.call(&mut store, ()).map_err(|e| format!("trap: {e}"))?),
+        Err(_) => None,
+    };
+    let mut output = store.into_data();
+    output.live = live;
+    Ok(output)
 }
 
 fn log_write(mut caller: Caller<'_, Output>, handle: i32, ptr: i32, len: i32) -> Result<(), Error> {

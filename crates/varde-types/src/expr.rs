@@ -2011,6 +2011,9 @@ impl Body<'_, '_> {
     /// Checks a pattern against a value of type `ty` and binds its names.
     pub fn pattern(&mut self, p: &Pattern, ty: TyId, mutable: bool, refutable: bool) {
         let ty = self.resolve(ty);
+        // Code generation needs the type each pattern matches.
+        let key = (self.env.file, p.span.start, p.span.end);
+        self.record(key, ty);
         match &p.kind {
             PatternKind::Wildcard => {}
             PatternKind::Bind(name) => {
@@ -2256,6 +2259,8 @@ impl Body<'_, '_> {
         let value = self.scoped_pub(|this| {
             for (p, t) in c.params.iter().zip(&params) {
                 this.bind(&p.name.name, *t, false);
+                let key = (this.env.file, p.name.span.start, p.name.span.end);
+                this.record(key, *t);
                 this.report_duplicate(p.name.span);
             }
             this.block(&c.body, Some(ret))
