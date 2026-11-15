@@ -956,6 +956,16 @@ impl App {
         }
     }
 
+    /// Calls `ui_event` with any numbers at all (for tests that attack the module).
+    pub fn event_raw(&mut self, callback: i32, ptr: i32, len: i32) -> R<()> {
+        let f = self
+            .instance
+            .get_typed_func::<(i32, i32, i32), ()>(&self.store, "ui_event")
+            .map_err(|e| format!("no usable 'ui_event' export: {e}"))?;
+        f.call(&mut self.store, (callback, ptr, len))
+            .map_err(|e| format!("trap: {e}"))
+    }
+
     /// The callback a node (found by `find`) registered for `event`.
     fn handler(&self, event: i32, what: &str, find: &dyn Fn(&Node) -> bool) -> R<i32> {
         let node = self
@@ -1038,7 +1048,8 @@ impl App {
     }
 
     /// Calls the module's `resume` for an operation.
-    fn answer(&mut self, op: i32, status: i32, value: i64) -> R<()> {
+    /// Answers an operation with anything at all (for tests that attack the module).
+    pub fn answer(&mut self, op: i32, status: i32, value: i64) -> R<()> {
         let f = self
             .instance
             .get_typed_func::<(i32, i32, i64), ()>(&self.store, "resume")
@@ -1109,7 +1120,8 @@ impl App {
 
     /// A request for a service arrives: it gets room through `alloc`, the
     /// bytes, and a call of `gate_message`.
-    fn deliver_request(&mut self, request: i32, bytes: &[u8]) -> R<()> {
+    /// Delivers a request with these exact bytes (for tests that attack the module).
+    pub fn deliver_request(&mut self, request: i32, bytes: &[u8]) -> R<()> {
         // A service may block: every message gets a big budget of its own.
         self.store
             .set_fuel(crate::SERVICE_FUEL)
