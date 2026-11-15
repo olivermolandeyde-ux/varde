@@ -25,6 +25,7 @@ use alloc::vec::Vec;
 use crate::regalloc::{self, Allocation};
 use crate::{Const, Function, Op, Program, Reg, Terminator, Unsupported};
 use varde_wasm::ValType;
+use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
 
 pub const RAX: u8 = 0;
 pub const RCX: u8 = 1;
@@ -161,6 +162,83 @@ impl Asm {
     fn cdq(&mut self, w: bool) {
         self.rex(w, 0, 0);
         self.emit(0x99);
+    }
+
+    fn alu_imm32(&mut self, ext: u8, dst: u8, imm: i32, w: bool) {
+        self.rex(w, 0, dst);
+        self.emit(0x81);
+        self.modrm_rr(ext, dst);
+        self.emit_u32(imm as u32);
+    }
+
+    fn cmp_reg_mem(&mut self, reg: u8, base: u8, disp: i32, w: bool) {
+        self.rex(w, reg, base);
+        self.emit(0x3B);
+        self.modrm_mem(reg, base, disp);
+    }
+
+    fn test_rr(&mut self, a: u8, b: u8, w: bool) {
+        self.rex(w, b, a);
+        self.emit(0x85);
+        self.modrm_rr(b, a);
+    }
+
+    fn inc(&mut self, r: u8, w: bool) {
+        self.rex(w, 0, r);
+        self.emit(0xFF);
+        self.modrm_rr(0, r);
+    }
+
+    fn dec(&mut self, r: u8, w: bool) {
+        self.rex(w, 0, r);
+        self.emit(0xFF);
+        self.modrm_rr(1, r);
+    }
+
+    fn shift_imm(&mut self, ext: u8, dst: u8, imm: u8, w: bool) {
+        self.rex(w, 0, dst);
+        self.emit(0xC1);
+        self.modrm_rr(ext, dst);
+        self.emit(imm);
+    }
+
+    fn mov8_reg_mem(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(false, dst, base);
+        self.emit(0x8A);
+        self.modrm_mem(dst, base, disp);
+    }
+
+    fn mov8_mem_reg(&mut self, src: u8, base: u8, disp: i32) {
+        self.rex(false, src, base);
+        self.emit(0x88);
+        self.modrm_mem(src, base, disp);
+    }
+
+    fn store16_mem_reg(&mut self, src: u8, base: u8, disp: i32) {
+        self.emit(0x66);
+        self.rex(false, src, base);
+        self.emit(0x89);
+        self.modrm_mem(src, base, disp);
+    }
+
+    fn movsx_mem(&mut self, dst: u8, base: u8, disp: i32, bytes: u8, w: bool) {
+        self.rex(w, dst, base);
+        self.emit(0x0F);
+        self.emit(if bytes == 1 { 0xBE } else { 0xBF });
+        self.modrm_mem(dst, base, disp);
+    }
+
+    fn movzx_mem(&mut self, dst: u8, base: u8, disp: i32, bytes: u8, w: bool) {
+        self.rex(w, dst, base);
+        self.emit(0x0F);
+        self.emit(if bytes == 1 { 0xB6 } else { 0xB7 });
+        self.modrm_mem(dst, base, disp);
+    }
+
+    fn movsxd_mem(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(true, dst, base);
+        self.emit(0x63);
+        self.modrm_mem(dst, base, disp);
     }
 
     fn setcc(&mut self, cc: u8) {
@@ -489,10 +567,21 @@ fn encode_inst(
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
         Op::Unreachable => asm.ud2(),
         Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
-        Op::Load(..) | Op::Store(..) => return Err(Unsupported::new("a memory access")),
-        Op::MemorySize | Op::MemoryGrow | Op::MemoryCopy | Op::MemoryFill => {
-            return Err(Unsupported::new("a memory instruction"));
+        Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
+        Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
+        Op::MemorySize => {
+            asm.load_mem(RAX, R15, 8, true);
+            asm.shift_imm(5, RAX, 16, true);
+            ctx.write(asm, inst.dst[0], RAX);
         }
+        Op::MemoryGrow => {
+            // The runtime has no allocator yet (task 7); failing the grow with
+            // -1 is what the specification allows.
+            asm.mov_imm(RAX, -1, false);
+            ctx.write(asm, inst.dst[0], RAX);
+        }
+        Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,
+        Op::MemoryFill => encode_memory_fill(asm, ctx, inst)?,
         Op::CallIndirect { .. } => return Err(Unsupported::new("a call_indirect")),
     }
     Ok(())
@@ -615,6 +704,161 @@ fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
     }
     asm.shift_cl(ext, RAX, wide);
     ctx.write(asm, inst.dst[0], RAX);
+}
+
+/// `r11 = memory base + index + offset`, then a trap unless `r11 + width` is
+/// inside the memory. `[r15+8]` holds the memory size in bytes.
+fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) {
+    let r = ctx.read(asm, index, RAX);
+    asm.mov_rr(RAX, r, false);
+    asm.load_mem(R11, R15, 0, true);
+    asm.alu(0x01, R11, RAX, true);
+    if offset != 0 {
+        asm.alu_imm32(0, R11, offset as i32, true);
+    }
+    asm.mov_rr(RDX, R11, true);
+    asm.alu_imm32(0, RDX, width, true);
+    asm.cmp_reg_mem(RDX, R15, 8, true);
+    let ok = asm.label();
+    asm.jcc_label(0x6, ok);
+    asm.ud2();
+    asm.place(ok);
+}
+
+fn encode_load(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: LoadOp,
+    mem: &MemArg,
+) -> Result<(), Unsupported> {
+    let (bytes, signed, wide) = match op {
+        LoadOp::I32 => (4, false, false),
+        LoadOp::I64 => (8, false, true),
+        LoadOp::I32S8 => (1, true, false),
+        LoadOp::I32U8 => (1, false, false),
+        LoadOp::I32S16 => (2, true, false),
+        LoadOp::I32U16 => (2, false, false),
+        LoadOp::I64S8 => (1, true, true),
+        LoadOp::I64U8 => (1, false, true),
+        LoadOp::I64S16 => (2, true, true),
+        LoadOp::I64U16 => (2, false, true),
+        LoadOp::I64S32 => (4, true, true),
+        LoadOp::I64U32 => (4, false, true),
+        LoadOp::F32 | LoadOp::F64 => return Err(Unsupported::new("a float load")),
+    };
+    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    match (bytes, signed) {
+        (1, true) => asm.movsx_mem(RAX, R11, 0, 1, wide),
+        (1, false) => asm.movzx_mem(RAX, R11, 0, 1, wide),
+        (2, true) => asm.movsx_mem(RAX, R11, 0, 2, wide),
+        (2, false) => asm.movzx_mem(RAX, R11, 0, 2, wide),
+        (4, true) if wide => asm.movsxd_mem(RAX, R11, 0),
+        _ => asm.load_mem(RAX, R11, 0, bytes == 8),
+    }
+    ctx.write(asm, inst.dst[0], RAX);
+    Ok(())
+}
+
+fn encode_store(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: StoreOp,
+    mem: &MemArg,
+) -> Result<(), Unsupported> {
+    let bytes = match op {
+        StoreOp::I32 | StoreOp::I64_32 => 4,
+        StoreOp::I64 => 8,
+        StoreOp::I32_8 | StoreOp::I64_8 => 1,
+        StoreOp::I32_16 | StoreOp::I64_16 => 2,
+        StoreOp::F32 | StoreOp::F64 => return Err(Unsupported::new("a float store")),
+    };
+    // The address needs the scratch registers, so the value is read after it.
+    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    let v = ctx.read(asm, inst.src[1], RAX);
+    match bytes {
+        1 => asm.mov8_mem_reg(v, R11, 0),
+        2 => asm.store16_mem_reg(v, R11, 0),
+        4 => asm.store_mem(v, R11, 0, false),
+        _ => asm.store_mem(v, R11, 0, true),
+    }
+    Ok(())
+}
+
+/// Byte loop over `len` bytes, with the bounds check done once up front.
+fn byte_loop(asm: &mut Asm, _shift: u8) {
+    let top = asm.label();
+    let done = asm.label();
+    asm.place(top);
+    asm.test_rr(RCX, RCX, true);
+    asm.jcc_label(0x4, done);
+    asm.mov8_reg_mem(RDX, R11, 0);
+    asm.mov8_mem_reg(RDX, RAX, 0);
+    asm.inc(RAX, true);
+    asm.inc(R11, true);
+    asm.dec(RCX, true);
+    asm.jmp_label(top);
+    asm.place(done);
+}
+
+fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
+    let len = ctx.read(asm, inst.src[2], RCX);
+    asm.mov_rr(RCX, len, false);
+    let dst = ctx.read(asm, inst.src[0], RAX);
+    asm.mov_rr(RAX, dst, false);
+    asm.load_mem(R11, R15, 0, true);
+    asm.alu(0x01, RAX, R11, true);
+    asm.mov_rr(RDX, RAX, true);
+    asm.alu(0x01, RDX, RCX, true);
+    asm.cmp_reg_mem(RDX, R15, 8, true);
+    let dst_ok = asm.label();
+    asm.jcc_label(0x6, dst_ok);
+    asm.ud2();
+    asm.place(dst_ok);
+    let src = ctx.read(asm, inst.src[1], R11);
+    asm.mov_rr(R11, src, false);
+    asm.load_mem(RDX, R15, 0, true);
+    asm.alu(0x01, R11, RDX, true);
+    asm.mov_rr(RDX, R11, true);
+    asm.alu(0x01, RDX, RCX, true);
+    asm.cmp_reg_mem(RDX, R15, 8, true);
+    let src_ok = asm.label();
+    asm.jcc_label(0x6, src_ok);
+    asm.ud2();
+    asm.place(src_ok);
+    byte_loop(asm, 0);
+    Ok(())
+}
+
+fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
+    let len = ctx.read(asm, inst.src[2], RCX);
+    asm.mov_rr(RCX, len, false);
+    let dst = ctx.read(asm, inst.src[0], RAX);
+    asm.mov_rr(RAX, dst, false);
+    asm.load_mem(R11, R15, 0, true);
+    asm.alu(0x01, RAX, R11, true);
+    asm.mov_rr(RDX, RAX, true);
+    asm.alu(0x01, RDX, RCX, true);
+    asm.cmp_reg_mem(RDX, R15, 8, true);
+    let ok = asm.label();
+    asm.jcc_label(0x6, ok);
+    asm.ud2();
+    asm.place(ok);
+    // The value goes into `dl`; the loop stores it one byte at a time.
+    let val = ctx.read(asm, inst.src[1], R11);
+    asm.mov_rr(RDX, val, false);
+    let done = asm.label();
+    let top = asm.label();
+    asm.place(top);
+    asm.test_rr(RCX, RCX, true);
+    asm.jcc_label(0x4, done);
+    asm.mov8_mem_reg(RDX, RAX, 0);
+    asm.inc(RAX, true);
+    asm.dec(RCX, true);
+    asm.jmp_label(top);
+    asm.place(done);
+    Ok(())
 }
 
 fn encode_call(

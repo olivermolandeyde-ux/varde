@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget; `v6` merget til `main`). Oppgave 1–3 ferdige
-- **Oppgave:** 4 i `docs/milestones/v7.md`: x86-64 minne med grensesjekk – alle bredder og fortegn, `memory.size`/`grow`, `memory.copy`/`fill`
-- **Sist gjort:** Grunnblokker med virtuelle registre (oppgave 1), registerfordeling med spilling og 16-byte-justert ramme (oppgave 2), og x86-64-koderen for heltall, globale, kontrollflyt og kall (oppgave 3). Kallkonvensjonen er vår egen (D43): argumenter på stakken, resultater i `rax`/`rdx`/`rcx`/`rsi`/`rdi`/`r8`, alle allokerbare registre callee-saved, instanspeker i `r15` (ord 0 = minnebase, 1 = størrelse i byte, 2 og utover = globale). Bevis: `crates/varde-aot/tests/emu.rs` er en egen x86-64-emulator som kjører den genererte koden og gir 42, 17, `max(3,9)=9`, `f0(5)=11`, summen 0..11 = 66 og globale 5 → 6; den fant to feil underveis (manglende hopp etter `br` og globale på feil offset). 23 tester i kraten, `just check`, clippy og `just nostd` grønne
-- **Neste steg:** Memory i x86-64-koderen (oppgave 4): `load`/`store` for alle `LoadOp`/`StoreOp` med fortegn og bredder, med grensesjekk mot `[r15+8]` (minnets størrelse i byte) før hver tilgang og en felle til en fellesperre på ubetinget `ud2` inntil oppgave 6. Deretter `memory.size` (størrelse >> 16), `memory.grow` (til kjøretiden i oppgave 7 gir en allokator; inntil da kan den returnere -1, som er lovlig), `memory.copy` og `memory.fill` som byte-løkker. Emulatoren utvides med de samme instruksjonene, og testene kjører `load`/`store` mot en instans med kjent minne
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–4 ferdige
+- **Oppgave:** 5 i `docs/milestones/v7.md`: ARM64-backend med samme dekning som x86-64
+- **Sist gjort:** Grunnblokker (1), registerfordeling (2), x86-64-koderen for heltall, globale, kontrollflyt og kall (3), og minne med grensesjekk (4). Hver `load`/`store` sjekker `adresse + bredde <= [r15+8]` og feller til `ud2`; `memory.size`, `memory.grow` (returnerer -1 uten allokator), `memory.copy` og `memory.fill` er kodet. Bevis: 28 tester i `varde-aot`, hvorav 11 kjører den genererte koden på vår egen x86-64-emulator (`tests/emu.rs`): aritmetikk, forgrening, kall, spilling, globale, ni kombinasjoner av bredde/fortegn, fortegnsutvidelse, feller utenfor minnet, `fill`/`copy` og `size`/`grow`. `just check`, clippy og `just nostd` grønne
+- **Neste steg:** ARM64-backenden (oppgave 5) med samme dekning: konstanter, heltallsregning med `w`/`x`-registre, sammenligning, forgrening, kall, globale og minne med grensesjekk. Bruk samme IR, samme kallkonvensjon (argumenter på stakken, resultater i faste registre, alle allokerbare registre callee-saved) og samme instanslayout (`[x?]`-peker i et reservert register, `[+0]` minnebase, `[+8]` størrelse, `[+16]` globale). ARM64 kjøres direkte på denne maskinen, så testene kan kalle den genererte koden uten emulator. Deretter flyttall på begge arkitekturer, `call_indirect` og fellesperren (oppgave 6)
 - **Blokkert:** ingenting
 
 ## Husk
@@ -20,8 +20,9 @@ STATUS: CONTINUE
 - `.wast`-korpuset har tekstmoduler med `(type $t)` som kan komme etter funksjonen; assembleren løser typebruk i en egen runde før kroppene kodes, og en type som fører med seg parametre gjør dem til lokale 0..n.
 - Spec-korpuset er 38 filer i `tests/spec/` (Apache-2.0, data). Hoppene (1 676 saker) er ført i `docs/STUBS.md`; ikke fjern dem uten å utvide motoren.
 - Varde-genererte moduler har *flere* funksjoner med én parameter (runtime-hjelpere), så tester som leter etter «funksjonen» må velge på mer enn parameterantallet. Kall kan ha flere resultater (tupler), og `varde-aot` skriver derfor flere målregistre per instruksjon.
-- `varde-cli`s utdata drar alltid inn kjøretidshjelpere som bruker minne, så hele programmer kan ikke kodes før oppgave 4. Test koderen på håndbygd IR (`tests/x86.rs`, `tests/emu.rs`) til da.
-- I x86-64-koderen: hoppet etter `br`, `br_if` og hver `br_table`-arm må komme etter parameterkopiene, ellers faller kontrollen gjennom til neste blokk i rekkefølgen. `cmp` skal ikke skrive tilbake – den setter bare flagg (feilen slapp gjennom fordi emulatoren gjorde det samme).
+- I x86-64-koderen: hoppet etter `br`, `br_if` og hver `br_table`-arm må komme etter parameterkopiene, ellers faller kontrollen gjennom til neste blokk i rekkefølgen. `cmp` skal ikke skrive tilbake – den setter bare flagg.
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
+- Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk.
+- Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

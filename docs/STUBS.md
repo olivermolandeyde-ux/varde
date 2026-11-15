@@ -40,7 +40,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
 - flyttall: konstanter, regning, sammenligning, konverteringer (oppgave 3 for ARM64-pariteten, se `docs/milestones/v7.md`)
 - `clz`, `ctz`, `popcnt`
-- `load`/`store` med grensesjekk, `memory.size`/`grow`/`copy`/`fill` (oppgave 4)
+- `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`/`f64`-last og -lagring avvises fortsatt sammen med resten av flyttallene
 - `call_indirect` (oppgave 6/7)
 - kall av importerte vertsfunksjoner (oppgave 7)
 - flere enn seks argumenter eller seks resultater i ett kall

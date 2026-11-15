@@ -33,6 +33,8 @@ impl Rex {
 enum Mem {
     Stack(u64),
     Instance(u64),
+    /// `r11` holds an address the encoder bounds-checked against the memory.
+    Linear(u64),
 }
 
 #[derive(Clone, Copy)]
@@ -50,6 +52,7 @@ enum Step {
 struct Emu {
     r: [u64; 16],
     stack: Vec<u8>,
+    memory: Vec<u8>,
     instance: Vec<u64>,
     text: Vec<u8>,
     rip: usize,
@@ -102,7 +105,12 @@ impl Emu {
             return (reg, Operand::Mem(Mem::Instance(disp)));
         }
         let addr = self.r[base as usize].wrapping_add(disp);
-        (reg, Operand::Mem(Mem::Stack(addr)))
+        // The encoder only uses [rbp+..] and [rsp+..] for the frame, [r15+..]
+        // for the instance, and r11/rax for bounds-checked memory addresses.
+        if base == 4 || base == 5 {
+            return (reg, Operand::Mem(Mem::Stack(addr)));
+        }
+        (reg, Operand::Mem(Mem::Linear(addr)))
     }
 
     fn mask(w: bool) -> u64 {
@@ -114,15 +122,34 @@ impl Emu {
     }
 
     fn read(&self, o: Operand, w: bool) -> u64 {
-        let m = Self::mask(w);
+        self.read_bytes(o, if w { 8 } else { 4 })
+    }
+
+    fn read_bytes(&self, o: Operand, bytes: usize) -> u64 {
         match o {
-            Operand::Reg(n) => self.r[n as usize] & m,
+            Operand::Reg(n) => {
+                self.r[n as usize]
+                    & (if bytes == 8 {
+                        u64::MAX
+                    } else {
+                        (1u64 << (8 * bytes)) - 1
+                    })
+            }
             Operand::Mem(Mem::Stack(addr)) => {
                 let mut v = 0u64;
-                for i in 0..if w { 8 } else { 4 } {
+                for i in 0..bytes {
                     let at = addr as usize + i;
                     assert!(at < self.stack.len(), "stack read outside the frame");
                     v |= (self.stack[at] as u64) << (8 * i);
+                }
+                v
+            }
+            Operand::Mem(Mem::Linear(addr)) => {
+                let mut v = 0u64;
+                for i in 0..bytes {
+                    let at = addr as usize + i;
+                    assert!(at < self.memory.len(), "memory read past the end");
+                    v |= (self.memory[at] as u64) << (8 * i);
                 }
                 v
             }
@@ -134,14 +161,31 @@ impl Emu {
     }
 
     fn write(&mut self, o: Operand, v: u64, w: bool) {
-        let m = Self::mask(w);
+        self.write_bytes(o, v, if w { 8 } else { 4 })
+    }
+
+    fn write_bytes(&mut self, o: Operand, v: u64, bytes: usize) {
         match o {
-            Operand::Reg(n) => self.r[n as usize] = v & m,
+            Operand::Reg(n) => {
+                let m = if bytes == 8 {
+                    u64::MAX
+                } else {
+                    (1u64 << (8 * bytes)) - 1
+                };
+                self.r[n as usize] = v & m;
+            }
             Operand::Mem(Mem::Stack(addr)) => {
-                for i in 0..if w { 8 } else { 4 } {
+                for i in 0..bytes {
                     let at = addr as usize + i;
                     assert!(at < self.stack.len(), "stack write outside the frame");
                     self.stack[at] = (v >> (8 * i)) as u8;
+                }
+            }
+            Operand::Mem(Mem::Linear(addr)) => {
+                for i in 0..bytes {
+                    let at = addr as usize + i;
+                    assert!(at < self.memory.len(), "memory write past the end");
+                    self.memory[at] = (v >> (8 * i)) as u8;
                 }
             }
             Operand::Mem(Mem::Instance(disp)) => {
@@ -149,6 +193,29 @@ impl Emu {
                 self.instance[i] = v;
             }
         }
+    }
+
+    fn sign_extend(v: u64, bytes: usize) -> u64 {
+        match bytes {
+            1 => v as u8 as i8 as i64 as u64,
+            2 => v as u16 as i16 as i64 as u64,
+            _ => v as u32 as i32 as i64 as u64,
+        }
+    }
+
+    fn shift(&self, ext: u8, a: u64, n: u32, w: bool) -> Result<u64, String> {
+        let m = Self::mask(w);
+        Ok(match ext {
+            4 => a.wrapping_shl(n) & m,
+            5 => (a & m) >> n,
+            7 => {
+                let v = if w { a as i64 } else { a as u32 as i32 as i64 };
+                (v >> n) as u64 & m
+            }
+            0 => a.rotate_left(n) & m,
+            1 => a.rotate_right(n) & m,
+            other => return Err(format!("shift /{other}")),
+        })
     }
 
     fn push(&mut self, v: u64) {
@@ -231,30 +298,49 @@ impl Emu {
     }
 
     fn exec(&mut self) -> Result<Step, String> {
-        let first = self.byte();
-        if first == 0x0F {
+        let mut first = self.byte();
+        let mut size16 = false;
+        if first == 0x66 {
+            size16 = true;
+            first = self.byte();
+        }
+        let mut rex = Rex::default();
+        let mut op = first;
+        if (0x40..=0x4F).contains(&first) {
+            rex = Rex::from(first);
+            op = self.byte();
+        }
+        if op == 0x0F {
             let second = self.byte();
             match second {
                 0xAF => {
-                    let rex = Rex::default();
                     let (reg, rm) = self.modrm(&rex);
-                    let v = self.read(rm, false);
+                    let v = self.read(rm, rex.w);
                     let a = self.r[reg as usize];
-                    self.set(reg, a.wrapping_mul(v), false);
+                    self.set(reg, a.wrapping_mul(v), rex.w);
                     return Ok(Step::Next);
                 }
-                0xB6 => {
-                    let rex = Rex::default();
+                0xB6 | 0xB7 | 0xBE | 0xBF => {
                     let (reg, rm) = self.modrm(&rex);
-                    let v = self.read(rm, false) & 0xFF;
-                    self.set(reg, v, false);
+                    let bytes = if second == 0xB6 || second == 0xBE {
+                        1
+                    } else {
+                        2
+                    };
+                    let v = self.read_bytes(rm, bytes);
+                    let v = if second == 0xBE || second == 0xBF {
+                        Self::sign_extend(v, bytes)
+                    } else {
+                        v
+                    };
+                    self.set(reg, v, rex.w);
                     return Ok(Step::Next);
                 }
                 0x45 => {
-                    let (reg, rm) = self.modrm(&Rex::default());
+                    let (reg, rm) = self.modrm(&rex);
                     if self.condition(0x5) {
-                        let v = self.read(rm, false);
-                        self.set(reg, v, false);
+                        let v = self.read(rm, rex.w);
+                        self.set(reg, v, rex.w);
                     }
                     return Ok(Step::Next);
                 }
@@ -288,13 +374,6 @@ impl Emu {
                 other => return Err(format!("unknown 0F {other:02X}")),
             }
         }
-        let mut rex = Rex::default();
-        let op = if (0x40..=0x4F).contains(&first) {
-            rex = Rex::from(first);
-            self.byte()
-        } else {
-            first
-        };
         match op {
             0x50..=0x57 => {
                 let n = (op - 0x50) | rex.b;
@@ -318,7 +397,52 @@ impl Emu {
             0x89 => {
                 let (reg, rm) = self.modrm(&rex);
                 let v = self.r[reg as usize];
-                self.write(rm, v, rex.w);
+                let bytes = if size16 {
+                    2
+                } else if rex.w {
+                    8
+                } else {
+                    4
+                };
+                self.write_bytes(rm, v, bytes);
+            }
+            0x8A => {
+                let (reg, rm) = self.modrm(&rex);
+                let v = self.read_bytes(rm, 1);
+                self.set(reg, v & 0xFF, false);
+            }
+            0x88 => {
+                let (reg, rm) = self.modrm(&rex);
+                let v = self.r[reg as usize] & 0xFF;
+                self.write_bytes(rm, v, 1);
+            }
+            0x3B => {
+                let (reg, rm) = self.modrm(&rex);
+                let a = self.r[reg as usize];
+                let b = self.read(rm, rex.w);
+                self.flags = (a, b, rex.w);
+            }
+            0x85 => {
+                let (reg, rm) = self.modrm(&rex);
+                let a = self.read(rm, rex.w);
+                let b = self.r[reg as usize];
+                self.flags = (a & b, 0, rex.w);
+            }
+            0xFF => {
+                let (ext, rm) = self.modrm(&rex);
+                let v = self.read(rm, rex.w);
+                match ext {
+                    0 => self.write(rm, v.wrapping_add(1), rex.w),
+                    1 => self.write(rm, v.wrapping_sub(1), rex.w),
+                    other => return Err(format!("group FF /{other}")),
+                }
+            }
+            0xC1 => {
+                let (ext, rm) = self.modrm(&rex);
+                let n = self.byte() as u32 & 0x3F;
+                let a = self.read(rm, rex.w);
+                let r = self.shift(ext, a, n, rex.w)?;
+                self.write(rm, r, rex.w);
             }
             0x8B => {
                 let (reg, rm) = self.modrm(&rex);
@@ -368,22 +492,7 @@ impl Emu {
                 let (ext, rm) = self.modrm(&rex);
                 let a = self.read(rm, rex.w);
                 let n = (self.r[1] & 0x3F) as u32;
-                let m = Self::mask(rex.w);
-                let r = match ext {
-                    4 => a.wrapping_shl(n) & m,
-                    5 => (a & m) >> n,
-                    7 => {
-                        let v = if rex.w {
-                            a as i64
-                        } else {
-                            a as u32 as i32 as i64
-                        };
-                        (v >> n) as u64 & m
-                    }
-                    0 => a.rotate_left(n) & m,
-                    1 => a.rotate_right(n) & m,
-                    other => return Err(format!("shift /{other}")),
-                };
+                let r = self.shift(ext, a, n, rex.w)?;
                 self.write(rm, r, rex.w);
             }
             0x63 => {
@@ -411,6 +520,7 @@ impl Emu {
                 let (reg, rm) = self.modrm(&rex);
                 let addr = match rm {
                     Operand::Mem(Mem::Stack(addr)) => addr,
+                    Operand::Mem(Mem::Linear(addr)) => addr,
                     Operand::Mem(Mem::Instance(disp)) => disp,
                     Operand::Reg(_) => return Err("lea of a register".into()),
                 };
@@ -440,15 +550,26 @@ impl Emu {
 }
 
 /// Runs one function with the given arguments and returns its first result.
-pub fn run(code: &Code, func: u32, args: &[u64], instance: &mut [u64]) -> Result<u64, String> {
+pub fn run(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+) -> Result<u64, String> {
     let mut emu = Emu {
         r: [0; 16],
         stack: vec![0; STACK],
+        memory: memory.to_vec(),
         instance: instance.to_vec(),
         text: code.text.clone(),
         rip: 0,
         flags: (0, 0, true),
     };
+    // The runtime keeps the memory base in word 0 and its size in bytes in
+    // word 1; every bounds check reads the latter.
+    emu.instance[0] = 0;
+    emu.instance[1] = memory.len() as u64;
     emu.r[4] = (STACK - 64) as u64;
     for v in args.iter().rev() {
         emu.push(*v);
@@ -464,6 +585,7 @@ pub fn run(code: &Code, func: u32, args: &[u64], instance: &mut [u64]) -> Result
     for _ in 0..2_000_000 {
         if emu.exec()? == Step::Done {
             instance.copy_from_slice(&emu.instance);
+            memory.copy_from_slice(&emu.memory);
             return Ok(emu.r[0]);
         }
     }
@@ -475,6 +597,7 @@ mod tests {
     use super::*;
     use varde_aot::x86_64::compile;
     use varde_aot::{Block, Const, Function, Inst, Op, Program, Reg, Terminator};
+    use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
     use varde_wasm::{FuncType, ValType};
 
     fn konst(v: i32, dst: u32) -> Inst {
@@ -498,7 +621,8 @@ mod tests {
     fn run_program(program: &Program, args: &[u64]) -> u64 {
         let code = compile(program, 0).expect("encodes");
         let mut instance = [0u64; 64];
-        run(&code, 0, args, &mut instance).expect("runs")
+        let mut memory = vec![0u8; 1 << 16];
+        run(&code, 0, args, &mut instance, &mut memory).expect("runs")
     }
 
     #[test]
@@ -585,7 +709,7 @@ mod tests {
             let code = compile(&program, 0).expect("encodes");
             eprintln!("TEXT {:02X?}", code.text);
             let mut inst = [0u64; 64];
-            let v = run(&code, 0, &[3, 9], &mut inst).unwrap();
+            let v = run(&code, 0, &[3, 9], &mut inst, &mut vec![0u8; 4096]).unwrap();
             eprintln!("RESULT {v}");
             assert_eq!(v, 9);
         }
@@ -719,10 +843,294 @@ mod tests {
         };
         let code = compile(&program, 0).expect("encodes");
         let mut instance = [0u64; 64];
-        let v = run(&code, 0, &[], &mut instance).expect("runs");
+        let mut memory = vec![0u8; 1 << 16];
+        let v = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
         assert_eq!(v, 6);
         // Word 0 is the memory base, word 1 its size, globals from word 2.
         assert_eq!(instance[2], 5);
         assert_eq!(instance[3], 6);
+    }
+
+    fn one_block(insts: Vec<Inst>, result: u32) -> Program {
+        Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: vec![],
+                    param_types: vec![],
+                    insts,
+                    term: Terminator::Return(vec![Reg(result)]),
+                }],
+            }],
+        }
+    }
+
+    fn address_inst(addr: u32, dst: u32) -> Inst {
+        konst(addr as i32, dst)
+    }
+
+    fn store_at(op: StoreOp, value_reg: u32, addr_reg: u32) -> Inst {
+        Inst {
+            op: Op::Store(
+                op,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr_reg), Reg(value_reg)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        }
+    }
+
+    fn load_at(op: LoadOp, addr_reg: u32, dst: u32, ty: ValType) -> Inst {
+        Inst {
+            op: Op::Load(
+                op,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr_reg)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ty],
+        }
+    }
+
+    fn run_memory(program: &Program, memory: &mut [u8]) -> Result<u64, String> {
+        let code = compile(program, 0).expect("encodes");
+        let mut instance = [0u64; 64];
+        run(&code, 0, &[], &mut instance, memory)
+    }
+
+    #[test]
+    fn loads_and_stores_every_width() {
+        let rows: Vec<(StoreOp, LoadOp, Const, ValType, u64)> = vec![
+            (
+                StoreOp::I32,
+                LoadOp::I32,
+                Const::I32(0x11223344),
+                ValType::I32,
+                0x11223344,
+            ),
+            (
+                StoreOp::I32_8,
+                LoadOp::I32S8,
+                Const::I32(0xFF),
+                ValType::I32,
+                0xFFFF_FFFF,
+            ),
+            (
+                StoreOp::I32_8,
+                LoadOp::I32U8,
+                Const::I32(0xFF),
+                ValType::I32,
+                0xFF,
+            ),
+            (
+                StoreOp::I32_16,
+                LoadOp::I32S16,
+                Const::I32(0x8001),
+                ValType::I32,
+                0xFFFF_8001,
+            ),
+            (
+                StoreOp::I32_16,
+                LoadOp::I32U16,
+                Const::I32(0x8001),
+                ValType::I32,
+                0x8001,
+            ),
+            (
+                StoreOp::I64,
+                LoadOp::I64,
+                Const::I64(0x1122334455667788),
+                ValType::I64,
+                0x1122334455667788,
+            ),
+            (
+                StoreOp::I64_8,
+                LoadOp::I64S8,
+                Const::I64(0x80),
+                ValType::I64,
+                0xFFFF_FFFF_FFFF_FF80,
+            ),
+            (
+                StoreOp::I64_16,
+                LoadOp::I64U16,
+                Const::I64(0xBEEF),
+                ValType::I64,
+                0xBEEF,
+            ),
+            (
+                StoreOp::I64_32,
+                LoadOp::I64U32,
+                Const::I64(0x1122334455667788),
+                ValType::I64,
+                0x55667788,
+            ),
+        ];
+        for (store, load, value, ty, expected) in rows {
+            let mut insts = vec![address_inst(0, 1)];
+            let vreg = 2;
+            insts.push(Inst {
+                op: Op::Const(value),
+                src: Vec::new(),
+                dst: vec![Reg(vreg)],
+                dst_ty: vec![ty],
+            });
+            insts.push(store_at(store, vreg, 1));
+            insts.push(load_at(load, 1, 3, ty));
+            let program = one_block(insts, 3);
+            let mut memory = vec![0u8; 4096];
+            let got = run_memory(&program, &mut memory).expect("runs");
+            assert_eq!(got, expected, "{store:?} then {load:?}");
+        }
+    }
+
+    #[test]
+    fn sign_extension_on_load_from_a_known_memory() {
+        let mut insts = vec![address_inst(0, 1)];
+        insts.push(load_at(LoadOp::I64S32, 1, 2, ValType::I64));
+        let program = one_program_result(insts, 2);
+        let mut memory = vec![0u8; 4096];
+        memory[..4].copy_from_slice(&0x8899AABBu32.to_le_bytes());
+        let got = run_memory(&program, &mut memory).expect("runs");
+        assert_eq!(got, 0xFFFF_FFFF_8899_AABB);
+    }
+
+    fn one_program_result(insts: Vec<Inst>, result: u32) -> Program {
+        Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I64],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: vec![],
+                    param_types: vec![],
+                    insts,
+                    term: Terminator::Return(vec![Reg(result)]),
+                }],
+            }],
+        }
+    }
+
+    #[test]
+    fn out_of_bounds_traps() {
+        // Read the last two bytes as an i32: the check has to fire.
+        let insts = vec![
+            address_inst(4094, 1),
+            load_at(LoadOp::I32, 1, 2, ValType::I32),
+        ];
+        let program = one_block(insts, 2);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("unreachable"), "{err}");
+
+        // And a store past the end.
+        let mut insts = vec![address_inst(4096, 1)];
+        insts.push(Inst {
+            op: Op::Const(Const::I32(1)),
+            src: Vec::new(),
+            dst: vec![Reg(2)],
+            dst_ty: vec![ValType::I32],
+        });
+        insts.push(store_at(StoreOp::I32, 2, 1));
+        insts.push(address_inst(0, 3));
+        let program = one_block(insts, 3);
+        assert!(run_memory(&program, &mut memory).is_err());
+    }
+
+    #[test]
+    fn memory_fill_and_copy_stay_inside() {
+        // fill 0..16 with 'A', copy it to 32, then read byte 47.
+        let mut insts = vec![
+            address_inst(0, 1),
+            Inst {
+                op: Op::Const(Const::I32(0x41)),
+                src: Vec::new(),
+                dst: vec![Reg(2)],
+                dst_ty: vec![ValType::I32],
+            },
+            Inst {
+                op: Op::Const(Const::I32(16)),
+                src: Vec::new(),
+                dst: vec![Reg(3)],
+                dst_ty: vec![ValType::I32],
+            },
+            Inst {
+                op: Op::MemoryFill,
+                src: vec![Reg(1), Reg(2), Reg(3)],
+                dst: Vec::new(),
+                dst_ty: Vec::new(),
+            },
+            address_inst(32, 4),
+            address_inst(0, 5),
+            address_inst(16, 5),
+            Inst {
+                op: Op::Const(Const::I32(16)),
+                src: Vec::new(),
+                dst: vec![Reg(6)],
+                dst_ty: vec![ValType::I32],
+            },
+            address_inst(16, 6),
+        ];
+        // memory.copy dst=4, src=5, len=6 -- use fresh registers for clarity.
+        insts.retain(|i| i.dst.first() != Some(&Reg(5)));
+        insts.push(address_inst(0, 5));
+        insts.push(Inst {
+            op: Op::MemoryCopy,
+            src: vec![Reg(4), Reg(5), Reg(6)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        });
+        insts.push(address_inst(47, 7));
+        insts.push(load_at(LoadOp::I32U8, 7, 8, ValType::I32));
+        let program = one_block(insts, 8);
+        let mut memory = vec![0u8; 4096];
+        let got = run_memory(&program, &mut memory).expect("runs");
+        assert_eq!(got, 0x41);
+    }
+
+    #[test]
+    fn memory_size_and_grow() {
+        // memory.size with 65536 bytes of memory is one page.
+        let size = one_block(
+            vec![Inst {
+                op: Op::MemorySize,
+                src: Vec::new(),
+                dst: vec![Reg(0)],
+                dst_ty: vec![ValType::I32],
+            }],
+            0,
+        );
+        let mut memory = vec![0u8; 65536];
+        assert_eq!(run_memory(&size, &mut memory).expect("runs"), 1);
+
+        // There is no allocator until the runtime arrives, so grow fails with
+        // -1, which the specification allows.
+        let grow = one_block(
+            vec![
+                konst(1, 0),
+                Inst {
+                    op: Op::MemoryGrow,
+                    src: vec![Reg(0)],
+                    dst: vec![Reg(1)],
+                    dst_ty: vec![ValType::I32],
+                },
+            ],
+            1,
+        );
+        assert_eq!(run_memory(&grow, &mut memory).expect("runs"), 0xFFFF_FFFF);
     }
 }
