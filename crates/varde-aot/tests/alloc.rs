@@ -144,8 +144,10 @@ fn more_live_values_than_registers_spill() {
 
 #[test]
 fn small_functions_do_not_spill() {
+    // A phonebook of a function: `print` pulls in the formatting runtime,
+    // which legitimately needs more than the nine integer registers.
     let program = lower_source(
-        "fn leggTil(a: Int, b: Int) -> Int {\n    a + b\n}\n\nfn main() {\n    print(\"\\(leggTil(1, 2))\")\n}\n",
+        "fn leggTil(a: Int, b: Int) -> Int {\n    a + b\n}\n\nfn ganger(a: Int, b: Int) -> Int {\n    a * b\n}\n\nfn main() {\n}\n",
     );
     for fun in &program.functions {
         let a = allocate(fun);

@@ -1,0 +1,817 @@
+// SPDX-License-Identifier: Apache-2.0
+//! x86-64 code generation (V7, D43–D44).
+//!
+//! One text section holds every function; calls are relative and patched once
+//! all functions have an offset. The calling convention is ours (D43):
+//!
+//! - Arguments are pushed right to left, so argument `i` sits at `[rbp+16+8i]`
+//!   inside the callee. Results come back in `rax`, `rdx`, `rcx`, `rsi`, `rdi`
+//!   and `r8`; up to six of each, more is refused.
+//! - Every allocatable register is callee-saved: the prologue pushes the ones
+//!   the function uses and the epilogue pops them, so a call in the middle of
+//!   a function cannot destroy a live value.
+//! - `r15` points at the instance: `[r15]` is the memory base and the globals
+//!   start at `[r15+8]`, eight bytes each. `rax`, `rcx`, `rdx` and `r11` are
+//!   scratch, and `rbp` holds the frame pointer. Spill slots live below the
+//!   saved registers at `[rbp-8*(saved+k+1)]`.
+//!
+//! Float values, memory access (`load`/`store`, `memory.*`), `clz`/`ctz`/
+//! `popcnt`, `call_indirect`, host calls and the float conversions are not
+//! encoded yet; they are listed in `docs/STUBS.md`.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::regalloc::{self, Allocation};
+use crate::{Const, Function, Op, Program, Reg, Terminator, Unsupported};
+use varde_wasm::ValType;
+
+pub const RAX: u8 = 0;
+pub const RCX: u8 = 1;
+pub const RDX: u8 = 2;
+pub const RSP: u8 = 4;
+pub const RBP: u8 = 5;
+pub const R11: u8 = 11;
+pub const R15: u8 = 15;
+
+/// Allocatable integer registers, in `PhysReg` order. The rest of the file is
+/// scratch or fixed: instance pointer, frame pointer and stack pointer.
+pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 14];
+
+/// Where a call returns its results, in order.
+const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
+
+/// The whole program's machine code.
+#[derive(Debug, Clone, Default)]
+pub struct Code {
+    pub text: Vec<u8>,
+    /// Entry offset of each defined function, indexed by module function index.
+    pub entries: Vec<Option<u32>>,
+}
+
+/// A one-pass assembler with labels, label fixups and call fixups.
+#[derive(Default)]
+pub struct Asm {
+    pub text: Vec<u8>,
+    labels: Vec<Option<usize>>,
+    fixups: Vec<(usize, u32)>,
+    calls: Vec<(usize, u32)>,
+}
+
+impl Asm {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn emit(&mut self, b: u8) {
+        self.text.push(b);
+    }
+
+    fn emit_u32(&mut self, v: u32) {
+        self.text.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn emit_i64(&mut self, v: i64) {
+        self.text.extend_from_slice(&v.to_le_bytes());
+    }
+
+    fn rex(&mut self, w: bool, r: u8, b: u8) {
+        let v = 0x40 | ((w as u8) << 3) | (((r >> 3) & 1) << 2) | ((b >> 3) & 1);
+        if v != 0x40 {
+            self.emit(v);
+        }
+    }
+
+    fn modrm_rr(&mut self, reg: u8, rm: u8) {
+        self.emit(0xC0 | ((reg & 7) << 3) | (rm & 7));
+    }
+
+    fn modrm_mem(&mut self, reg: u8, base: u8, disp: i32) {
+        self.emit(0x80 | ((reg & 7) << 3) | (base & 7));
+        if base & 7 == 4 {
+            self.emit(0x24);
+        }
+        self.emit_u32(disp as u32);
+    }
+
+    pub fn mov_rr(&mut self, dst: u8, src: u8, w: bool) {
+        self.rex(w, src, dst);
+        self.emit(0x89);
+        self.modrm_rr(src, dst);
+    }
+
+    pub fn mov_imm(&mut self, dst: u8, imm: i64, w: bool) {
+        self.rex(w, 0, dst);
+        self.emit(0xB8 + (dst & 7));
+        if w {
+            self.emit_i64(imm);
+        } else {
+            self.emit_u32(imm as i32 as u32);
+        }
+    }
+
+    fn alu(&mut self, opcode: u8, dst: u8, src: u8, w: bool) {
+        self.rex(w, src, dst);
+        self.emit(opcode);
+        self.modrm_rr(src, dst);
+    }
+
+    fn alu_imm8(&mut self, ext: u8, dst: u8, imm: i8, w: bool) {
+        self.rex(w, 0, dst);
+        self.emit(0x83);
+        self.modrm_rr(ext, dst);
+        self.emit(imm as u8);
+    }
+
+    pub fn load_mem(&mut self, dst: u8, base: u8, disp: i32, w: bool) {
+        self.rex(w, dst, base);
+        self.emit(0x8B);
+        self.modrm_mem(dst, base, disp);
+    }
+
+    pub fn store_mem(&mut self, src: u8, base: u8, disp: i32, w: bool) {
+        self.rex(w, src, base);
+        self.emit(0x89);
+        self.modrm_mem(src, base, disp);
+    }
+
+    fn imul(&mut self, dst: u8, src: u8, w: bool) {
+        self.rex(w, dst, src);
+        self.emit(0x0F);
+        self.emit(0xAF);
+        self.modrm_rr(dst, src);
+    }
+
+    fn shift_cl(&mut self, ext: u8, dst: u8, w: bool) {
+        self.rex(w, 0, dst);
+        self.emit(0xD3);
+        self.modrm_rr(ext, dst);
+    }
+
+    fn div(&mut self, r: u8, signed: bool, w: bool) {
+        self.rex(w, 0, r);
+        self.emit(0xF7);
+        self.modrm_rr(if signed { 7 } else { 6 }, r);
+    }
+
+    fn cdq(&mut self, w: bool) {
+        self.rex(w, 0, 0);
+        self.emit(0x99);
+    }
+
+    fn setcc(&mut self, cc: u8) {
+        self.emit(0x0F);
+        self.emit(0x90 + cc);
+        self.emit(0xC0);
+    }
+
+    fn movzx_al(&mut self, dst: u8) {
+        self.rex(false, dst, 0);
+        self.emit(0x0F);
+        self.emit(0xB6);
+        self.modrm_rr(dst, RAX);
+    }
+
+    fn cmovne(&mut self, dst: u8, src: u8, w: bool) {
+        self.rex(w, dst, src);
+        self.emit(0x0F);
+        self.emit(0x45);
+        self.modrm_rr(dst, src);
+    }
+
+    fn movsxd(&mut self, dst: u8, src: u8) {
+        self.rex(true, dst, src);
+        self.emit(0x63);
+        self.modrm_rr(dst, src);
+    }
+
+    pub fn push_r(&mut self, r: u8) {
+        if r >= 8 {
+            self.emit(0x41);
+        }
+        self.emit(0x50 + (r & 7));
+    }
+
+    pub fn pop_r(&mut self, r: u8) {
+        if r >= 8 {
+            self.emit(0x41);
+        }
+        self.emit(0x58 + (r & 7));
+    }
+
+    fn sub_rsp(&mut self, n: u32) {
+        if n == 0 {
+            return;
+        }
+        self.rex(true, 0, RSP);
+        if n <= 127 {
+            self.emit(0x83);
+            self.emit(0xEC);
+            self.emit(n as u8);
+        } else {
+            self.emit(0x81);
+            self.emit(0xEC);
+            self.emit_u32(n);
+        }
+    }
+
+    fn add_rsp(&mut self, n: u32) {
+        if n == 0 {
+            return;
+        }
+        self.rex(true, 0, RSP);
+        if n <= 127 {
+            self.emit(0x83);
+            self.emit(0xC4);
+            self.emit(n as u8);
+        } else {
+            self.emit(0x81);
+            self.emit(0xC4);
+            self.emit_u32(n);
+        }
+    }
+
+    /// `lea rsp, [rbp - n]`, used before restoring the saved registers.
+    pub fn reset_rsp(&mut self, n: u32) {
+        debug_assert!(n <= 127);
+        self.rex(true, RSP, RBP);
+        self.emit(0x8D);
+        self.emit(0x40 | ((RSP & 7) << 3) | (RBP & 7));
+        self.emit(0u8.wrapping_sub(n as u8));
+    }
+
+    fn jmp(&mut self) -> usize {
+        self.emit(0xE9);
+        let at = self.text.len();
+        self.emit_u32(0);
+        at
+    }
+
+    fn jcc(&mut self, cc: u8) -> usize {
+        self.emit(0x0F);
+        self.emit(0x80 + cc);
+        let at = self.text.len();
+        self.emit_u32(0);
+        at
+    }
+
+    fn call(&mut self) -> usize {
+        self.emit(0xE8);
+        let at = self.text.len();
+        self.emit_u32(0);
+        at
+    }
+
+    pub fn ret(&mut self) {
+        self.emit(0xC3);
+    }
+
+    fn ud2(&mut self) {
+        self.emit(0x0F);
+        self.emit(0x0B);
+    }
+
+    fn label(&mut self) -> u32 {
+        self.labels.push(None);
+        (self.labels.len() - 1) as u32
+    }
+
+    fn place(&mut self, label: u32) {
+        self.labels[label as usize] = Some(self.text.len());
+    }
+
+    fn jmp_label(&mut self, label: u32) {
+        let at = self.jmp();
+        self.fixups.push((at, label));
+    }
+
+    fn jcc_label(&mut self, cc: u8, label: u32) {
+        let at = self.jcc(cc);
+        self.fixups.push((at, label));
+    }
+
+    fn patch(&mut self, at: usize, target: usize) {
+        let rel = target as i64 - (at as i64 + 4);
+        self.text[at..at + 4].copy_from_slice(&(rel as i32).to_le_bytes());
+    }
+
+    /// Resolves every label fixup; a label that is never placed is a bug.
+    fn resolve(&mut self) {
+        for (at, label) in core::mem::take(&mut self.fixups) {
+            let target = self.labels[label as usize].expect("a label was never placed");
+            self.patch(at, target);
+        }
+    }
+}
+
+/// Where one virtual register lives in the emitted function.
+#[derive(Clone, Copy)]
+enum Loc {
+    Reg(u8),
+    Slot(i32),
+}
+
+struct Ctx<'a> {
+    alloc: &'a Allocation,
+    saved: &'a [u8],
+}
+
+impl Ctx<'_> {
+    fn loc(&self, r: Reg) -> Loc {
+        match (self.alloc.reg(r), self.alloc.slot(r)) {
+            (Some(phys), _) => Loc::Reg(INT_MAP[phys.0 as usize]),
+            (None, Some(slot)) => Loc::Slot(-((self.saved.len() * 8) as i32 + slot as i32 + 8)),
+            (None, None) => unreachable!("a register with no home"),
+        }
+    }
+
+    fn is_int(&self, r: Reg) -> bool {
+        matches!(self.alloc.types[r.0 as usize], ValType::I32 | ValType::I64)
+    }
+
+    fn wide(&self, r: Reg) -> bool {
+        self.alloc.types[r.0 as usize] == ValType::I64
+    }
+
+    /// Loads a value into `scratch`, returning the register to read it from.
+    fn read(&self, asm: &mut Asm, r: Reg, scratch: u8) -> u8 {
+        match self.loc(r) {
+            Loc::Reg(x) => x,
+            Loc::Slot(off) => {
+                asm.load_mem(scratch, RBP, off, self.wide(r));
+                scratch
+            }
+        }
+    }
+
+    /// Stores `src` into the value's home.
+    fn write(&self, asm: &mut Asm, r: Reg, src: u8) {
+        match self.loc(r) {
+            Loc::Reg(x) => {
+                if x != src {
+                    asm.mov_rr(x, src, self.wide(r));
+                }
+            }
+            Loc::Slot(off) => asm.store_mem(src, RBP, off, self.wide(r)),
+        }
+    }
+}
+
+/// Encodes every function of a lowered program.
+pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
+    let mut asm = Asm::new();
+    let mut entries = vec![None; program.functions.len() + imports as usize];
+    for fun in &program.functions {
+        entries[fun.index as usize] = Some(asm.text.len() as u32);
+        encode_function(&mut asm, fun, imports)?;
+    }
+    asm.resolve();
+    for (at, index) in core::mem::take(&mut asm.calls) {
+        let target = entries
+            .get(index as usize)
+            .copied()
+            .flatten()
+            .ok_or(Unsupported::new("a call of a function with no code"))?;
+        asm.patch(at, target as usize);
+    }
+    Ok(Code {
+        text: asm.text,
+        entries,
+    })
+}
+
+fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
+    if fun.ty.params.iter().any(|t| !is_integer(*t)) {
+        return Err(Unsupported::new("a float argument"));
+    }
+    if fun.ty.results.iter().any(|t| !is_integer(*t)) {
+        return Err(Unsupported::new("a float result"));
+    }
+    let alloc = regalloc::allocate(fun);
+    let mut saved: Vec<u8> = Vec::new();
+    for p in alloc.regs.iter().flatten() {
+        let x = INT_MAP[p.0 as usize];
+        if !saved.contains(&x) {
+            saved.push(x);
+        }
+    }
+    saved.sort_unstable();
+    if saved.len() > 15 {
+        return Err(Unsupported::new(
+            "more saved registers than the frame allows",
+        ));
+    }
+    let ctx = Ctx {
+        alloc: &alloc,
+        saved: &saved,
+    };
+
+    // Prologue: frame pointer, saved registers, spill area, arguments.
+    asm.push_r(RBP);
+    asm.mov_rr(RBP, RSP, true);
+    for r in &saved {
+        asm.push_r(*r);
+    }
+    asm.sub_rsp(alloc.frame.size);
+    for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
+        let at = 16 + 8 * i as i32;
+        asm.load_mem(RAX, RBP, at, ctx.wide(*p));
+        ctx.write(asm, *p, RAX);
+    }
+
+    let mut labels: Vec<u32> = Vec::new();
+    for _ in &fun.blocks {
+        labels.push(asm.label());
+    }
+    for (b, block) in fun.blocks.iter().enumerate() {
+        asm.place(labels[b]);
+        for inst in &block.insts {
+            encode_inst(asm, &ctx, inst, imports)?;
+        }
+        encode_term(asm, &ctx, fun, &block.term, &labels)?;
+    }
+    Ok(())
+}
+
+fn is_integer(ty: ValType) -> bool {
+    matches!(ty, ValType::I32 | ValType::I64)
+}
+
+fn encode_inst(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    imports: u32,
+) -> Result<(), Unsupported> {
+    if inst.dst_ty.iter().any(|t| !is_integer(*t)) {
+        return Err(Unsupported::new("a float value"));
+    }
+    match &inst.op {
+        Op::Const(c) => {
+            let (imm, w) = match c {
+                Const::I32(v) => (*v as i64, false),
+                Const::I64(v) => (*v, true),
+                Const::F32(_) | Const::F64(_) => {
+                    return Err(Unsupported::new("a float constant"));
+                }
+            };
+            asm.mov_imm(RAX, imm, w);
+            ctx.write(asm, inst.dst[0], RAX);
+        }
+        Op::Copy => {
+            let src = ctx.read(asm, inst.src[0], RAX);
+            ctx.write(asm, inst.dst[0], src);
+        }
+        Op::Num(op) => encode_num(asm, ctx, inst, *op)?,
+        Op::Select => {
+            let wide = ctx.wide(inst.dst[0]);
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(R11, a, wide);
+            let b = ctx.read(asm, inst.src[1], RAX);
+            let cond = ctx.read(asm, inst.src[2], RCX);
+            asm.alu_imm8(7, cond, 0, false);
+            asm.cmovne(R11, b, wide);
+            ctx.write(asm, inst.dst[0], R11);
+        }
+        Op::GlobalGet(i) => {
+            let dst = inst.dst[0];
+            asm.load_mem(RAX, R15, 8 + 8 * *i as i32, ctx.wide(dst));
+            ctx.write(asm, dst, RAX);
+        }
+        Op::GlobalSet(i) => {
+            let src = ctx.read(asm, inst.src[0], RAX);
+            asm.store_mem(src, R15, 8 + 8 * *i as i32, ctx.wide(inst.src[0]));
+        }
+        Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
+        Op::Unreachable => asm.ud2(),
+        Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
+        Op::Load(..) | Op::Store(..) => return Err(Unsupported::new("a memory access")),
+        Op::MemorySize | Op::MemoryGrow | Op::MemoryCopy | Op::MemoryFill => {
+            return Err(Unsupported::new("a memory instruction"));
+        }
+        Op::CallIndirect { .. } => return Err(Unsupported::new("a call_indirect")),
+    }
+    Ok(())
+}
+
+/// The condition code for the comparisons, keyed by opcode.
+fn compare(op: u8) -> Option<u8> {
+    Some(match op {
+        0x46 | 0x51 => 0x4, // eq
+        0x47 | 0x52 => 0x5, // ne
+        0x48 | 0x53 => 0xC, // lt_s
+        0x49 | 0x54 => 0x2, // lt_u
+        0x4A | 0x55 => 0xF, // gt_s
+        0x4B | 0x56 => 0x7, // gt_u
+        0x4C | 0x57 => 0xE, // le_s
+        0x4D | 0x58 => 0x6, // le_u
+        0x4E | 0x59 => 0xD, // ge_s
+        0x4F | 0x5A => 0x3, // ge_u
+        _ => return None,
+    })
+}
+
+fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
+    let dst = inst.dst[0];
+    let wide = match op {
+        0x50..=0x5A | 0x79..=0x8A => true,
+        _ => ctx.wide(inst.src[0]),
+    };
+    if let Some(cc) = compare(op) {
+        let a = ctx.read(asm, inst.src[0], RAX);
+        let b = ctx.read(asm, inst.src[1], R11);
+        asm.alu(0x39, a, b, wide);
+        asm.setcc(cc);
+        asm.movzx_al(RAX);
+        ctx.write(asm, dst, RAX);
+        return Ok(());
+    }
+    match op {
+        0x45 | 0x50 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.alu_imm8(7, a, 0, wide);
+            asm.setcc(0x4);
+            asm.movzx_al(RAX);
+            ctx.write(asm, dst, RAX);
+        }
+        0x6A | 0x7C => bin(asm, ctx, inst, 0x01, wide),
+        0x6B | 0x7D => bin(asm, ctx, inst, 0x29, wide),
+        0x6C | 0x7E => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RAX, a, wide);
+            let b = ctx.read(asm, inst.src[1], R11);
+            asm.imul(RAX, b, wide);
+            ctx.write(asm, dst, RAX);
+        }
+        0x71 | 0x83 => bin(asm, ctx, inst, 0x21, wide),
+        0x72 | 0x84 => bin(asm, ctx, inst, 0x09, wide),
+        0x73 | 0x85 => bin(asm, ctx, inst, 0x31, wide),
+        0x6D | 0x7F => divmod(asm, ctx, inst, true, true, wide),
+        0x6E | 0x80 => divmod(asm, ctx, inst, false, true, wide),
+        0x6F | 0x81 => divmod(asm, ctx, inst, true, false, wide),
+        0x70 | 0x82 => divmod(asm, ctx, inst, false, false, wide),
+        0x74 | 0x86 => shift(asm, ctx, inst, 4, wide),
+        0x75 | 0x87 => shift(asm, ctx, inst, 7, wide),
+        0x76 | 0x88 => shift(asm, ctx, inst, 5, wide),
+        0x77 | 0x89 => shift(asm, ctx, inst, 0, wide),
+        0x78 | 0x8A => shift(asm, ctx, inst, 1, wide),
+        // i32.wrap_i64
+        0xA7 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RAX, a, false);
+            ctx.write(asm, dst, RAX);
+        }
+        // i64.extend_i32_s
+        0xAC => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.movsxd(RAX, a);
+            ctx.write(asm, dst, RAX);
+        }
+        // i64.extend_i32_u
+        0xAD => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RAX, a, false);
+            ctx.write(asm, dst, RAX);
+        }
+        _ => return Err(Unsupported::new("this numeric operation")),
+    }
+    Ok(())
+}
+
+fn bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, opcode: u8, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], RAX);
+    asm.mov_rr(RAX, a, wide);
+    let b = ctx.read(asm, inst.src[1], R11);
+    asm.alu(opcode, RAX, b, wide);
+    ctx.write(asm, inst.dst[0], RAX);
+}
+
+fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: bool, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], RAX);
+    asm.mov_rr(RAX, a, wide);
+    let b = ctx.read(asm, inst.src[1], R11);
+    if signed {
+        asm.cdq(wide);
+    } else {
+        asm.alu(0x31, RDX, RDX, wide);
+    }
+    asm.div(b, signed, wide);
+    let from = if quotient { RAX } else { RDX };
+    ctx.write(asm, inst.dst[0], from);
+}
+
+fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], RAX);
+    let count = ctx.read(asm, inst.src[1], RCX);
+    if a != RAX {
+        asm.mov_rr(RAX, a, wide);
+    }
+    if count != RCX {
+        asm.mov_rr(RCX, count, false);
+    }
+    asm.shift_cl(ext, RAX, wide);
+    ctx.write(asm, inst.dst[0], RAX);
+}
+
+fn encode_call(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    index: u32,
+    imports: u32,
+) -> Result<(), Unsupported> {
+    if index < imports {
+        return Err(Unsupported::new("a call of an imported function"));
+    }
+    if inst.src.len() > 6 || inst.dst.len() > 6 {
+        return Err(Unsupported::new("a call with more than six values"));
+    }
+    for v in inst.src.iter().rev() {
+        let x = ctx.read(asm, *v, RAX);
+        asm.push_r(x);
+    }
+    let at = asm.call();
+    asm.calls.push((at, index));
+    // Results arrive in registers shared with regular code, so they go through
+    // the stack: no parallel move can clobber one on the way to a home.
+    for i in (0..inst.dst.len()).rev() {
+        asm.push_r(RESULT_REGS[i]);
+    }
+    for (i, dst) in inst.dst.iter().enumerate() {
+        asm.load_mem(RAX, RSP, 8 * i as i32, ctx.wide(*dst));
+        ctx.write(asm, *dst, RAX);
+    }
+    asm.add_rsp(8 * (inst.src.len() + inst.dst.len()) as u32);
+    Ok(())
+}
+
+fn epilogue(asm: &mut Asm, ctx: &Ctx) {
+    asm.reset_rsp((ctx.saved.len() * 8) as u32);
+    for r in ctx.saved.iter().rev() {
+        asm.pop_r(*r);
+    }
+    asm.pop_r(RBP);
+    asm.ret();
+}
+
+fn encode_term(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    fun: &Function,
+    term: &Terminator,
+    labels: &[u32],
+) -> Result<(), Unsupported> {
+    match term {
+        Terminator::Fall(target) => asm.jmp_label(labels[*target as usize]),
+        Terminator::Br { target, args } => {
+            pass_args(asm, ctx, fun, args, *target)?;
+        }
+        Terminator::BrIf {
+            cond,
+            target,
+            args,
+            other,
+        } => {
+            let c = ctx.read(asm, *cond, RAX);
+            asm.alu_imm8(7, c, 0, false);
+            asm.jcc_label(0x4, labels[*other as usize]);
+            pass_args(asm, ctx, fun, args, *target)?;
+        }
+        Terminator::BrTable {
+            index,
+            targets,
+            default,
+            args,
+        } => {
+            let x = ctx.read(asm, *index, RAX);
+            if x != RAX {
+                asm.mov_rr(RAX, x, false);
+            }
+            let mut arms: Vec<u32> = Vec::new();
+            for i in 0..targets.len() {
+                arms.push(asm.label());
+                asm.mov_imm(R11, i as i64, false);
+                asm.alu(0x39, RAX, R11, false);
+                asm.jcc_label(0x4, arms[i]);
+            }
+            let fallback = asm.label();
+            asm.jmp_label(fallback);
+            for (i, target) in targets.iter().enumerate() {
+                asm.place(arms[i]);
+                pass_args(asm, ctx, fun, args, *target)?;
+            }
+            asm.place(fallback);
+            pass_args(asm, ctx, fun, args, *default)?;
+        }
+        Terminator::Return(args) => {
+            if args.len() > RESULT_REGS.len() {
+                return Err(Unsupported::new("more than six results"));
+            }
+            for v in args {
+                let x = ctx.read(asm, *v, RAX);
+                asm.push_r(x);
+            }
+            for i in (0..args.len()).rev() {
+                asm.pop_r(RESULT_REGS[i]);
+            }
+            epilogue(asm, ctx);
+        }
+        Terminator::Unreachable => asm.ud2(),
+    }
+    Ok(())
+}
+
+/// Moves values into a block's parameters through the stack, which avoids
+/// every cycle a register-to-register shuffle would need. A jump to the label
+/// follows, since the pass is emitted out of line for `br_if` and `br_table`.
+fn pass_args(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    fun: &Function,
+    args: &[Reg],
+    target: u32,
+) -> Result<(), Unsupported> {
+    let params = &fun.blocks[target as usize].params;
+    debug_assert_eq!(params.len(), args.len());
+    for v in args {
+        if !ctx.is_int(*v) {
+            return Err(Unsupported::new("a float block parameter"));
+        }
+        let x = ctx.read(asm, *v, RAX);
+        asm.push_r(x);
+    }
+    for i in (0..args.len()).rev() {
+        asm.pop_r(RAX);
+        ctx.write(asm, params[i], RAX);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encodes_a_prologue_and_epilogue() {
+        let mut asm = Asm::new();
+        asm.push_r(RBP);
+        asm.mov_rr(RBP, RSP, true);
+        asm.reset_rsp(16);
+        asm.pop_r(RBP);
+        asm.ret();
+        assert_eq!(
+            asm.text,
+            [0x55, 0x48, 0x89, 0xE5, 0x48, 0x8D, 0x65, 0xF0, 0x5D, 0xC3]
+        );
+    }
+
+    #[test]
+    fn encodes_mov_immediate() {
+        let mut asm = Asm::new();
+        asm.mov_imm(RAX, 42, true);
+        assert_eq!(asm.text, [0x48, 0xB8, 0x2A, 0, 0, 0, 0, 0, 0, 0]);
+        let mut asm = Asm::new();
+        asm.mov_imm(RAX, -1, false);
+        assert_eq!(asm.text, [0xB8, 0xFF, 0xFF, 0xFF, 0xFF]);
+    }
+
+    #[test]
+    fn encodes_register_arithmetic() {
+        let mut asm = Asm::new();
+        asm.mov_rr(RAX, R11, true);
+        assert_eq!(asm.text, [0x4C, 0x89, 0xD8]);
+        let mut asm = Asm::new();
+        asm.alu(0x01, RAX, R11, true);
+        assert_eq!(asm.text, [0x4C, 0x01, 0xD8]);
+    }
+
+    #[test]
+    fn encodes_a_comparison() {
+        let mut asm = Asm::new();
+        asm.alu(0x39, RAX, R11, true);
+        asm.setcc(0xC);
+        asm.movzx_al(RAX);
+        assert_eq!(
+            asm.text,
+            [0x4C, 0x39, 0xD8, 0x0F, 0x9C, 0xC0, 0x0F, 0xB6, 0xC0]
+        );
+    }
+
+    #[test]
+    fn resolves_a_label_fixup() {
+        let mut asm = Asm::new();
+        let l = asm.label();
+        asm.jmp_label(l);
+        asm.place(l);
+        asm.ret();
+        asm.resolve();
+        assert_eq!(asm.text, [0xE9, 0x00, 0x00, 0x00, 0x00, 0xC3]);
+    }
+
+    #[test]
+    fn a_memory_operand_uses_a_sib_byte_for_rsp() {
+        let mut asm = Asm::new();
+        asm.load_mem(RAX, RSP, 8, true);
+        assert_eq!(asm.text, [0x48, 0x8B, 0x84, 0x24, 8, 0, 0, 0]);
+    }
+}

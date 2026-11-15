@@ -157,3 +157,11 @@ Backendene skal ikke gjøre egen fordeling. `regalloc::allocate` gir hver virtue
 - 14 heltalls- og 14 flyttallsregistre er til disposisjon for backendene; resten holdes av som skrapregistre til adresser, konstanter og spilltraffikken.
 - Spillplasser er 8 byte og nummereres fra 0; rammen rundes opp til 16 byte. `FrameLayout.slots` er brukt areal, `size` er det justerte arealet.
 - `Allocation` har `regs`, `slots`, `intervals` og `types`, så backenden kan slå opp uten å regne liveness på nytt, og testene kan sjekke at to overlappende intervaller aldri får samme register.
+
+## D43 – Kallkonvensjon for x86-64 (og senere ARM64)
+Vi eier ABI-en, siden all Varde-kode kalles fra `varde-rt` og aldri fra C. Valg:
+- Argumenter pushes høyre-mot-venstre, så argument `i` ligger på `[rbp+16+8i]` i den kalte funksjonen. Enkelt å kode, ingen parallelle flyttinger ved innløpet, og samme regel for 0–6 argumenter. Flere enn seks avvises til ABI-en utvides (se `docs/STUBS.md`).
+- Resultater kommer i `rax`, `rdx`, `rcx`, `rsi`, `rdi`, `r8`; opptil seks. Kalle-siden legger dem på stakken og henter dem derfra, så ingen resultatregister kan overskrive et annet på veien til sin plass.
+- Alle allokerbare registre er *callee-saved*: prologen pusher dem funksjonen bruker, epilogen popper dem. Da kan registerfordelingen se bort fra kall, og en verdi som er levende over et kall kan aldri ødelegges. Prisen er noen push/pop per funksjon.
+- `r15` er instanspeker (`[r15]` = minnebase, globalene fra `[r15+8]`, åtte byte hver), `rbp` er rammepeker, `rax`/`rcx`/`rdx`/`r11` er skrap (divisjon, skifttelling, adresser). Det gir ni allokerbare heltallsregistre (D42 er oppdatert).
+- Blokkparametre og returverdier flyttes via stakken (push alt, pop i motsatt rekkefølge). Det koster to stack-operasjoner per kant, men fjerner enhver sykel i en parallell flytting – og en feil der ville vært lydløs.

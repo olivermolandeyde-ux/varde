@@ -16,8 +16,10 @@
 extern crate alloc;
 
 pub mod regalloc;
+pub mod x86_64;
 
 pub use regalloc::{Allocation, FrameLayout, Interval, PhysReg, allocate};
+pub use x86_64::Code;
 
 use alloc::vec;
 use alloc::vec::Vec;

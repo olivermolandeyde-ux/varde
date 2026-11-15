@@ -35,3 +35,13 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 - **V6, importerte minner/globale/tabeller:** tolken tar bare importerte funksjoner; en modul som importerer minne, global eller tabell avvises med `UnsupportedImport` ved lasting. Varde-`wasmgen` lager ingen slike, men det offisielle `.wast`-korpuset kan gjøre det. Retting: la `Host` levere minne/globale/tabell, eller avvis eksplisitt i `assert_*`-testene til V6 er ferdig.
 - **V6, mockens modulbytes:** `varde-host-mock` lar modulbyttene ligge i minnet (`Box::leak`) fordi `Instance` låner dem (D36). Det gjelder bare testverten; hver ny tjenesteinstans etter en krasj legger igjen noen kilobyte. En fremtidig `Instance::from_owned(Vec<u8>)` (eid dekoding) fjerner behovet.
 - **V6, korpuset utenfor MVP:** tekstmodulene assemblere av vår egen `tests/support/wat.rs`, men motoren leser bare MVP. Derfor hoppes moduler med import, tabell/element, referansetyper/SIMD, `v128` og blokktyper som er typeindekser (flerverdi-blokker) over; det gjelder 1676 av korpusets saker, hvorav 71 er merket «utenfor MVP» og resten er `module quote` og konstruksjoner assembleren ikke leser (blant annet `assert_exhaustion` og `get`-handlinger). Retting: flerverdi-blokker og tabeller i V7/V8 når Tindr trenger dem.
+
+## V7 – x86-64-backenden (oppgave 3, under arbeid)
+Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
+- flyttall: konstanter, regning, sammenligning, konverteringer (oppgave 3 for ARM64-pariteten, se `docs/milestones/v7.md`)
+- `clz`, `ctz`, `popcnt`
+- `load`/`store` med grensesjekk, `memory.size`/`grow`/`copy`/`fill` (oppgave 4)
+- `call_indirect` (oppgave 6/7)
+- kall av importerte vertsfunksjoner (oppgave 7)
+- flere enn seks argumenter eller seks resultater i ett kall
+- `unreachable` sender ut `ud2`; fellesperren som gjør det til en `Trap` kommer i oppgave 6

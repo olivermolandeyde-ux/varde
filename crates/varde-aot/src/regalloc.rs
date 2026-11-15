@@ -17,9 +17,10 @@ use alloc::vec::Vec;
 use crate::{BlockId, Function, Reg, Terminator};
 use varde_wasm::ValType;
 
-/// Integer registers the backends may use. The rest are scratch: the code
-/// generator needs one or two for addresses, constants and spills.
-pub const INT_REGISTERS: usize = 14;
+/// Integer registers the backends may use. `rax`, `rcx`, `rdx` and `r11`
+/// are scratch (division, shift counts, addresses) and `r15` holds the
+/// instance pointer, so nine are left for allocation (D43).
+pub const INT_REGISTERS: usize = 9;
 /// Float registers the backends may use.
 pub const FLOAT_REGISTERS: usize = 14;
 
