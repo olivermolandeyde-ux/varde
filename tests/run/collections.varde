@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: Apache-2.0
+// Arrays and dictionaries are values; text form of compound values (D26).
+struct S {
+    var x: Int
+    var t: String
+}
+
+enum Form {
+    sirkel(radius: Float)
+    punkt
+}
+
+fn main() {
+    var tall = [5, 3, 8, 1]
+    tall.leggTil(13)
+    tall[0] = 4
+    tall[1] += 10
+    print("\(tall) \(tall.antall) \(tall[4])")
+    let kopi = tall
+    tall.fjernAlle()
+    print("\(kopi.antall) \(tall.antall) \(tall.erTom)")
+    var ord = ["b", "a"]
+    let før = ord
+    ord.leggTil("c")
+    print("\(ord.sortert()) \(før) \(ord.sammen("-"))")
+    print("\(ord.første ?? "") \(ord.siste ?? "") \(kopi.sortert())")
+    var stabel: [Int] = []
+    stabel.leggTil(1)
+    stabel.leggTil(2)
+    let topp = stabel.fjernSiste()
+    print("\(topp ?? 0) \(stabel) \(stabel.fjernSiste() ?? 0) \(stabel.fjernSiste() ?? -1)")
+    var aldre: [String: Int] = ["Kari": 41, "Ola": 39]
+    aldre["Per"] = 12
+    aldre["Kari"] = (aldre["Kari"] ?? 0) + 1
+    aldre["Ola"] = nil
+    for (navn, alder) in aldre.sortert() {
+        print("\(navn) er \(alder)")
+    }
+    print("\(aldre) \(aldre.antall) \(aldre["Ola"] == nil)")
+    let tom: [String: [Int]] = [:]
+    print("\(tom) \(aldre.nøkler) \(aldre.verdier)")
+    let nøstet = [[1, 2], [3], []]
+    for (i, rad) in nøstet.nummerert() {
+        print("\(i): \(rad)")
+    }
+    let p: Int? = nil
+    let q: Int? = 3
+    print("\((1, "en")) \(p) \(q) \(S(x: 1, t: "a"))")
+    print("\(Form.sirkel(radius: 1.0)) \(Form.punkt) \([Form.punkt])")
+}

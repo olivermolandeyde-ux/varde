@@ -33,6 +33,10 @@ fn overflow_and_bad_division_trap() {
         "let f = 1.0e300\nprint(\"\\(Int(f))\")",
         "let s = 64\nprint(\"\\(1 << s)\")",
         "let s = -1\nprint(\"\\(1 >> s)\")",
+        "let a = [1]\nprint(\"\\(a[1])\")",
+        "let a = [1]\nlet i = -1\nprint(\"\\(a[i])\")",
+        "var a = [1]\na[1] = 2",
+        "let a: Int? = nil\nprint(\"\\(a!)\")",
     ] {
         traps(body);
     }

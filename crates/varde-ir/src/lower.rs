@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, VecDeque};
 
-use varde_rt::layout::{HEADER, RC, SLOT};
+use varde_rt::layout::{ARR_ELEMS, ARR_LEN, HEADER, RC, SLOT};
 use varde_syntax::{
     Arg, Arm, AssignOp, BinOp, Block, Closure, Cond, Diagnostic, Expr, ExprKind, Ident, Pattern,
     PatternKind, Span, Stmt, StrPart, UnOp,
@@ -71,6 +71,8 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         failed: None,
         type_fns: HashMap::new(),
         box_drop: None,
+        text_fns: HashMap::new(),
+        cmp_fns: HashMap::new(),
     };
     let main = l
         .env
@@ -116,6 +118,11 @@ struct Lowerer<'c, 'a> {
     type_fns: HashMap<TyId, TypeFns>,
     /// Table index of the drop function of a box around a pointer.
     box_drop: Option<i32>,
+    /// `text(value) -> String` per type; `true` for the quoted form used
+    /// inside collections (D26).
+    text_fns: HashMap<(TyId, bool), FuncId>,
+    /// `cmp(a, b) -> -1 | 0 | 1` per type.
+    cmp_fns: HashMap<TyId, FuncId>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -152,6 +159,13 @@ enum Place<'a> {
         /// value can be moved out and back.
         unique: bool,
         slot: Slot<'a>,
+    },
+    /// An element of a unique array: `addr` holds the address of its
+    /// slot minus `ARR_ELEMS`.
+    Elem {
+        addr: u32,
+        ty: TyId,
+        repr: Repr,
     },
 }
 
@@ -1095,6 +1109,7 @@ impl<'a> Lowerer<'_, 'a> {
         enum Kind {
             Range { i: u32, end: u32, inclusive: bool },
             Text { s: u32, at: u32 },
+            Array { a: u32, at: u32, elem: TyId },
         }
         let elem = self.type_at(f, pattern.span);
         let seq_ty = self.type_at(f, seq.span);
@@ -1115,6 +1130,22 @@ impl<'a> Lowerer<'_, 'a> {
                     end,
                     inclusive: *op == BinOp::RangeIncl,
                 }
+            }
+            _ if self.arr_elem(seq_ty).is_some() => {
+                let elem = self.arr_elem(seq_ty).unwrap_or(Types::ERROR);
+                let a = f.b.local(ValType::I32);
+                self.expr(f, seq);
+                f.b.set(a);
+                f.bind(
+                    "",
+                    Var {
+                        local: a,
+                        ty: seq_ty,
+                        repr: Repr::Ptr,
+                    },
+                );
+                let at = f.b.local(ValType::I32);
+                Kind::Array { a, at, elem }
             }
             _ if self.prim(seq_ty) == Some(Prim::String) => {
                 let s = f.b.local(ValType::I32);
@@ -1172,6 +1203,22 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.i64(32);
                 f.b.op(Op::I64ShrU);
                 f.b.op(Op::I32WrapI64);
+            }
+            Kind::Array { a, at, elem } => {
+                f.b.get(at);
+                f.b.get(a);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.op(Op::I32GeU);
+                f.b.br_if(exit);
+                let x = f.b.local(self.repr(elem).val().unwrap_or(ValType::I32));
+                Self::elem_at(f, a, at);
+                f.b.load(mem(self.repr(elem)), ARR_ELEMS);
+                f.b.set(x);
+                f.b.get(at);
+                f.b.i32(1);
+                f.b.op(Op::I32Add);
+                f.b.set(at);
+                self.owned_copy(f, x, elem);
             }
         }
         f.scopes.push(Scope::default());
@@ -1249,6 +1296,17 @@ impl<'a> Lowerer<'_, 'a> {
             AssignOp::Div => Some(BinOp::Div),
             AssignOp::Rem => Some(BinOp::Rem),
         };
+        if let ExprKind::Index(base, index) = &target.kind
+            && let bt = self.type_at(f, base.span)
+            && matches!(self.env.types.get(bt), Ty::Dict(..))
+        {
+            if bin.is_some() {
+                self.not_yet(f, target.span);
+            } else {
+                self.dict_set(f, target, base, index, value);
+            }
+            return;
+        }
         let Some(place) = self.place(f, Some(target)) else {
             self.not_yet(f, target.span);
             return;
@@ -1280,6 +1338,7 @@ impl<'a> Lowerer<'_, 'a> {
         match p {
             Place::Local(v) => v.ty,
             Place::Field { slot, .. } => slot.ty,
+            Place::Elem { ty, .. } => *ty,
         }
     }
 
@@ -1319,8 +1378,48 @@ impl<'a> Lowerer<'_, 'a> {
                 let base_place = self.place(f, Some(base))?;
                 self.field_place(f, base_place, slot)
             }
+            ExprKind::Index(base, index) => {
+                let bt = self.type_at(f, base.span);
+                let Ty::Array(elem) = self.env.types.get(bt).clone() else {
+                    return None;
+                };
+                let base_place = self.place(f, Some(base))?;
+                self.unique_at(f, &base_place, bt);
+                self.end_place(f, &base_place);
+                let arr = f.b.local(ValType::I32);
+                f.b.set(arr);
+                self.expr(f, index);
+                let addr = self.elem_addr(f, arr);
+                Some(Place::Elem {
+                    addr,
+                    ty: elem,
+                    repr: self.repr(elem),
+                })
+            }
             _ => None,
         }
+    }
+
+    /// With the index (i64) on the stack: traps unless it is inside the
+    /// array in local `arr`, and returns a local with the element's
+    /// address minus `ARR_ELEMS`.
+    fn elem_addr(&mut self, f: &mut Fx<'a>, arr: u32) -> u32 {
+        let i = f.b.local(ValType::I64);
+        f.b.tee(i);
+        f.b.get(arr);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.op(Op::I64ExtendI32U);
+        f.b.op(Op::I64GeU);
+        f.b.if_(|b| b.trap());
+        let addr = f.b.local(ValType::I32);
+        f.b.get(arr);
+        f.b.get(i);
+        f.b.op(Op::I32WrapI64);
+        f.b.i32(8);
+        f.b.op(Op::I32Mul);
+        f.b.op(Op::I32Add);
+        f.b.set(addr);
+        addr
     }
 
     /// The field `slot` of the instance at `base`.
@@ -1339,6 +1438,14 @@ impl<'a> Lowerer<'_, 'a> {
                 Place::Field { parent, slot, .. } => {
                     f.b.get(*parent);
                     self.load_field(f, slot);
+                }
+                Place::Elem { addr, .. } => {
+                    f.b.get(*addr);
+                    f.b.load(Mem::I32, ARR_ELEMS);
+                    let v = f.b.local(ValType::I32);
+                    f.b.tee(v);
+                    f.b.get(v);
+                    f.b.call(self.rt.retain);
                 }
             }
         } else {
@@ -1359,10 +1466,16 @@ impl<'a> Lowerer<'_, 'a> {
     /// Makes the struct block at `p` unique and leaves it on the stack
     /// (borrowed: `p` still owns it).
     fn unique_at(&mut self, f: &mut Fx<'a>, p: &Place<'a>, ty: TyId) {
-        let unique = self.type_fns(ty).unique;
         let v = f.b.local(ValType::I32);
         self.take(f, p);
-        f.b.call(unique);
+        if let Ty::Array(elem) = self.env.types.get(ty).clone() {
+            f.b.i32(0);
+            f.b.i32(i32::from(self.repr(elem) == Repr::Ptr));
+            f.b.call(self.rt.arr_reserve);
+        } else {
+            let unique = self.type_fns(ty).unique;
+            f.b.call(unique);
+        }
         f.b.tee(v);
         self.put(f, p, v, false);
     }
@@ -1384,6 +1497,10 @@ impl<'a> Lowerer<'_, 'a> {
                 } else {
                     self.load_field(f, slot);
                 }
+            }
+            Place::Elem { addr, repr, .. } => {
+                f.b.get(*addr);
+                f.b.load(mem(*repr), ARR_ELEMS);
             }
         }
     }
@@ -1410,6 +1527,19 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(*parent);
                 f.b.get(v);
                 self.store_field(f, slot, !moved);
+            }
+            Place::Elem { addr, repr, .. } => {
+                if release && *repr == Repr::Ptr {
+                    f.b.get(*addr);
+                    f.b.load(Mem::I32, ARR_ELEMS);
+                    f.b.call(self.rt.release);
+                }
+                if let Some(t) = repr.val() {
+                    let _ = t;
+                    f.b.get(*addr);
+                    f.b.get(v);
+                    f.b.store(mem(*repr), ARR_ELEMS);
+                }
             }
         }
     }
@@ -1781,6 +1911,973 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    // ----- collections -----
+
+    /// The element type of an array; a dictionary is an array of
+    /// `(key, value)` pairs in insertion order.
+    fn arr_elem(&mut self, ty: TyId) -> Option<TyId> {
+        match self.env.types.get(ty).clone() {
+            Ty::Array(e) => Some(e),
+            Ty::Dict(k, v) => Some(self.env.types.tuple(vec![k, v])),
+            _ => None,
+        }
+    }
+
+    /// The drop index for arrays of `elem`.
+    fn arr_drop(&mut self, elem: TyId) -> i32 {
+        if self.repr(elem) == Repr::Ptr {
+            self.m.table_index(self.rt.arr_ptr_drop) as i32
+        } else {
+            -1
+        }
+    }
+
+    /// A function context for a helper the compiler writes itself.
+    fn scratch(params: &[ValType], results: &[ValType]) -> Fx<'a> {
+        Fx {
+            b: FuncBuilder::new(params, results),
+            subst: HashMap::new(),
+            scopes: vec![Scope::default()],
+            loops: Vec::new(),
+            ret: Types::VOID,
+            file: USER,
+            self_var: None,
+            mut_self: false,
+            owner: None,
+        }
+    }
+
+    /// A counting loop `for i in 0..<n`: `n` is an i32 local; `body` sees
+    /// the counter local.
+    fn count_loop(
+        &mut self,
+        f: &mut Fx<'a>,
+        n: u32,
+        body: &mut dyn FnMut(&mut Self, &mut Fx<'a>, u32),
+    ) {
+        let i = f.b.local(ValType::I32);
+        f.b.i32(0);
+        f.b.set(i);
+        let exit = f.b.open();
+        let again = f.b.open();
+        f.b.get(i);
+        f.b.get(n);
+        f.b.op(Op::I32GeU);
+        f.b.br_if(exit);
+        body(self, f, i);
+        f.b.get(i);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.set(i);
+        f.b.br(again);
+        f.close_loop();
+        f.close_block(BlockType::Empty);
+    }
+
+    /// Pushes the address of element `i` (an i32 local) of the array in
+    /// local `a`, minus `ARR_ELEMS`.
+    fn elem_at(f: &mut Fx<'a>, a: u32, i: u32) {
+        f.b.get(a);
+        f.b.get(i);
+        f.b.i32(8);
+        f.b.op(Op::I32Mul);
+        f.b.op(Op::I32Add);
+    }
+
+    fn push_str(&mut self, f: &mut Fx<'a>, s: &str) {
+        let a = self.string_literal(s);
+        f.b.i32(a as i32);
+    }
+
+    /// `acc = acc + s` for a literal `s`.
+    fn append_str(&mut self, f: &mut Fx<'a>, acc: u32, s: &str) {
+        self.push_str(f, s);
+        self.concat_into(f, acc);
+    }
+
+    /// `acc = acc + text(v)` for the borrowed value in local `v`.
+    fn append_text(&mut self, f: &mut Fx<'a>, acc: u32, v: u32, ty: TyId, quoted: bool) {
+        let text = self.text_fn(ty, quoted);
+        if self.repr(ty) != Repr::Void {
+            f.b.get(v);
+        }
+        f.b.call(text);
+        self.concat_into(f, acc);
+    }
+
+    /// `text(value) -> String` for a borrowed value of `ty` (D26).
+    fn text_fn(&mut self, ty: TyId, quoted: bool) -> FuncId {
+        let quoted = quoted && self.prim(ty) == Some(Prim::String);
+        if let Some(&id) = self.text_fns.get(&(ty, quoted)) {
+            return id;
+        }
+        let params: Vec<ValType> = self.repr(ty).val().into_iter().collect();
+        let id = self.m.add_func(Func {
+            name: "text".into(),
+            params: params.clone(),
+            results: vec![ValType::I32],
+            locals: vec![],
+            body: vec![],
+            export: None,
+        });
+        self.text_fns.insert((ty, quoted), id);
+        let mut f = Self::scratch(&params, &[ValType::I32]);
+        let acc = f.b.local(ValType::I32);
+        let v = 0;
+        let name_of = |this: &Self, d: DeclId| this.env.name_of(d);
+        match self.env.types.get(ty).clone() {
+            Ty::Prim(Prim::String) if quoted => {
+                self.push_str(&mut f, "\"");
+                f.b.set(acc);
+                self.owned_copy(&mut f, v, ty);
+                self.concat_into(&mut f, acc);
+                self.append_str(&mut f, acc, "\"");
+            }
+            Ty::Prim(_) => {
+                self.owned_copy(&mut f, v, ty);
+                self.text_of(&mut f, ty, Span { start: 0, end: 0 });
+                f.b.set(acc);
+            }
+            Ty::Optional(inner) => {
+                self.push_str(&mut f, "nil");
+                f.b.set(acc);
+                f.b.get(v);
+                f.b.open();
+                let x = self.unwrap_into(&mut f, v, inner);
+                self.push_str(&mut f, "");
+                f.b.set(acc);
+                self.append_text(&mut f, acc, x, inner, quoted);
+                let then = f.b.close();
+                f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+            }
+            Ty::Array(_) | Ty::Dict(..) => {
+                let dict = matches!(self.env.types.get(ty), Ty::Dict(..));
+                let elem = self.arr_elem(ty).unwrap_or(Types::ERROR);
+                let n = f.b.local(ValType::I32);
+                f.b.get(v);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.set(n);
+                self.push_str(&mut f, "[");
+                f.b.set(acc);
+                let slots = self.slots(elem).unwrap_or_default();
+                self.count_loop(&mut f, n, &mut |this, f, i| {
+                    f.b.get(i);
+                    f.b.open();
+                    this.append_str(f, acc, ", ");
+                    let then = f.b.close();
+                    f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                    let x = f.b.local(this.repr(elem).val().unwrap_or(ValType::I32));
+                    Self::elem_at(f, v, i);
+                    f.b.load(mem(this.repr(elem)), ARR_ELEMS);
+                    f.b.set(x);
+                    if dict {
+                        for (k, slot) in slots.iter().enumerate() {
+                            if k == 1 {
+                                this.append_str(f, acc, ": ");
+                            }
+                            let y = this.field_into(f, x, slot.repr, slot.offset);
+                            this.append_text(f, acc, y, slot.ty, true);
+                        }
+                    } else {
+                        this.append_text(f, acc, x, elem, true);
+                    }
+                });
+                if dict {
+                    // `[:]` for an empty dictionary.
+                    f.b.get(n);
+                    f.b.op(Op::I32Eqz);
+                    f.b.open();
+                    self.append_str(&mut f, acc, ":");
+                    let then = f.b.close();
+                    f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                }
+                self.append_str(&mut f, acc, "]");
+            }
+            Ty::Tuple(_) => {
+                self.push_str(&mut f, "(");
+                f.b.set(acc);
+                self.append_fields(&mut f, acc, v, ty, false);
+                self.append_str(&mut f, acc, ")");
+            }
+            Ty::Named(d, _) => {
+                let info = self.env.ty_info(d).map(|t| t.kind);
+                let name = name_of(self, d);
+                match info {
+                    Some(Kind::Struct) => {
+                        self.push_str(&mut f, &format!("{name}("));
+                        f.b.set(acc);
+                        self.append_fields(&mut f, acc, v, ty, true);
+                        self.append_str(&mut f, acc, ")");
+                    }
+                    Some(Kind::Enum) => {
+                        let cases = self.enum_cases(ty).unwrap_or_default();
+                        self.push_str(&mut f, "");
+                        f.b.set(acc);
+                        let simple = self.repr(ty) == Repr::I32;
+                        for (i, (cname, fields)) in cases.iter().enumerate() {
+                            f.b.get(v);
+                            if !simple {
+                                f.b.load(Mem::I32, HEADER);
+                            }
+                            f.b.i32(i as i32);
+                            f.b.op(Op::I32Eq);
+                            f.b.open();
+                            self.append_str(&mut f, acc, cname);
+                            if !fields.is_empty() {
+                                self.append_str(&mut f, acc, "(");
+                                for (j, (label, ft)) in fields.iter().enumerate() {
+                                    if j > 0 {
+                                        self.append_str(&mut f, acc, ", ");
+                                    }
+                                    if let Some(l) = label {
+                                        self.append_str(&mut f, acc, &format!("{l}: "));
+                                    }
+                                    let x =
+                                        self.field_into(&mut f, v, self.repr(*ft), case_offset(j));
+                                    self.append_text(&mut f, acc, x, *ft, true);
+                                }
+                                self.append_str(&mut f, acc, ")");
+                            }
+                            let then = f.b.close();
+                            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                        }
+                    }
+                    // A class (or anything else shared) shows its type: its
+                    // fields may lead back to itself.
+                    _ => {
+                        self.push_str(&mut f, &name);
+                        f.b.set(acc);
+                    }
+                }
+            }
+            _ => {
+                self.push_str(&mut f, "?");
+                f.b.set(acc);
+            }
+        }
+        f.b.get(acc);
+        *self.m.func_mut(id) = f.b.finish("text", None);
+        id
+    }
+
+    /// `a, b` or `x: a, y: b` for the fields of the instance in `v`.
+    fn append_fields(&mut self, f: &mut Fx<'a>, acc: u32, v: u32, ty: TyId, labels: bool) {
+        let slots = self.slots(ty).unwrap_or_default();
+        for (i, slot) in slots.iter().enumerate() {
+            if i > 0 {
+                self.append_str(f, acc, ", ");
+            }
+            if labels {
+                self.append_str(f, acc, &format!("{}: ", slot.name));
+            }
+            let x = if slot.weak {
+                // A weak field reads like an optional.
+                let x = f.b.local(ValType::I32);
+                f.b.get(v);
+                self.load_field(f, slot);
+                f.b.set(x);
+                x
+            } else {
+                self.field_into(f, v, slot.repr, slot.offset)
+            };
+            self.append_text(f, acc, x, slot.ty, true);
+            if slot.weak {
+                f.b.get(x);
+                f.b.call(self.rt.release);
+            }
+        }
+    }
+
+    /// `cmp(a, b) -> -1 | 0 | 1` for borrowed values of `ty`: numbers by
+    /// value, text by code point, tuples and structs field by field, nil
+    /// first.
+    fn cmp_fn(&mut self, ty: TyId) -> FuncId {
+        if let Some(&id) = self.cmp_fns.get(&ty) {
+            return id;
+        }
+        let vt = self.repr(ty).val().unwrap_or(ValType::I32);
+        let id = self.m.add_func(Func {
+            name: "cmp".into(),
+            params: vec![vt, vt],
+            results: vec![ValType::I32],
+            locals: vec![],
+            body: vec![],
+            export: None,
+        });
+        self.cmp_fns.insert(ty, id);
+        let mut f = Self::scratch(&[vt, vt], &[ValType::I32]);
+        // (a > b) - (a < b) for scalars.
+        let scalar = |f: &mut Fx<'a>, gt: Op, lt: Op| {
+            f.b.get(0);
+            f.b.get(1);
+            f.b.op(gt);
+            f.b.get(0);
+            f.b.get(1);
+            f.b.op(lt);
+            f.b.op(Op::I32Sub);
+        };
+        match (self.env.types.get(ty).clone(), self.repr(ty)) {
+            (Ty::Prim(Prim::UInt64), _) => scalar(&mut f, Op::I64GtU, Op::I64LtU),
+            (_, Repr::I64) => scalar(&mut f, Op::I64GtS, Op::I64LtS),
+            (_, Repr::F64) => scalar(&mut f, Op::F64Gt, Op::F64Lt),
+            (_, Repr::I32) => scalar(&mut f, Op::I32GtU, Op::I32LtU),
+            (Ty::Prim(Prim::String), _) => {
+                f.b.get(0);
+                f.b.get(1);
+                f.b.call(self.rt.str_cmp);
+            }
+            (Ty::Optional(inner), _) => {
+                // nil < anything; two values compare as the values.
+                let (x, y) = (f.b.local(vt), f.b.local(vt));
+                f.b.get(0);
+                f.b.op(Op::I32Eqz);
+                f.b.get(1);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Or);
+                f.b.open();
+                f.b.get(0);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Eqz);
+                f.b.get(1);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Eqz);
+                f.b.op(Op::I32Sub);
+                let then = f.b.close();
+                f.b.open();
+                let a = self.unwrap_into(&mut f, 0, inner);
+                let b = self.unwrap_into(&mut f, 1, inner);
+                let _ = (x, y);
+                let c = self.cmp_fn(inner);
+                f.b.get(a);
+                f.b.get(b);
+                f.b.call(c);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+            }
+            _ => {
+                // Field by field; the first difference decides.
+                let slots = self.slots(ty).unwrap_or_default();
+                let r = f.b.local(ValType::I32);
+                let done = f.b.open();
+                for slot in &slots {
+                    let a = self.field_into(&mut f, 0, slot.repr, slot.offset);
+                    let b = self.field_into(&mut f, 1, slot.repr, slot.offset);
+                    let c = self.cmp_fn(slot.ty);
+                    f.b.get(a);
+                    f.b.get(b);
+                    f.b.call(c);
+                    f.b.tee(r);
+                    f.b.br_if(done);
+                }
+                f.close_block(BlockType::Empty);
+                f.b.get(r);
+            }
+        }
+        *self.m.func_mut(id) = f.b.finish("cmp", None);
+        id
+    }
+
+    /// An array literal; for a dictionary literal each item is a key
+    /// and a value, stored as a pair.
+    fn array_of(&mut self, f: &mut Fx<'a>, elem: TyId, items: &[(Option<&'a Expr>, &'a Expr)]) {
+        let drop = self.arr_drop(elem);
+        let a = f.b.local(ValType::I32);
+        f.b.i32(items.len() as i32);
+        f.b.i32(drop);
+        f.b.call(self.rt.arr_alloc);
+        f.b.set(a);
+        let repr = self.repr(elem);
+        let slots = self.slots(elem).unwrap_or_default();
+        for (i, (key, value)) in items.iter().enumerate() {
+            f.b.get(a);
+            match key {
+                Some(k) => {
+                    let mut locals = Vec::new();
+                    for (x, slot) in [k, value].into_iter().zip(&slots) {
+                        let t = self.expr(f, x);
+                        self.coerce(f, t, slot.ty, x.span);
+                        locals.push(slot.repr.val().map(|vt| {
+                            let l = f.b.local(vt);
+                            f.b.set(l);
+                            l
+                        }));
+                    }
+                    self.alloc_instance(f, elem, &slots, locals);
+                }
+                None => {
+                    let t = self.expr(f, value);
+                    self.coerce(f, t, elem, value.span);
+                }
+            }
+            if repr == Repr::Void {
+                f.b.drop_value();
+            } else {
+                f.b.store(mem(repr), ARR_ELEMS + 8 * i as u32);
+            }
+        }
+        f.b.get(a);
+        f.b.i32(items.len() as i32);
+        f.b.store(Mem::I32, ARR_LEN);
+        f.b.get(a);
+    }
+
+    /// `a[i]` on an array (traps outside it) or `d[k]` on a dictionary
+    /// (nil if the key is missing).
+    fn index(&mut self, f: &mut Fx<'a>, base: &'a Expr, index: &'a Expr, ty: TyId) -> TyId {
+        let bt = self.type_at(f, base.span);
+        match self.env.types.get(bt).clone() {
+            Ty::Array(elem) => {
+                self.expr(f, base);
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                self.expr(f, index);
+                let addr = self.elem_addr(f, a);
+                let x = f.b.local(self.repr(elem).val().unwrap_or(ValType::I32));
+                f.b.get(addr);
+                f.b.load(mem(self.repr(elem)), ARR_ELEMS);
+                f.b.set(x);
+                self.owned_copy(f, x, elem);
+                f.b.get(a);
+                f.b.call(self.rt.release);
+                elem
+            }
+            Ty::Dict(key, value) => {
+                self.expr(f, base);
+                let d = f.b.local(ValType::I32);
+                f.b.set(d);
+                let t = self.expr(f, index);
+                self.coerce(f, t, key, index.span);
+                let k = f.b.local(self.repr(key).val().unwrap_or(ValType::I32));
+                f.b.set(k);
+                let found = self.dict_find(f, d, k, key);
+                let pair = self.arr_elem(bt).unwrap_or(Types::ERROR);
+                let slots = self.slots(pair).unwrap_or_default();
+                f.b.get(found);
+                f.b.i32(0);
+                f.b.op(Op::I32GeS);
+                f.b.open();
+                let p = f.b.local(ValType::I32);
+                Self::elem_at(f, d, found);
+                f.b.load(Mem::I32, ARR_ELEMS);
+                f.b.set(p);
+                if let Some(vs) = slots.get(1) {
+                    let x = self.field_into(f, p, vs.repr, vs.offset);
+                    self.owned_copy(f, x, value);
+                }
+                self.coerce(f, value, ty, index.span);
+                let then = f.b.close();
+                f.b.open();
+                self.zero(f, ty);
+                let els = f.b.close();
+                f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+                for (l, t) in [(k, key), (d, bt)] {
+                    if self.repr(t) == Repr::Ptr {
+                        f.b.get(l);
+                        f.b.call(self.rt.release);
+                    }
+                }
+                ty
+            }
+            _ => {
+                self.not_yet(f, index.span);
+                self.zero(f, ty);
+                ty
+            }
+        }
+    }
+
+    /// The position (i32 local) of key `k` (borrowed, local) in the
+    /// dictionary in local `d`, or -1.
+    fn dict_find(&mut self, f: &mut Fx<'a>, d: u32, k: u32, key: TyId) -> u32 {
+        // ponytail: linear search; a hash table when dictionaries grow.
+        let cmp = self.cmp_fn(key);
+        let krepr = self.repr(key);
+        let found = f.b.local(ValType::I32);
+        f.b.i32(-1);
+        f.b.set(found);
+        let n = f.b.local(ValType::I32);
+        f.b.get(d);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.set(n);
+        let done = f.b.open();
+        self.count_loop(f, n, &mut |_, f, i| {
+            Self::elem_at(f, d, i);
+            f.b.load(Mem::I32, ARR_ELEMS);
+            f.b.load(mem(krepr), HEADER);
+            f.b.get(k);
+            f.b.call(cmp);
+            f.b.op(Op::I32Eqz);
+            f.b.open();
+            f.b.get(i);
+            f.b.set(found);
+            f.b.br(done);
+            let then = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        });
+        f.close_block(BlockType::Empty);
+        found
+    }
+
+    /// `d[k] = v` (or `= nil`, which removes the key).
+    fn dict_set(
+        &mut self,
+        f: &mut Fx<'a>,
+        target: &'a Expr,
+        base: &'a Expr,
+        index: &'a Expr,
+        value: &'a Expr,
+    ) {
+        let bt = self.type_at(f, base.span);
+        let Ty::Dict(key, vty) = self.env.types.get(bt).clone() else {
+            self.not_yet(f, target.span);
+            return;
+        };
+        let pair = self.arr_elem(bt).unwrap_or(Types::ERROR);
+        let slots = self.slots(pair).unwrap_or_default();
+        // The new value first, as for every assignment.
+        let opt = self.env.types.optional(vty);
+        let t = self.expr(f, value);
+        self.coerce(f, t, opt, value.span);
+        let o = f.b.local(ValType::I32);
+        f.b.set(o);
+        let Some(place) = self.place(f, Some(base)) else {
+            self.not_yet(f, target.span);
+            return;
+        };
+        self.unique_at(f, &place, bt);
+        let d = f.b.local(ValType::I32);
+        f.b.set(d);
+        let t = self.expr(f, index);
+        self.coerce(f, t, key, index.span);
+        let k = f.b.local(self.repr(key).val().unwrap_or(ValType::I32));
+        f.b.set(k);
+        let found = self.dict_find(f, d, k, key);
+        let n = f.b.local(ValType::I32);
+        f.b.get(d);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.set(n);
+        // nil: remove the pair, moving the rest down.
+        f.b.get(o);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        f.b.get(found);
+        f.b.i32(0);
+        f.b.op(Op::I32GeS);
+        f.b.open();
+        Self::elem_at(f, d, found);
+        f.b.load(Mem::I32, ARR_ELEMS);
+        f.b.call(self.rt.release);
+        Self::elem_at(f, d, found);
+        f.b.i32(ARR_ELEMS as i32);
+        f.b.op(Op::I32Add);
+        Self::elem_at(f, d, found);
+        f.b.i32(ARR_ELEMS as i32 + 8);
+        f.b.op(Op::I32Add);
+        f.b.get(n);
+        f.b.get(found);
+        f.b.op(Op::I32Sub);
+        f.b.i32(1);
+        f.b.op(Op::I32Sub);
+        f.b.i32(8);
+        f.b.op(Op::I32Mul);
+        f.b.emit(Instr::MemoryCopy);
+        f.b.get(d);
+        f.b.get(n);
+        f.b.i32(1);
+        f.b.op(Op::I32Sub);
+        f.b.store(Mem::I32, ARR_LEN);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        if self.repr(key) == Repr::Ptr {
+            f.b.get(k);
+            f.b.call(self.rt.release);
+        }
+        let removing = f.b.close();
+        f.b.open();
+        // A value: a new pair, in the old one's place or at the end.
+        let v = self.unwrap_into(f, o, vty);
+        let x = f.b.local(self.repr(vty).val().unwrap_or(ValType::I32));
+        self.owned_copy(f, v, vty);
+        f.b.set(x);
+        f.b.get(o);
+        f.b.call(self.rt.release);
+        let pair_ptr = f.b.local(ValType::I32);
+        self.alloc_instance(f, pair, &slots, vec![Some(k), Some(x)]);
+        f.b.set(pair_ptr);
+        f.b.get(found);
+        f.b.i32(0);
+        f.b.op(Op::I32LtS);
+        f.b.open();
+        // Append: grow first (the block may move).
+        f.b.get(d);
+        f.b.get(n);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.i32(1);
+        f.b.call(self.rt.arr_reserve);
+        f.b.set(d);
+        f.b.get(n);
+        f.b.set(found);
+        f.b.get(d);
+        f.b.get(n);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.store(Mem::I32, ARR_LEN);
+        let then = f.b.close();
+        f.b.open();
+        Self::elem_at(f, d, found);
+        f.b.load(Mem::I32, ARR_ELEMS);
+        f.b.call(self.rt.release);
+        let els = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, els));
+        Self::elem_at(f, d, found);
+        f.b.get(pair_ptr);
+        f.b.store(Mem::I32, ARR_ELEMS);
+        let adding = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, removing, adding));
+        // The block may have moved: store it back where it lives, without
+        // releasing what is there (the same block, or one already freed).
+        self.put(f, &place, d, false);
+        self.end_place(f, &place);
+    }
+
+    /// Array and dictionary methods. `self` (owned) and the arguments are
+    /// on the stack; a `mut fn` leaves its result and then `self`.
+    /// Returns false for the ones that need closures (not lowered yet).
+    fn collection_builtin(
+        &mut self,
+        f: &mut Fx<'a>,
+        name: &str,
+        self_ty: Option<TyId>,
+        ret: TyId,
+    ) -> bool {
+        let Some(st) = self_ty else { return false };
+        let Some(elem) = self.arr_elem(st) else {
+            return false;
+        };
+        let repr = self.repr(elem);
+        let ptrs = i32::from(repr == Repr::Ptr);
+        let vt = repr.val().unwrap_or(ValType::I32);
+        let len = |f: &mut Fx<'a>, a: u32| {
+            f.b.get(a);
+            f.b.load(Mem::I32, ARR_LEN);
+        };
+        let release = self.rt.release;
+        let drop_a = |f: &mut Fx<'a>, a: u32| {
+            f.b.get(a);
+            f.b.call(release);
+        };
+        match name {
+            "antall" | "erTom" => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                len(f, a);
+                if name == "antall" {
+                    f.b.op(Op::I64ExtendI32U);
+                } else {
+                    f.b.op(Op::I32Eqz);
+                }
+                drop_a(f, a);
+            }
+            "første" | "siste" => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                len(f, a);
+                f.b.open();
+                let i = f.b.local(ValType::I32);
+                if name == "første" {
+                    f.b.i32(0);
+                } else {
+                    len(f, a);
+                    f.b.i32(1);
+                    f.b.op(Op::I32Sub);
+                }
+                f.b.set(i);
+                let x = f.b.local(vt);
+                Self::elem_at(f, a, i);
+                f.b.load(mem(repr), ARR_ELEMS);
+                f.b.set(x);
+                self.owned_copy(f, x, elem);
+                self.coerce(f, elem, ret, Span { start: 0, end: 0 });
+                let then = f.b.close();
+                f.b.open();
+                f.b.i32(0);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+                drop_a(f, a);
+            }
+            "leggTil" => {
+                let (a, x) = (f.b.local(ValType::I32), f.b.local(vt));
+                if repr != Repr::Void {
+                    f.b.set(x);
+                }
+                f.b.set(a);
+                f.b.get(a);
+                len(f, a);
+                f.b.i32(1);
+                f.b.op(Op::I32Add);
+                f.b.i32(ptrs);
+                f.b.call(self.rt.arr_reserve);
+                f.b.set(a);
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.set(n);
+                if repr != Repr::Void {
+                    Self::elem_at(f, a, n);
+                    f.b.get(x);
+                    f.b.store(mem(repr), ARR_ELEMS);
+                }
+                f.b.get(a);
+                f.b.get(n);
+                f.b.i32(1);
+                f.b.op(Op::I32Add);
+                f.b.store(Mem::I32, ARR_LEN);
+                f.b.get(a);
+            }
+            "fjernSiste" => {
+                let a = f.b.local(ValType::I32);
+                f.b.i32(0);
+                f.b.i32(ptrs);
+                f.b.call(self.rt.arr_reserve);
+                f.b.set(a);
+                let r = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.open();
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.i32(1);
+                f.b.op(Op::I32Sub);
+                f.b.tee(n);
+                f.b.set(n);
+                f.b.get(a);
+                f.b.get(n);
+                f.b.store(Mem::I32, ARR_LEN);
+                // The element moves out to the caller.
+                Self::elem_at(f, a, n);
+                f.b.load(mem(repr), ARR_ELEMS);
+                self.coerce(f, elem, ret, Span { start: 0, end: 0 });
+                f.b.set(r);
+                let then = f.b.close();
+                f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                f.b.get(r);
+                f.b.get(a);
+            }
+            "fjernAlle" => {
+                f.b.call(release);
+                f.b.i32(0);
+                let drop = self.arr_drop(elem);
+                f.b.i32(drop);
+                f.b.call(self.rt.arr_alloc);
+            }
+            "sortert" => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                let c = self.arr_copy(f, a, elem);
+                self.sort_in_place(f, c, elem);
+                drop_a(f, a);
+                f.b.get(c);
+            }
+            "nummerert" => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                let pair = self.arr_elem(ret).unwrap_or(Types::ERROR);
+                let slots = self.slots(pair).unwrap_or_default();
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.set(n);
+                let c = f.b.local(ValType::I32);
+                f.b.get(n);
+                let drop = self.arr_drop(pair);
+                f.b.i32(drop);
+                f.b.call(self.rt.arr_alloc);
+                f.b.tee(c);
+                f.b.get(n);
+                f.b.store(Mem::I32, ARR_LEN);
+                self.count_loop(f, n, &mut |this, f, i| {
+                    let k = f.b.local(ValType::I64);
+                    f.b.get(i);
+                    f.b.op(Op::I64ExtendI32U);
+                    f.b.set(k);
+                    let x = f.b.local(vt);
+                    Self::elem_at(f, a, i);
+                    f.b.load(mem(repr), ARR_ELEMS);
+                    f.b.set(x);
+                    this.owned_copy(f, x, elem);
+                    let y = f.b.local(vt);
+                    if repr != Repr::Void {
+                        f.b.set(y);
+                    }
+                    Self::elem_at(f, c, i);
+                    this.alloc_instance(f, pair, &slots, vec![Some(k), repr.val().map(|_| y)]);
+                    f.b.store(Mem::I32, ARR_ELEMS);
+                });
+                drop_a(f, a);
+                f.b.get(c);
+            }
+            "verdier" | "nøkler" => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                let slots = self.slots(elem).unwrap_or_default();
+                let Some(slot) = slots.get(usize::from(name == "verdier")).cloned() else {
+                    return false;
+                };
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.set(n);
+                let c = f.b.local(ValType::I32);
+                f.b.get(n);
+                let drop = self.arr_drop(slot.ty);
+                f.b.i32(drop);
+                f.b.call(self.rt.arr_alloc);
+                f.b.tee(c);
+                f.b.get(n);
+                f.b.store(Mem::I32, ARR_LEN);
+                self.count_loop(f, n, &mut |this, f, i| {
+                    let p = f.b.local(ValType::I32);
+                    Self::elem_at(f, a, i);
+                    f.b.load(Mem::I32, ARR_ELEMS);
+                    f.b.set(p);
+                    let x = this.field_into(f, p, slot.repr, slot.offset);
+                    Self::elem_at(f, c, i);
+                    this.owned_copy(f, x, slot.ty);
+                    f.b.store(mem(slot.repr), ARR_ELEMS);
+                });
+                drop_a(f, a);
+                f.b.get(c);
+            }
+            "sammen" => {
+                let (a, sep) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
+                f.b.set(sep);
+                f.b.set(a);
+                let acc = f.b.local(ValType::I32);
+                self.push_str(f, "");
+                f.b.set(acc);
+                let n = f.b.local(ValType::I32);
+                len(f, a);
+                f.b.set(n);
+                self.count_loop(f, n, &mut |this, f, i| {
+                    f.b.get(i);
+                    f.b.open();
+                    this.read_var(
+                        f,
+                        Var {
+                            local: sep,
+                            ty: Types::prim(Prim::String),
+                            repr: Repr::Ptr,
+                        },
+                    );
+                    this.concat_into(f, acc);
+                    let then = f.b.close();
+                    f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                    let x = f.b.local(vt);
+                    Self::elem_at(f, a, i);
+                    f.b.load(mem(repr), ARR_ELEMS);
+                    f.b.set(x);
+                    this.append_text(f, acc, x, elem, false);
+                });
+                drop_a(f, a);
+                drop_a(f, sep);
+                f.b.get(acc);
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// A new array (+1) of `n` elements copied from the borrowed array
+    /// in local `a`, owning its own references.
+    fn arr_copy(&mut self, f: &mut Fx<'a>, a: u32, elem: TyId) -> u32 {
+        let n = f.b.local(ValType::I32);
+        f.b.get(a);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.set(n);
+        let c = f.b.local(ValType::I32);
+        f.b.get(n);
+        let drop = self.arr_drop(elem);
+        f.b.i32(drop);
+        f.b.call(self.rt.arr_alloc);
+        f.b.tee(c);
+        f.b.get(n);
+        f.b.store(Mem::I32, ARR_LEN);
+        f.b.get(c);
+        f.b.i32(ARR_ELEMS as i32);
+        f.b.op(Op::I32Add);
+        f.b.get(a);
+        f.b.i32(ARR_ELEMS as i32);
+        f.b.op(Op::I32Add);
+        f.b.get(n);
+        f.b.i32(8);
+        f.b.op(Op::I32Mul);
+        f.b.emit(Instr::MemoryCopy);
+        if self.repr(elem) == Repr::Ptr {
+            self.count_loop(f, n, &mut |this, f, i| {
+                Self::elem_at(f, c, i);
+                f.b.load(Mem::I32, ARR_ELEMS);
+                f.b.call(this.rt.retain);
+            });
+        }
+        c
+    }
+
+    /// Sorts the unique array in local `c` in place (insertion sort).
+    fn sort_in_place(&mut self, f: &mut Fx<'a>, c: u32, elem: TyId) {
+        // ponytail: insertion sort, O(n²); merge sort when lists get long.
+        let cmp = self.cmp_fn(elem);
+        let repr = self.repr(elem);
+        let vt = repr.val().unwrap_or(ValType::I32);
+        let n = f.b.local(ValType::I32);
+        f.b.get(c);
+        f.b.load(Mem::I32, ARR_LEN);
+        f.b.set(n);
+        let (x, j) = (f.b.local(vt), f.b.local(ValType::I32));
+        self.count_loop(f, n, &mut |_, f, i| {
+            Self::elem_at(f, c, i);
+            f.b.load(mem(repr), ARR_ELEMS);
+            f.b.set(x);
+            f.b.get(i);
+            f.b.set(j);
+            // Shift bigger elements one up, then put x in the gap.
+            let exit = f.b.open();
+            let again = f.b.open();
+            f.b.get(j);
+            f.b.op(Op::I32Eqz);
+            f.b.br_if(exit);
+            f.b.get(c);
+            f.b.get(j);
+            f.b.i32(1);
+            f.b.op(Op::I32Sub);
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+            f.b.op(Op::I32Add);
+            f.b.load(mem(repr), ARR_ELEMS);
+            f.b.get(x);
+            f.b.call(cmp);
+            f.b.i32(0);
+            f.b.op(Op::I32LeS);
+            f.b.br_if(exit);
+            Self::elem_at(f, c, j);
+            f.b.get(c);
+            f.b.get(j);
+            f.b.i32(1);
+            f.b.op(Op::I32Sub);
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+            f.b.op(Op::I32Add);
+            f.b.load(mem(repr), ARR_ELEMS);
+            f.b.store(mem(repr), ARR_ELEMS);
+            f.b.get(j);
+            f.b.i32(1);
+            f.b.op(Op::I32Sub);
+            f.b.set(j);
+            f.b.br(again);
+            f.close_loop();
+            f.close_block(BlockType::Empty);
+            Self::elem_at(f, c, j);
+            f.b.get(x);
+            f.b.store(mem(repr), ARR_ELEMS);
+        });
+    }
+
     fn read_var(&mut self, f: &mut Fx<'a>, var: Var) {
         f.b.get(var.local);
         if var.repr == Repr::Ptr {
@@ -1904,6 +3001,19 @@ impl<'a> Lowerer<'_, 'a> {
             },
             ExprKind::Member(base, name) => self.member(f, base, name, ty),
             ExprKind::OptMember(base, name) => self.member(f, base, name, ty),
+            ExprKind::Array(items) => {
+                let elem = self.arr_elem(ty).unwrap_or(Types::ERROR);
+                let values: Vec<_> = items.iter().map(|x| (None, x)).collect();
+                self.array_of(f, elem, &values);
+                ty
+            }
+            ExprKind::Dict(pairs) => {
+                let elem = self.arr_elem(ty).unwrap_or(Types::ERROR);
+                let values: Vec<_> = pairs.iter().map(|(k, v)| (Some(k), v)).collect();
+                self.array_of(f, elem, &values);
+                ty
+            }
+            ExprKind::Index(base, index) => self.index(f, base, index, ty),
             ExprKind::Match { subject, arms } => self.match_expr(f, subject, arms, ty),
             ExprKind::Force(inner) => {
                 let t = self.expr(f, inner);
@@ -1942,6 +3052,44 @@ impl<'a> Lowerer<'_, 'a> {
             ExprKind::Ident(name) => self.ident(f, name, e.span, ty),
             ExprKind::Unary(op, inner) => self.unary(f, *op, inner, ty, e.span),
             ExprKind::Binary(op, a, b) => self.binary(f, *op, a, b, ty, e.span),
+            ExprKind::Cast {
+                expr,
+                optional: true,
+                ..
+            } => {
+                let from = self.expr(f, expr);
+                let to = self.optional_inner(ty).unwrap_or(ty);
+                if self.repr(from) != Repr::I64 || self.repr(to) != Repr::I64 {
+                    self.not_yet(f, e.span);
+                    self.discard(f, from);
+                    self.zero(f, ty);
+                    return ty;
+                }
+                // `as?` between integers: nil unless the value fits.
+                let (v, ok) = (f.b.local(ValType::I64), f.b.local(ValType::I32));
+                f.b.set(v);
+                let unsigned = |p: Option<Prim>| p == Some(Prim::UInt64);
+                let (pf, pt) = (self.prim(from), self.prim(to));
+                if unsigned(pf) != unsigned(pt) {
+                    f.b.get(v);
+                    f.b.i64(0);
+                    f.b.op(Op::I64GeS);
+                } else {
+                    f.b.i32(1);
+                }
+                f.b.set(ok);
+                self.fits(f, v, to, ok);
+                f.b.get(ok);
+                f.b.open();
+                f.b.get(v);
+                self.coerce(f, to, ty, e.span);
+                let then = f.b.close();
+                f.b.open();
+                f.b.i32(0);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+                ty
+            }
             ExprKind::Cast {
                 expr,
                 optional: false,
@@ -2157,10 +3305,24 @@ impl<'a> Lowerer<'_, 'a> {
             Some(Prim::Float | Prim::Float32) => f.b.call(self.rt.float_to_str),
             Some(Prim::UInt64) => f.b.call(self.rt.uint_to_str),
             Some(_) => f.b.call(self.rt.int_to_str),
-            None => {
+            None if matches!(self.env.types.get(t), Ty::Fn(_) | Ty::Error | Ty::Never) => {
                 self.not_yet(f, span);
                 self.discard(f, t);
                 f.b.i32(0);
+            }
+            None => {
+                // Compound values: a text function per type (D26).
+                let text = self.text_fn(t, false);
+                match self.repr(t).val() {
+                    Some(vt) => {
+                        let v = f.b.local(vt);
+                        f.b.tee(v);
+                        f.b.call(text);
+                        f.b.get(v);
+                        self.discard(f, t);
+                    }
+                    None => f.b.call(text),
+                }
             }
         }
     }
@@ -2611,6 +3773,62 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Replaces the owned string on the stack by the number it spells, as
+    /// a `to?` (nil if it is not one or does not fit).
+    fn parse_number(&mut self, f: &mut Fx<'a>, to: TyId, ty: TyId) {
+        let s = f.b.local(ValType::I32);
+        f.b.tee(s);
+        let float = self.repr(to) == Repr::F64;
+        let (v, ok) = (
+            f.b.local(if float { ValType::F64 } else { ValType::I64 }),
+            f.b.local(ValType::I32),
+        );
+        f.b.call(if float {
+            self.rt.parse_float
+        } else {
+            self.rt.parse_int
+        });
+        f.b.set(ok);
+        f.b.set(v);
+        f.b.get(s);
+        f.b.call(self.rt.release);
+        if !float {
+            self.fits(f, v, to, ok);
+        }
+        f.b.get(ok);
+        f.b.open();
+        f.b.get(v);
+        if float {
+            self.convert(f, Types::prim(Prim::Float), to, Span { start: 0, end: 0 });
+        }
+        self.coerce(f, to, ty, Span { start: 0, end: 0 });
+        let then = f.b.close();
+        f.b.open();
+        f.b.i32(0);
+        let els = f.b.close();
+        f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+    }
+
+    /// `ok = ok && the i64 in local v fits integer type ty`.
+    fn fits(&mut self, f: &mut Fx<'a>, v: u32, ty: TyId, ok: u32) {
+        let Some(p) = self.prim(ty) else { return };
+        if width(p) == 64 {
+            return;
+        }
+        f.b.get(v);
+        if matches!(p, Prim::Int8 | Prim::Int16 | Prim::Int32) {
+            self.wrap_range(f, ty);
+            f.b.get(v);
+            f.b.op(Op::I64Eq);
+        } else {
+            f.b.i64((1i64 << width(p)) - 1);
+            f.b.op(Op::I64LeU);
+        }
+        f.b.get(ok);
+        f.b.op(Op::I32And);
+        f.b.set(ok);
+    }
+
     /// `as` and `Int(x)` between number types; narrowing traps if the
     /// value does not fit (spec §4).
     fn convert(&mut self, f: &mut Fx<'a>, from: TyId, to: TyId, span: Span) {
@@ -2747,6 +3965,12 @@ impl<'a> Lowerer<'_, 'a> {
             Some(Res::Convert(to)) if args.len() == 1 => {
                 let to = self.concrete(to, &f.subst);
                 let from = self.expr(f, &args[0].value);
+                if self.prim(from) == Some(Prim::String)
+                    && self.prim(to).is_some_and(Prim::is_number)
+                {
+                    self.parse_number(f, to, ty);
+                    return ty;
+                }
                 if self.prim(from).is_some_and(Prim::is_number) && self.prim(to).is_some() {
                     self.convert(f, from, to, e.span);
                     to
@@ -2829,7 +4053,16 @@ impl<'a> Lowerer<'_, 'a> {
         self.arguments(f, &info.params, info.file, &subst, args);
         if info.builtin {
             let owner = info.owner.map(|o| self.env.name_of(o)).unwrap_or_default();
-            self.builtin(f, &owner, &info.name, self_ty, &info.params, &subst, span);
+            self.builtin(
+                f,
+                &owner,
+                &info.name,
+                self_ty,
+                ret,
+                &info.params,
+                &subst,
+                span,
+            );
         } else {
             let fid = self.instance(id, subst);
             f.b.call(fid);
@@ -2892,6 +4125,7 @@ impl<'a> Lowerer<'_, 'a> {
         owner: &str,
         name: &str,
         self_ty: Option<TyId>,
+        ret: TyId,
         params: &[ParamInfo<'a>],
         subst: &HashMap<DeclId, TyId>,
         span: Span,
@@ -2951,6 +4185,84 @@ impl<'a> Lowerer<'_, 'a> {
                 });
                 f.b.drop_value();
                 f.b.get(t);
+            }
+            ("Array" | "Dictionary", _) if self.collection_builtin(f, name, self_ty, ret) => {}
+            ("String", "bytes") => {
+                let bytes = self.rt.str_bytes;
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.call(bytes);
+                });
+            }
+            ("String", "store" | "små") => {
+                let case = self.rt.str_case;
+                let upper = i32::from(name == "store");
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.i32(upper);
+                    b.call(case);
+                });
+            }
+            ("String", "inneholder" | "starterMed" | "splitt") => {
+                let arg = f.b.local(ValType::I32);
+                f.b.set(arg);
+                let (find, starts, split) =
+                    (self.rt.str_find, self.rt.str_starts, self.rt.str_split);
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.get(arg);
+                    match name {
+                        "inneholder" => {
+                            b.i32(0);
+                            b.call(find);
+                            b.i32(0);
+                            b.op(Op::I32GeS);
+                        }
+                        "starterMed" => {
+                            b.i32(0);
+                            b.call(starts);
+                        }
+                        _ => b.call(split),
+                    }
+                });
+                f.b.get(arg);
+                f.b.call(self.rt.release);
+            }
+            ("String", "gjentatt") => {
+                let n = f.b.local(ValType::I64);
+                f.b.set(n);
+                let repeat = self.rt.str_repeat;
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.get(n);
+                    b.call(repeat);
+                });
+            }
+            ("Char", "siffer") => {
+                let c = f.b.local(ValType::I32);
+                f.b.i32(0x30);
+                f.b.op(Op::I32Sub);
+                f.b.tee(c);
+                f.b.i32(9);
+                f.b.op(Op::I32LeU);
+                f.b.open();
+                f.b.get(c);
+                f.b.op(Op::I64ExtendI32U);
+                self.box_scalar(f, Repr::I64);
+                let then = f.b.close();
+                f.b.open();
+                f.b.i32(0);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+            }
+            ("Int", "fra") => self.parse_number(f, Types::prim(Prim::Int), ret),
+            ("Int" | "UInt32", "omsluttPluss" | "omsluttGange") => {
+                f.b.op(if name == "omsluttPluss" {
+                    Op::I64Add
+                } else {
+                    Op::I64Mul
+                });
+                self.wrap_range(f, ret);
             }
             ("Int", "somFloat") => f.b.op(Op::F64ConvertI64S),
             ("Int", "absolutt") => {

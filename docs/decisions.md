@@ -94,3 +94,6 @@ Heltall skrives i titallssystem. Flyttall skrives med opptil 15 gjeldende sifre,
 
 ## D25 – Skift
 Spec sier at regning aldri går rundt i stillhet, men sier ikke hva `<<` og `>>` gjør. Valg: skift med et negativt antall eller med typens bredde eller mer gir felle (trap), som deling på null. Biter som skyves ut, forsvinner uten felle: et skift er en bitoperasjon, ikke regning, og `x << 1` på `UInt8` skal gi de lave 8 bitene. `>>` er aritmetisk for typer med fortegn og logisk for usignerte.
+
+## D26 – Tekstform for sammensatte verdier
+Spec sier at interpolasjon setter inn «tekstformen», men ikke hva den er for lister og andre sammensatte verdier. Valg: lister `[1, 2]`, ordbøker `["a": 1]` (tom: `[:]`), tupler `(1, "en")`, structs `Punkt(x: 1, y: 2)`, enums `sirkel(radius: 1.0)` og `nord`, Optional som verdien eller `nil`. Tekst inne i en samling får anførselstegn (`["a, b"]` og `["a", "b"]` skal ikke se like ut); tekst alene får det ikke. En klasse skrives bare med typenavnet: feltene kan peke tilbake til objektet selv, og da ville teksten aldri ta slutt. Ordbøker beholder rekkefølgen nøklene ble lagt inn i, så samme program gir alltid samme tekst.

@@ -29,8 +29,8 @@ fn every_checker_message_is_in_the_catalogue() {
         "import a\nfn main() {}",
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
-        "fn main() { let a = [1] }",
-        "fn main() { print(\"\\([1])\") }",
+        "fn main() { let a = [1].map { x in x } }",
+        "fn main() { print(\"\\({ (x: Int) -> Int in x }(1))\") }",
     ];
     for src in programs {
         for d in varde_cli::compile(src).unwrap_err() {

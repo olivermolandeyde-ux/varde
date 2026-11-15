@@ -5,9 +5,12 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 
 | Hva | Hvor | Fjernes |
 |---|---|---|
-| Laveringen dekker tall, tekst, variabler, `if`/`while`/`for`/`guard`/`defer`, funksjoner, structs, klasser, metoder, `weak`-felt, enums, `match`, tupler, Optional, konstanter og noen `@builtin`-metoder; resten typesjekkes, men gir E0294 «cannot generate code for it yet» | `varde-ir/src/lower.rs` | V4 |
+| Laveringen dekker tall, tekst, variabler, `if`/`while`/`for`/`guard`/`defer`, funksjoner, structs, klasser, metoder, `weak`-felt, enums, `match`, tupler, Optional, lister, ordbøker, konstanter og `@builtin`-metodene som ikke tar closures; resten typesjekkes, men gir E0294 «cannot generate code for it yet» | `varde-ir/src/lower.rs` | V4 |
 | `async`/`await` kjøres som vanlige kall; `comptime`-uttrykk beregnes der de brukes (samme resultat, siden koden er ren) | `varde-ir/src/lower.rs` | V5 / V4 |
 | En `mut fn` eller `+=` på en struct eller liste som ligger i et felt i en *klasse*, kopierer verdien først (riktig, men O(n)). Å flytte den ut krever at ingen annen referanse leser feltet samtidig (eksklusiv tilgang), som ikke sjekkes ennå | `varde-ir/src/lower.rs` (`take`) | V4 (optimalisering) |
+| Ordbøker er en liste av par med lineært oppslag (O(n) per oppslag); `sortert()` er innsettingssortering (O(n²)) | `varde-ir/src/lower.rs` | V4 (optimalisering) |
+| `Float("...")` regner siffer for siffer i `f64`; siste bit kan bli feil for lange tall | `varde-ir/src/rt.rs` | V5 |
+| `store()`/`små()` endrer bare a–z og Latin-1-bokstaver (æ, ø, å, é, ...) | `varde-ir/src/rt.rs` | V5 |
 | `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke | `varde-types` | V8 (pakker) |
 | `@builtin`-funksjonene i `std/` har ingen implementasjon ennå | `std/`, `varde-rt` | V4–V5 |

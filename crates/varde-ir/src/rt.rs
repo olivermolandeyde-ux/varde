@@ -4,9 +4,11 @@
 //! as IR. Runtime helpers *borrow* their arguments and return owned (+1)
 //! results; the caller releases what it passed.
 
-use varde_rt::layout::{DROP, HEADER, IMMORTAL, RC, SIZE, STR_BYTES, STR_LEN, WEAK};
+use varde_rt::layout::{
+    ARR_CAP, ARR_ELEMS, ARR_LEN, DROP, HEADER, IMMORTAL, RC, SIZE, STR_BYTES, STR_LEN, WEAK,
+};
 
-use crate::builder::FuncBuilder;
+use crate::builder::{FuncBuilder, Label};
 use crate::ir::{
     BlockType, Func, FuncId, Global, GlobalId, Import, Instr, Mem, Module, Op, ValType,
 };
@@ -44,6 +46,20 @@ pub struct Rt {
     pub live_count: FuncId,
     pub weak_of: FuncId,
     pub weak_get: FuncId,
+    pub arr_alloc: FuncId,
+    pub arr_reserve: FuncId,
+    /// Drop function of an array whose elements are pointers.
+    pub arr_ptr_drop: FuncId,
+    pub str_sub: FuncId,
+    pub str_starts: FuncId,
+    pub str_find: FuncId,
+    pub str_bytes: FuncId,
+    pub str_split: FuncId,
+    pub str_repeat: FuncId,
+    pub str_case: FuncId,
+    pub parse_int: FuncId,
+    pub parse_float: FuncId,
+
     true_str: u32,
     false_str: u32,
     pub empty_str: u32,
@@ -131,6 +147,19 @@ impl Rt {
             live_count: placeholder(m, "rt_live"),
             weak_of: placeholder(m, "rt_weak_of"),
             weak_get: placeholder(m, "rt_weak_get"),
+            arr_alloc: placeholder(m, "rt_arr_alloc"),
+            arr_reserve: placeholder(m, "rt_arr_reserve"),
+            arr_ptr_drop: placeholder(m, "rt_arr_ptr_drop"),
+            str_sub: placeholder(m, "rt_str_sub"),
+            str_starts: placeholder(m, "rt_str_starts"),
+            str_find: placeholder(m, "rt_str_find"),
+            str_bytes: placeholder(m, "rt_str_bytes"),
+            str_split: placeholder(m, "rt_str_split"),
+            str_repeat: placeholder(m, "rt_str_repeat"),
+            str_case: placeholder(m, "rt_str_case"),
+            parse_int: placeholder(m, "rt_parse_int"),
+            parse_float: placeholder(m, "rt_parse_float"),
+
             true_str,
             false_str,
             empty_str,
@@ -173,6 +202,19 @@ impl Rt {
         Self::put(m, self.mul_ovf, Self::mul_ovf_fn());
         Self::put(m, self.weak_of, self.weak_of_fn());
         Self::put(m, self.weak_get, self.weak_get_fn());
+        Self::put(m, self.arr_alloc, self.arr_alloc_fn());
+        Self::put(m, self.arr_reserve, self.arr_reserve_fn());
+        Self::put(m, self.arr_ptr_drop, self.arr_ptr_drop_fn());
+        Self::put(m, self.str_sub, self.str_sub_fn());
+        Self::put(m, self.str_starts, self.str_starts_fn());
+        Self::put(m, self.str_find, self.str_find_fn());
+        Self::put(m, self.str_bytes, self.str_bytes_fn());
+        let split = self.str_split_fn(m);
+        Self::put(m, self.str_split, split);
+        Self::put(m, self.str_repeat, self.str_repeat_fn());
+        Self::put(m, self.str_case, self.str_case_fn());
+        Self::put(m, self.parse_int, self.parse_int_fn());
+        Self::put(m, self.parse_float, self.parse_float_fn());
         let mut b = FuncBuilder::new(&[], &[I32]);
         b.global_get(self.live);
         Self::put(
@@ -180,6 +222,810 @@ impl Rt {
             self.live_count,
             b.finish("rt_live", Some(varde_rt::LIVE_EXPORT)),
         );
+    }
+
+    /// Address of byte `i` of string `s`, minus `STR_BYTES`.
+    fn byte_at(b: &mut FuncBuilder, s: u32, i: u32) {
+        b.get(s);
+        b.get(i);
+        b.op(Op::I32Add);
+    }
+
+    fn str_len(b: &mut FuncBuilder, s: u32) {
+        b.get(s);
+        b.load(Mem::I32, STR_LEN);
+    }
+
+    /// `for i in from..<to` over i32 locals.
+    fn range(b: &mut FuncBuilder, i: u32, to: u32, body: impl FnOnce(&mut FuncBuilder, Label)) {
+        b.while_(
+            |b| {
+                b.get(i);
+                b.get(to);
+                b.op(Op::I32LtS);
+            },
+            |b, exit, _| {
+                body(b, exit);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+            },
+        );
+    }
+
+    /// `str_sub(s, start, len) -> String`: bytes `start..<start+len`.
+    fn str_sub_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[I32]);
+        let r = b.local(I32);
+        b.get(2);
+        b.call(self.str_new);
+        b.tee(r);
+        b.i32(STR_BYTES as i32);
+        b.op(Op::I32Add);
+        Self::byte_at(&mut b, 0, 1);
+        b.i32(STR_BYTES as i32);
+        b.op(Op::I32Add);
+        b.get(2);
+        b.emit(Instr::MemoryCopy);
+        b.get(r);
+        b.finish("rt_str_sub", None)
+    }
+
+    /// `str_starts(s, p, at) -> Bool`: whether `p` is in `s` at byte `at`.
+    fn str_starts_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[I32]);
+        let (s, p, at) = (0, 1, 2);
+        let (n, i) = (b.local(I32), b.local(I32));
+        Self::str_len(&mut b, p);
+        b.set(n);
+        b.get(at);
+        b.get(n);
+        b.op(Op::I32Add);
+        Self::str_len(&mut b, s);
+        b.op(Op::I32GtU);
+        b.if_(|b| {
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        Self::range(&mut b, i, n, |b, _| {
+            b.get(s);
+            b.get(at);
+            b.op(Op::I32Add);
+            b.get(i);
+            b.op(Op::I32Add);
+            b.load(Mem::I32U8, STR_BYTES);
+            Self::byte_at(b, p, i);
+            b.load(Mem::I32U8, STR_BYTES);
+            b.op(Op::I32Ne);
+            b.if_(|b| {
+                b.i32(0);
+                b.emit(Instr::Return);
+            });
+        });
+        b.i32(1);
+        b.finish("rt_str_starts", None)
+    }
+
+    /// `str_find(s, p, from) -> i32`: first byte position of `p` in `s`
+    /// at or after `from`, or -1.
+    fn str_find_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[I32]);
+        let (s, p, from) = (0, 1, 2);
+        let last = b.local(I32);
+        Self::str_len(&mut b, s);
+        Self::str_len(&mut b, p);
+        b.op(Op::I32Sub);
+        b.i32(1);
+        b.op(Op::I32Add);
+        b.set(last);
+        Self::range(&mut b, from, last, |b, _| {
+            b.get(s);
+            b.get(p);
+            b.get(from);
+            b.call(self.str_starts);
+            b.if_(|b| {
+                b.get(from);
+                b.emit(Instr::Return);
+            });
+        });
+        b.i32(-1);
+        b.finish("rt_str_find", None)
+    }
+
+    /// `str_bytes(s) -> [UInt8]`.
+    fn str_bytes_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let (n, a, i) = (b.local(I32), b.local(I32), b.local(I32));
+        Self::str_len(&mut b, 0);
+        b.tee(n);
+        b.i32(-1);
+        b.call(self.arr_alloc);
+        b.tee(a);
+        b.get(n);
+        b.store(Mem::I32, ARR_LEN);
+        Self::range(&mut b, i, n, |b, _| {
+            b.get(a);
+            b.get(i);
+            b.i32(8);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            Self::byte_at(b, 0, i);
+            b.load(Mem::I32U8, STR_BYTES);
+            b.op(Op::I64ExtendI32U);
+            b.store(Mem::I64, ARR_ELEMS);
+        });
+        b.get(a);
+        b.finish("rt_str_bytes", None)
+    }
+
+    /// `str_split(s, sep) -> [String]`, keeping empty parts; an empty
+    /// separator gives `[s]`.
+    fn str_split_fn(&self, m: &mut Module) -> Func {
+        let drop = m.table_index(self.arr_ptr_drop) as i32;
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let (s, sep) = (0, 1);
+        let (a, at, hit, n) = (b.local(I32), b.local(I32), b.local(I32), b.local(I32));
+        b.i32(4);
+        b.i32(drop);
+        b.call(self.arr_alloc);
+        b.set(a);
+        // Appends s[at..<end] to a.
+        let push = |b: &mut FuncBuilder, end: &dyn Fn(&mut FuncBuilder)| {
+            b.get(a);
+            b.get(a);
+            b.load(Mem::I32, ARR_LEN);
+            b.i32(1);
+            b.op(Op::I32Add);
+            b.i32(1);
+            b.call(self.arr_reserve);
+            b.set(a);
+            b.get(a);
+            b.load(Mem::I32, ARR_LEN);
+            b.set(n);
+            b.get(a);
+            b.get(n);
+            b.i32(8);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            b.get(s);
+            b.get(at);
+            end(b);
+            b.get(at);
+            b.op(Op::I32Sub);
+            b.call(self.str_sub);
+            b.store(Mem::I32, ARR_ELEMS);
+            b.get(a);
+            b.get(n);
+            b.i32(1);
+            b.op(Op::I32Add);
+            b.store(Mem::I32, ARR_LEN);
+        };
+        Self::str_len(&mut b, sep);
+        b.if_(|b| {
+            b.loop_(BlockType::Empty, |b, again| {
+                b.get(s);
+                b.get(sep);
+                b.get(at);
+                b.call(self.str_find);
+                b.tee(hit);
+                b.i32(0);
+                b.op(Op::I32GeS);
+                b.if_(|b| {
+                    push(b, &|b| b.get(hit));
+                    b.get(hit);
+                    Self::str_len(b, sep);
+                    b.op(Op::I32Add);
+                    b.set(at);
+                    b.br(again);
+                });
+            });
+        });
+        push(&mut b, &|b| Self::str_len(b, s));
+        b.get(a);
+        b.finish("rt_str_split", None)
+    }
+
+    /// `str_repeat(s, n) -> String`; traps for negative `n`.
+    fn str_repeat_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I64], &[I32]);
+        let (len, r, i, n) = (b.local(I32), b.local(I32), b.local(I32), b.local(I32));
+        b.get(1);
+        b.i64(0x7fff_ffff);
+        b.op(Op::I64GtU);
+        b.if_(|b| b.trap());
+        b.get(1);
+        b.op(Op::I32WrapI64);
+        b.set(n);
+        Self::str_len(&mut b, 0);
+        b.tee(len);
+        b.op(Op::I64ExtendI32U);
+        b.get(1);
+        b.op(Op::I64Mul);
+        b.i64(0x7fff_ffff);
+        b.op(Op::I64GtU);
+        b.if_(|b| b.trap());
+        b.get(len);
+        b.get(n);
+        b.op(Op::I32Mul);
+        b.call(self.str_new);
+        b.set(r);
+        Self::range(&mut b, i, n, |b, _| {
+            b.get(r);
+            b.get(i);
+            b.get(len);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            b.i32(STR_BYTES as i32);
+            b.op(Op::I32Add);
+            b.get(0);
+            b.i32(STR_BYTES as i32);
+            b.op(Op::I32Add);
+            b.get(len);
+            b.emit(Instr::MemoryCopy);
+        });
+        b.get(r);
+        b.finish("rt_str_repeat", None)
+    }
+
+    /// `str_case(s, upper) -> String`: a–z and the Latin-1 letters
+    /// (æ, ø, å, é, ...) change case; everything else stays.
+    fn str_case_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let (acc, at, v, cp, piece, next) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I64),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let _ = piece;
+        b.i32(0);
+        b.call(self.str_new);
+        b.set(acc);
+        b.while_(
+            |b| {
+                b.get(at);
+                Self::str_len(b, 0);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(0);
+                b.get(at);
+                b.call(self.str_next);
+                b.tee(v);
+                b.op(Op::I32WrapI64);
+                b.set(next);
+                b.get(v);
+                b.i64(32);
+                b.op(Op::I64ShrU);
+                b.op(Op::I32WrapI64);
+                b.set(cp);
+                // Lower case letters are 0x20 above their capitals.
+                let shift = |b: &mut FuncBuilder, lo: i32, hi: i32, skip: i32, delta: i32| {
+                    b.get(cp);
+                    b.i32(lo);
+                    b.op(Op::I32GeU);
+                    b.get(cp);
+                    b.i32(hi);
+                    b.op(Op::I32LeU);
+                    b.op(Op::I32And);
+                    b.get(cp);
+                    b.i32(skip);
+                    b.op(Op::I32Ne);
+                    b.op(Op::I32And);
+                    b.if_(|b| {
+                        b.get(cp);
+                        b.i32(delta);
+                        b.op(Op::I32Add);
+                        b.set(cp);
+                    });
+                };
+                b.get(1);
+                b.if_else(
+                    BlockType::Empty,
+                    |b| {
+                        shift(b, 0x61, 0x7a, -1, -0x20);
+                        shift(b, 0xe0, 0xfe, 0xf7, -0x20);
+                    },
+                    |b| {
+                        shift(b, 0x41, 0x5a, -1, 0x20);
+                        shift(b, 0xc0, 0xde, 0xd7, 0x20);
+                    },
+                );
+                // acc = acc + char
+                b.get(acc);
+                b.get(cp);
+                b.call(self.char_to_str);
+                b.tee(piece);
+                b.call(self.str_concat);
+                b.get(acc);
+                b.call(self.release);
+                b.get(piece);
+                b.call(self.release);
+                b.set(acc);
+                b.get(next);
+                b.set(at);
+            },
+        );
+        b.get(acc);
+        b.finish("rt_str_case", None)
+    }
+
+    /// `parse_int(s) -> (value, ok)`: optional sign and decimal digits,
+    /// nothing else; not ok on overflow.
+    fn parse_int_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I64, I32]);
+        let (i, n, neg, d, v) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I64),
+        );
+        Self::str_len(&mut b, 0);
+        b.set(n);
+        Self::byte_at(&mut b, 0, i);
+        b.load(Mem::I32U8, STR_BYTES);
+        b.set(d);
+        b.get(n);
+        b.i32(0);
+        b.op(Op::I32Ne);
+        b.get(d);
+        b.i32(0x2d);
+        b.op(Op::I32Eq);
+        b.get(d);
+        b.i32(0x2b);
+        b.op(Op::I32Eq);
+        b.op(Op::I32Or);
+        b.op(Op::I32And);
+        b.if_(|b| {
+            b.get(d);
+            b.i32(0x2d);
+            b.op(Op::I32Eq);
+            b.set(neg);
+            b.i32(1);
+            b.set(i);
+        });
+        // No digits at all is not a number.
+        b.get(i);
+        b.get(n);
+        b.op(Op::I32GeU);
+        b.if_(|b| {
+            b.i64(0);
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        Self::range(&mut b, i, n, |b, _| {
+            Self::byte_at(b, 0, i);
+            b.load(Mem::I32U8, STR_BYTES);
+            b.i32(0x30);
+            b.op(Op::I32Sub);
+            b.tee(d);
+            b.i32(9);
+            b.op(Op::I32GtU);
+            // Accumulate negatively so Int.min fits.
+            b.get(v);
+            b.i64(-922337203685477580);
+            b.op(Op::I64LtS);
+            b.op(Op::I32Or);
+            b.if_(|b| {
+                b.i64(0);
+                b.i32(0);
+                b.emit(Instr::Return);
+            });
+            b.get(v);
+            b.i64(10);
+            b.op(Op::I64Mul);
+            b.get(d);
+            b.op(Op::I64ExtendI32U);
+            b.op(Op::I64Sub);
+            b.tee(v);
+            b.i64(0);
+            b.op(Op::I64GtS);
+            b.if_(|b| {
+                b.i64(0);
+                b.i32(0);
+                b.emit(Instr::Return);
+            });
+        });
+        b.get(neg);
+        b.if_else(
+            BlockType::Empty,
+            |_| {},
+            |b| {
+                // -Int.min does not fit.
+                b.get(v);
+                b.i64(i64::MIN);
+                b.op(Op::I64Eq);
+                b.if_(|b| {
+                    b.i64(0);
+                    b.i32(0);
+                    b.emit(Instr::Return);
+                });
+                b.i64(0);
+                b.get(v);
+                b.op(Op::I64Sub);
+                b.set(v);
+            },
+        );
+        b.get(v);
+        b.i32(1);
+        b.finish("rt_parse_int", None)
+    }
+
+    /// `parse_float(s) -> (value, ok)`: `[-]digits[.digits][e[-]digits]`.
+    fn parse_float_fn(&self) -> Func {
+        // ponytail: digit-by-digit in f64, so the last bit can be off for
+        // long inputs; a correctly rounded parser when that matters.
+        let mut b = FuncBuilder::new(&[I32], &[F64, I32]);
+        let (i, n, d, neg, digits, exp, eneg) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (v, scale) = (b.local(F64), b.local(F64));
+        let fail = |b: &mut FuncBuilder| {
+            b.f64(0.0);
+            b.i32(0);
+            b.emit(Instr::Return);
+        };
+        let byte = |b: &mut FuncBuilder| {
+            Self::byte_at(b, 0, i);
+            b.load(Mem::I32U8, STR_BYTES);
+        };
+        let at_end = |b: &mut FuncBuilder| {
+            b.get(i);
+            b.get(n);
+            b.op(Op::I32GeU);
+        };
+        Self::str_len(&mut b, 0);
+        b.set(n);
+        b.f64(1.0);
+        b.set(scale);
+        at_end(&mut b);
+        b.if_(fail);
+        byte(&mut b);
+        b.i32(0x2d);
+        b.op(Op::I32Eq);
+        b.if_(|b| {
+            b.i32(1);
+            b.set(neg);
+            b.i32(1);
+            b.set(i);
+        });
+        // Digits, then an optional fraction.
+        for fraction in [false, true] {
+            if fraction {
+                at_end(&mut b);
+                b.if_else(
+                    BlockType::Empty,
+                    |_| {},
+                    |b| {
+                        byte(b);
+                        b.i32(0x2e);
+                        b.op(Op::I32Eq);
+                        b.if_(|b| {
+                            b.get(i);
+                            b.i32(1);
+                            b.op(Op::I32Add);
+                            b.set(i);
+                        });
+                    },
+                );
+            }
+            b.block(BlockType::Empty, |b, done| {
+                b.loop_(BlockType::Empty, |b, again| {
+                    at_end(b);
+                    b.br_if(done);
+                    byte(b);
+                    b.i32(0x30);
+                    b.op(Op::I32Sub);
+                    b.tee(d);
+                    b.i32(9);
+                    b.op(Op::I32GtU);
+                    b.br_if(done);
+                    b.get(v);
+                    b.f64(10.0);
+                    b.op(Op::F64Mul);
+                    b.get(d);
+                    b.op(Op::I64ExtendI32U);
+                    b.op(Op::F64ConvertI64S);
+                    b.op(Op::F64Add);
+                    b.set(v);
+                    if fraction {
+                        b.get(scale);
+                        b.f64(10.0);
+                        b.op(Op::F64Mul);
+                        b.set(scale);
+                    }
+                    b.get(digits);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(digits);
+                    b.get(i);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(i);
+                    b.br(again);
+                });
+            });
+        }
+        b.get(digits);
+        b.op(Op::I32Eqz);
+        b.if_(fail);
+        b.get(v);
+        b.get(scale);
+        b.op(Op::F64Div);
+        b.set(v);
+        // Exponent.
+        at_end(&mut b);
+        b.if_else(
+            BlockType::Empty,
+            |_| {},
+            |b| {
+                byte(b);
+                b.i32(0x20);
+                b.op(Op::I32Or);
+                b.i32(0x65);
+                b.op(Op::I32Ne);
+                b.if_(fail);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+                at_end(b);
+                b.if_(fail);
+                byte(b);
+                b.i32(0x2d);
+                b.op(Op::I32Eq);
+                b.if_(|b| {
+                    b.i32(1);
+                    b.set(eneg);
+                    b.get(i);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(i);
+                });
+                at_end(b);
+                b.if_(fail);
+                b.block(BlockType::Empty, |b, done| {
+                    b.loop_(BlockType::Empty, |b, again| {
+                        at_end(b);
+                        b.br_if(done);
+                        byte(b);
+                        b.i32(0x30);
+                        b.op(Op::I32Sub);
+                        b.tee(d);
+                        b.i32(9);
+                        b.op(Op::I32GtU);
+                        b.if_(fail);
+                        b.get(exp);
+                        b.i32(10);
+                        b.op(Op::I32Mul);
+                        b.get(d);
+                        b.op(Op::I32Add);
+                        b.set(exp);
+                        b.get(exp);
+                        b.i32(400);
+                        b.op(Op::I32GtU);
+                        b.if_(|b| {
+                            b.i32(400);
+                            b.set(exp);
+                        });
+                        b.get(i);
+                        b.i32(1);
+                        b.op(Op::I32Add);
+                        b.set(i);
+                        b.br(again);
+                    });
+                });
+                b.while_(
+                    |b| b.get(exp),
+                    |b, _, _| {
+                        b.get(v);
+                        b.f64(10.0);
+                        b.op(Op::F64Div);
+                        b.get(v);
+                        b.f64(10.0);
+                        b.op(Op::F64Mul);
+                        b.get(eneg);
+                        b.emit(Instr::Select);
+                        b.set(v);
+                        b.get(exp);
+                        b.i32(1);
+                        b.op(Op::I32Sub);
+                        b.set(exp);
+                    },
+                );
+            },
+        );
+        // Anything left over is not part of a number.
+        at_end(&mut b);
+        b.op(Op::I32Eqz);
+        b.if_(fail);
+        b.get(neg);
+        b.if_(|b| {
+            b.get(v);
+            b.op(Op::F64Neg);
+            b.set(v);
+        });
+        b.get(v);
+        b.i32(1);
+        b.finish("rt_parse_float", None)
+    }
+
+    /// `arr_alloc(capacity, drop) -> array`, empty.
+    fn arr_alloc_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let a = b.local(I32);
+        b.get(0);
+        b.i32(8);
+        b.op(Op::I32Mul);
+        b.i32(8);
+        b.op(Op::I32Add);
+        b.get(1);
+        b.call(self.alloc);
+        b.tee(a);
+        b.get(0);
+        b.store(Mem::I32, ARR_CAP);
+        b.get(a);
+        b.finish("rt_arr_alloc", None)
+    }
+
+    /// `arr_reserve(array, need, pointers) -> array`: an array with one
+    /// owner and room for `need` elements: the same block if it already
+    /// is one, else a copy (which owns its own references to the elements
+    /// when `pointers`) or a bigger block.
+    fn arr_reserve_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[I32]);
+        let (a, need, ptrs) = (0, 1, 2);
+        let rc = b.local(I32);
+        let len = b.local(I32);
+        let cap = b.local(I32);
+        let c = b.local(I32);
+        let i = b.local(I32);
+        b.get(a);
+        b.load(Mem::I32, RC);
+        b.set(rc);
+        b.get(a);
+        b.load(Mem::I32, ARR_LEN);
+        b.set(len);
+        b.get(a);
+        b.load(Mem::I32, ARR_CAP);
+        b.set(cap);
+        b.get(rc);
+        b.i32(1);
+        b.op(Op::I32LeU);
+        b.get(cap);
+        b.get(need);
+        b.op(Op::I32GeU);
+        b.op(Op::I32And);
+        b.if_(|b| {
+            b.get(a);
+            b.emit(Instr::Return);
+        });
+        // New capacity: what is needed, at least twice the old one and 4.
+        b.get(cap);
+        b.get(need);
+        b.op(Op::I32GeU);
+        b.if_else(
+            BlockType::Empty,
+            |_| {},
+            |b| {
+                b.get(cap);
+                b.i32(2);
+                b.op(Op::I32Mul);
+                b.set(cap);
+                b.get(cap);
+                b.get(need);
+                b.op(Op::I32LtU);
+                b.if_(|b| {
+                    b.get(need);
+                    b.set(cap);
+                });
+                b.get(cap);
+                b.i32(4);
+                b.op(Op::I32LtU);
+                b.if_(|b| {
+                    b.i32(4);
+                    b.set(cap);
+                });
+            },
+        );
+        b.get(cap);
+        b.get(a);
+        b.load(Mem::I32, DROP);
+        b.call(self.arr_alloc);
+        b.tee(c);
+        b.get(len);
+        b.store(Mem::I32, ARR_LEN);
+        b.get(c);
+        b.i32(ARR_ELEMS as i32);
+        b.op(Op::I32Add);
+        b.get(a);
+        b.i32(ARR_ELEMS as i32);
+        b.op(Op::I32Add);
+        b.get(len);
+        b.i32(8);
+        b.op(Op::I32Mul);
+        b.emit(Instr::MemoryCopy);
+        b.get(rc);
+        b.i32(1);
+        b.op(Op::I32GtU);
+        b.if_else(
+            BlockType::Empty,
+            |b| {
+                // Shared: the copy needs its own references.
+                b.get(ptrs);
+                b.if_(|b| {
+                    b.while_(
+                        |b| {
+                            b.get(i);
+                            b.get(len);
+                            b.op(Op::I32LtU);
+                        },
+                        |b, _, _| {
+                            b.get(c);
+                            b.get(i);
+                            b.i32(8);
+                            b.op(Op::I32Mul);
+                            b.op(Op::I32Add);
+                            b.load(Mem::I32, ARR_ELEMS);
+                            b.call(self.retain);
+                            b.get(i);
+                            b.i32(1);
+                            b.op(Op::I32Add);
+                            b.set(i);
+                        },
+                    );
+                });
+                b.get(a);
+                b.get(rc);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.store(Mem::I32, RC);
+            },
+            |b| {
+                // Ours alone: the elements moved, free the old block.
+                b.get(a);
+                b.call(self.free);
+            },
+        );
+        b.get(c);
+        b.finish("rt_arr_reserve", None)
+    }
+
+    fn arr_ptr_drop_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[]);
+        let i = b.local(I32);
+        b.while_(
+            |b| {
+                b.get(i);
+                b.get(0);
+                b.load(Mem::I32, ARR_LEN);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(0);
+                b.get(i);
+                b.i32(8);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, ARR_ELEMS);
+                b.call(self.release);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+            },
+        );
+        b.finish("rt_arr_ptr_drop", None)
     }
 
     /// `weak_of(object) -> cell`: the object's weak cell (+1), made on

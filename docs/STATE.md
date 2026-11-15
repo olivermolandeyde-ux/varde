@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 9 i `docs/milestones/v4.md` (lister, ordbøker, områder, `@builtin`-funksjoner)
-- **Sist gjort:** oppgave 7 og 8: structs/klasser/`weak`, enums med og uten data, `match` med alle mønstre (unntatt `is`), tupler, Optional (`if let`, `guard let`, `while let`, `??`, `!`, `?.`, `== nil`, smart cast). Kjøretestene `optionals` og `enums`; `weak` leses som nil når objektet er borte.
-- **Neste steg:** lister (`[T]`, indeksering med felle, `leggTil`, `antall`, `for`), ordbøker, `Range`-verdier, så resten av `@builtin`-funksjonene i `std/`. Da kjører eksempel 05, 08 og 12.
+- **Oppgave:** 10 i `docs/milestones/v4.md` (closures), deretter resten av 9 (`map`, `filter`, `fold`, `flatMap`, `alle`, `Range`-verdier)
+- **Sist gjort:** oppgave 9 nesten ferdig: lister (copy-on-write, indeks med felle, `leggTil`, `fjernSiste`, `sortert`, `nummerert`, `sammen`), ordbøker (par-liste i innsettingsrekkefølge), `for` over dem, tekstform for sammensatte verdier (D26), tekstmetoder, `Int("..")`/`Float("..")`, `as?` mellom heltall. Eksempel 05, 08, 12 og 22 kjører. Kjøretestene `collections` og `text_methods`.
+- **Neste steg:** closures med fangede variabler (fanges som referanse, spec §6: variabelen legges i en boks når en closure fanger den), funksjonsverdier, kall via tabell. Så `map`/`filter`/`fold` m.fl. og `Range`-verdier.
 - **Blokkert:** ingenting
 
 ## Husk

@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// String methods, numbers from text, wrapping arithmetic, `as?`.
+fn main() {
+    let t = "Ærlig talt, øl"
+    print("\(t.antall) \(t.bytes.antall) \(t.erTom) \("".erTom)")
+    print(t.store())
+    print(t.små())
+    print("\(t.inneholder("talt")) \(t.inneholder("Talt")) \(t.starterMed("Ær")) \(t.starterMed("talt")) \("".inneholder(""))")
+    print("\("x;y;z".splitt(";")) \(";".splitt(";")) \("abc".splitt(""))")
+    print("ha".gjentatt(3) + "!" + "x".gjentatt(0))
+    print("\(Int("-17") ?? 0) \(Int("+5") ?? 0) \(Int("12a") ?? -1) \(Int("") ?? -2) \(Int("9223372036854775808") ?? -3) \(Int("-9223372036854775808") ?? 0)")
+    print("\(Int8("200") ?? 0) \(UInt8("200") ?? 0) \(Float("2.5e2") ?? 0.0) \(Float("-0.125") ?? 0.0) \(Float("1.") ?? 0.0) \(Float("x") ?? -1.0)")
+    for c in "7a" {
+        print("\(c.siffer ?? -1)")
+    }
+    let m = 9223372036854775807
+    let u: UInt32 = 4000000000
+    print("\(Int.fra("33") ?? 0) \(m.omsluttPluss(1)) \(u.omsluttGange(2))")
+    let big = 300
+    print("\(big as? UInt8 == nil) \((big as? Int16) ?? 0)")
+}

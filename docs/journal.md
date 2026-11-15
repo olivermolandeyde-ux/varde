@@ -73,3 +73,9 @@
 - `weak`-felt holder objektets svake celle; `free` nuller cellen. Lekkasjetest: sterk sykel lekker 2 objekter (som spec sier), med `weak` 0.
 - Enums uten data er bare casenummeret (`i32`); med data en blokk med case og felt. `match` tester først og binder etterpå, så et mislykket mønster aldri må rydde. Variabler fra `if let` deklareres og nulles først, så en senere betingelse som feiler kan slippe dem.
 - Fire nye kjøretester (structs, klasser, Optional, enums) med forventet utdata regnet for hånd; alle stemte første gang, også lekkasjesjekken.
+
+## 2026-11-15 – V4 Kodegenerering (del 3)
+- Lister er blokker med lengde, kapasitet og 8-byte-plasser; `arr_reserve` gir en unik blokk med plass (kopierer en delt, dobler en full). Ordbøker er lister av `(nøkkel, verdi)`-par: enkelt og deterministisk, men lineært oppslag (notert i STUBS).
+- D26: tekstform for sammensatte verdier. En tekstfunksjon lages per type ved behov.
+- Tekstmetoder og tall fra tekst er runtime-funksjoner. Utdata fra eksempel 22 (FNV-hash) sjekket mot en uavhengig utregning i Python.
+- To nye kjøretester (lister/ordbøker, tekstmetoder) med håndregnet forventning; begge stemte første gang.
