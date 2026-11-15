@@ -372,6 +372,58 @@ impl Asm {
         self.modrm_rr(xmm, gpr);
     }
 
+    /// An SSE instruction with no mandatory prefix, such as `ucomiss`,
+    /// `andps` or `xorps`.
+    fn sse_np(&mut self, opcode: u8, reg: u8, rm: u8) {
+        self.rex(false, reg, rm);
+        self.emit(0x0F);
+        self.emit(opcode);
+        self.modrm_rr(reg, rm);
+    }
+
+    /// A scalar-single instruction such as `addss`, `sqrtss` or `movss`.
+    fn ss(&mut self, opcode: u8, dst: u8, src: u8) {
+        self.sse_rr(0xF3, opcode, dst, src);
+    }
+
+    fn movss_load(&mut self, dst: u8, base: u8, disp: i32) {
+        self.emit(0xF3);
+        self.rex(false, dst, base);
+        self.emit(0x0F);
+        self.emit(0x10);
+        self.modrm_mem(dst, base, disp);
+    }
+
+    fn movss_store(&mut self, src: u8, base: u8, disp: i32) {
+        self.emit(0xF3);
+        self.rex(false, src, base);
+        self.emit(0x0F);
+        self.emit(0x11);
+        self.modrm_mem(src, base, disp);
+    }
+
+    fn ucomiss(&mut self, a: u8, b: u8) {
+        self.sse_np(0x2E, a, b);
+    }
+
+    /// `movd xmm, r32` and `movd r32, xmm`: the bits of a single float. The
+    /// upper bits of the float register are cleared on the way in.
+    fn movd_xmm_gpr(&mut self, xmm: u8, gpr: u8) {
+        self.emit(0x66);
+        self.rex(false, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x6E);
+        self.modrm_rr(xmm, gpr);
+    }
+
+    fn movd_gpr_xmm(&mut self, gpr: u8, xmm: u8) {
+        self.emit(0x66);
+        self.rex(false, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x7E);
+        self.modrm_rr(xmm, gpr);
+    }
+
     /// A packed-double instruction, used for the bit tricks behind `abs`,
     /// `neg` and the equal case of `min`/`max`.
     fn pd(&mut self, opcode: u8, dst: u8, src: u8) {
@@ -639,9 +691,6 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
 }
 
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
-    if fun.ty.params.contains(&ValType::F32) || fun.ty.results.contains(&ValType::F32) {
-        return Err(Unsupported::new("an f32 argument or result"));
-    }
     // No SSE register is allocatable: a float value lives in its frame slot
     // and passes through the scratch registers (D50).
     let alloc = regalloc::allocate_with(fun, regalloc::INT_REGISTERS, 0);
@@ -722,17 +771,13 @@ fn encode_inst(
     inst: &crate::Inst,
     imports: u32,
 ) -> Result<(), Unsupported> {
-    if inst
-        .dst_ty
-        .iter()
-        .chain(inst.src.iter().map(|r| &ctx.alloc.types[r.0 as usize]))
-        .any(|t| *t == ValType::F32)
-    {
-        return Err(Unsupported::new("an f32 value"));
-    }
     match &inst.op {
         Op::Const(c) => match c {
-            Const::F32(_) => return Err(Unsupported::new("an f32 constant")),
+            Const::F32(bits) => {
+                asm.mov_imm(RAX, *bits as i64, false);
+                asm.movd_xmm_gpr(XMM_A, RAX);
+                ctx.write_float(asm, inst.dst[0], XMM_A);
+            }
             Const::F64(v) => {
                 asm.mov_imm(RAX, *v as i64, true);
                 asm.movq_xmm_gpr(XMM_A, RAX);
@@ -846,10 +891,7 @@ fn compare(op: u8) -> Option<u8> {
 }
 
 fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
-    if (0x8B..=0x98).contains(&op) {
-        return Err(Unsupported::new("an f32 operation"));
-    }
-    if (0x99..=0xA6).contains(&op) || (0x61..=0x66).contains(&op) {
+    if (0x5B..=0x66).contains(&op) || (0x8B..=0xA6).contains(&op) {
         return encode_float_num(asm, ctx, inst, op);
     }
     // 0xA7, 0xAC and 0xAD are the integer ones and stay below.
@@ -1088,12 +1130,24 @@ fn encode_float_num(
     inst: &crate::Inst,
     op: u8,
 ) -> Result<(), Unsupported> {
+    // The single-precision opcodes sit 6 (comparisons) or 14 (the rest) below
+    // their double counterparts, in the same order, so one table serves both.
+    let single = op < 0x61 || (0x8B..=0x98).contains(&op);
+    let op = match op {
+        0x5B..=0x60 => op + 6,
+        0x8B..=0x98 => op + 14,
+        other => other,
+    };
     let dst = inst.dst[0];
     match op {
         0x61..=0x66 => {
             ctx.read_float(asm, inst.src[0], XMM_A);
             ctx.read_float(asm, inst.src[1], XMM_B);
-            asm.ucomisd(XMM_A, XMM_B);
+            if single {
+                asm.ucomiss(XMM_A, XMM_B);
+            } else {
+                asm.ucomisd(XMM_A, XMM_B);
+            }
             match op {
                 // equal and ordered
                 0x61 => ordered(asm, 0x4, 0x21),
@@ -1109,11 +1163,10 @@ fn encode_float_num(
                 // below or equal, and ordered
                 0x65 => ordered(asm, 0x6, 0x21),
                 // above or equal
-                0x66 => {
+                _ => {
                     asm.setcc(0x3);
                     asm.movzx8(RAX);
                 }
-                _ => unreachable!(),
             }
             ctx.write(asm, dst, RAX);
             return Ok(());
@@ -1121,18 +1174,29 @@ fn encode_float_num(
         0x99 | 0x9A => {
             // `abs` clears the sign bit, `neg` flips it.
             ctx.read_float(asm, inst.src[0], XMM_A);
-            let mask: i64 = if op == 0x99 {
-                0x7FFF_FFFF_FFFF_FFFF
+            if single {
+                let mask: i64 = if op == 0x99 { 0x7FFF_FFFF } else { 0x8000_0000 };
+                asm.mov_imm(RAX, mask, false);
+                asm.movd_xmm_gpr(XMM_B, RAX);
+                asm.sse_np(if op == 0x99 { 0x54 } else { 0x56 }, XMM_A, XMM_B);
             } else {
-                i64::MIN
-            };
-            asm.mov_imm(RAX, mask, true);
-            asm.movq_xmm_gpr(XMM_B, RAX);
-            asm.pd(if op == 0x99 { 0x54 } else { 0x57 }, XMM_A, XMM_B);
+                let mask: i64 = if op == 0x99 {
+                    0x7FFF_FFFF_FFFF_FFFF
+                } else {
+                    i64::MIN
+                };
+                asm.mov_imm(RAX, mask, true);
+                asm.movq_xmm_gpr(XMM_B, RAX);
+                asm.pd(if op == 0x99 { 0x54 } else { 0x57 }, XMM_A, XMM_B);
+            }
         }
         0x9F => {
             ctx.read_float(asm, inst.src[0], XMM_A);
-            asm.sd(0x51, XMM_A, XMM_A);
+            if single {
+                asm.ss(0x51, XMM_A, XMM_A);
+            } else {
+                asm.sd(0x51, XMM_A, XMM_A);
+            }
         }
         0xA0..=0xA3 => {
             let opcode = match op {
@@ -1143,12 +1207,20 @@ fn encode_float_num(
             };
             ctx.read_float(asm, inst.src[0], XMM_A);
             ctx.read_float(asm, inst.src[1], XMM_B);
-            asm.sd(opcode, XMM_A, XMM_B);
+            if single {
+                asm.ss(opcode, XMM_A, XMM_B);
+            } else {
+                asm.sd(opcode, XMM_A, XMM_B);
+            }
         }
         0xA4 | 0xA5 => {
             ctx.read_float(asm, inst.src[0], XMM_A);
             ctx.read_float(asm, inst.src[1], XMM_B);
-            asm.ucomisd(XMM_A, XMM_B);
+            if single {
+                asm.ucomiss(XMM_A, XMM_B);
+            } else {
+                asm.ucomisd(XMM_A, XMM_B);
+            }
             let take_b = asm.label();
             let unordered = asm.label();
             let done = asm.label();
@@ -1160,19 +1232,58 @@ fn encode_float_num(
             if op == 0xA4 {
                 asm.jcc_label(0x2, done);
                 asm.jcc_label(0x7, take_b);
-                asm.pd(0x56, XMM_A, XMM_B);
+                if single {
+                    asm.sse_np(0x56, XMM_A, XMM_B);
+                } else {
+                    asm.pd(0x56, XMM_A, XMM_B);
+                }
             } else {
                 asm.jcc_label(0x7, done);
                 asm.jcc_label(0x2, take_b);
-                asm.pd(0x54, XMM_A, XMM_B);
+                if single {
+                    asm.sse_np(0x54, XMM_A, XMM_B);
+                } else {
+                    asm.pd(0x54, XMM_A, XMM_B);
+                }
             }
             asm.jmp_label(done);
             asm.place(take_b);
-            asm.movsd_rr(XMM_A, XMM_B);
+            if single {
+                asm.ss(0x10, XMM_A, XMM_B);
+            } else {
+                asm.movsd_rr(XMM_A, XMM_B);
+            }
             asm.jmp_label(done);
             asm.place(unordered);
-            asm.sd(0x58, XMM_A, XMM_B);
+            if single {
+                asm.ss(0x58, XMM_A, XMM_B);
+            } else {
+                asm.sd(0x58, XMM_A, XMM_B);
+            }
             asm.place(done);
+        }
+        // The sign comes from the second operand, so the bits are taken apart:
+        // keep the magnitude of the first and the sign of the second.
+        0xA6 => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            ctx.read_float(asm, inst.src[1], XMM_B);
+            if single {
+                asm.movd_gpr_xmm(RAX, XMM_A);
+                asm.movd_gpr_xmm(RCX, XMM_B);
+                asm.alu_imm32(4, RAX, 0x7FFF_FFFF, false);
+                asm.alu_imm32(4, RCX, i32::MIN, false);
+                asm.alu(0x09, RAX, RCX, false);
+                asm.movd_xmm_gpr(XMM_A, RAX);
+            } else {
+                asm.movq_gpr_xmm(RAX, XMM_A);
+                asm.movq_gpr_xmm(RCX, XMM_B);
+                asm.mov_imm(RDX, 0x7FFF_FFFF_FFFF_FFFF, true);
+                asm.alu(0x21, RAX, RDX, true);
+                asm.mov_imm(RDX, i64::MIN, true);
+                asm.alu(0x21, RCX, RDX, true);
+                asm.alu(0x09, RAX, RCX, true);
+                asm.movq_xmm_gpr(XMM_A, RAX);
+            }
         }
         _ => return Err(Unsupported::new("this float operation")),
     }
@@ -1274,7 +1385,12 @@ fn encode_load(
         LoadOp::I64U16 => (2, false, true),
         LoadOp::I64S32 => (4, true, true),
         LoadOp::I64U32 => (4, false, true),
-        LoadOp::F32 => return Err(Unsupported::new("an f32 load")),
+        LoadOp::F32 => {
+            address(asm, ctx, inst.src[0], mem.offset, 4);
+            asm.movss_load(XMM_A, R11, 0);
+            ctx.write_float(asm, inst.dst[0], XMM_A);
+            return Ok(());
+        }
         LoadOp::F64 => {
             address(asm, ctx, inst.src[0], mem.offset, 8);
             asm.movsd_load(XMM_A, R11, 0);
@@ -1307,7 +1423,12 @@ fn encode_store(
         StoreOp::I64 => 8,
         StoreOp::I32_8 | StoreOp::I64_8 => 1,
         StoreOp::I32_16 | StoreOp::I64_16 => 2,
-        StoreOp::F32 => return Err(Unsupported::new("an f32 store")),
+        StoreOp::F32 => {
+            address(asm, ctx, inst.src[0], mem.offset, 4);
+            ctx.read_float(asm, inst.src[1], XMM_A);
+            asm.movss_store(XMM_A, R11, 0);
+            return Ok(());
+        }
         StoreOp::F64 => {
             address(asm, ctx, inst.src[0], mem.offset, 8);
             ctx.read_float(asm, inst.src[1], XMM_A);

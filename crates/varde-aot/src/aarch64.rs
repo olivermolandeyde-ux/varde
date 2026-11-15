@@ -305,43 +305,42 @@ impl Asm {
         self.emit(0xFD00_0000 | ((offset >> 3) << 10) | ((rn as u32) << 5) | rt as u32);
     }
 
-    fn fadd_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_2800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    /// A two-operand scalar float instruction, given its single-precision
+    /// base: setting bit 22 gives the double form. An `s` register is the low
+    /// half of the `d` register with the same number, so the allocator's float
+    /// registers serve both widths.
+    fn fp2(&mut self, single: bool, base: u32, rd: u8, rn: u8, rm: u8) {
+        let base = if single { base } else { base | 0x0040_0000 };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
     }
 
-    fn fsub_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_3800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    /// A one-operand scalar float instruction.
+    fn fp1(&mut self, single: bool, base: u32, rd: u8, rn: u8) {
+        let base = if single { base } else { base | 0x0040_0000 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
     }
 
-    fn fmul_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_0800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    /// `fcmp Sn, Sm` and `fcmp Dn, Dm`.
+    fn fcmp(&mut self, single: bool, rn: u8, rm: u8) {
+        let base = if single { 0x1E20_2000u32 } else { 0x1E60_2000 };
+        self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5));
     }
 
-    fn fdiv_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_1800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    /// `fmov Sd, Wn` and `fmov Wd, Sn`: the bits of a single.
+    fn fmov_s_w(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E27_0000 | ((rn as u32) << 5) | rd as u32);
     }
 
-    fn fmax_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_4800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    fn fmov_w_s(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E26_0000 | ((rn as u32) << 5) | rd as u32);
     }
 
-    fn fmin_d(&mut self, rd: u8, rn: u8, rm: u8) {
-        self.emit(0x1E60_5800 | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
+    fn ldr_s(&mut self, rt: u8, rn: u8) {
+        self.emit(0xBD40_0000 | ((rn as u32) << 5) | rt as u32);
     }
 
-    /// `fsqrt Dd, Dn`.
-    fn fsqrt_d(&mut self, rd: u8, rn: u8) {
-        self.emit(0x1E61_C000 | ((rn as u32) << 5) | rd as u32);
-    }
-
-    /// `fabs Dd, Dn`.
-    fn fabs_d(&mut self, rd: u8, rn: u8) {
-        self.emit(0x1E60_C000 | ((rn as u32) << 5) | rd as u32);
-    }
-
-    /// `fneg Dd, Dn`.
-    fn fneg_d(&mut self, rd: u8, rn: u8) {
-        self.emit(0x1E61_4000 | ((rn as u32) << 5) | rd as u32);
+    fn str_s(&mut self, rt: u8, rn: u8) {
+        self.emit(0xBD00_0000 | ((rn as u32) << 5) | rt as u32);
     }
 
     /// `fcmp Dn, Dm`, which sets the flags the `cset` conditions read.
@@ -635,10 +634,6 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
 }
 
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
-    let f32_anywhere = |t: &ValType| *t == ValType::F32;
-    if fun.ty.params.iter().any(f32_anywhere) || fun.ty.results.iter().any(f32_anywhere) {
-        return Err(Unsupported::new("an f32 argument or result"));
-    }
     let alloc = regalloc::allocate(fun);
     let mut saved: Vec<Saved> = Vec::new();
     for (i, p) in alloc.regs.iter().enumerate() {
@@ -720,15 +715,17 @@ fn encode_inst(
     inst: &crate::Inst,
     imports: u32,
 ) -> Result<(), Unsupported> {
-    if inst.dst_ty.contains(&ValType::F32) {
-        return Err(Unsupported::new("an f32 value"));
-    }
     match &inst.op {
         Op::Const(c) => {
             let (v, wide) = match c {
                 Const::I32(v) => (*v as u32 as u64, false),
                 Const::I64(v) => (*v as u64, true),
-                Const::F32(_) => return Err(Unsupported::new("an f32 constant")),
+                Const::F32(bits) => {
+                    asm.mov_imm(SCRATCH2, *bits as u64, false);
+                    asm.fmov_s_w(FSCRATCH, SCRATCH2);
+                    ctx.write_float(asm, inst.dst[0], FSCRATCH);
+                    return Ok(());
+                }
                 Const::F64(bits) => {
                     asm.mov_imm(SCRATCH2, *bits, true);
                     asm.fmov_d_x(FSCRATCH, SCRATCH2);
@@ -848,49 +845,11 @@ fn compare(op: u8) -> Option<u8> {
 
 fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<(), Unsupported> {
     let dst = inst.dst[0];
-    if (0x61..=0x66).contains(&op) {
-        // f64 comparisons. `fcmp` sets V for an unordered pair, so `lt` and
-        // `le` compare the operands the other way round: then GT and GE are
-        // false for NaN, which is what the specification says.
-        ctx.read_float_into(asm, inst.src[0], FSCRATCH);
-        ctx.read_float_into(asm, inst.src[1], FSCRATCH2);
-        let (lhs, rhs, cond) = match op {
-            0x61 => (FSCRATCH, FSCRATCH2, EQ),
-            0x62 => (FSCRATCH, FSCRATCH2, NE),
-            0x63 => (FSCRATCH2, FSCRATCH, GT),
-            0x64 => (FSCRATCH, FSCRATCH2, GT),
-            0x65 => (FSCRATCH2, FSCRATCH, GE),
-            _ => (FSCRATCH, FSCRATCH2, GE),
-        };
-        asm.fcmp_d(lhs, rhs);
-        asm.cset(SCRATCH2, cond, false);
-        ctx.write(asm, dst, SCRATCH2);
-        return Ok(());
+    if (0x5B..=0x66).contains(&op) || (0x8B..=0xA6).contains(&op) {
+        return encode_float_num(asm, ctx, inst, op);
     }
     if (0xA8..=0xBF).contains(&op) && op != 0xAC && op != 0xAD {
         return encode_convert(asm, ctx, inst, op);
-    }
-    if (0x99..=0xA6).contains(&op) {
-        ctx.read_float_into(asm, inst.src[0], FSCRATCH);
-        match op {
-            0x99 => asm.fabs_d(FSCRATCH, FSCRATCH),
-            0x9A => asm.fneg_d(FSCRATCH, FSCRATCH),
-            0x9F => asm.fsqrt_d(FSCRATCH, FSCRATCH),
-            _ => {
-                ctx.read_float_into(asm, inst.src[1], FSCRATCH2);
-                match op {
-                    0xA0 => asm.fadd_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    0xA1 => asm.fsub_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    0xA2 => asm.fmul_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    0xA3 => asm.fdiv_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    0xA4 => asm.fmin_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    0xA5 => asm.fmax_d(FSCRATCH, FSCRATCH, FSCRATCH2),
-                    _ => return Err(Unsupported::new("f64.copysign")),
-                }
-            }
-        }
-        ctx.write_float(asm, dst, FSCRATCH);
-        return Ok(());
     }
     if ctx.is_float(inst.src[0]) || ctx.is_float(dst) {
         return Err(Unsupported::new("this float operation"));
@@ -1070,7 +1029,12 @@ fn encode_load(
         LoadOp::I64U16 => (2, false, true),
         LoadOp::I64S32 => (4, true, true),
         LoadOp::I64U32 => (4, false, true),
-        LoadOp::F32 => return Err(Unsupported::new("an f32 load")),
+        LoadOp::F32 => {
+            address(asm, ctx, inst.src[0], mem.offset, 4);
+            asm.ldr_s(FSCRATCH, SCRATCH3);
+            ctx.write_float(asm, inst.dst[0], FSCRATCH);
+            return Ok(());
+        }
         LoadOp::F64 => {
             address(asm, ctx, inst.src[0], mem.offset, 8);
             asm.ldr_d(FSCRATCH, SCRATCH3, 0);
@@ -1102,7 +1066,12 @@ fn encode_store(
         StoreOp::I64 => 8,
         StoreOp::I32_8 | StoreOp::I64_8 => 1,
         StoreOp::I32_16 | StoreOp::I64_16 => 2,
-        StoreOp::F32 => return Err(Unsupported::new("an f32 store")),
+        StoreOp::F32 => {
+            address(asm, ctx, inst.src[0], mem.offset, 4);
+            ctx.read_float_into(asm, inst.src[1], FSCRATCH);
+            asm.str_s(FSCRATCH, SCRATCH3);
+            return Ok(());
+        }
         StoreOp::F64 => {
             address(asm, ctx, inst.src[0], mem.offset, 8);
             ctx.read_float_into(asm, inst.src[1], FSCRATCH);
@@ -1254,6 +1223,88 @@ fn encode_host_call(
     if let Some(dst) = inst.dst.first() {
         ctx.write(asm, *dst, 0);
     }
+    Ok(())
+}
+
+/// The float instructions in both widths: `abs`, `neg`, `sqrt`, the arithmetic,
+/// `min`/`max`, `copysign` and the six comparisons. The single-precision
+/// opcodes are packed 6 or 14 below their double counterparts in the same
+/// order, so one table serves both.
+fn encode_float_num(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    op: u8,
+) -> Result<(), Unsupported> {
+    let single = op < 0x61 || (0x8B..=0x98).contains(&op);
+    let op = match op {
+        0x5B..=0x60 => op + 6,
+        0x8B..=0x98 => op + 14,
+        other => other,
+    };
+    let dst = inst.dst[0];
+    if op <= 0x66 {
+        // `fcmp` sets V for an unordered pair, so `lt` and `le` compare the
+        // operands the other way round: then GT and GE are false for NaN,
+        // which is what the specification says.
+        ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+        ctx.read_float_into(asm, inst.src[1], FSCRATCH2);
+        let (lhs, rhs, cond) = match op {
+            0x61 => (FSCRATCH, FSCRATCH2, EQ),
+            0x62 => (FSCRATCH, FSCRATCH2, NE),
+            0x63 => (FSCRATCH2, FSCRATCH, GT),
+            0x64 => (FSCRATCH, FSCRATCH2, GT),
+            0x65 => (FSCRATCH2, FSCRATCH, GE),
+            _ => (FSCRATCH, FSCRATCH2, GE),
+        };
+        asm.fcmp(single, lhs, rhs);
+        asm.cset(SCRATCH2, cond, false);
+        ctx.write(asm, dst, SCRATCH2);
+        return Ok(());
+    }
+    ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+    match op {
+        0x99 => asm.fp1(single, 0x1E20_C000, FSCRATCH, FSCRATCH),
+        0x9A => asm.fp1(single, 0x1E21_4000, FSCRATCH, FSCRATCH),
+        0x9F => asm.fp1(single, 0x1E21_C000, FSCRATCH, FSCRATCH),
+        _ => {
+            ctx.read_float_into(asm, inst.src[1], FSCRATCH2);
+            match op {
+                0xA0 => asm.fp2(single, 0x1E20_2800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                0xA1 => asm.fp2(single, 0x1E20_3800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                0xA2 => asm.fp2(single, 0x1E20_0800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                0xA3 => asm.fp2(single, 0x1E20_1800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                0xA4 => asm.fp2(single, 0x1E20_5800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                0xA5 => asm.fp2(single, 0x1E20_4800, FSCRATCH, FSCRATCH, FSCRATCH2),
+                // The sign comes from the second operand, so the bits are
+                // taken apart: keep the magnitude of the first and the sign of
+                // the second.
+                0xA6 => {
+                    if single {
+                        asm.fmov_w_s(SCRATCH2, FSCRATCH);
+                        asm.mov_imm(SCRATCH3, 0x7FFF_FFFF, false);
+                        asm.logic_reg(0, SCRATCH2, SCRATCH2, SCRATCH3, false);
+                        asm.fmov_w_s(SCRATCH4, FSCRATCH2);
+                        asm.mov_imm(SCRATCH3, 0x8000_0000, false);
+                        asm.logic_reg(0, SCRATCH4, SCRATCH4, SCRATCH3, false);
+                        asm.logic_reg(1, SCRATCH2, SCRATCH2, SCRATCH4, false);
+                        asm.fmov_s_w(FSCRATCH, SCRATCH2);
+                    } else {
+                        asm.fmov_x_d(SCRATCH2, FSCRATCH);
+                        asm.mov_imm(SCRATCH3, 0x7FFF_FFFF_FFFF_FFFF, true);
+                        asm.logic_reg(0, SCRATCH2, SCRATCH2, SCRATCH3, true);
+                        asm.fmov_x_d(SCRATCH4, FSCRATCH2);
+                        asm.mov_imm(SCRATCH3, i64::MIN as u64, true);
+                        asm.logic_reg(0, SCRATCH4, SCRATCH4, SCRATCH3, true);
+                        asm.logic_reg(1, SCRATCH2, SCRATCH2, SCRATCH4, true);
+                        asm.fmov_d_x(FSCRATCH, SCRATCH2);
+                    }
+                }
+                _ => return Err(Unsupported::new("this float operation")),
+            }
+        }
+    }
+    ctx.write_float(asm, dst, FSCRATCH);
     Ok(())
 }
 

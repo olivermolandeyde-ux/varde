@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 godt i gang
-- **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64` på begge arkitekturer, vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: `f32`, `copysign` og koblingen mot `varde-wasm`-instansen
-- **Sist gjort:** tallkonverteringene er kodet på begge arkitekturer (D53): trunc med NaN- og områdesjekk og fellekode 4, `convert` med usignert 64-bits via halvering og dobling, og `reinterpret`. Testene dekker ti konverteringer og seks felle-tilfeller på hver backend. 69 tester grønne. Hele `just ci` er grønn (fuzz-røyktest, benchmark og trege vertstester med)
-- **Neste steg:** `f32` og `copysign`, som er det siste som mangler i oppgave 7 før koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
+- **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64`, `f32` og `copysign` (D49–D50, D54), vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: koblingen mot `varde-wasm`-instansen. `ceil`/`floor`/`trunc`/`nearest` og resten av `f32`-konverteringene står i `docs/STUBS.md`
+- **Sist gjort:** `f32` og `copysign` er kodet på begge arkitekturer (D54) med tre nye tester på hver backend; 75 tester i `varde-aot` grønne, clippy `-D warnings` og `just nostd` grønne. Tidligere i runden: tallkonverteringene (D53) og API-filene bumpet fra kontrakt 0.3 til 0.5, så `all_api_files_parse` er grønn
+- **Neste steg:** `ceil`/`floor`/`trunc`/`nearest`, `promote`/`demote` og `f32`-konverteringene (D54), deretter koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk
@@ -24,6 +24,6 @@ STATUS: CONTINUE
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
-- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), `f64` kodes på begge arkitekturer (D49, D50) og importerte funksjoner kalles gjennom vertskalltabellen (D51). `f32` og `copysign` mangler, så hele Varde-korpuset kan ennå ikke kodes.
+- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), `f64` kodes på begge arkitekturer (D49, D50) og importerte funksjoner kalles gjennom vertskalltabellen (D51). de fire avrundingsopkodene og `f32`-konverteringene mangler fortsatt, så hele Varde-korpuset kan ennå ikke kodes.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

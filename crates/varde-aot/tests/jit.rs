@@ -968,6 +968,131 @@ mod arm64 {
         }
     }
 
+    fn f32c(v: f32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::F32(v.to_bits())),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    fn f32op(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    fn f32one(op: u8, a: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    #[test]
+    fn single_precision_floats_run() {
+        // (3.5 + 1.0) * 2.0 - 4.0 = 5.0, and 5.0 / 5.0 = 1.0. The division of
+        // 7 by 3 is compared with what Rust rounds the same operation to.
+        let mut insts = vec![
+            f32c(3.5, 10),
+            f32c(1.0, 11),
+            f32op(0x92, 10, 11, 12), // add
+            f32c(2.0, 13),
+            f32op(0x94, 12, 13, 14), // mul
+            f32c(4.0, 15),
+            f32op(0x93, 14, 15, 16), // sub
+            f32c(5.0, 17),
+            f32op(0x95, 16, 17, 18), // div
+            f32c(1.0, 19),
+            fcmp(0x5B, 18, 19, 20),
+            f32c(7.0, 21),
+            f32c(3.0, 22),
+            f32op(0x95, 21, 22, 23),
+            f32c(7.0f32 / 3.0f32, 24),
+            fcmp(0x5B, 23, 24, 25),
+        ];
+        insts.push(num(0x6A, 20, 25, 26));
+        assert_eq!(call(&one(insts, 26), &[]), 2);
+    }
+
+    #[test]
+    fn single_precision_unary_min_max_and_copysign() {
+        // 2.5 + (-2.5) + 2 + 3 + 2 = 7, then copysign(7, -2) = -7.
+        let mut insts = vec![
+            f32c(-2.5, 10),
+            f32one(0x8B, 10, 11), // abs
+            f32c(2.5, 12),
+            f32one(0x8C, 12, 13), // neg
+            f32op(0x92, 11, 13, 14),
+            f32c(3.0, 15),
+            f32c(2.0, 16),
+            f32op(0x96, 15, 16, 17), // min
+            f32op(0x97, 15, 16, 18), // max
+            f32op(0x92, 17, 18, 19),
+            f32c(4.0, 20),
+            f32one(0x91, 20, 21), // sqrt
+            f32op(0x92, 14, 19, 22),
+            f32op(0x92, 22, 21, 23),
+            f32c(-2.0, 24),
+            f32op(0x98, 23, 24, 25), // copysign
+            f32c(-7.0, 26),
+            fcmp(0x5B, 25, 26, 27),
+        ];
+        // The double form of copysign takes its sign from the second operand.
+        insts.push(f64c(-3.5, 30));
+        insts.push(f64c(2.0, 31));
+        insts.push(fop(0xA6, 30, 31, 32));
+        insts.push(f64c(3.5, 33));
+        insts.push(fcmp(0x61, 32, 33, 34));
+        insts.push(num(0x6A, 27, 34, 35));
+        assert_eq!(call(&one(insts, 35), &[]), 2);
+    }
+
+    #[test]
+    fn single_precision_floats_travel_through_memory() {
+        let mut insts = vec![
+            konst(0, 10),
+            f32c(2.5, 11),
+            Inst {
+                op: Op::Store(
+                    StoreOp::F32,
+                    MemArg {
+                        align: 0,
+                        offset: 4,
+                    },
+                ),
+                src: vec![Reg(10), Reg(11)],
+                dst: Vec::new(),
+                dst_ty: Vec::new(),
+            },
+            Inst {
+                op: Op::Load(
+                    LoadOp::F32,
+                    MemArg {
+                        align: 0,
+                        offset: 4,
+                    },
+                ),
+                src: vec![Reg(10)],
+                dst: vec![Reg(12)],
+                dst_ty: vec![ValType::F32],
+            },
+            f32c(2.5, 13),
+            fcmp(0x5B, 12, 13, 14),
+            f32op(0x92, 12, 12, 15),
+            f32c(5.0, 16),
+            fcmp(0x5B, 15, 16, 17),
+        ];
+        insts.push(num(0x6A, 14, 17, 18));
+        assert_eq!(call(&one(insts, 18), &[]), 2);
+    }
+
     fn f64c(v: f64, dst: u32) -> Inst {
         Inst {
             op: Op::Const(Const::F64(v.to_bits())),

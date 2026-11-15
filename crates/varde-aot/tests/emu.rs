@@ -356,11 +356,12 @@ impl Emu<'_> {
         let mut first = self.byte();
         let mut size16 = false;
         let mut f2 = false;
+        let mut f3 = false;
         while matches!(first, 0x66 | 0xF2 | 0xF3) {
             match first {
                 0x66 => size16 = true,
                 0xF2 => f2 = true,
-                _ => {}
+                _ => f3 = true,
             }
             first = self.byte();
         }
@@ -441,6 +442,41 @@ impl Emu<'_> {
                     }
                     return Ok(Step::Next);
                 }
+                0x10 | 0x11 if f3 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    if second == 0x10 {
+                        let bits = self.xmm_bits(rm) & 0xFFFF_FFFF;
+                        self.xmm[reg as usize] = bits;
+                    } else {
+                        let bits = self.xmm[reg as usize] & 0xFFFF_FFFF;
+                        match rm {
+                            Operand::Reg(n) => self.xmm[n as usize] = bits,
+                            _ => self.write_bytes(rm, bits, 4),
+                        }
+                    }
+                    return Ok(Step::Next);
+                }
+                0x51 if f3 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f32::from_bits(self.xmm_bits(rm) as u32);
+                    self.xmm[reg as usize] = a.sqrt().to_bits() as u64;
+                    return Ok(Step::Next);
+                }
+                0x58 | 0x59 | 0x5C | 0x5D | 0x5E | 0x5F if f3 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f32::from_bits(self.xmm[reg as usize] as u32);
+                    let b = f32::from_bits(self.xmm_bits(rm) as u32);
+                    let v = match second {
+                        0x58 => a + b,
+                        0x59 => a * b,
+                        0x5C => a - b,
+                        0x5D => a.min(b),
+                        0x5F => a.max(b),
+                        _ => a / b,
+                    };
+                    self.xmm[reg as usize] = v.to_bits() as u64;
+                    return Ok(Step::Next);
+                }
                 0x51 if f2 => {
                     let (reg, rm) = self.modrm(&rex);
                     let a = f64::from_bits(self.xmm_bits(rm));
@@ -461,7 +497,7 @@ impl Emu<'_> {
                     self.xmm[reg as usize] = v.to_bits();
                     return Ok(Step::Next);
                 }
-                0x54 | 0x56 | 0x57 if size16 => {
+                0x54 | 0x56 | 0x57 => {
                     let (reg, rm) = self.modrm(&rex);
                     let a = self.xmm[reg as usize];
                     let b = self.xmm_bits(rm);
@@ -470,6 +506,28 @@ impl Emu<'_> {
                         0x56 => a | b,
                         _ => a ^ b,
                     };
+                    return Ok(Step::Next);
+                }
+                0x2A if f3 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let v = self.read(rm, rex.w);
+                    let f = if rex.w {
+                        v as i64 as f32
+                    } else {
+                        v as u32 as i32 as f32
+                    };
+                    self.xmm[reg as usize] = f.to_bits() as u64;
+                    return Ok(Step::Next);
+                }
+                0x2C | 0x2D if f3 => {
+                    let (reg, rm) = self.modrm(&rex);
+                    let f = f32::from_bits(self.xmm_bits(rm) as u32);
+                    let v = if rex.w {
+                        f as i64 as u64
+                    } else {
+                        f as i32 as u32 as u64
+                    };
+                    self.set(reg, v, rex.w);
                     return Ok(Step::Next);
                 }
                 0x2A if f2 => {
@@ -494,15 +552,33 @@ impl Emu<'_> {
                     self.set(reg, v, rex.w);
                     return Ok(Step::Next);
                 }
-                0x2E | 0x2F if size16 => {
+                0x2E | 0x2F => {
                     let (reg, rm) = self.modrm(&rex);
-                    let a = f64::from_bits(self.xmm[reg as usize]);
-                    let b = f64::from_bits(self.xmm_bits(rm));
+                    let bits = self.xmm_bits(rm);
+                    let (a, b) = if size16 {
+                        (f64::from_bits(self.xmm[reg as usize]), f64::from_bits(bits))
+                    } else {
+                        (
+                            f32::from_bits(self.xmm[reg as usize] as u32) as f64,
+                            f32::from_bits(bits as u32) as f64,
+                        )
+                    };
                     self.fcmp = Some(if a.is_nan() || b.is_nan() {
                         (true, true, true)
                     } else {
                         (a < b, a == b, false)
                     });
+                    return Ok(Step::Next);
+                }
+                0x6E | 0x7E if !rex.w => {
+                    let (reg, rm) = self.modrm(&rex);
+                    if second == 0x6E {
+                        let v = self.read_bytes(rm, 4);
+                        self.xmm[reg as usize] = v;
+                    } else {
+                        let v = self.xmm[reg as usize] & 0xFFFF_FFFF;
+                        self.write_bytes(rm, v, 4);
+                    }
                     return Ok(Step::Next);
                 }
                 0x6E | 0x7E if size16 && rex.w => {
@@ -1012,6 +1088,142 @@ mod tests {
             let err = run(&code, 0, &[], &mut instance, &mut memory).expect_err("must trap");
             assert_eq!(err, "trap 4", "op {op:#x} of {value}");
         }
+    }
+
+    fn f32c(v: f32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::F32(v.to_bits())),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    fn f32op(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    fn f32one(op: u8, a: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F32],
+        }
+    }
+
+    fn check_value(name: &str, insts: Vec<Inst>, ret: u32, want: u64) {
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, ret)],
+        };
+        assert_eq!(run_program(&program, &[]), want, "{name}");
+    }
+
+    #[test]
+    fn single_precision_floats_run() {
+        // (3.5 + 1.0) * 2.0 - 4.0 = 5.0, 5.0 / 5.0 = 1.0, and 7/3 compared with
+        // what Rust rounds the same operation to.
+        let mut insts = vec![
+            f32c(3.5, 10),
+            f32c(1.0, 11),
+            f32op(0x92, 10, 11, 12), // add
+            f32c(2.0, 13),
+            f32op(0x94, 12, 13, 14), // mul
+            f32c(4.0, 15),
+            f32op(0x93, 14, 15, 16), // sub
+            f32c(5.0, 17),
+            f32op(0x95, 16, 17, 18), // div
+            f32c(1.0, 19),
+            fcmp(0x5B, 18, 19, 20),
+            f32c(7.0, 21),
+            f32c(3.0, 22),
+            f32op(0x95, 21, 22, 23),
+            f32c(7.0f32 / 3.0f32, 24),
+            fcmp(0x5B, 23, 24, 25),
+        ];
+        insts.push(num(0x6A, [20, 25], 26));
+        check_value("single_precision_floats_run", insts, 26, 2);
+    }
+
+    #[test]
+    fn single_precision_unary_min_max_and_copysign() {
+        // 2.5 + (-2.5) + 2 + 3 + 2 = 7, then copysign(7, -2) = -7.
+        let mut insts = vec![
+            f32c(-2.5, 10),
+            f32one(0x8B, 10, 11), // abs
+            f32c(2.5, 12),
+            f32one(0x8C, 12, 13), // neg
+            f32op(0x92, 11, 13, 14),
+            f32c(3.0, 15),
+            f32c(2.0, 16),
+            f32op(0x96, 15, 16, 17), // min
+            f32op(0x97, 15, 16, 18), // max
+            f32op(0x92, 17, 18, 19),
+            f32c(4.0, 20),
+            f32one(0x91, 20, 21), // sqrt
+            f32op(0x92, 14, 19, 22),
+            f32op(0x92, 22, 21, 23),
+            f32c(-2.0, 24),
+            f32op(0x98, 23, 24, 25), // copysign
+            f32c(-7.0, 26),
+            fcmp(0x5B, 25, 26, 27),
+        ];
+        insts.push(f64c(-3.5, 30));
+        insts.push(f64c(2.0, 31));
+        insts.push(fop(0xA6, 30, 31, 32));
+        insts.push(f64c(3.5, 33));
+        insts.push(fcmp(0x61, 32, 33, 34));
+        insts.push(num(0x6A, [27, 34], 35));
+        check_value("single_precision_unary_min_max_and_copysign", insts, 35, 2);
+    }
+
+    #[test]
+    fn single_precision_floats_travel_through_memory() {
+        let mut insts = vec![
+            konst(0, 10),
+            f32c(2.5, 11),
+            Inst {
+                op: Op::Store(
+                    StoreOp::F32,
+                    MemArg {
+                        align: 0,
+                        offset: 4,
+                    },
+                ),
+                src: vec![Reg(10), Reg(11)],
+                dst: Vec::new(),
+                dst_ty: Vec::new(),
+            },
+            Inst {
+                op: Op::Load(
+                    LoadOp::F32,
+                    MemArg {
+                        align: 0,
+                        offset: 4,
+                    },
+                ),
+                src: vec![Reg(10)],
+                dst: vec![Reg(12)],
+                dst_ty: vec![ValType::F32],
+            },
+            f32c(2.5, 13),
+            fcmp(0x5B, 12, 13, 14),
+            f32op(0x92, 12, 12, 15),
+            f32c(5.0, 16),
+            fcmp(0x5B, 15, 16, 17),
+        ];
+        insts.push(num(0x6A, [14, 17], 18));
+        check_value(
+            "single_precision_floats_travel_through_memory",
+            insts,
+            18,
+            2,
+        );
     }
 
     fn grow_host(instance: &mut [u64], memory: &mut Vec<u8>, args: &[u64]) -> u64 {
