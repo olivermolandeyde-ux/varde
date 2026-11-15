@@ -3,9 +3,9 @@
 //!
 //! Both backends read what they share with the runtime from one table of
 //! words: 0 the memory base, 1 its size in bytes, 2 the lowest stack address
-//! the code may use, 3 the trap code, 4 the indirect-call table, 5 its length
-//! and 6 the host-call table, then one word per global. This module fills
-//! those words from a
+//! the code may use, 3 the trap code, 4 the indirect-call table, 5 its length,
+//! 6 the host-call table and 7 the grow hook, then one word per global. This
+//! module fills those words from a
 //! validated module, copies the data segments into the memory and builds the
 //! call table from the element segments, so a host only has to choose the
 //! addresses.
@@ -26,8 +26,13 @@ pub const TABLE_LEN: usize = 5;
 /// Address of the host-call table, eight bytes per imported function. The
 /// host fills it (D51).
 pub const HOST_TABLE: usize = 6;
+/// Address of the function that grows the memory, or 0: a host function
+/// `extern "C" fn(instance: *mut u64, delta: u64) -> u64` that returns the old
+/// size in pages and updates words 0 and 1. The host owns the allocation, so
+/// the code cannot grow it alone (D52).
+pub const GROW: usize = 7;
 /// The globals start after the header.
-pub const HEADER: usize = 7;
+pub const HEADER: usize = 8;
 /// Words per call-table entry: the type index, then the code address.
 pub const ENTRY: usize = 2;
 

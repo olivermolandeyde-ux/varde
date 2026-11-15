@@ -71,15 +71,16 @@ const HOST_ARGS: [u8; 5] = [RSI, RDX, RCX, R8, R9];
 /// shared with the runtime and with ARM64: 0 the memory base, 1 the memory
 /// size in bytes, 2 the lowest stack address the code may use (0 disables the
 /// check), 3 the trap code, 4 the address of the indirect-call table, 5 its
-/// length and 6 the host-call table. An indirect table entry is 16 bytes: a
-/// type index and a code address. A host table entry is the address of one
-/// host function.
-const GLOBALS: i32 = 56;
+/// length, 6 the host-call table and 7 the grow hook. An indirect table entry
+/// is 16 bytes: a type index and a code address. A host table entry is the
+/// address of one host function.
+const GLOBALS: i32 = 64;
 const LIMIT: i32 = 16;
 const TRAP_SLOT: i32 = 24;
 const TABLE: i32 = 32;
 const TABLE_LEN: i32 = 40;
 const HOST_TABLE: i32 = 48;
+const GROW: i32 = 56;
 
 /// The whole program's machine code.
 #[derive(Debug, Clone, Default)]
@@ -781,9 +782,25 @@ fn encode_inst(
             ctx.write(asm, inst.dst[0], RAX);
         }
         Op::MemoryGrow => {
-            // The runtime has no allocator yet (task 7); failing the grow with
-            // -1 is what the specification allows.
+            // The host owns the allocation, so growth goes through the hook in
+            // instance word 7 (D52). Without one the grow fails with -1, which
+            // the specification allows.
+            let delta = match inst.src.first() {
+                Some(v) => ctx.read(asm, *v, RAX),
+                None => return Err(Unsupported::new("a grow without a delta")),
+            };
+            asm.load_mem(R11, R15, GROW, true);
+            asm.test_rr(R11, R11, true);
+            let no_hook = asm.label();
+            asm.jcc_label(0x4, no_hook);
+            asm.mov_rr(RSI, delta, false);
+            asm.mov_rr(RDI, R15, true);
+            asm.call_reg(R11);
+            let done = asm.label();
+            asm.jmp_label(done);
+            asm.place(no_hook);
             asm.mov_imm(RAX, -1, false);
+            asm.place(done);
             ctx.write(asm, inst.dst[0], RAX);
         }
         Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,

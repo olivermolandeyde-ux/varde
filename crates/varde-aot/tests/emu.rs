@@ -52,7 +52,7 @@ enum Step {
 
 /// A host function the emulator can call: the instance words, the linear
 /// memory, and the five argument slots from `rsi`/`rdx`/`rcx`/`r8`/`r9`.
-pub type HostFn = fn(&mut [u64], &mut [u8], &[u64]) -> u64;
+pub type HostFn = fn(&mut [u64], &mut Vec<u8>, &[u64]) -> u64;
 
 /// Addresses at or above this one are host functions, not generated code.
 pub const HOST_BASE: u64 = 0x0100_0000_0000;
@@ -733,7 +733,10 @@ pub fn run_with_hosts(
     for _ in 0..2_000_000 {
         if emu.exec()? == Step::Done {
             instance.copy_from_slice(&emu.instance);
-            memory.copy_from_slice(&emu.memory);
+            // A grow hook can change the memory's length, so only the bytes
+            // that still exist are copied back.
+            let n = memory.len().min(emu.memory.len());
+            memory[..n].copy_from_slice(&emu.memory[..n]);
             // Word 3 is the trap code (D45): the runtime reports a trap instead
             // of a result that was never produced.
             if instance[3] != 0 {
@@ -778,7 +781,7 @@ mod tests {
         run(&code, 0, args, &mut instance, &mut memory).expect("runs")
     }
 
-    fn sum_host(instance: &mut [u64], _memory: &mut [u8], args: &[u64]) -> u64 {
+    fn sum_host(instance: &mut [u64], _memory: &mut Vec<u8>, args: &[u64]) -> u64 {
         instance[7] += 1;
         args[0] + args[1]
     }
@@ -810,6 +813,71 @@ mod tests {
             run_with_hosts(&code, 1, &[], &mut instance, &mut memory, &[sum_host]).expect("runs");
         assert_eq!(v, 7);
         assert_eq!(instance[7], 1);
+    }
+
+    fn grow_host(instance: &mut [u64], memory: &mut Vec<u8>, args: &[u64]) -> u64 {
+        let old = instance[1] >> 16;
+        let new = (old + args[0]) * 65536;
+        memory.resize(new as usize, 0);
+        instance[1] = new;
+        old
+    }
+
+    #[test]
+    fn memory_grow_calls_the_grow_hook() {
+        let (delta, old, size, ten, scaled, total) = (100u32, 101, 102, 103, 104, 105);
+        let insts = vec![
+            konst(2, delta),
+            Inst {
+                op: Op::MemoryGrow,
+                src: vec![Reg(delta)],
+                dst: vec![Reg(old)],
+                dst_ty: vec![ValType::I32],
+            },
+            Inst {
+                op: Op::MemorySize,
+                src: Vec::new(),
+                dst: vec![Reg(size)],
+                dst_ty: vec![ValType::I32],
+            },
+            konst(10, ten),
+            num(0x6C, [old, ten], scaled),
+            num(0x6A, [scaled, size], total),
+        ];
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, total)],
+        };
+        let code = compile(&program, 0).expect("encodes");
+        let mut memory = vec![0u8; 65536];
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER];
+        instance[varde_aot::runtime::GROW] = HOST_BASE;
+        let v =
+            run_with_hosts(&code, 0, &[], &mut instance, &mut memory, &[grow_host]).expect("runs");
+        // One page before the grow, three after: 1 * 10 + 3.
+        assert_eq!(v, 13);
+        assert_eq!(instance[varde_aot::runtime::MEMORY_SIZE], 3 * 65536);
+    }
+
+    #[test]
+    fn a_grow_without_a_hook_fails() {
+        let (delta, got) = (100u32, 101);
+        let insts = vec![
+            konst(1, delta),
+            Inst {
+                op: Op::MemoryGrow,
+                src: vec![Reg(delta)],
+                dst: vec![Reg(got)],
+                dst_ty: vec![ValType::I32],
+            },
+        ];
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, got)],
+        };
+        let code = compile(&program, 0).expect("encodes");
+        let mut memory = vec![0u8; 65536];
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER];
+        let v = run(&code, 0, &[], &mut instance, &mut memory).expect("runs");
+        assert_eq!(v, 0xFFFF_FFFF);
     }
 
     fn f64c(v: f64, dst: u32) -> Inst {
@@ -1281,9 +1349,9 @@ mod tests {
         assert_eq!(v, 6);
         // Word 0 is the memory base, word 1 its size, word 2 the stack limit,
         // word 3 the trap code, words 4-5 the call table, word 6 the host
-        // table and globals from 7.
-        assert_eq!(instance[7], 5);
-        assert_eq!(instance[8], 6);
+        // table, word 7 the grow hook and globals from 8.
+        assert_eq!(instance[8], 5);
+        assert_eq!(instance[9], 6);
     }
 
     fn one_block(insts: Vec<Inst>, result: u32) -> Program {

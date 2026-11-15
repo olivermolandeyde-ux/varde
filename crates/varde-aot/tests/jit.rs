@@ -626,6 +626,83 @@ mod arm64 {
         jit.call(&[], instance.as_mut_ptr());
         assert_eq!(instance[3], varde_aot::TRAP_INDIRECT as u64);
     }
+    /// A host that reserved four pages before the call, so growing only has to
+    /// report the new size.
+    extern "C" fn grow_host(instance: *mut u64, delta: u64) -> u64 {
+        unsafe {
+            let old = *instance.add(1) >> 16;
+            *instance.add(1) += delta * 65536;
+            old
+        }
+    }
+
+    #[test]
+    fn memory_grow_calls_the_grow_hook() {
+        let (delta, old, back, addr, sum) = (100u32, 101, 102, 103, 104);
+        let insts = vec![
+            konst(2, delta),
+            Inst {
+                op: Op::MemoryGrow,
+                src: vec![Reg(delta)],
+                dst: vec![Reg(old)],
+                dst_ty: vec![ValType::I32],
+            },
+            konst(70000, addr),
+            konst(42, back),
+            Inst {
+                op: Op::Store(
+                    StoreOp::I32,
+                    MemArg {
+                        align: 0,
+                        offset: 0,
+                    },
+                ),
+                src: vec![Reg(addr), Reg(back)],
+                dst: Vec::new(),
+                dst_ty: Vec::new(),
+            },
+            Inst {
+                op: Op::Load(
+                    LoadOp::I32,
+                    MemArg {
+                        align: 0,
+                        offset: 0,
+                    },
+                ),
+                src: vec![Reg(addr)],
+                dst: vec![Reg(back)],
+                dst_ty: vec![ValType::I32],
+            },
+            num(0x6A, old, back, sum),
+        ];
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![Block {
+                    params: Vec::new(),
+                    param_types: Vec::new(),
+                    insts,
+                    term: Terminator::Return(vec![Reg(sum)]),
+                }],
+            }],
+        };
+        let code = compile(&program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4 * 65536];
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER];
+        instance[varde_aot::runtime::MEMORY_BASE] = memory.as_mut_ptr() as u64;
+        instance[varde_aot::runtime::MEMORY_SIZE] = 65536;
+        instance[varde_aot::runtime::GROW] = grow_host as *const () as u64;
+        // One page before the grow, and the new pages are addressable: 1 + 42.
+        assert_eq!(jit.call(&[], instance.as_mut_ptr()), 43);
+        assert_eq!(instance[varde_aot::runtime::MEMORY_SIZE], 3 * 65536);
+    }
+
     /// A host that adds its two arguments and counts the calls in instance
     /// word 7.
     extern "C" fn add_host(instance: *mut u64, a: u64, b: u64) -> u64 {

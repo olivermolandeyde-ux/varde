@@ -58,15 +58,17 @@ const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with x86-64: 0 the memory base, 1 the size in
 /// bytes, 2 the lowest stack address the code may use (0 disables the check),
-/// 3 the trap code, 4 the address of the indirect-call table, 5 its length and
-/// 6 the host-call table. An indirect table entry is 16 bytes: a type index
-/// and a code address. A host table entry is the address of one host function.
-const GLOBALS: u32 = 56;
+/// 3 the trap code, 4 the address of the indirect-call table, 5 its length,
+/// 6 the host-call table and 7 the grow hook. An indirect table entry is 16
+/// bytes: a type index and a code address. A host table entry is the address
+/// of one host function.
+const GLOBALS: u32 = 64;
 const LIMIT: u32 = 16;
 const TRAP_SLOT: u32 = 24;
 const TABLE: u32 = 32;
 const TABLE_LEN: u32 = 40;
 const HOST_TABLE: u32 = 48;
+const GROW: u32 = 56;
 
 /// Where a host function takes its arguments: the instance in `x0`, the
 /// module's own values from `x1` (D51).
@@ -767,8 +769,24 @@ fn encode_inst(
             ctx.write(asm, inst.dst[0], SCRATCH2);
         }
         Op::MemoryGrow => {
-            asm.mov_imm(SCRATCH2, 0xFFFF_FFFF, false);
-            ctx.write(asm, inst.dst[0], SCRATCH2);
+            // The host owns the allocation, so growth goes through the hook in
+            // instance word 7 (D52); without one the grow fails with -1.
+            let delta = match inst.src.first() {
+                Some(v) => ctx.read(asm, *v, SCRATCH2),
+                None => return Err(Unsupported::new("a grow without a delta")),
+            };
+            asm.ldr(SCRATCH5, INSTANCE, GROW, 8);
+            let no_hook = asm.label();
+            asm.cbz_x(SCRATCH5, no_hook);
+            asm.mov_reg(1, delta, false);
+            asm.mov_reg(0, INSTANCE, true);
+            asm.blr(SCRATCH5);
+            let done = asm.label();
+            asm.b_label(done);
+            asm.place(no_hook);
+            asm.mov_imm(0, 0xFFFF_FFFF, false);
+            asm.place(done);
+            ctx.write(asm, inst.dst[0], 0);
         }
         Op::MemoryCopy => encode_memory_copy(asm, ctx, inst)?,
         Op::MemoryFill => encode_memory_fill(asm, ctx, inst)?,
