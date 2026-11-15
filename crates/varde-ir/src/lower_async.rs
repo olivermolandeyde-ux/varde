@@ -497,12 +497,31 @@ impl<'a> Lowerer<'_, 'a> {
             export: None,
         });
         let ty = self.verts_feil_ty();
+        let tjeneste = {
+            let d = *self
+                .env
+                .globals
+                .get("TjenesteFeil")
+                .expect("in the prelude");
+            self.env.types.intern(Ty::Named(d, vec![]))
+        };
         let mut f = Self::scratch(&[I32], &[I32]);
-        // Status 1, 2, ... are the cases 0, 1, ...
+        // Status 7 is a crashed service: what the spec promises its callers.
+        f.b.get(0);
+        f.b.i32(7);
+        f.b.op(Op::I32Eq);
+        f.b.open();
+        f.b.i32(0);
+        self.box_proto(&mut f, tjeneste);
+        let then = f.b.close();
+        f.b.open();
+        // Status 1, 2, ... are the cases 0, 1, ... of `VertsFeil`.
         f.b.get(0);
         f.b.i32(1);
         f.b.op(Op::I32Sub);
         self.box_proto(&mut f, ty);
+        let els = f.b.close();
+        f.b.emit(Instr::If(BlockType::Value(I32), then, els));
         *self.m.func_mut(id) = f.b.finish("host_error", None);
         id
     }
@@ -1391,5 +1410,56 @@ pub(super) fn hoist_awaits<'x>(s: &Stmt) -> Option<Vec<&'x Stmt>> {
             Some(vec![leak(lets), leak(rewritten)])
         }
         _ => None,
+    }
+}
+
+// ----- functions written by the compiler itself -----
+
+impl<'a> Lowerer<'_, 'a> {
+    /// After this, task `tl` is done: if it is not, this function returns
+    /// (to be called again when it is) with `k` as its state.
+    pub(super) fn wait_for(&mut self, f: &mut Fx<'a>, tl: u32, k: u32) {
+        let ctx = f.async_ctx.clone().expect("async function");
+        let rt = self.async_rt();
+        f.b.get(tl);
+        f.b.get(ctx.task);
+        f.b.call(rt.poll);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        f.b.i32(k as i32);
+        f.b.set(ctx.state);
+        f.b.emit(Instr::Return);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        f.b.i32(0);
+        f.b.set(ctx.state);
+    }
+
+    /// An async function the compiler writes by hand (the call of a
+    /// message, the serving of one): `body` gets the locals holding the
+    /// parameters and must end by leaving through `async_exit`. Returns the
+    /// start function: parameters in, task out. The task owns what it was
+    /// given.
+    pub(super) fn custom_async(
+        &mut self,
+        name: &str,
+        params: &[ValType],
+        body: &mut dyn FnMut(&mut Self, &mut Fx<'a>, &[u32]),
+    ) -> FuncId {
+        let mut f = Self::scratch(&[I32], &[]);
+        let locals: Vec<u32> = params.iter().map(|vt| f.b.local(*vt)).collect();
+        let state = f.b.local(I32);
+        f.async_ctx = Some(AsyncCtx {
+            task: 0,
+            state,
+            numbers: BTreeMap::new(),
+            release_on_exit: vec![],
+        });
+        body(self, &mut f, &locals);
+        let (step, slots) = to_frame(f.b.finish(name, None));
+        let step_id = self.m.add_func(step);
+        let body_index = self.m.table_index(step_id) as i32;
+        let start = self.async_start(name, params, slots, body_index, &[]);
+        self.m.add_func(start)
     }
 }

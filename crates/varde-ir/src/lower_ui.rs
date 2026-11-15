@@ -45,6 +45,8 @@ pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
     ("file_size", &[I32], &[I32]),
     ("net_get", &[I32, I32, I32], &[I32]),
     ("response_read", &[I32, I32, I32], &[I32]),
+    ("gate_call", &[I32, I32, I32, I32, I32], &[I32]),
+    ("gate_reply", &[I32, I32, I32, I32, I32], &[]),
 ];
 
 /// The window of an app is handle 2 (D29).
@@ -155,11 +157,14 @@ impl<'a> Lowerer<'_, 'a> {
             return -1;
         };
         let name = self.env.name_of(d);
+        // A service is reached through a gate.
+        let service = self.env.ty_info(d).is_some_and(|i| i.kind == Kind::Service);
         let close = match name.as_str() {
             "Dir" => "dir_close",
             "File" => "file_close",
             "Response" => "response_close",
             "Gate" => "gate_close",
+            _ if service => "gate_close",
             _ => return -1,
         };
         if let Some(&i) = self.handle_drops.get(close) {

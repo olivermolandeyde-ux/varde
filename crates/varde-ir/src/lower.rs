@@ -20,8 +20,12 @@ use varde_types::{Checked, USER, self_type};
 
 #[path = "lower_async.rs"]
 mod asyn;
+#[path = "lower_service.rs"]
+mod service;
 #[path = "lower_ui.rs"]
 mod ui;
+#[path = "lower_wire.rs"]
+mod wire;
 
 use crate::builder::{FuncBuilder, Label};
 use crate::ir::{BlockType, Func, FuncId, Instr, Mem, Module, Op, ValType};
@@ -104,6 +108,12 @@ pub fn lower_unit(
         eq_fns: HashMap::new(),
         handle_drops: HashMap::new(),
         arts: None,
+        enc_fns: HashMap::new(),
+        dec_fns: HashMap::new(),
+        dec_pos: None,
+        err_enc: None,
+        err_dec: None,
+        msg_calls: HashMap::new(),
         dirty: None,
         cbs: None,
         overrides: HashMap::new(),
@@ -120,11 +130,9 @@ pub fn lower_unit(
             l.app_entry(decl)?;
             None
         }
-        ui::Target::Unit(..) => {
-            return Err(Diagnostic::new(
-                Span { start: 0, end: 0 },
-                "services are not compiled yet",
-            ));
+        ui::Target::Unit(decl, _) => {
+            l.service_entry(decl)?;
+            None
         }
     };
     // Dispatchers for protocol values need every type that is boxed, and
@@ -186,6 +194,16 @@ struct Lowerer<'c, 'a> {
     handle_drops: HashMap<&'static str, i32>,
     /// The shared async runtime, once something needs it.
     arts: Option<asyn::AsyncRt>,
+    /// `enc(value) -> String` and `dec(String) -> value` per type (D32).
+    enc_fns: HashMap<TyId, FuncId>,
+    dec_fns: HashMap<TyId, FuncId>,
+    /// Where decoding is in the string it reads.
+    dec_pos: Option<crate::ir::GlobalId>,
+    /// How a thrown error is written and read across a message.
+    err_enc: Option<FuncId>,
+    err_dec: Option<FuncId>,
+    /// The function that calls a message, per message.
+    msg_calls: HashMap<DeclId, FuncId>,
     /// Set when `@tilstand` is written (apps).
     dirty: Option<crate::ir::GlobalId>,
     /// The table of event handlers of the current picture (apps).
@@ -764,7 +782,7 @@ impl<'a> Lowerer<'_, 'a> {
             results.extend(self_repr.val());
         }
         // An async function, when called, gives its task.
-        if info.is_async && !info.builtin {
+        if Self::is_async_fn(&info) {
             results = vec![ValType::I32];
         }
         let f = self.m.add_func(Func {
@@ -785,7 +803,7 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn function(&mut self, id: FuncId, decl: DeclId, subst: HashMap<DeclId, TyId>) {
         let info = self.env.fn_info(decl).cloned().expect("function");
-        if info.is_async && !info.builtin {
+        if Self::is_async_fn(&info) {
             self.async_function(id, decl, subst);
             return;
         }
@@ -6177,6 +6195,10 @@ impl<'a> Lowerer<'_, 'a> {
         let trailing = f.trailing.take();
         let mut id = id;
         let mut info = self.env.fn_info(id).cloned().expect("resolved function");
+        // A message to a service in another module goes through a gate.
+        if info.message && f.owner != info.owner {
+            return self.message_call(f, span, receiver, id, args, ty);
+        }
         let mut subst: HashMap<DeclId, TyId> = subst
             .into_iter()
             .map(|(k, v)| (k, self.concrete(v, &f.subst)))
@@ -6312,7 +6334,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         // An async function only makes its task here; its error comes out
         // of the `await`.
-        if info.is_async {
+        if Self::is_async_fn(&info) || (info.builtin && info.is_async) {
             return self.task_ty(ret);
         }
         if info.throws {

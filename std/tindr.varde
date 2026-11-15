@@ -65,7 +65,6 @@ enum VertsFeil: Error {
     ioFeil
     lukket
     tidsavbrudd
-    tjenesteKrasjet
 }
 
 // ----- capability handles -----

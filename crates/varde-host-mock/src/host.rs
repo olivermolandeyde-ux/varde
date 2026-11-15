@@ -5,6 +5,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use wasmi::{Caller, Config, Engine, Instance, Linker, Memory, Module, Store};
 
 /// What a handle number stands for in one module.
@@ -22,6 +23,9 @@ pub enum Handle {
         body: Vec<u8>,
         pos: usize,
     },
+    /// A channel to the service of this name (or, inside a service, to
+    /// one client).
+    Gate(String),
 }
 
 impl Handle {
@@ -36,6 +40,7 @@ impl Handle {
             Handle::File(_) => "File",
             Handle::Net => "Net",
             Handle::Response { .. } => "Response",
+            Handle::Gate(_) => "Gate",
         }
     }
 }
@@ -98,6 +103,7 @@ impl State {
         self.next_op += 1;
         let op = self.next_op;
         self.pending.push(Pending {
+            gate: false,
             op,
             due: None,
             status,
@@ -105,10 +111,26 @@ impl State {
         });
         op
     }
+
+    /// An operation that a service's reply will complete.
+    fn gate_op(&mut self) -> i32 {
+        self.next_op += 1;
+        let op = self.next_op;
+        self.pending.push(Pending {
+            gate: true,
+            op,
+            due: Some(i64::MAX),
+            status: 0,
+            value: 0,
+        });
+        op
+    }
 }
 
 /// An asynchronous host operation that is waiting for its time.
 struct Pending {
+    /// Answered by a reply from a service, never by time or `settle`.
+    gate: bool,
     op: i32,
     /// The time it completes at (for sleeps); `None` waits for the test.
     due: Option<i64>,
@@ -120,6 +142,64 @@ struct Pending {
 pub struct App {
     store: Store<State>,
     instance: Instance,
+    id: usize,
+    world: World,
+}
+
+/// What happens to a service that crashes (the `restart` of its source).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Restart {
+    Never,
+    /// Start a new instance, up to `max` times in `per_ms` milliseconds.
+    Always {
+        max: u32,
+        per_ms: i64,
+    },
+    OnFailure,
+}
+
+struct Slot {
+    wasm: Vec<u8>,
+    uses: Vec<Handle>,
+    restart: Restart,
+    app: Option<App>,
+    /// When it crashed, for the `Always` window.
+    crashes: Vec<i64>,
+    dead: bool,
+}
+
+/// A request waiting for its reply.
+struct Call {
+    client: usize,
+    op: i32,
+    service: String,
+    reply_ptr: i32,
+    reply_cap: i32,
+}
+
+struct Reply {
+    client: usize,
+    op: i32,
+    status: i32,
+    bytes: Vec<u8>,
+    reply_ptr: i32,
+    reply_cap: i32,
+}
+
+#[derive(Default)]
+struct Shared {
+    services: HashMap<String, Slot>,
+    calls: HashMap<i32, Call>,
+    replies: Vec<Reply>,
+    next_request: i32,
+    next_id: usize,
+    now: i64,
+}
+
+/// Apps and services that can reach each other through gates.
+#[derive(Clone, Default)]
+pub struct World {
+    shared: Arc<Mutex<Shared>>,
 }
 
 impl Drop for App {
@@ -200,6 +280,16 @@ impl App {
     /// Instantiates a module whose handles are `log`, then `Ui` (for apps)
     /// and the given ones, numbered as docs/tindr-api.md says.
     pub fn load(wasm: &[u8], has_window: bool, uses: &[Handle]) -> R<App> {
+        Self::load_in(&World::default(), wasm, has_window, uses)
+    }
+
+    /// `load`, in a world where gates lead to services.
+    pub fn load_in(world: &World, wasm: &[u8], has_window: bool, uses: &[Handle]) -> R<App> {
+        let id = {
+            let mut sh = world.shared.lock().expect("world");
+            sh.next_id += 1;
+            sh.next_id
+        };
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
@@ -410,6 +500,7 @@ impl App {
                     let op = s.next_op;
                     let due = s.now + ms.max(0);
                     s.pending.push(Pending {
+                        gate: false,
                         op,
                         due: Some(due),
                         status: 0,
@@ -661,10 +752,91 @@ impl App {
                 },
             )
             .map_err(link)?;
+        // ----- gates -----
+        let w = world.clone();
+        linker
+            .func_wrap(
+                host,
+                "gate_call",
+                move |mut c: Caller<'_, State>,
+                      h: i32,
+                      ptr: i32,
+                      len: i32,
+                      rptr: i32,
+                      rcap: i32|
+                      -> Result<i32, wasmi::Error> {
+                    let Handle::Gate(service) =
+                        get(&c, h, &Handle::Gate(String::new())).map_err(trap)?
+                    else {
+                        unreachable!()
+                    };
+                    let bytes = read_bytes(&mut c, ptr, len).map_err(trap)?;
+                    let op = c.data_mut().gate_op();
+                    let request = {
+                        let mut sh = w.shared.lock().expect("world");
+                        sh.next_request += 1;
+                        let request = sh.next_request;
+                        sh.calls.insert(
+                            request,
+                            Call {
+                                client: id,
+                                op,
+                                service: service.clone(),
+                                reply_ptr: rptr,
+                                reply_cap: rcap,
+                            },
+                        );
+                        request
+                    };
+                    w.deliver(&service, request, &bytes);
+                    Ok(op)
+                },
+            )
+            .map_err(link)?;
+        let w = world.clone();
+        linker
+            .func_wrap(
+                host,
+                "gate_reply",
+                move |mut c: Caller<'_, State>,
+                      h: i32,
+                      request: i32,
+                      status: i32,
+                      ptr: i32,
+                      len: i32|
+                      -> Result<(), wasmi::Error> {
+                    check(&c, h, &Handle::Gate(String::new())).map_err(trap)?;
+                    let bytes = if len > 0 {
+                        read_bytes(&mut c, ptr, len).map_err(trap)?
+                    } else {
+                        Vec::new()
+                    };
+                    let mut sh = w.shared.lock().expect("world");
+                    let call = sh
+                        .calls
+                        .remove(&request)
+                        .ok_or_else(|| trap(format!("gate_reply: no request {request}")))?;
+                    sh.replies.push(Reply {
+                        client: call.client,
+                        op: call.op,
+                        status,
+                        bytes,
+                        reply_ptr: call.reply_ptr,
+                        reply_cap: call.reply_cap,
+                    });
+                    Ok(())
+                },
+            )
+            .map_err(link)?;
         let instance = linker
             .instantiate_and_start(&mut store, &module)
             .map_err(|e| format!("instantiation failed: {e}"))?;
-        Ok(App { store, instance })
+        Ok(App {
+            store,
+            instance,
+            id,
+            world: world.clone(),
+        })
     }
 
     fn call0(&mut self, name: &str) -> R<()> {
@@ -828,6 +1000,7 @@ impl App {
     /// if they are due as well).
     pub fn advance(&mut self, ms: i64) -> R<()> {
         let target = self.store.data().now + ms;
+        self.world.clone().advance_services(ms);
         self.settle()?;
         loop {
             let next = {
@@ -867,19 +1040,87 @@ impl App {
     /// until nothing more is ready.
     pub fn settle(&mut self) -> R<()> {
         loop {
+            // Services may have work of their own, and replies may be waiting.
+            let world = self.world.clone();
+            world.settle_services();
+            let got = self.take_replies()?;
             let next = self
                 .store
                 .data()
                 .pending
                 .iter()
                 .enumerate()
-                .filter(|(_, p)| p.due.is_none())
+                .filter(|(_, p)| p.due.is_none() && !p.gate)
                 .min_by_key(|(_, p)| p.op)
                 .map(|(i, _)| i);
-            let Some(i) = next else { return Ok(()) };
-            let p = self.store.data_mut().pending.remove(i);
-            self.answer(p.op, p.status, p.value)?;
+            match next {
+                Some(i) => {
+                    let p = self.store.data_mut().pending.remove(i);
+                    self.answer(p.op, p.status, p.value)?;
+                }
+                None if got => {}
+                None => return Ok(()),
+            }
         }
+    }
+
+    /// Hands the replies the services have sent to the calls of this app.
+    fn take_replies(&mut self) -> R<bool> {
+        let mine: Vec<Reply> = {
+            let mut sh = self.world.shared.lock().expect("world");
+            let (mine, rest) = std::mem::take(&mut sh.replies)
+                .into_iter()
+                .partition(|r| r.client == self.id);
+            sh.replies = rest;
+            mine
+        };
+        let any = !mine.is_empty();
+        for r in mine {
+            self.store.data_mut().pending.retain(|p| p.op != r.op);
+            if r.status != 0 {
+                self.answer(r.op, r.status, 0)?;
+            } else if r.bytes.len() as i64 > i64::from(r.reply_cap) {
+                // A reply that does not fit the room the caller made.
+                self.answer(r.op, 4, 0)?;
+            } else {
+                let mem = self
+                    .instance
+                    .get_memory(&self.store, "memory")
+                    .ok_or("no memory")?;
+                mem.write(&mut self.store, r.reply_ptr as u32 as usize, &r.bytes)
+                    .map_err(|e| e.to_string())?;
+                self.answer(r.op, 0, r.bytes.len() as i64)?;
+            }
+        }
+        Ok(any)
+    }
+
+    /// A request for a service arrives: it gets room through `alloc`, the
+    /// bytes, and a call of `gate_message`.
+    fn deliver_request(&mut self, request: i32, bytes: &[u8]) -> R<()> {
+        let gate = self
+            .store
+            .data_mut()
+            .new_handle(Handle::Gate(String::new()));
+        let alloc = self
+            .instance
+            .get_typed_func::<i32, i32>(&self.store, "alloc")
+            .map_err(|e| format!("no usable 'alloc' export: {e}"))?;
+        let ptr = alloc
+            .call(&mut self.store, bytes.len() as i32)
+            .map_err(|e| format!("trap: {e}"))?;
+        let mem = self
+            .instance
+            .get_memory(&self.store, "memory")
+            .ok_or("no memory")?;
+        mem.write(&mut self.store, ptr as usize, bytes)
+            .map_err(|e| e.to_string())?;
+        let f = self
+            .instance
+            .get_typed_func::<(i32, i32, i32, i32), ()>(&self.store, "gate_message")
+            .map_err(|e| format!("no usable 'gate_message' export: {e}"))?;
+        f.call(&mut self.store, (gate, request, ptr, bytes.len() as i32))
+            .map_err(|e| format!("trap: {e}"))
     }
 
     /// The app's own storage area on disk (what `Files` is).
@@ -908,5 +1149,220 @@ impl App {
             .get_typed_func::<(), i32>(&self.store, varde_rt::LIVE_EXPORT)
             .ok()?;
         f.call(&mut self.store, ()).ok()
+    }
+}
+
+// ----- the world: services, gates, crashes -----
+
+impl World {
+    pub fn new() -> World {
+        World::default()
+    }
+
+    /// Starts a service module. `uses` are its handles (numbered from 2).
+    pub fn add_service(&self, name: &str, wasm: &[u8], uses: &[Handle], restart: Restart) -> R<()> {
+        let mut app = App::load_in(self, wasm, false, uses)?;
+        app.start()?;
+        self.shared.lock().expect("world").services.insert(
+            name.to_string(),
+            Slot {
+                wasm: wasm.to_vec(),
+                uses: uses.to_vec(),
+                restart,
+                app: Some(app),
+                crashes: Vec::new(),
+                dead: false,
+            },
+        );
+        Ok(())
+    }
+
+    /// How often a service has crashed.
+    pub fn crashes(&self, name: &str) -> usize {
+        let sh = self.shared.lock().expect("world");
+        sh.services.get(name).map_or(0, |s| s.crashes.len())
+    }
+
+    /// Whether the service gave up after too many crashes.
+    pub fn is_dead(&self, name: &str) -> bool {
+        let sh = self.shared.lock().expect("world");
+        sh.services.get(name).is_some_and(|s| s.dead)
+    }
+
+    /// What the service logged (since it last started).
+    pub fn service_log(&self, name: &str) -> String {
+        let sh = self.shared.lock().expect("world");
+        sh.services
+            .get(name)
+            .and_then(|s| s.app.as_ref())
+            .map(|a| a.log().to_string())
+            .unwrap_or_default()
+    }
+
+    /// A request for `service` is delivered; a crash of the service while
+    /// it handles it answers every call waiting for it with status 7.
+    fn deliver(&self, service: &str, request: i32, bytes: &[u8]) {
+        let taken = {
+            let mut sh = self.shared.lock().expect("world");
+            sh.services
+                .get_mut(service)
+                .filter(|s| !s.dead)
+                .and_then(|s| s.app.take())
+        };
+        let Some(mut app) = taken else {
+            return self.fail(request, 7);
+        };
+        let result = app.deliver_request(request, bytes);
+        match result {
+            Ok(()) => {
+                if let Some(slot) = self.shared.lock().expect("world").services.get_mut(service) {
+                    slot.app = Some(app);
+                }
+            }
+            Err(_) => {
+                drop(app);
+                self.crash(service);
+            }
+        }
+    }
+
+    /// Answers one call with a status and nothing else.
+    fn fail(&self, request: i32, status: i32) {
+        let mut sh = self.shared.lock().expect("world");
+        if let Some(call) = sh.calls.remove(&request) {
+            sh.replies.push(Reply {
+                client: call.client,
+                op: call.op,
+                status,
+                bytes: Vec::new(),
+                reply_ptr: call.reply_ptr,
+                reply_cap: call.reply_cap,
+            });
+        }
+    }
+
+    /// The service crashed: the calls waiting for it fail, and it starts
+    /// again if its `restart` allows.
+    fn crash(&self, service: &str) {
+        let (wasm, uses, restart_ok) = {
+            let mut sh = self.shared.lock().expect("world");
+            let waiting: Vec<i32> = sh
+                .calls
+                .iter()
+                .filter(|(_, c)| c.service == service)
+                .map(|(r, _)| *r)
+                .collect();
+            for request in waiting {
+                if let Some(call) = sh.calls.remove(&request) {
+                    sh.replies.push(Reply {
+                        client: call.client,
+                        op: call.op,
+                        status: 7,
+                        bytes: Vec::new(),
+                        reply_ptr: call.reply_ptr,
+                        reply_cap: call.reply_cap,
+                    });
+                }
+            }
+            let now = sh.now;
+            let Some(slot) = sh.services.get_mut(service) else {
+                return;
+            };
+            slot.crashes.push(now);
+            let ok = match slot.restart {
+                Restart::Never => false,
+                Restart::OnFailure => true,
+                Restart::Always { max, per_ms } => {
+                    let recent = slot.crashes.iter().filter(|t| now - **t <= per_ms).count();
+                    recent as u32 <= max
+                }
+            };
+            if !ok {
+                slot.dead = true;
+            }
+            (slot.wasm.clone(), slot.uses.clone(), ok)
+        };
+        if !restart_ok {
+            return;
+        }
+        // A fresh instance: its state starts from the beginning.
+        match App::load_in(self, &wasm, false, &uses).and_then(|mut a| a.start().map(|()| a)) {
+            Ok(app) => {
+                if let Some(slot) = self.shared.lock().expect("world").services.get_mut(service) {
+                    slot.app = Some(app);
+                }
+            }
+            Err(_) => {
+                if let Some(slot) = self.shared.lock().expect("world").services.get_mut(service) {
+                    slot.dead = true;
+                }
+            }
+        }
+    }
+
+    /// Runs the services' own pending work (answers to their file and
+    /// network operations).
+    fn settle_services(&self) {
+        let names: Vec<String> = self
+            .shared
+            .lock()
+            .expect("world")
+            .services
+            .keys()
+            .cloned()
+            .collect();
+        for name in names {
+            let taken = {
+                let mut sh = self.shared.lock().expect("world");
+                sh.services.get_mut(&name).and_then(|s| s.app.take())
+            };
+            let Some(mut app) = taken else { continue };
+            match app.settle() {
+                Ok(()) => {
+                    if let Some(slot) = self.shared.lock().expect("world").services.get_mut(&name) {
+                        slot.app = Some(app);
+                    }
+                }
+                Err(_) => {
+                    drop(app);
+                    self.crash(&name);
+                }
+            }
+        }
+    }
+
+    fn advance_services(&self, ms: i64) {
+        self.shared.lock().expect("world").now += ms;
+        let names: Vec<String> = self
+            .shared
+            .lock()
+            .expect("world")
+            .services
+            .keys()
+            .cloned()
+            .collect();
+        for name in names {
+            let taken = {
+                let mut sh = self.shared.lock().expect("world");
+                sh.services.get_mut(&name).and_then(|s| s.app.take())
+            };
+            let Some(mut app) = taken else { continue };
+            // The service's own clock moves with the world's (without
+            // advancing the world twice).
+            let world = std::mem::take(&mut app.world);
+            let result = app.advance(ms);
+            app.world = world;
+            match result {
+                Ok(()) => {
+                    if let Some(slot) = self.shared.lock().expect("world").services.get_mut(&name) {
+                        slot.app = Some(app);
+                    }
+                }
+                Err(_) => {
+                    drop(app);
+                    self.crash(&name);
+                }
+            }
+        }
     }
 }
