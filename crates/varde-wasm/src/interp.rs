@@ -88,7 +88,7 @@ fn zero(t: ValType) -> Value {
 }
 
 /// Why an execution stopped.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Trap {
     /// `unreachable` was executed: a Varde panic lands here.
     Unreachable,
@@ -110,6 +110,8 @@ pub enum Trap {
     UnknownExport,
     /// An import this engine cannot serve (the host declined it).
     UnsupportedImport,
+    /// The host refused the call and wrote why; the text is shown as is.
+    Host(String),
     /// The module was not validated, or the engine is confused: a bug.
     TypeMismatch,
     StackUnderflow,
@@ -129,6 +131,7 @@ impl core::fmt::Display for Trap {
             Trap::CallStackExhausted => "call stack exhausted",
             Trap::UnknownExport => "unknown export",
             Trap::UnsupportedImport => "unsupported import",
+            Trap::Host(why) => return f.write_str(why),
             Trap::TypeMismatch => "type mismatch",
             Trap::StackUnderflow => "stack underflow",
         };

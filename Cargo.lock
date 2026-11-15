@@ -172,6 +172,7 @@ name = "varde-host-mock"
 version = "0.0.0"
 dependencies = [
  "varde-rt",
+ "varde-wasm",
  "wasmi",
 ]
 

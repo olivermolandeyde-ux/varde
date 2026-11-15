@@ -2,13 +2,13 @@
 //! A fake Tindr host for tests: implements the host contract on the
 //! development machine and records what the app did.
 //!
-//! Runs modules with `wasmi`, a third-party interpreter that is allowed as a
-//! test tool only until V6 replaces it with `varde-wasm`.
+//! Programs with `fn main` run on `varde-wasm`, Varde's own engine. Apps and
+//! services still run on `wasmi` until V6 wakes them on our engine too.
 
 pub mod host;
 
-use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
-use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store};
+use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE};
+use varde_wasm::{Host, Instance, LoadError, Memory, Trap, Value};
 
 /// Instruction budget per run, so a looping app cannot hang a test.
 pub const FUEL: u64 = 100_000_000;
@@ -45,62 +45,78 @@ pub fn run_logged(wasm: &[u8], fuel: u64) -> (String, Result<Output, String>) {
 }
 
 fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String> {
-    let mut config = Config::default();
-    config.consume_fuel(true);
-    let engine = Engine::new(&config);
-    let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
+    let mut instance = Instance::load(wasm, fuel).map_err(|e| match e {
+        LoadError::Decode(e) => format!("invalid module: {e:?}"),
+        LoadError::Invalid(e) => format!("invalid module: {e}"),
+        LoadError::Trap(t) => format!("trap: {t}"),
+    })?;
     // Apps and services are run through `host::App`, not by `main`.
-    if module.get_export(ENTRY).is_none() {
+    if instance.export_func(ENTRY).is_none() {
         return Err(format!("no '{ENTRY}' export (this is an app or a service)"));
     }
-    let mut store = Store::new(&engine, Output::default());
-    store.set_fuel(fuel).map_err(|e| e.to_string())?;
-
-    let mut linker = Linker::new(&engine);
-    linker
-        .func_wrap(HOST_MODULE, LOG_WRITE, log_write)
-        .map_err(|e| format!("link error: {e}"))?;
-    let instance = linker
-        .instantiate_and_start(&mut store, &module)
-        .map_err(|e| format!("instantiation failed: {e}"))?;
-    let entry = instance
-        .get_typed_func::<(), ()>(&store, ENTRY)
-        .map_err(|e| format!("no usable '{ENTRY}' export: {e}"))?;
-    entry.call(&mut store, ()).map_err(|e| {
-        log.push_str(&store.data().log);
-        format!("trap: {e}")
-    })?;
-    let live = match instance.get_typed_func::<(), i32>(&store, varde_rt::LIVE_EXPORT) {
-        Ok(f) => Some(f.call(&mut store, ()).map_err(|e| format!("trap: {e}"))?),
-        Err(_) => None,
+    let mut host = MainHost::default();
+    if let Err(t) = instance.invoke(&mut host, ENTRY, &[]) {
+        log.push_str(&host.log);
+        return Err(format!("trap: {t}"));
+    }
+    let live = if instance.export_func(varde_rt::LIVE_EXPORT).is_some() {
+        match instance.invoke(&mut host, varde_rt::LIVE_EXPORT, &[]) {
+            Ok(values) => values.first().and_then(|v| v.as_i32()),
+            Err(t) => return Err(format!("trap: {t}")),
+        }
+    } else {
+        None
     };
-    let mut output = store.into_data();
-    output.live = live;
-    Ok(output)
+    Ok(Output {
+        log: host.log,
+        live,
+    })
 }
 
-fn log_write(mut caller: Caller<'_, Output>, handle: i32, ptr: i32, len: i32) -> Result<(), Error> {
-    if handle != LOG_HANDLE {
-        return Err(Error::new(format!(
-            "log_write: handle {handle} is not a log handle"
-        )));
+/// The host a `fn main` program sees: the log, and nothing else.
+#[derive(Default)]
+struct MainHost {
+    log: String,
+}
+
+impl Host for MainHost {
+    fn call(
+        &mut self,
+        module: &str,
+        name: &str,
+        args: &[Value],
+        memory: &mut Memory,
+    ) -> Result<Vec<Value>, Trap> {
+        if module != HOST_MODULE || name != LOG_WRITE {
+            return Err(Trap::UnsupportedImport);
+        }
+        let handle = args
+            .first()
+            .and_then(|v| v.as_i32())
+            .ok_or(Trap::TypeMismatch)?;
+        if handle != LOG_HANDLE {
+            return Err(Trap::Host(format!(
+                "log_write: handle {handle} is not a log handle"
+            )));
+        }
+        let ptr = args
+            .get(1)
+            .and_then(|v| v.as_i32())
+            .ok_or(Trap::TypeMismatch)?;
+        let len = args
+            .get(2)
+            .and_then(|v| v.as_i32())
+            .ok_or(Trap::TypeMismatch)?;
+        // `as u32` reinterprets the wasm i32 as the unsigned address it is.
+        // Bounds are checked before copying, so a huge `len` cannot make the
+        // host allocate.
+        let bytes = memory
+            .read(ptr as u32 as usize, len as u32 as usize)
+            .map_err(|_| Trap::Host("log_write: text is outside memory".into()))?;
+        let text = String::from_utf8(bytes.to_vec())
+            .map_err(|_| Trap::Host("log_write: text is not UTF-8".into()))?;
+        self.log.push_str(&text);
+        self.log.push('\n');
+        Ok(Vec::new())
     }
-    let memory = caller
-        .get_export(MEMORY)
-        .and_then(|e| e.into_memory())
-        .ok_or_else(|| Error::new("log_write: module exports no memory"))?;
-    // `as u32` reinterprets the wasm i32 as the unsigned address it is.
-    // Bounds are checked before copying, so a huge `len` cannot make the
-    // host allocate.
-    let (start, len) = (ptr as u32 as usize, len as u32 as usize);
-    let bytes = memory
-        .data(&caller)
-        .get(start..start.saturating_add(len))
-        .ok_or_else(|| Error::new("log_write: text is outside memory"))?
-        .to_vec();
-    let text = String::from_utf8(bytes).map_err(|_| Error::new("log_write: text is not UTF-8"))?;
-    let log = &mut caller.data_mut().log;
-    log.push_str(&text);
-    log.push('\n');
-    Ok(())
 }

@@ -262,6 +262,13 @@ fn unreachable_code_is_polymorphic() {
     m.func(t, &[0x20, 0x00]);
     m.func(t, &[0x41, 0x03, 0x10, 0x00]);
     assert!(m.check().is_ok(), "{:?}", m.check());
+
+    // Code after `return` is unreachable, so a branch that needs an i32
+    // there must not be asked for one (found on optimized output).
+    let mut m = Mod::new();
+    let t = m.ty(&[], &[I32]);
+    m.func(t, &[0x41, 0x01, 0x0f, 0x0c, 0x00]);
+    assert!(m.check().is_ok(), "{:?}", m.check());
 }
 
 /// Every module the compiler makes must validate: the run tests, the main

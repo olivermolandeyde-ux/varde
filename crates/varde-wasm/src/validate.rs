@@ -355,7 +355,16 @@ impl Body<'_> {
     }
 
     fn pop(&mut self, expect: ValType) -> Result<(), InvalidKind> {
-        let found = self.pop_any()?;
+        let f = self.ctrls.last().ok_or(InvalidKind::StackUnderflow)?;
+        // Unreachable code is polymorphic: it has whatever the next
+        // instruction needs, whatever type that is.
+        if self.stack.len() == f.height {
+            if f.unreachable {
+                return Ok(());
+            }
+            return Err(InvalidKind::StackUnderflow);
+        }
+        let found = self.stack.pop().expect("checked above");
         if found != expect {
             return Err(InvalidKind::TypeMismatch {
                 expected: expect,
