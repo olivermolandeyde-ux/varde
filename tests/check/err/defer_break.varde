@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// error: a 'defer' block cannot 'break' or 'continue' out of its scope
+// at: 3:17
+fn f() {
+    for _ in 0..<2 {
+        defer { break }
+    }
+}

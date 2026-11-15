@@ -42,6 +42,8 @@ pub struct Ctx {
     /// Set while checking a closure with no expected blocking colour: a
     /// blocking call then makes the closure blocking instead of an error.
     pub closure_blocks: Option<bool>,
+    /// Inside a `defer` block, which may not leave the scope it runs in.
+    pub in_defer: bool,
 }
 
 impl Ctx {
@@ -56,6 +58,7 @@ impl Ctx {
             self_mut: false,
             loops: 0,
             closure_blocks: None,
+            in_defer: false,
         }
     }
 }
@@ -574,6 +577,12 @@ impl<'e, 'a> Body<'e, 'a> {
                 Types::VOID
             }
             Stmt::Return(value, span) => {
+                if self.ctx.in_defer {
+                    self.error(
+                        *span,
+                        "a 'defer' block cannot 'return'; it runs while the scope is being left",
+                    );
+                }
                 let ret = self.ctx.ret;
                 match value {
                     Some(e) => {
@@ -594,10 +603,12 @@ impl<'e, 'a> Body<'e, 'a> {
             }
             Stmt::Break(span) | Stmt::Continue(span) => {
                 if self.ctx.loops == 0 {
-                    self.error(
-                        *span,
-                        "'break' and 'continue' can only be used inside a loop",
-                    );
+                    let message = if self.ctx.in_defer {
+                        "a 'defer' block cannot 'break' or 'continue' out of its scope"
+                    } else {
+                        "'break' and 'continue' can only be used inside a loop"
+                    };
+                    self.error(*span, message);
                 }
                 Types::NEVER
             }
@@ -640,7 +651,14 @@ impl<'e, 'a> Body<'e, 'a> {
                 Types::VOID
             }
             Stmt::Defer(b) => {
+                // It runs while the scope is being left: it cannot leave
+                // it again, nor throw out of it.
+                let saved = (self.ctx.in_defer, self.ctx.loops, self.ctx.can_throw);
+                self.ctx.in_defer = true;
+                self.ctx.loops = 0;
+                self.ctx.can_throw = false;
                 self.block(b, None);
+                (self.ctx.in_defer, self.ctx.loops, self.ctx.can_throw) = saved;
                 Types::VOID
             }
             Stmt::Assign { target, op, value } => {

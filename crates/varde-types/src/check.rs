@@ -229,6 +229,7 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                     self_mut: f.mutating || reference,
                     loops: 0,
                     closure_blocks: None,
+                    in_defer: false,
                 };
                 if f.message {
                     sendable(env, &f, f.span);

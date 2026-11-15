@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: Apache-2.0
+// Dictionaries are values: a copy never sees a later change (V4 review F1).
+struct Lager {
+    var antall: [String: Int] = [:]
+
+    mut fn legg(navn: String) {
+        antall[navn] = (antall[navn] ?? 0) + 1
+    }
+}
+
+class K {
+    var d: [Int: Int] = [:]
+}
+
+fn medEkstra(d: [String: Int]) -> [String: Int] {
+    var k = d
+    k["ny"] = 9
+    return k
+}
+
+fn main() {
+    var d: [String: Int] = ["a": 1]
+    let e = d
+    d["b"] = 2
+    print("\(e) \(d)")
+    var g = ["a": 1, "b": 2]
+    let h = g
+    g["a"] = nil
+    print("\(h) \(g)")
+    let orig = ["a": 1, "b": 2]
+    print("\(orig) \(medEkstra(d: orig))")
+    var l = Lager()
+    l.legg(navn: "x")
+    let kopi = l
+    l.legg(navn: "y")
+    l.legg(navn: "x")
+    print("\(kopi.antall) \(l.antall)")
+    let k = K()
+    k.d[1] = 10
+    let snap = k.d
+    k.d[2] = 20
+    print("\(snap) \(k.d)")
+}

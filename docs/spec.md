@@ -779,6 +779,8 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1124 | app '…' has no 'vis' block | appen '…' har ingen 'vis'-blokk |
 | E1125 | a '…' can never be a '…'; 'as?' and 'is' test protocol values and numbers | en '…' kan aldri være en '…'; 'as?' og 'is' tester protokollverdier og tall |
 | E1126 | '…' is not an error type | '…' er ikke en feiltype |
+| E1127 | a 'defer' block cannot 'return'; it runs while the scope is being left | en 'defer'-blokk kan ikke bruke 'return'; den kjører mens skopet forlates |
+| E1128 | a 'defer' block cannot 'break' or 'continue' out of its scope | en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt |
 
 ## 15. Compilation model
 

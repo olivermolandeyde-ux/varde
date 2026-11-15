@@ -30,6 +30,9 @@ fn no_live_objects_after_main() {
         "struct S { var t: String\nvar n: Int }\nfn main() { var a = S(t: \"x\", n: 1)\nlet b = a\na.t += \"y\"\nlet c = b }",
         "class C { var t: String = \"x\" }\nfn lag() -> C { C() }\nfn main() { let a = lag()\nlet b = a\nb.t = \"y\" }",
         "fn f(s: String) -> String { defer { print(s) }\nreturn s + s }\nfn main() { for c in \"æøå\" { let t = f(s: \"\\(c)\")\nif t == \"øø\" { break } } }",
+        // V4 review: dictionaries copied and then changed.
+        "struct S { var n: String }\nfn main() { var d: [Int: S] = [1: S(n: \"a\")]\nlet e = d\nd[2] = S(n: \"b\")\nd[1] = nil\nprint(\"\\(e) \\(d)\") }",
+        "fn main() { var d: [Int: String] = [:]\nfor i in 0..<5 { d[i % 3] = \"v\\(i)\" }\nlet e = d\nd[7] = \"sju\"\nprint(\"\\(e.antall) \\(d.antall) \\(d.nøkler)\") }",
     ] {
         assert_eq!(live_after_main(src), 0, "{src}");
     }

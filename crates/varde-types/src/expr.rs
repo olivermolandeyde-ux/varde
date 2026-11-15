@@ -903,6 +903,12 @@ impl Body<'_, '_> {
                     self.error(span, format!("cannot compare '{x}' with '{y}'"));
                     return bool_ty;
                 }
+                // `x == nil` only asks whether there is a value: any type.
+                if matches!(op, BinOp::Eq | BinOp::Ne)
+                    && (matches!(a.kind, ExprKind::Nil) || matches!(b.kind, ExprKind::Nil))
+                {
+                    return bool_ty;
+                }
                 let needed = if matches!(op, BinOp::Eq | BinOp::Ne) {
                     "Equatable"
                 } else {
@@ -2320,6 +2326,7 @@ impl Body<'_, '_> {
             } else {
                 None
             },
+            in_defer: false,
         };
         let value = self.scoped_pub(|this| {
             for (p, t) in c.params.iter().zip(&params) {

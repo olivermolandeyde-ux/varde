@@ -64,8 +64,11 @@ fn build(file: &str, out: &Path, lang: Lang) -> Result<(), String> {
 }
 
 fn run(file: &str, lang: Lang) -> Result<(), String> {
-    let output = varde_host_mock::run(&compile_file(file, lang)?)?;
-    print!("{}", output.log);
+    let wasm = compile_file(file, lang)?;
+    // What the program printed before a trap is part of the story.
+    let (before_trap, result) = varde_host_mock::run_logged(&wasm, varde_host_mock::FUEL);
+    print!("{before_trap}");
+    print!("{}", result?.log);
     Ok(())
 }
 

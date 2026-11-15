@@ -729,6 +729,16 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'{}' er ikke en feiltype",
     ),
     (
+        "E1127",
+        "a 'defer' block cannot 'return'; it runs while the scope is being left",
+        "en 'defer'-blokk kan ikke bruke 'return'; den kjører mens skopet forlates",
+    ),
+    (
+        "E1128",
+        "a 'defer' block cannot 'break' or 'continue' out of its scope",
+        "en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt",
+    ),
+    (
         "E1092",
         "'.{}' is a case of several error types; write one of: {}",
         "'.{}' er et tilfelle i flere feiltyper; skriv én av: {}",

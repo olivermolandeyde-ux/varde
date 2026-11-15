@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Method calls and properties through ?. (V4 review F3).
+protocol B {
+    fn b() -> Int
+}
+struct P: B {
+    var x: Int
+    fn dobbel() -> Int { x * 2 }
+    fn b() -> Int { 2 }
+}
+fn main() {
+    let p: P? = P(x: 2)
+    let q: P? = nil
+    let t: String? = "abc"
+    let x: B = P(x: 1)
+    let o: B? = x as? B
+    print("\(p?.dobbel() ?? 0) \(q?.dobbel() ?? -1) \(t?.antall ?? 0) \(t?.store() ?? "") \(o?.b() ?? 0)")
+}

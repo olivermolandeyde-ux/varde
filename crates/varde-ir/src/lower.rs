@@ -179,7 +179,12 @@ struct Lowerer<'c, 'a> {
 enum Handler {
     /// A `do` block or a `try?`: leave the scopes from `depth` up and
     /// branch to `label`.
-    Jump { label: Label, depth: usize },
+    Jump {
+        label: Label,
+        depth: usize,
+        /// Temporaries held from here up are released on the way.
+        temps: usize,
+    },
     /// `try!`: an error is a bug, trap.
     Trap,
 }
@@ -279,6 +284,12 @@ struct Fx<'a> {
     trailing: Option<&'a Closure>,
     /// Innermost last; empty: errors leave the function.
     handlers: Vec<Handler>,
+    /// A receiver `chained_call` evaluated for the call it is about to
+    /// make: local and type (owned).
+    receiver: Option<(u32, TyId)>,
+    /// Locals holding owned values half way through an expression that may
+    /// still throw (see `hold`).
+    temps: Vec<u32>,
 }
 
 impl Fx<'_> {
@@ -345,6 +356,41 @@ type InstanceKey = (DeclId, Vec<(DeclId, TyId)>, Option<TyId>);
 
 /// An enum case: its name and its (labelled) fields.
 type Case = (String, Vec<(Option<String>, TyId)>);
+
+/// Whether evaluating `e` may throw: only an expression with `try` can
+/// (closures run later, so their bodies do not count).
+fn has_try(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::Unary(UnOp::Try, _) => true,
+        ExprKind::Closure(_) => false,
+        ExprKind::Str(parts) => parts
+            .iter()
+            .any(|p| matches!(p, StrPart::Expr(x) if has_try(x))),
+        ExprKind::Paren(x)
+        | ExprKind::Unary(_, x)
+        | ExprKind::Force(x)
+        | ExprKind::Is(x, _)
+        | ExprKind::Member(x, _)
+        | ExprKind::OptMember(x, _) => has_try(x),
+        ExprKind::Cast { expr, .. } => has_try(expr),
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => xs.iter().any(has_try),
+        ExprKind::Dict(pairs) => pairs.iter().any(|(k, v)| has_try(k) || has_try(v)),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => has_try(a) || has_try(b),
+        ExprKind::Call { callee, args, .. } => {
+            has_try(callee) || args.iter().any(|a| has_try(&a.value))
+        }
+        ExprKind::Int(_)
+        | ExprKind::Float(_)
+        | ExprKind::Bool(_)
+        | ExprKind::Nil
+        | ExprKind::Ident(_)
+        | ExprKind::SelfRef
+        | ExprKind::ImplicitMember(_)
+        | ExprKind::Error => false,
+        // Blocks, `if`, `match`, `do`: assume they may.
+        _ => true,
+    }
+}
 
 /// Names used inside the closures of a function body.
 fn captured_names(body: &Block) -> HashSet<String> {
@@ -696,6 +742,8 @@ impl<'a> Lowerer<'_, 'a> {
             captured: HashSet::new(),
             trailing: None,
             handlers: Vec::new(),
+            receiver: None,
+            temps: Vec::new(),
             mut_self: info.mutating,
             owner: info.owner,
         };
@@ -1927,7 +1975,8 @@ impl<'a> Lowerer<'_, 'a> {
     fn unique_at(&mut self, f: &mut Fx<'a>, p: &Place<'a>, ty: TyId) {
         let v = f.b.local(ValType::I32);
         self.take(f, p);
-        if let Ty::Array(elem) = self.env.types.get(ty).clone() {
+        // Arrays and dictionaries (lists of pairs) share one layout.
+        if let Some(elem) = self.arr_elem(ty) {
             f.b.i32(0);
             f.b.i32(i32::from(self.repr(elem) == Repr::Ptr));
             f.b.call(self.rt.arr_reserve);
@@ -1999,6 +2048,28 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.get(v);
                     f.b.store(mem(*repr), ARR_ELEMS);
                 }
+            }
+        }
+    }
+
+    /// Stores the block in local `v` into the place as it is: no release
+    /// of what is there, no conversion. For a block that `unique_at`
+    /// already stored there and that `arr_reserve` may since have moved.
+    fn put_raw(&mut self, f: &mut Fx<'a>, p: &Place<'a>, v: u32) {
+        match p {
+            Place::Local(var) => {
+                f.b.get(v);
+                f.b.set(var.local);
+            }
+            Place::Field { parent, slot, .. } => {
+                f.b.get(*parent);
+                f.b.get(v);
+                f.b.store(mem(slot.repr), slot.offset);
+            }
+            Place::Elem { addr, repr, .. } => {
+                f.b.get(*addr);
+                f.b.get(v);
+                f.b.store(mem(*repr), ARR_ELEMS);
             }
         }
     }
@@ -2406,6 +2477,8 @@ impl<'a> Lowerer<'_, 'a> {
             captured: HashSet::new(),
             trailing: None,
             handlers: Vec::new(),
+            receiver: None,
+            temps: Vec::new(),
             mut_self: false,
             owner: None,
         }
@@ -2757,6 +2830,15 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.set(a);
         let repr = self.repr(elem);
         let slots = self.slots(elem).unwrap_or_default();
+        // An element may throw: the array so far is released on that path,
+        // so its length must always cover what is stored.
+        let throws = items
+            .iter()
+            .any(|(k, v)| has_try(v) || k.is_some_and(has_try));
+        let mark = f.temps.len();
+        if throws {
+            f.temps.push(a);
+        }
         for (i, (key, value)) in items.iter().enumerate() {
             f.b.get(a);
             match key {
@@ -2783,7 +2865,13 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 f.b.store(mem(repr), ARR_ELEMS + 8 * i as u32);
             }
+            if throws {
+                f.b.get(a);
+                f.b.i32(i as i32 + 1);
+                f.b.store(Mem::I32, ARR_LEN);
+            }
         }
+        f.temps.truncate(mark);
         f.b.get(a);
         f.b.i32(items.len() as i32);
         f.b.store(Mem::I32, ARR_LEN);
@@ -3006,7 +3094,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Empty, removing, adding));
         // The block may have moved: store it back where it lives, without
         // releasing what is there (the same block, or one already freed).
-        self.put(f, &place, d, false);
+        self.put_raw(f, &place, d);
         self.end_place(f, &place);
     }
 
@@ -3786,6 +3874,12 @@ impl<'a> Lowerer<'_, 'a> {
             } => {
                 let from = self.expr(f, expr);
                 let to = self.optional_inner(ty).unwrap_or(ty);
+                if (self.repr(from), self.repr(to)) == (Repr::I64, Repr::F64)
+                    || (self.repr(from), self.repr(to)) == (Repr::F64, Repr::I64)
+                {
+                    self.exact_number(f, from, to, ty);
+                    return ty;
+                }
                 if self.repr(from) != Repr::I64 || self.repr(to) != Repr::I64 {
                     self.not_yet(f, e.span);
                     self.discard(f, from);
@@ -3941,7 +4035,7 @@ impl<'a> Lowerer<'_, 'a> {
         span: Span,
     ) -> TyId {
         let info = self.env.fn_info(id).cloned().expect("function");
-        if info.builtin || info.owner.is_some() || info.throws {
+        if info.builtin || info.owner.is_some() {
             self.not_yet(f, span);
             self.zero(f, ty);
             return ty;
@@ -3983,6 +4077,9 @@ impl<'a> Lowerer<'_, 'a> {
     fn member(&mut self, f: &mut Fx<'a>, base: &'a Expr, name: &'a Ident, ty: TyId) -> TyId {
         let key = (f.file, name.span.start, name.span.end);
         if let Some(Res::Fn { id, subst }) = self.env.resolved.get(&key).cloned() {
+            if self.optional_inner(self.raw_type(f, base.span)).is_some() {
+                return self.chained_call(f, name.span, base, id, subst, &[], ty);
+            }
             return self.fn_call(f, name.span, Some(base), id, subst, &[], ty);
         }
         let bt = self.type_at(f, base.span);
@@ -4074,7 +4171,16 @@ impl<'a> Lowerer<'_, 'a> {
     fn string(&mut self, f: &mut Fx<'a>, parts: &'a [StrPart]) {
         let acc = f.b.local(ValType::I32);
         let mut first = true;
-        for part in parts {
+        // While a later part may throw, the text so far must be released
+        // on the error path.
+        let throws = parts
+            .iter()
+            .any(|p| matches!(p, StrPart::Expr(x) if has_try(x)));
+        let mark = f.temps.len();
+        for (k, part) in parts.iter().enumerate() {
+            if k == 1 && throws {
+                f.temps.push(acc);
+            }
             match part {
                 StrPart::Text(t) => {
                     let a = self.string_literal(t);
@@ -4092,6 +4198,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.concat_into(f, acc);
             }
         }
+        f.temps.truncate(mark);
         if first {
             let a = self.string_literal("");
             f.b.i32(a as i32);
@@ -4200,6 +4307,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.handlers.push(Handler::Jump {
                     label: failed,
                     depth: f.scopes.len(),
+                    temps: f.temps.len(),
                 });
                 let t = self.expr(f, inner);
                 f.handlers.pop();
@@ -4388,9 +4496,23 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
-                for x in [a, b] {
+                let mut held = None;
+                for (k, x) in [a, b].into_iter().enumerate() {
                     let t = self.expr(f, x);
                     self.coerce(f, t, ty, x.span);
+                    if k == 0 {
+                        // The left value waits while the right may throw.
+                        held = self.hold(f, ty, has_try(b));
+                    }
+                }
+                if held.is_some() {
+                    // The right value is on the stack above nothing: put
+                    // it away, bring the left one back, then the right.
+                    let vt = self.repr(ty).val().unwrap_or(ValType::I32);
+                    let r = f.b.local(vt);
+                    f.b.set(r);
+                    Self::unhold(f, held);
+                    f.b.get(r);
                 }
                 self.arith(f, op, ty, span);
                 ty
@@ -4686,6 +4808,98 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
     }
 
+    /// `x as? T` between an integer and a float: the value if it survives
+    /// the conversion unchanged (`2.0 as? Int` is 2, `2.5 as? Int` is nil).
+    fn exact_number(&mut self, f: &mut Fx<'a>, from: TyId, to: TyId, ty: TyId) {
+        const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+        let ok = f.b.local(ValType::I32);
+        if self.repr(from) == Repr::I64 {
+            let (v, x) = (f.b.local(ValType::I64), f.b.local(ValType::F64));
+            f.b.set(v);
+            f.b.get(v);
+            f.b.op(if self.prim(from) == Some(Prim::UInt64) {
+                Op::F64ConvertI64U
+            } else {
+                Op::F64ConvertI64S
+            });
+            if self.prim(to) == Some(Prim::Float32) {
+                f.b.op(Op::F32DemoteF64);
+                f.b.op(Op::F64PromoteF32);
+            }
+            f.b.set(x);
+            // Back again must give the same integer (and stay in range).
+            f.b.get(x);
+            f.b.f64(TWO_63);
+            f.b.op(Op::F64Lt);
+            f.b.get(x);
+            f.b.f64(-TWO_63);
+            f.b.op(Op::F64Ge);
+            f.b.op(Op::I32And);
+            f.b.open();
+            f.b.get(x);
+            f.b.op(Op::I64TruncF64S);
+            f.b.get(v);
+            f.b.op(Op::I64Eq);
+            if self.prim(from) == Some(Prim::UInt64) {
+                f.b.get(v);
+                f.b.i64(0);
+                f.b.op(Op::I64GeS);
+                f.b.op(Op::I32And);
+            }
+            let then = f.b.close();
+            f.b.open();
+            f.b.i32(0);
+            let els = f.b.close();
+            f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+            f.b.set(ok);
+            f.b.get(ok);
+            f.b.open();
+            f.b.get(x);
+            self.coerce(f, to, ty, Span { start: 0, end: 0 });
+        } else {
+            let (x, v) = (f.b.local(ValType::F64), f.b.local(ValType::I64));
+            f.b.set(x);
+            // A whole number in the range of Int64.
+            f.b.get(x);
+            f.b.op(Op::F64Trunc);
+            f.b.get(x);
+            f.b.op(Op::F64Eq);
+            f.b.get(x);
+            f.b.f64(TWO_63);
+            f.b.op(Op::F64Lt);
+            f.b.op(Op::I32And);
+            f.b.get(x);
+            f.b.f64(if self.prim(to) == Some(Prim::UInt64) {
+                0.0
+            } else {
+                -TWO_63
+            });
+            f.b.op(Op::F64Ge);
+            f.b.op(Op::I32And);
+            f.b.set(ok);
+            f.b.get(ok);
+            f.b.open();
+            f.b.get(x);
+            f.b.op(Op::I64TruncF64S);
+            let then = f.b.close();
+            f.b.open();
+            f.b.i64(0);
+            let els = f.b.close();
+            f.b.emit(Instr::If(BlockType::Value(ValType::I64), then, els));
+            f.b.set(v);
+            self.fits(f, v, to, ok);
+            f.b.get(ok);
+            f.b.open();
+            f.b.get(v);
+            self.coerce(f, to, ty, Span { start: 0, end: 0 });
+        }
+        let then = f.b.close();
+        f.b.open();
+        f.b.i32(0);
+        let els = f.b.close();
+        f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+    }
+
     /// `ok = ok && the i64 in local v fits integer type ty`.
     fn fits(&mut self, f: &mut Fx<'a>, v: u32, ty: TyId, ok: u32) {
         let Some(p) = self.prim(ty) else { return };
@@ -4752,7 +4966,11 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 self.check_range(f, to);
             }
-            (Repr::I32, Repr::I64) => f.b.op(Op::I64ExtendI32U),
+            (Repr::I32, Repr::I64) => {
+                // A code point; a small integer type may not hold it.
+                f.b.op(Op::I64ExtendI32U);
+                self.check_range(f, to);
+            }
             _ if from == to => {}
             _ => self.not_yet(f, span),
         }
@@ -4823,10 +5041,15 @@ impl<'a> Lowerer<'_, 'a> {
         match res {
             Some(Res::Fn { id, subst }) => {
                 let receiver = match &callee.kind {
-                    ExprKind::Member(base, _) => Some(&**base),
+                    ExprKind::Member(base, _) | ExprKind::OptMember(base, _) => Some(&**base),
                     _ => None,
                 };
                 f.trailing = trailing;
+                if let Some(base) = receiver
+                    && self.optional_inner(self.raw_type(f, base.span)).is_some()
+                {
+                    return self.chained_call(f, e.span, base, id, subst, args, ty);
+                }
                 self.fn_call(f, e.span, receiver, id, subst, args, ty)
             }
             Some(Res::Value) if trailing.is_none() => {
@@ -4839,7 +5062,10 @@ impl<'a> Lowerer<'_, 'a> {
                         self.coerce(f, t, *pt, a.value.span);
                     }
                 }
+                // Our copy of the closure is released on an error path too.
+                f.temps.push(c);
                 self.call_value(f, c, ct);
+                f.temps.pop();
                 f.b.get(c);
                 f.b.call(self.rt.release);
                 match self.env.types.get(ct) {
@@ -4868,7 +5094,13 @@ impl<'a> Lowerer<'_, 'a> {
                     self.parse_number(f, to, ty);
                     return ty;
                 }
-                if self.prim(from).is_some_and(Prim::is_number) && self.prim(to).is_some() {
+                let number_or_char = |p: Prim| {
+                    p.is_number()
+                        || (p == Prim::Char
+                            && to != Types::prim(Prim::Float)
+                            && to != Types::prim(Prim::Float32))
+                };
+                if self.prim(from).is_some_and(number_or_char) && self.prim(to).is_some() {
                     self.convert(f, from, to, e.span);
                     to
                 } else {
@@ -4964,6 +5196,8 @@ impl<'a> Lowerer<'_, 'a> {
             captured: captured_names(&c.body),
             trailing: None,
             handlers: Vec::new(),
+            receiver: None,
+            temps: Vec::new(),
         };
         let env_param = params.len() as u32 - 1;
         for (off, v, repr) in &stores {
@@ -5061,6 +5295,10 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(c);
         f.b.load(Mem::I32, HEADER);
         f.b.emit(Instr::CallIndirect { params, results });
+        // The thunk of a throwing function leaves its error in the register.
+        if ft.throws {
+            self.check_error(f);
+        }
     }
 
     /// The recorded type of a span, before generic arguments are filled
@@ -5337,6 +5575,54 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// `a?.m(...)`: nil if `a` is nil, else the method's result as an
+    /// optional.
+    #[allow(clippy::too_many_arguments)]
+    fn chained_call(
+        &mut self,
+        f: &mut Fx<'a>,
+        span: Span,
+        base: &'a Expr,
+        id: DeclId,
+        subst: Vec<(DeclId, TyId)>,
+        args: &'a [Arg],
+        ty: TyId,
+    ) -> TyId {
+        if self.env.fn_info(id).is_some_and(|i| i.mutating) {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        }
+        let trailing = f.trailing.take();
+        let bt = self.expr(f, base);
+        let Some(inner) = self.optional_inner(bt) else {
+            self.not_yet(f, span);
+            self.discard(f, bt);
+            self.zero(f, ty);
+            return ty;
+        };
+        let o = f.b.local(ValType::I32);
+        f.b.tee(o);
+        f.b.open();
+        f.b.get(o);
+        self.unwrap_owned(f, inner);
+        let v = f.b.local(self.repr(inner).val().unwrap_or(ValType::I32));
+        if self.repr(inner) != Repr::Void {
+            f.b.set(v);
+        }
+        f.receiver = Some((v, inner));
+        f.trailing = trailing;
+        let rt = self.fn_call(f, span, Some(base), id, subst, args, ty);
+        // `T??` flattens: an optional result stays as it is.
+        self.coerce(f, rt, ty, span);
+        let then = f.b.close();
+        f.b.open();
+        self.zero(f, ty);
+        let els = f.b.close();
+        f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+        ty
+    }
+
     /// A call of a function or method (also a property read, with no
     /// arguments). `receiver` is the expression before the dot; a method
     /// called without one works on `self`.
@@ -5368,9 +5654,10 @@ impl<'a> Lowerer<'_, 'a> {
             .is_some_and(|o| self.kind_of(o) == Some(Kind::Protocol))
             && !info.is_static
         {
-            let rt = match receiver {
-                Some(r) => Some(self.type_at(f, r.span)),
-                None => f.self_var.map(|v| v.ty),
+            let rt = match (receiver, f.receiver) {
+                (Some(_), Some((_, t))) => Some(t),
+                (Some(r), None) => Some(self.type_at(f, r.span)),
+                (None, _) => f.self_var.map(|v| v.ty),
             };
             match rt {
                 Some(rt) if self.is_protocol(rt) => dynamic = true,
@@ -5408,6 +5695,12 @@ impl<'a> Lowerer<'_, 'a> {
                 place = Some(p);
             }
             Some(st) => match receiver {
+                // Already evaluated and unwrapped by `chained_call`.
+                Some(_) if f.receiver.is_some() => {
+                    if let Some((v, _)) = f.receiver.take() {
+                        f.b.get(v);
+                    }
+                }
                 Some(r) => {
                     let t = self.expr(f, r);
                     self.coerce(f, t, st, r.span);
@@ -5482,18 +5775,59 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
     }
 
+    /// On an error path: releases the temporaries held from `from` up.
+    fn release_temps(&mut self, f: &mut Fx<'a>, from: usize) {
+        let temps: Vec<u32> = f.temps[from..].to_vec();
+        for t in temps.into_iter().rev() {
+            f.b.get(t);
+            f.b.call(self.rt.release);
+        }
+    }
+
+    /// Moves the owned value on the stack (of type `ty`) into a local an
+    /// error path will release, if `later` may throw (contains `try`).
+    /// Returns the local to `unhold` when the value is used.
+    fn hold(&mut self, f: &mut Fx<'a>, ty: TyId, later: bool) -> Option<u32> {
+        let repr = self.repr(ty);
+        if !later || repr == Repr::Void {
+            return None;
+        }
+        let l = f.b.local(repr.val().unwrap_or(ValType::I32));
+        f.b.set(l);
+        if repr == Repr::Ptr {
+            f.temps.push(l);
+        }
+        Some(l)
+    }
+
+    /// Puts a held value back on the stack; nobody else releases it now.
+    fn unhold(f: &mut Fx<'a>, held: Option<u32>) {
+        if let Some(l) = held {
+            if let Some(i) = f.temps.iter().rposition(|t| *t == l) {
+                f.temps.remove(i);
+            }
+            f.b.get(l);
+        }
+    }
+
     /// Sends the error in the register on: to a `do`/`try?`, a trap for
     /// `try!`, or out of the function (with a zero result).
     fn propagate(&mut self, f: &mut Fx<'a>) {
         match f.handlers.last().copied() {
             Some(Handler::Trap) => f.b.trap(),
-            Some(Handler::Jump { label, depth }) => {
+            Some(Handler::Jump {
+                label,
+                depth,
+                temps,
+            }) => {
+                self.release_temps(f, temps);
                 for d in (depth..f.scopes.len()).rev() {
                     self.cleanup_scope(f, d);
                 }
                 f.b.br(label);
             }
             None => {
+                self.release_temps(f, 0);
                 let ret = f.ret;
                 self.zero(f, ret);
                 let repr = self.repr(ret);
@@ -5524,6 +5858,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.handlers.push(Handler::Jump {
             label: caught,
             depth: f.scopes.len(),
+            temps: f.temps.len(),
         });
         let t = self.block_value(f, body, want);
         f.handlers.pop();
@@ -5618,10 +5953,19 @@ impl<'a> Lowerer<'_, 'a> {
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let trailing = f.trailing.take();
         let last = params.len().saturating_sub(1);
-        for (j, (p, arg)) in params.iter().zip(match_args(&names, args)).enumerate() {
+        let given = match_args(&names, args);
+        // Values already computed wait in locals while a later argument
+        // may throw, so the error path can release them.
+        let throws_after: Vec<bool> = (0..given.len())
+            .map(|j| given[j + 1..].iter().flatten().any(|a| has_try(&a.value)))
+            .collect();
+        let mut held = Vec::new();
+        for (j, (p, arg)) in params.iter().zip(given).enumerate() {
             let pty = self.concrete(p.ty, subst);
             if let Some(c) = trailing.filter(|_| j == last && arg.is_none()) {
                 self.closure(f, c, pty);
+                let h = self.hold(f, pty, throws_after[j] || held.iter().any(Option::is_some));
+                held.push(h);
                 continue;
             }
             let t = match (arg, p.default) {
@@ -5638,6 +5982,13 @@ impl<'a> Lowerer<'_, 'a> {
                 pty,
                 arg.map_or(Span { start: 0, end: 0 }, |a| a.value.span),
             );
+            // Once one value is held, the later ones are held too, so the
+            // stack order of the arguments survives.
+            let h = self.hold(f, pty, throws_after[j] || held.iter().any(Option::is_some));
+            held.push(h);
+        }
+        for h in held {
+            Self::unhold(f, h);
         }
     }
 

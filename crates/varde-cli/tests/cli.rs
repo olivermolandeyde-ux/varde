@@ -56,3 +56,18 @@ fn bad_usage_fails() {
         );
     }
 }
+
+#[test]
+fn run_shows_what_was_printed_before_a_trap() {
+    let src = std::env::temp_dir().join(format!("varde-cli-trap-{}.varde", std::process::id()));
+    std::fs::write(
+        &src,
+        "fn main() {\n    print(\"før\")\n    let a = [1]\n    print(\"\\(a[3])\")\n}\n",
+    )
+    .unwrap();
+    let run = Command::new(VARDE).arg("run").arg(&src).output().unwrap();
+    std::fs::remove_file(&src).unwrap();
+    assert!(!run.status.success());
+    assert_eq!(String::from_utf8(run.stdout).unwrap(), "før\n");
+    assert!(String::from_utf8(run.stderr).unwrap().contains("trap"));
+}

@@ -9,7 +9,7 @@ use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
 use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store};
 
 /// Instruction budget per run, so a looping app cannot hang a test.
-const FUEL: u64 = 100_000_000;
+pub const FUEL: u64 = 100_000_000;
 
 /// Everything an app did that the host could observe.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -29,6 +29,17 @@ pub fn run(wasm: &[u8]) -> Result<Output, String> {
 
 /// `run` with a smaller budget, for fuzzing, where many programs loop.
 pub fn run_with_fuel(wasm: &[u8], fuel: u64) -> Result<Output, String> {
+    run_logged(wasm, fuel).1
+}
+
+/// `run`, also giving what was logged before a trap (the first part).
+pub fn run_logged(wasm: &[u8], fuel: u64) -> (String, Result<Output, String>) {
+    let mut log = String::new();
+    let result = run_inner(wasm, fuel, &mut log);
+    (log, result)
+}
+
+fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String> {
     let mut config = Config::default();
     config.consume_fuel(true);
     let engine = Engine::new(&config);
@@ -46,9 +57,10 @@ pub fn run_with_fuel(wasm: &[u8], fuel: u64) -> Result<Output, String> {
     let entry = instance
         .get_typed_func::<(), ()>(&store, ENTRY)
         .map_err(|e| format!("no usable '{ENTRY}' export: {e}"))?;
-    entry
-        .call(&mut store, ())
-        .map_err(|e| format!("trap: {e}"))?;
+    entry.call(&mut store, ()).map_err(|e| {
+        log.push_str(&store.data().log);
+        format!("trap: {e}")
+    })?;
     let live = match instance.get_typed_func::<(), i32>(&store, varde_rt::LIVE_EXPORT) {
         Ok(f) => Some(f.call(&mut store, ()).map_err(|e| format!("trap: {e}"))?),
         Err(_) => None,

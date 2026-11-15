@@ -11,6 +11,8 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | Ordbøker er en liste av par med lineært oppslag (O(n) per oppslag); `sortert()` er innsettingssortering (O(n²)) | `varde-ir/src/lower.rs` | V4 (optimalisering) |
 | `Float("...")` regner siffer for siffer i `f64`; siste bit kan bli feil for lange tall | `varde-ir/src/rt.rs` | V5 |
 | `store()`/`små()` endrer bare a–z og Latin-1-bokstaver (æ, ø, å, é, ...) | `varde-ir/src/rt.rs` | V5 |
+| `mut fn` på en protokollverdi og `a?.m()` der `m` er en `mut fn` gir E0294 | `varde-ir/src/lower.rs` | V5 |
+| Midlertidige verdier slippes på feilveien bare i tekst, aritmetikk, argumenter og liste-literaler; i andre uttrykk (struct-konstruksjon, ordbok-literal, tupler) kan en `try` midt i uttrykket lekke det som allerede er laget | `varde-ir/src/lower.rs` (`hold`) | V4 (rettes ved behov) |
 | `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke | `varde-types` | V8 (pakker) |
 | `@builtin`-funksjonene i `std/` har ingen implementasjon ennå | `std/`, `varde-rt` | V4–V5 |

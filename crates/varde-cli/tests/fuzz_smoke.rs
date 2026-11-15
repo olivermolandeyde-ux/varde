@@ -478,22 +478,28 @@ fn codegen_never_panics() {
         .filter(|p| p.extension().is_some_and(|e| e == "varde"))
         .map(|p| std::fs::read_to_string(p).unwrap())
         .collect();
-    let spans: Vec<Vec<(usize, usize)>> = seeds
+    type Kind = std::mem::Discriminant<varde_syntax::TokenKind>;
+    let mut by_kind: std::collections::HashMap<Kind, Vec<String>> = Default::default();
+    let spans: Vec<Vec<(usize, usize, Kind)>> = seeds
         .iter()
         .map(|s| {
-            varde_syntax::lex(s)
+            let list: Vec<(usize, usize, Kind)> = varde_syntax::lex(s)
                 .map(|l| l.tokens)
                 .unwrap_or_default()
                 .iter()
                 .filter(|t| t.kind != varde_syntax::TokenKind::Eof)
-                .map(|t| (t.span.start, t.span.end))
-                .collect()
+                .map(|t| (t.span.start, t.span.end, std::mem::discriminant(&t.kind)))
+                .collect();
+            for (a, b, k) in &list {
+                by_kind.entry(*k).or_default().push(s[*a..*b].to_string());
+            }
+            list
         })
         .collect();
     let mut words: Vec<String> = seeds
         .iter()
         .zip(&spans)
-        .flat_map(|(s, l)| l.iter().map(|(a, b)| s[*a..*b].to_string()))
+        .flat_map(|(s, l)| l.iter().map(|(a, b, _)| s[*a..*b].to_string()))
         .collect();
     words.sort();
     words.dedup();
@@ -506,10 +512,16 @@ fn codegen_never_panics() {
             continue;
         }
         let mut src = seed.clone();
-        let (a, b) = list[rng.below(list.len())];
-        let replacement = match rng.below(3) {
-            0 => words[rng.below(words.len())].clone(),
-            1 => String::new(),
+        let (a, b, kind) = list[rng.below(list.len())];
+        let replacement = match rng.below(6) {
+            // Mostly a token of the same kind: names for names, numbers for
+            // numbers, so more mutants still type-check.
+            0..=2 => {
+                let same = &by_kind[&kind];
+                same[rng.below(same.len())].clone()
+            }
+            3 => words[rng.below(words.len())].clone(),
+            4 => String::new(),
             _ => format!("{} {}", &seed[a..b], &seed[a..b]),
         };
         src.replace_range(a..b, &replacement);
@@ -528,7 +540,16 @@ fn codegen_never_panics() {
         compiled += 1;
         let run = |m: &varde_ir::ir::Module| {
             match varde_host_mock::run_with_fuel(&varde_wasmgen::emit(m), 2_000_000) {
-                Ok(o) => Ok(o.log),
+                Ok(o) => {
+                    // A program that ends normally must have freed everything.
+                    // (Except when the mutant lost a `weak`: a strong cycle
+                    // is never freed, as the spec says.)
+                    let cycle_possible = src.matches("weak").count() < seed.matches("weak").count();
+                    if !cycle_possible {
+                        assert_eq!(o.live, Some(0), "iteration {i}: leak\nsource: {src:?}");
+                    }
+                    Ok(o.log)
+                }
                 Err(e) => {
                     assert!(
                         !e.starts_with("invalid module"),
