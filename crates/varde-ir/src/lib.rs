@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Intermediate representation between the checked AST and code generation.
 
+pub mod builder;
 pub mod ir;
+pub mod rt;
 
 use std::collections::HashMap;
 use varde_syntax::{Diagnostic, File, Span};

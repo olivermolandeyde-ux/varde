@@ -73,7 +73,8 @@ pub fn emit(module: &Module) -> Vec<u8> {
     }
     section(&mut out, 3, &sec);
 
-    if !module.table.is_empty() {
+    // Always present: `call_indirect` needs table 0 even when it is empty.
+    {
         let mut sec = vec![1, 0x70, 0x00];
         uleb(&mut sec, module.table.len() as u64);
         section(&mut out, 4, &sec);
