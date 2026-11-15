@@ -289,3 +289,10 @@
 - Emulatoren kaller ekte Rust-funksjoner: en `call` til en adresse i vertsområdet slår opp i en tabell med lukninger (`run_with_hosts`) i stedet for å hoppe.
 - To feil: `call r/m64` ble kodet uten REX.W, så emulatoren kuttet en 64-bits adresse til 32 biter og hoppet til 0 (ga stakkoverløp i testen), og en test hadde globalene hardkodet på ord 6 og 7.
 - 62 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 23 emulator, 21 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 11): `memory.grow` med vekstkrok
+- `memory.grow` kaller nå en krok i instansord 7 (D52, kontrakt 0.5): `extern "C" fn(instans, delta) -> u64` returnerer gammel størrelse i sider og oppdaterer ord 0 og 1. Er kroken null, blir resultatet -1.
+- Hodet er åtte ord og globalene starter på byte 64. `varde_aot::runtime` har fått `GROW` og `HEADER = 8`.
+- Emulatoren gir kroken `&mut Vec<u8>`, så den kan utvide minnet, og kopierer tilbake så mange byte som finnes etter kjøringen.
+- Tester på begge arkitekturer: x86-64 vokser fra én til tre sider og ser det i `memory.size`; ARM64 reserverer fire sider, vokser til tre og skriver og leser 42 på adresse 70000, som bare er gyldig etter veksten. En egen test krever -1 når kroken mangler.
+- 65 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 25 emulator, 22 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

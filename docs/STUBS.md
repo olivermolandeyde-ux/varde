@@ -40,7 +40,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
 - flyttall på x86-64 er kodet for `f64` (D50); `f32`, `copysign` og konverteringene mangler
 - `clz`, `ctz`, `popcnt`
-- `memory.grow` vokser ikke: uten en allokator i kjøretiden (oppgave 7) returnerer den -1, som spesifikasjonen tillater. `f32`-last og -lagring avvises fortsatt sammen med resten av `f32`
+- `memory.grow` kaller en vekstkrok hos verten (D52); uten krok returnerer den -1 `f32`-last og -lagring avvises fortsatt sammen med resten av `f32`
 - importerte vertsfunksjoner er kodet (D51), men bare med høyest fem `i32`/`i64`-argumenter og ett resultat, og ikke flyttall
 - flere enn seks argumenter eller seks resultater i ett kall
 - feller skriver en kode i instansord 3 og returnerer gjennom funksjonens trap-stub (D46); kodene er dokumentert i `crates/varde-aot/src/lib.rs`
@@ -48,3 +48,4 @@ Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `
 - x86-64-emulatoren i `crates/varde-aot/tests/emu.rs` dekker bare det koderen sender ut i dag (heltall, ramme, kall); den utvides i takt med memory, flyttall og sikkerhet
 - **V7, x86-64-flyttall:** flyttall går via rammen med to skrapregistre (D50). Det er riktig, men hver operasjon koster to `movsd` ekstra; en allokator med SSE-registre er optimalisering for senere.
 - **V7, vertskall:** en vertsfunksjon kan ikke gi flyttall og ikke mer enn ett resultat (D51). Det holder for `api/*.vapi` i dag, men må utvides hvis kontrakten får en funksjon som returnerer flere verdier.
+- **V7, vekst:** `memory.grow` krever at verten installerer en vekstkrok i instansord 7 (D52). Uten den får modulen -1, så en modul som vokser minnet trenger en vert som støtter det.

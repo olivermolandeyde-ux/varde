@@ -194,3 +194,8 @@ Importerte funksjoner kalles gjennom en tabell hvis adresse står i instansord 6
 Hodet vokste derfor fra seks til sju ord, og globalene flyttet fra byte 48 til 56 (kontrakt 0.4). Argumentene går via stakken begge steder, så en verdi som bor i et argumentregister ikke ødelegges før den er lest.
 Grensene er fem argumenter og ett resultat, og flyttall avvises: Varde-kontrakten bruker `i32`/`i64` og høyest én returverdi, så det dekker `api/*.vapi`. Utvides når en vertsfunksjon trenger mer.
 Emulatoren i `crates/varde-aot/tests/emu.rs` kaller ekte Rust-funksjoner: adresser i vertsområdet (over `0x0100_0000_0000`) slås opp i en tabell med lukninger i stedet for å hoppes til.
+
+### D52 – `memory.grow` og vekstkroken
+Verten eier minnet (D48), så generert kode kan ikke utvide det selv. `memory.grow` kaller derfor en krok hvis adresse står i instansord 7, med signaturen `extern "C" fn(instans: *mut u64, delta: u64) -> u64`: kroken returnerer gammel størrelse i sider og oppdaterer ord 0 og 1. Er ord 7 null, gir `memory.grow` -1, som spesifikasjonen tillater.
+Hodet er dermed åtte ord, og globalene starter på byte 64 (kontrakt 0.5). Alternativet – en allokator inne i generert kode – ville krevd at koden kjente allokeringens opprinnelse og kunne `realloc`e den, som ikke er mulig uten verten.
+Testene viser begge sider: x86-64-emulatoren lar kroken utvide minnet og sjekker at `memory.size` følger med, og ARM64-testen reserverer fire sider på forhånd, vokser til tre og skriver og leser på en adresse som bare er gyldig etter veksten.
