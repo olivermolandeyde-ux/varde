@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+[package]
+name = "varde-aot"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+varde-wasm = { workspace = true }
+
+[dev-dependencies]
+varde-cli = { path = "../varde-cli" }

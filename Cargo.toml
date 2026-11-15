@@ -16,6 +16,7 @@ varde-ir = { path = "crates/varde-ir" }
 varde-wasmgen = { path = "crates/varde-wasmgen" }
 varde-rt = { path = "crates/varde-rt" }
 varde-wasm = { path = "crates/varde-wasm" }
+varde-aot = { path = "crates/varde-aot" }
 varde-host-mock = { path = "crates/varde-host-mock" }
 
 [workspace.lints.clippy]

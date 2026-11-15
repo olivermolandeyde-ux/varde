@@ -147,3 +147,7 @@ Valg: **(a)**. Avbrytelse krever at tilstandsmaskinen kan sendes inn i feilveien
 
 ## D33 – Mock-verten
 `varde-host-mock` får en `Host` som eier modulene og simulerer klokke (testen flytter tiden), filer (temp-mappe), nett (en tabell testen fyller) og tjenester (egne instanser, drepes og startes på nytt etter `restart`-regelen). UI er et tekst-tre som testen leser og trykker på. Gammel `run` for programmer med `main` beholdes.
+
+## D41 – Hvordan x86-64 bevises uten qemu
+Maskinen er ARM64 macOS, og `qemu-user` finnes ikke (D4). Alternativer: (a) be Oliver installere qemu, (b) kjøre en egen x86-64-binær under Rosetta 2, (c) skrive vår egen x86-64-emulator for det instruksjonssettet backendene sender ut, som testverktøy, og kjøre ARM64-koden direkte på maskinen.
+Valg: **(c)**, kombinert med to ting: hver instruksjon vi sender ut sammenlignes med kjente byte-sekvenser fra manualen, og hele kjøringen sammenlignes med tolken (`varde-wasm`). Emulatoren ligger i testkoden (std er lov der), ikke i kraten, og decoder de samme bytene som den ekte prosessoren ville gjort – den er skrevet uavhengig av koderen, så en feil i én av dem ikke skjules av den andre. (a) bryter «ikke installer uoppfordret». (b) krever `x86_64-apple-darwin`-target, en egen prosess og en egen ABI, og beviser bare at Rosetta kjører binæren, ikke at kodestrengen er riktig. Svakhet: en feil som finnes i både koder og emulator kan slippe gjennom; derfor byte-testene og sammenligningen med tolken. Sier Oliver senere ja til qemu, kjøres samme korpus der i tillegg uten at noen test svekkes.
