@@ -44,7 +44,7 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 - Floats: `3.14`, `1e9`, `2.5e-3`. A float needs a digit on both sides of the point.
 - Booleans: `true`, `false`. The empty optional: `nil`.
 - Strings: `"text"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\u{1F600}`. A string cannot contain a raw line break.
-- Interpolation: `"Trykk: \(antall)"` evaluates the expression in the parentheses and inserts its text form. Any expression is allowed, including nested strings.
+- Interpolation: `"Trykk: \(antall)"` evaluates the expression in the parentheses and inserts its text form. Any expression is allowed, including nested strings, as long as it has a value that is not a function.
 
 **Operators and punctuation:**
 
@@ -53,11 +53,11 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 
 `>>` is read as two `>` that touch, so nested generic types need no space. `>=` is always one token: write `var s: A<B<Int>> = ...` with a space before `=`.
 
-**Attributes** are written `@name` or `@name(arguments)` before a declaration, for example `@tilstand`.
+**Attributes** are written `@name` or `@name(arguments)` before a declaration, for example `@tilstand`. The compiler knows `@tilstand`/`@state` (§9) and, in the standard library, `@builtin` (implemented by the compiler or runtime; the body is ignored), `@handle` (a capability handle, §7), `@alias("name")` (a second spelling, §14) and `@property` (a function without parameters read without parentheses: `liste.antall`). Other attributes are ignored for now.
 
 **Touching tokens.** In five places a token must directly follow the previous one, with no space: the `(` of attribute arguments, of an enum case's fields and of a case pattern's arguments; a postfix `!`; and the `?` of an optional type and of `as?`, `try?`, `try!`. This is what tells `a as? Int ?? 0` (a cast, then `??`) from `Int??` (an optional optional).
 
-**Library names are not keywords.** `print`, `spawn`, `Task`, `Result`, `Error`, `Innhold` and the view names (`Kolonne`, `Tekst`, …) are ordinary names from the standard library.
+**Library names are not keywords.** `print`, `spawn`, `Task`, `Result`, `Error`, `Innhold` and the view names (`Kolonne`, `Tekst`, …) are ordinary names from the standard library, which is Varde source in `std/` of the compiler repository. A declaration in the user's file hides a library declaration with the same name.
 
 ## 3. Grammar
 
@@ -239,7 +239,7 @@ fn areal(form: Form) -> Float {
 }
 ```
 
-**Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A field with a default value may be left out. Other ways to build a value are written as `static fn`. There is no `init` and no `deinit`.
+**Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A `var` field with a default value, and an optional field, may be left out (an optional field then starts as `nil`). A `let` field with a value is fixed and is not a parameter. Other ways to build a value are written as `static fn`; a `static fn` is called on the type (`Punkt.null()`), never on a value. There is no `init` and no `deinit`. Number types convert with their name: `Float(n)`, and from text `Int("42")`, which gives `Int?`.
 
 **Inference.** Local types are inferred from the initial value. Function signatures are always written out. `let` is immutable, `var` is mutable.
 
@@ -251,7 +251,7 @@ fn areal(form: Form) -> Float {
 
 **Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation. Type arguments are never written in expressions; they are inferred, if needed from a type annotation: `var s: Stabel<Int> = Stabel()`.
 
-**Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block.
+**Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block. A type that conforms must have every required function without a default, with the same signature (parameter types, result, `async`, `blocking`, `throws`, `mut` and `static`), including the requirements of protocols the protocol conforms to. `extend [Int] { ... }` adds functions to `[Int]` only, not to every array.
 
 **Arguments.** Arguments are positional. Any argument may also be written with its parameter name (`Kolonne(avstand: .m)`); the name must match and the order is unchanged. Parameters with default values may be left out; once one is skipped, later arguments must be named.
 
