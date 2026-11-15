@@ -822,6 +822,9 @@ impl<'a> Lowerer<'_, 'a> {
             self.zero(f, ty);
             return ty;
         };
+        if let Some((a, b)) = self.first_call(f, inner) {
+            return self.await_first(f, whole, a, b, ty);
+        }
         let rt = self.async_rt();
         let tl = f.b.local(I32);
         // First time here: evaluate what is awaited. Resuming: it is in the frame.
@@ -1461,5 +1464,162 @@ impl<'a> Lowerer<'_, 'a> {
         let body_index = self.m.table_index(step_id) as i32;
         let start = self.async_start(name, params, slots, body_index, &[]);
         self.m.add_func(start)
+    }
+}
+
+// ----- spawn and første -----
+
+impl<'a> Lowerer<'_, 'a> {
+    /// `spawn { ... }`: the async closure on the stack is started, and the
+    /// task it gives is queued; what comes out is that task (a `Task<T>`).
+    pub(super) fn spawn_builtin(&mut self, f: &mut Fx<'a>) {
+        let rt = self.async_rt();
+        let c = f.b.local(I32);
+        f.b.set(c);
+        let t = f.b.local(I32);
+        f.b.get(c);
+        f.b.get(c);
+        f.b.load(Mem::I32, HEADER);
+        f.b.emit(Instr::CallIndirect {
+            params: vec![I32],
+            results: vec![I32],
+        });
+        f.b.set(t);
+        // The task's frame holds its own reference to the closure.
+        f.b.get(c);
+        f.b.call(self.rt.release);
+        f.b.get(t);
+        f.b.call(rt.enqueue);
+        f.b.get(t);
+    }
+
+    /// The two task arguments if `inner` is a call of `første`.
+    fn first_call(&self, f: &Fx<'a>, inner: &'a Expr) -> Option<(&'a Expr, &'a Expr)> {
+        let ExprKind::Call { args, .. } = &inner.kind else {
+            return None;
+        };
+        let Some(Res::Fn { id, .. }) = self.env.resolved.get(&(f.file, inner.span.start, inner.span.end)) else {
+            return None;
+        };
+        let info = self.env.fn_info(*id)?;
+        (info.builtin && info.name == "første" && args.len() == 2)
+            .then(|| (&args[0].value, &args[1].value))
+    }
+
+    /// `await første(a, b)`: whichever task is done first gives its value,
+    /// as `.venstre` or `.høyre`.
+    fn await_first(&mut self, f: &mut Fx<'a>, whole: Span, a: &'a Expr, b: &'a Expr, ty: TyId) -> TyId {
+        let ctx = f.async_ctx.clone().expect("async");
+        let Some(&k) = ctx.numbers.get(&(whole.start, whole.end)) else {
+            self.not_yet(f, whole);
+            self.zero(f, ty);
+            return ty;
+        };
+        let rt = self.async_rt();
+        let (ta, tb) = (f.b.local(I32), f.b.local(I32));
+        f.b.get(ctx.state);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        self.expr(f, a);
+        f.b.set(ta);
+        self.expr(f, b);
+        f.b.set(tb);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        // Both tasks get a chance to start and to wake this function.
+        let (da, db) = (f.b.local(I32), f.b.local(I32));
+        f.b.get(ta);
+        f.b.get(ctx.task);
+        f.b.call(rt.poll);
+        f.b.set(da);
+        f.b.get(tb);
+        f.b.get(ctx.task);
+        f.b.call(rt.poll);
+        f.b.set(db);
+        f.b.get(da);
+        f.b.get(db);
+        f.b.op(Op::I32Or);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        f.b.i32(k as i32);
+        f.b.set(ctx.state);
+        f.b.emit(Instr::Return);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        f.b.i32(0);
+        f.b.set(ctx.state);
+        // The winner: the first one that is done.
+        let (winner, index) = (f.b.local(I32), f.b.local(I32));
+        f.b.get(ta);
+        f.b.load(Mem::I32, T_STATUS);
+        f.b.op(Op::I32Eqz);
+        f.b.set(index);
+        f.b.get(tb);
+        f.b.get(ta);
+        f.b.get(index);
+        f.b.emit(Instr::Select);
+        f.b.set(winner);
+        // A winner that failed throws.
+        f.b.get(winner);
+        f.b.load(Mem::I32, T_STATUS);
+        f.b.i32(2);
+        f.b.op(Op::I32Eq);
+        f.b.open();
+        let e = f.b.local(I32);
+        f.b.get(winner);
+        f.b.load(Mem::I32, T_ERROR);
+        f.b.tee(e);
+        f.b.call(self.rt.retain);
+        f.b.get(e);
+        f.b.global_set(self.err);
+        self.propagate(f);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        // `.venstre(value)` or `.høyre(value)`.
+        let cases = self.enum_cases(ty).unwrap_or_default();
+        let width = cases.iter().map(|c| c.1.len()).max().unwrap_or(0);
+        let drop = self.enum_drop(ty);
+        let p = f.b.local(I32);
+        f.b.i32(SLOT as i32 * (width as i32 + 1));
+        f.b.i32(drop);
+        f.b.call(self.rt.alloc);
+        f.b.set(p);
+        // index 1 (`ta` not done) means `.høyre`: the tag is `1 - done_a`... ta done = 0.
+        f.b.get(p);
+        f.b.get(index);
+        f.b.store(Mem::I32, HEADER);
+        for (case, (_, fields)) in cases.iter().enumerate() {
+            let Some((_, ft)) = fields.first() else { continue };
+            let r = self.repr(*ft);
+            f.b.get(index);
+            f.b.i32(case as i32);
+            f.b.op(Op::I32Eq);
+            f.b.open();
+            if r != Repr::Void {
+                f.b.get(p);
+                f.b.get(winner);
+                f.b.load(Mem::I64, T_RESULT);
+                match r {
+                    Repr::I64 => {}
+                    Repr::F64 => f.b.op(Op::F64ReinterpretI64),
+                    _ => f.b.op(Op::I32WrapI64),
+                }
+                if r == Repr::Ptr {
+                    let q = f.b.local(I32);
+                    f.b.tee(q);
+                    f.b.get(q);
+                    f.b.call(self.rt.retain);
+                }
+                f.b.store(mem(r), case_offset(0));
+            }
+            let then = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        }
+        for t in [ta, tb] {
+            f.b.get(t);
+            f.b.call(self.rt.release);
+        }
+        f.b.get(p);
+        ty
     }
 }

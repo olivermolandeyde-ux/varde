@@ -6873,6 +6873,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let els = f.b.close();
                 f.b.emit(Instr::If(BlockType::Value(ValType::I64), then, els));
             }
+            ("", "spawn") => self.spawn_builtin(f),
             _ if self.host_builtin(f, owner, name, ret) => {}
             _ => {
                 self.not_yet(f, span);

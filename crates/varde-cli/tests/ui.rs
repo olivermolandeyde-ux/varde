@@ -372,3 +372,39 @@ fn files_and_network_through_the_host() {
     assert_eq!(shown(&a), "Tekst \"feil ioFeil\"");
     assert_eq!(a.pending_ops(), 0);
 }
+
+#[test]
+fn spawn_and_first_pick_the_earlier_task() {
+    use varde_host_mock::host::Handle;
+    let src = "app Race {
+    uses klokke: Clock
+    @tilstand var tekst = \"start\"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp(\"Løp\") { await løp() }
+        }
+    }
+    async fn vent(ms: Int, svar: Int) -> Int {
+        await klokke.vent(millisekunder: ms)
+        return svar
+    }
+    async fn løp() {
+        let a = spawn { await vent(50, 1) }
+        let b = spawn { await vent(20, 2) }
+        let vinner = await første(a, b)
+        tekst = match vinner {
+            .venstre(x) => \"a \\(x)\"
+            .høyre(x) => \"b \\(x)\"
+        }
+    }
+}
+";
+    let mut a = app_with(src, &[Handle::Clock]);
+    a.press("Løp").unwrap();
+    assert!(a.tree().contains("Tekst \"start\""), "{}", a.tree());
+    a.advance(19).unwrap();
+    assert!(a.tree().contains("Tekst \"start\""), "{}", a.tree());
+    a.advance(1).unwrap();
+    assert!(a.tree().contains("Tekst \"b 2\""), "{}", a.tree());
+}
