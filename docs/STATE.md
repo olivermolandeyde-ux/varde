@@ -2,7 +2,7 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 godt i gang
 - **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64` på begge arkitekturer, vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: `f32`, `copysign` og koblingen mot `varde-wasm`-instansen
-- **Sist gjort:** tallkonverteringene er kodet på begge arkitekturer (D53): trunc med NaN- og områdesjekk og fellekode 4, `convert` med usignert 64-bits via halvering og dobling, og `reinterpret`. Testene dekker ti konverteringer og seks felle-tilfeller på hver backend. 69 tester grønne; clippy `-D warnings` og `just nostd` grønne
+- **Sist gjort:** tallkonverteringene er kodet på begge arkitekturer (D53): trunc med NaN- og områdesjekk og fellekode 4, `convert` med usignert 64-bits via halvering og dobling, og `reinterpret`. Testene dekker ti konverteringer og seks felle-tilfeller på hver backend. 69 tester grønne. Hele `just ci` er grønn (fuzz-røyktest, benchmark og trege vertstester med)
 - **Neste steg:** `f32` og `copysign`, som er det siste som mangler i oppgave 7 før koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
