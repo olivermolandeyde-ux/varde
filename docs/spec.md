@@ -640,6 +640,9 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0205 | unknown function '…' | ukjent funksjon '…' |
 | E0206 | function '…' takes no arguments | funksjonen '…' tar ingen argumenter |
 | E0294 | this is valid Varde, but the compiler cannot generate code for it yet | dette er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå |
+| E0295 | this file has several units (…); choose one with --unit | denne filen har flere enheter (…); velg én med --unit |
+| E0296 | no app or service named '…' | ingen app eller tjeneste heter '…' |
+| E0297 | services are not compiled yet | tjenester kompileres ikke ennå |
 | E0301 | file uses declarations that are not supported yet | fila bruker deklarasjoner som ikke er støttet ennå |
 | E0302 | statement is not supported yet | setningen er ikke støttet ennå |
 | E0303 | no 'main' function | ingen 'main'-funksjon |
