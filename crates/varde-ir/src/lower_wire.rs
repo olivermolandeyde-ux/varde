@@ -7,7 +7,7 @@
 use super::*;
 use varde_rt::layout::{ARR_ELEMS, ARR_LEN, HEADER, STR_BYTES, STR_LEN};
 
-use ValType::{F64, I32, I64};
+use ValType::I32;
 
 impl<'a> Lowerer<'_, 'a> {
     /// A new string of `n` zeroed bytes with `store` run on its payload.

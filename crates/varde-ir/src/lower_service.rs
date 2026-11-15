@@ -339,7 +339,7 @@ impl<'a> Lowerer<'_, 'a> {
         let dec: Vec<FuncId> = arg_tys.iter().map(|t| self.dec_fn(*t)).collect();
         let enc_ret = self.enc_fn(ret);
         let reply_fn = self.host("gate_reply");
-        let id = self.custom_async("serve", &[I32, I32, I32, I32], &mut |this, f, locals| {
+        self.custom_async("serve", &[I32, I32, I32, I32], &mut |this, f, locals| {
             let ctx = f.async_ctx.clone().expect("async");
             let (svc, gate, request, payload) = (locals[0], locals[1], locals[2], locals[3]);
             let tl = f.b.local(I32);
@@ -425,8 +425,7 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.global_set(busy);
             f.b.call(pump);
             this.async_exit(f, Repr::Void, false, None);
-        });
-        id
+        })
     }
 
     /// Builds the exports of a service module: `start`, `gate_message`,
