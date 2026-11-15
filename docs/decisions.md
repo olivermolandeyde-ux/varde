@@ -77,3 +77,17 @@ Valg: **(b)**. Slik virker capability-systemer: rettigheter gis videre av den so
 
 ## D20 – Hvor standardverdier evalueres
 Standardverdien til en parameter evalueres der kallet skjer (som i Swift). Derfor sjekkes den uten tilgang til `self`, og den kan ikke blokkere, vente eller kaste. Ellers kunne en melding med `a: Int = tungBeregning()` blokkere en app som kaller den uten argument.
+
+## D21 – Hvordan verdier ligger i minnet
+Alternativer: (a) verdityper flatet ut i lokale variabler og i minne (som Rust), (b) alle sammensatte verdier som pekere til blokker med referanseteller, med copy-on-write for verdityper (som Swifts lister og strenger), (c) en sporende GC.
+Valg: **(b)**. Én måte å sende alt på (en `i32`), som gjør generics, closures og protokollverdier enkle, og verdisemantikken holdes ved å kopiere når noen skriver i en delt blokk. (a) er raskere, men gjør kallkonvensjon og monomorfisering mye større. Det kan komme senere for små structs som optimalisering. (c) bryter mål 4.
+
+## D22 – Eierskap i generert kode
+Hvert uttrykk gir en eid referanse (+1). Den som tar imot (variabel, felt, argument), eier den. Funksjoner slipper parametrene sine og returnerer +1. Alternativet, lånte argumenter, gir færre tellinger, men krever en analyse av hva som lever lenge nok; det kan legges på som optimalisering når testene viser at grunnformen er riktig.
+
+## D23 – Runtime i modulen
+Alternativer: (a) runtime i Rust kompilert til WASM og lenket inn, (b) runtime i Varde, (c) runtime som IR-funksjoner bygget av kompilatoren.
+Valg: **(c)**. (a) krever målet `wasm32-unknown-unknown` og en wasm-linker, som ikke finnes på maskinen og må installeres. (b) krever lavnivå-tilgang til minne i språket, som Varde med vilje ikke har. (c) holder alt i kompilatoren og er lett å teste. `varde-rt` beholder ABI og layout som deles med verten.
+
+## D24 – Tekstform for tall
+Heltall skrives i titallssystem. Flyttall skrives med opptil 15 gjeldende sifre, nuller bakerst fjernet og minst én desimal (`5.0`, `3.14159`, `0.3` for 0.1 + 0.2). Tall med eksponent under −5 eller fra 16 og opp skrives som `1.5e20`. 15 sifre er det `f64` alltid kan gjengi riktig, så samme tall gir alltid samme tekst. Kortest mulig runde-tur (Ryu) gir færre overraskelser i siste siffer, men er mye mer kode; kan byttes inn senere uten å endre de vanlige tilfellene.
