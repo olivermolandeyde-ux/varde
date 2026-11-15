@@ -1267,4 +1267,333 @@ mod tests {
         let err = run_memory(&program, &mut memory).expect_err("must trap");
         assert!(err.contains("trap 1"), "{err}");
     }
+    /// xorshift64*: the same small generator the engine fuzzer uses.
+    struct Rng(u64);
+
+    impl Rng {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 >> 12;
+            self.0 ^= self.0 << 25;
+            self.0 ^= self.0 >> 27;
+            self.0.wrapping_mul(0x2545_f491_4f6c_dd1d)
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    fn leb(mut v: u32, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7F) as u8;
+            v >>= 7;
+            if v == 0 {
+                out.push(b);
+                return;
+            }
+            out.push(b | 0x80);
+        }
+    }
+
+    fn sleb(mut v: i32, out: &mut Vec<u8>) {
+        loop {
+            let b = (v & 0x7F) as u8;
+            v >>= 7;
+            let done = (v == 0 && b & 0x40 == 0) || (v == -1 && b & 0x40 != 0);
+            out.push(if done { b } else { b | 0x80 });
+            if done {
+                return;
+            }
+        }
+    }
+
+    /// A module from `(section id, body)` pairs: magic, version, then each
+    /// section with its length.
+    fn module(sections: &[(u8, Vec<u8>)]) -> Vec<u8> {
+        let mut out = vec![0x00, b'a', b's', b'm', 1, 0, 0, 0];
+        for (id, body) in sections {
+            out.push(*id);
+            leb(body.len() as u32, &mut out);
+            out.extend_from_slice(body);
+        }
+        out
+    }
+
+    fn vec_of(items: &[u32]) -> Vec<u8> {
+        let mut out = Vec::new();
+        leb(items.len() as u32, &mut out);
+        for i in items {
+            leb(*i, &mut out);
+        }
+        out
+    }
+
+    fn types(entries: &[&[u8]]) -> Vec<u8> {
+        let mut out = Vec::new();
+        leb(entries.len() as u32, &mut out);
+        for e in entries {
+            out.extend_from_slice(e);
+        }
+        out
+    }
+
+    /// One code entry with `locals` i32 locals and the given instruction bytes.
+    fn body(locals: u32, code: &[u8]) -> Vec<u8> {
+        let mut entry = Vec::new();
+        leb(locals, &mut entry);
+        if locals > 0 {
+            entry.push(1);
+            entry.push(0x7f);
+        }
+        entry.extend_from_slice(code);
+        entry.push(0x0b);
+        let mut out = Vec::new();
+        leb(entry.len() as u32, &mut out);
+        out.extend_from_slice(&entry);
+        out
+    }
+
+    fn code(bodies: &[Vec<u8>]) -> Vec<u8> {
+        let mut out = Vec::new();
+        leb(bodies.len() as u32, &mut out);
+        for b in bodies {
+            out.extend_from_slice(b);
+        }
+        out
+    }
+
+    fn memory(min: u32) -> Vec<u8> {
+        let mut out = vec![1, 0];
+        leb(min, &mut out);
+        out
+    }
+
+    fn global_i32(init: i32) -> Vec<u8> {
+        let mut out = vec![1, 0x7f, 1, 0x41];
+        sleb(init, &mut out);
+        out.push(0x0b);
+        out
+    }
+
+    /// Four modules that need no host function and no `call_indirect`, and
+    /// between them cover loops, calls, globals, memory, bulk memory,
+    /// division, select, rotations and 64-bit shifts -- everything the
+    /// backends implement today.
+    fn fuzz_seeds() -> Vec<(&'static str, Vec<u8>)> {
+        let t_param = &[0x60, 1, 0x7f, 1, 0x7f][..]; // (i32) -> i32
+        let t_none = &[0x60, 0, 1, 0x7f][..]; // () -> i32
+
+        // sum(0..n) in a loop, then store a global and add a loaded value.
+        let sum = body(
+            1,
+            &[
+                0x02, 0x40, // block
+                0x03, 0x40, // loop
+                0x20, 0x00, // local.get 0
+                0x45, // i32.eqz
+                0x0d, 0x01, // br_if 1
+                0x20, 0x01, // local.get 1
+                0x20, 0x00, // local.get 0
+                0x6a, // i32.add
+                0x21, 0x01, // local.set 1
+                0x20, 0x00, // local.get 0
+                0x41, 0x01, // i32.const 1
+                0x6b, // i32.sub
+                0x21, 0x00, // local.set 0
+                0x0c, 0x00, // br 0
+                0x0b, // end loop
+                0x0b, // end block
+                0x20, 0x01, // local.get 1
+            ],
+        );
+        let main_sum = body(
+            0,
+            &[
+                0x41, 0x05, // i32.const 5
+                0x24, 0x00, // global.set 0
+                0x41, 0x00, // i32.const 0
+                0x23, 0x00, // global.get 0
+                0x36, 0x02, 0x00, // i32.store
+                0x41, 0x03, // i32.const 3
+                0x10, 0x00, // call 0
+                0x41, 0x00, // i32.const 0
+                0x28, 0x02, 0x00, // i32.load
+                0x6a, // i32.add
+            ],
+        );
+        let loops = module(&[
+            (1, types(&[t_param, t_none])),
+            (3, vec_of(&[0, 1])),
+            (5, memory(1)),
+            (6, global_i32(0)),
+            (10, code(&[sum, main_sum])),
+        ]);
+
+        // fak(n) = n <= 1 ? 1 : n * fak(n - 1), plus 7 / 2 through memory.
+        let fak = body(
+            0,
+            &[
+                0x20, 0x00, 0x41, 0x01, 0x4c, // n <= 1
+                0x04, 0x7f, // if (result i32)
+                0x41, 0x01, // 1
+                0x05, // else
+                0x20, 0x00, // n
+                0x20, 0x00, 0x41, 0x01, 0x6b, 0x10, 0x00, 0x6c, // n * fak(n - 1)
+                0x0b, // end if
+            ],
+        );
+        let main_div = body(
+            0,
+            &[
+                0x41, 0x00, 0x41, 0x07, 0x41, 0x02, 0x6d, 0x36, 0x02, 0x00, // mem[0] = 7 / 2
+                0x41, 0x00, 0x28, 0x02, 0x00, // i32.load 0
+                0x41, 0x05, 0x10, 0x00, // fak(5)
+                0x6a, // i32.add
+            ],
+        );
+        let recursion = module(&[
+            (1, types(&[t_param, t_none])),
+            (3, vec_of(&[0, 1])),
+            (5, memory(1)),
+            (6, global_i32(0)),
+            (10, code(&[fak, main_div])),
+        ]);
+
+        // Fill 16 bytes, copy them, and read one back.
+        let bulk = body(
+            0,
+            &[
+                0x41, 0x00, 0x41, 0x2a, 0x41, 0x10, 0xfc, 0x0b, 0x00, // fill(0, 42, 16)
+                0x41, 0x20, 0x41, 0x00, 0x41, 0x10, 0xfc, 0x0a, 0x00, 0x00, // copy(32, 0, 16)
+                0x41, 0x2f, 0x2d, 0x00, 0x00, // i32.load8_u 47
+            ],
+        );
+        let bulk = module(&[
+            (1, types(&[t_none])),
+            (3, vec_of(&[0])),
+            (5, memory(1)),
+            (10, code(&[bulk])),
+        ]);
+
+        // select, a rotation, and a 64-bit shift wrapped back to i32.
+        let mixed = body(
+            0,
+            &[
+                0x41, 0x01, 0x41, 0x02, 0x41, 0x00, 0x1b, // select
+                0x41, 0x03, 0x77, // i32.rotl 3
+                0x42, 0x01, 0x42, 0x3f, 0x86, // i64.const 1 << 63
+                0xa7, // i32.wrap_i64
+                0x6a, // i32.add
+            ],
+        );
+        let mixed = module(&[
+            (1, types(&[t_none])),
+            (3, vec_of(&[0])),
+            (5, memory(1)),
+            (10, code(&[mixed])),
+        ]);
+
+        vec![
+            ("loop", loops),
+            ("recursion", recursion),
+            ("bulk", bulk),
+            ("mixed", mixed),
+        ]
+    }
+
+    /// The seeds themselves must be valid, compile on both backends and run;
+    /// otherwise the fuzzer would only be measuring its own bad bytes.
+    #[test]
+    fn module_seeds_compile_and_run() {
+        for (name, wasm) in fuzz_seeds() {
+            let module = varde_wasm::decode(&wasm).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            varde_wasm::validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
+            let program = varde_aot::lower(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let code = compile(&program, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            varde_aot::aarch64::compile(&program, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let fun = program
+                .functions
+                .iter()
+                .find(|f| f.ty.params.is_empty())
+                .unwrap_or_else(|| panic!("{name}: no zero-parameter function"))
+                .index;
+            let mut instance = vec![0u64; 1024];
+            let mut memory = vec![0u8; 1 << 16];
+            run(&code, fun, &[], &mut instance, &mut memory)
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+
+    /// Task 6: a mutated module may be rejected anywhere along the way, but
+    /// whatever gets through must run to a result or a trap -- never a crash,
+    /// a hang or a panic in the generated code.
+    #[test]
+    fn fuzz_mutants_never_crash_the_generated_code() {
+        let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
+        let (mut seeds, mut compiled, mut returned, mut trapped, mut looped) = (0, 0, 0, 0, 0);
+        for (name, wasm) in fuzz_seeds() {
+            let mut used = false;
+            for _ in 0..200 {
+                let mut bytes = wasm.clone();
+                for _ in 0..1 + rng.below(4) {
+                    match rng.below(3) {
+                        0 => {
+                            let i = rng.below(bytes.len());
+                            bytes[i] ^= 1 << rng.below(8);
+                        }
+                        1 => {
+                            let i = rng.below(bytes.len());
+                            bytes[i] = rng.below(256) as u8;
+                        }
+                        _ => {
+                            let n = 1 + rng.below(bytes.len());
+                            bytes.truncate(n);
+                        }
+                    }
+                }
+                let Ok(module) = varde_wasm::decode(&bytes) else {
+                    continue;
+                };
+                if varde_wasm::validate(&module).is_err() {
+                    continue;
+                }
+                let Ok(program) = varde_aot::lower(&module) else {
+                    continue;
+                };
+                let Ok(code) = compile(&program, 0) else {
+                    continue;
+                };
+                // ARM64 has to encode the same program without panicking.
+                if varde_aot::aarch64::compile(&program, 0).is_err() {
+                    continue;
+                }
+                if code.entries.first().copied().flatten().is_none() {
+                    continue;
+                }
+                compiled += 1;
+                used = true;
+                // Word 2 is the stack limit: a mutant whose base case vanished
+                // then traps instead of running off the emulator stack.
+                let mut instance = vec![0u64; 1024];
+                instance[2] = (STACK - 4096) as u64;
+                let mut memory = vec![0u8; 1 << 16];
+                match run(&code, 0, &[], &mut instance, &mut memory) {
+                    Ok(_) => returned += 1,
+                    Err(e) if e.starts_with("trap ") => trapped += 1,
+                    Err(e) if e.contains("ran out of steps") => looped += 1,
+                    Err(e) => panic!("{name}: the generated code did not run: {e}"),
+                }
+            }
+            if used {
+                seeds += 1;
+            }
+        }
+        println!(
+            "fuzz: {seeds} seeds, {compiled} mutants compiled, {returned} returned, {trapped} trapped, {looped} ran out of steps"
+        );
+        assert!(
+            compiled > 0,
+            "no mutant got through validation and lowering"
+        );
+    }
 }

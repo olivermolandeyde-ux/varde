@@ -243,3 +243,11 @@
 - Divisjon sjekkes eksplisitt: x86-64 `idiv` feller ellers med `#DE`, og ARM64 returnerer 0 eller `INT_MIN` uten å felle, mens spesifikasjonen krever felle i begge tilfeller.
 - Feil funnet av testene: `ctx.read` returnerer verdens hjemregister, ikke skrapregisteret, så den første divisjonssjekken sammenlignet `r11`/`x12` i stedet for divisor. Rettet i begge backendene.
 - `ud2`- og `brk`-metodene er slettet, og `GLOBALS` er flyttet til ord 4 (byte 32) i begge backender. 47 tester grønne (6 lib, 3 aot, 4 alloc, 16 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 5): fuzz av koderen
+- Oppgave 6 er ferdig: grensesjekk, stakkgrense, fellesperre og fuzz.
+- `fuzz_mutants_never_crash_the_generated_code` (i `tests/emu.rs`) muterer modulbytes med xorshift64* (bitflipp, overskriving, avkorting), dekoder, validerer, senker til IR og koder for begge arkitekturer. Det som kommer gjennom, kjøres i emulatoren med stakkgrense satt; svaret må være en verdi, en felle eller «brukte opp stegene» – aldri en panikk, en ukjent opcode eller en tur utenfor stakken.
+- Fire seeds à 200 mutanter: 17 kom gjennom validering og koding, 15 returnerte, 2 felte. `module_seeds_compile_and_run` viser at seed-modulene selv er gyldige og kjører, så fuzzeren måler koderen og ikke bare egne dårlige bytes.
+- Seed-modulene bygges direkte i byte-format i testen (leb128-hjelpere): løkke med `br_if`, rekursjon med `if`/`else`, globale, minne, `memory.fill`/`copy`, divisjon, `select`, rotasjon og 64-bits skift.
+- Viktig funn: *alle* Varde-moduler inneholder `call_indirect` (runtime-hjelperne bruker den), så ingen ekte Varde-kilde kan kodes for AOT ennå. Derfor er seedene håndbygde, og derfor må `call_indirect` og flyttall på plass før oppgave 7 kan kobles til.
+- 49 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 18 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

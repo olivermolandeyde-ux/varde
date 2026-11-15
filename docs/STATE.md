@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–5 ferdige, oppgave 6 påbegynt
-- **Oppgave:** 6 i `docs/milestones/v7.md` – fellesperre, stakkgrense og divisjonsfeller er ferdige; fuzz-delen gjenstår
-- **Sist gjort:** Trap-kontrakten (D46): hver felle skriver kode 1–5 i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen og returnerer; hvert kallssted leser ordet og forplanter seg, og verten leser koden etter det ytterste kallet. Instansord 2 er stakkgrensen som prologen sammenligner `rsp`/`sp` med. `ud2`/`brk` og metodene deres er borte, `GLOBALS` er flyttet til ord 4, og deling på null samt `INT_MIN / -1` sjekkes eksplisitt på begge arkitekturer. 47 tester i `varde-aot` grønne; clippy `-D warnings` og `just nostd` grønne
-- **Neste steg:** fuzz-delen av oppgave 6: muter modulbytes, valider dem og krev at kjøringen gir en verdi eller en felle – aldri krasj eller heng. Deretter oppgave 7 (koble `varde-aot` til `varde-wasm`-instansene)
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige
+- **Oppgave:** 7 i `docs/milestones/v7.md`: koble `varde-aot` til `varde-wasm`-instansene. Først må `call_indirect` og flyttall på plass, siden alle Varde-moduler bruker dem
+- **Sist gjort:** Fuzz-delen av oppgave 6: `fuzz_mutants_never_crash_the_generated_code` muterer fire håndbygde moduler (400 mutanter), kjører det som kommer gjennom i emulatoren med stakkgrense og krever verdi, felle eller tomme steg – aldri krasj. 17 kom gjennom, 2 felte; `module_seeds_compile_and_run` viser at seedene selv er gyldige. 49 tester i `varde-aot` grønne; clippy `-D warnings` og `just nostd` grønne
+- **Neste steg:** `call_indirect` (tabell i instansen, indeks- og signatursjekk, fellekode 6) og flyttall (`f32`/`f64`) på begge arkitekturer. Da kan hele Varde-programmer kodes, og `aot::every_run_test_matches_the_interpreter` kan kjøres
 - **Blokkert:** ingenting
 
 ## Husk
@@ -24,5 +24,6 @@ STATUS: CONTINUE
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
+- Alle Varde-moduler inneholder `call_indirect` – også fra runtime-hjelperne – så ingen ekte Varde-kilde kan kodes for AOT før den finnes. Fuzz-seedene i `tests/emu.rs` er derfor håndbygde moduler. `decode`, `validate` og `lower` godtar dem, så bare kodingen begrenser hva som kan fuzzes.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
