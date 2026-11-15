@@ -1,15 +1,14 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V6 Egen WASM-motor (V0–V5 er ferdige og tagget). Oppgave 1–12 er ferdige
-- **Oppgave:** 13 i `docs/milestones/v6.md`: rapporten `docs/reports/v6.md`
-- **Sist gjort:** Oppgave 3 ferdig. `crates/varde-wasm/tests/support/wast.rs` leser `.wast`-syntaksen og `tests/support/wat.rs` assemblerer tekstmodulene til binærformat med vår egen kode (typer, funksjoner, minne, globale, data, eksport og hele MVP-instruksjonssettet). Korpuset i `tests/spec/` er 38 filer fra `WebAssembly/spec/test/core` (Apache-2.0). Resultat: **646 `assert_malformed` avvises, 800 `assert_invalid` avvises, 99 moduler lastes, 6870 `assert_return` og 157 `assert_trap` gir riktig svar, 0 feil**. 1676 saker hoppes over og er ført i `docs/STUBS.md` (import/tabell/element, referansetyper/SIMD, flerverdi-blokker, `module quote`).
-- **Feil i motoren som korpuset fant, alle rettet:** memarg-flagg ≥ 0x80 ga ikke «malformed» (`BadMemArgFlags`); justering over naturlig justering ble godtatt (`AlignmentTooLarge`); minnegrenser over 65536 sider og min > max ble godtatt (`BadMemoryLimits`); `sqrt` (Newton) bommet på siste bit og er nå en eksakt heltallsrot med én avrunding; `trunc`/`ceil`/`floor` mistet fortegnet på null, og `trunc` av NaN gir nå `Trap::InvalidConversion`.
-- **Neste steg:** Skriv `docs/reports/v6.md`: hva som ble bygget, bevisene (tallene over, benchmark 26,04 ms mot 10,88 ms for `wasmi`, alle kjøretester på egen motor), kjente svakheter og karakter per oppgave. Kjør `just ci` i bakgrunnen, les loggen, merge til `main`, tagg `v6` og start V7 (AOT for x86-64 og ARM64). Sjekk først at `just check` og `just nostd` fortsatt er grønne.
+- **Milepæl:** V6 er ferdig, merget til `main` og tagget `v6`. V7 (AOT) er neste, med plan i `docs/milestones/v7.md`
+- **Oppgave:** 1 i `docs/milestones/v7.md`: kraten `varde-aot` (`no_std` + `alloc`, ingen avhengigheter) med sin egen mellomrepresentasjon og `just nostd`-bygg for `x86_64-unknown-none` og `aarch64-unknown-none`
+- **Sist gjort:** V6 fullført: `wasmi` er ute, alle Varde-tester kjører på `varde-wasm`, og det offisielle spec-korpuset gir **646 malformed, 800 invalid, 99 moduler, 6870 `assert_return` og 157 `assert_trap` uten feil**. `just ci` grønn (52 testsuitter, fuzz, benchmarks, langsomme tester). Rapport i `docs/reports/v6.md`
+- **Neste steg:** Skriv `crates/varde-aot` med dekodet modul inn, grunnblokker og en enkel registerfordeling ut. Første akseptansetest: `varde-aot` bygger for begge mål, og en liten modul gir samme resultat i en AOT-kjøring som i tolken. ARM64-maskinen finnes ikke på denne Macen (`qemu-user` mangler, D4); skriv beslutningen om hvordan V7-akseptansen for den arkitekturen skal bevises i `docs/decisions.md` før backendene skrives
 - **Blokkert:** ingenting
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
-- Maskinen er en Mac (Apple Silicon). `qemu-user` finnes ikke her; løses i V7 (se `docs/decisions.md` D4).
+- Maskinen er en Mac (Apple Silicon). `qemu-user` finnes ikke her; V7 må løse det (D4): enten be Oliver installere `qemu`, eller bevise ARM64-backenden med en egen test som sammenligner kodestrengen mot kjente instruksjoner.
 - Ingen `origin`. Ikke opprett eksternt repo selv; Oliver gjør det om han vil.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
@@ -18,6 +17,7 @@ STATUS: CONTINUE
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.
 - En `World` som tas ut av `State` mens en app kjører, gjør at vertsfunksjoner ser en tom verden; la den ligge og kall `advance_own` i stedet.
-- `.wast`-korpuset har tekstmoduler med `(type $t)` som kan komme etter funksjonen; assembleren løser derfor typebruk i en egen runde før kroppene kodes, og en type som fører med seg parametre gjør dem til lokale 0..n.
+- `.wast`-korpuset har tekstmoduler med `(type $t)` som kan komme etter funksjonen; assembleren løser typebruk i en egen runde før kroppene kodes, og en type som fører med seg parametre gjør dem til lokale 0..n.
+- Spec-korpuset er 38 filer i `tests/spec/` (Apache-2.0, data). Hoppene (1 676 saker) er ført i `docs/STUBS.md`; ikke fjern dem uten å utvide motoren.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

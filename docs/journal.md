@@ -187,3 +187,9 @@
   4. `sqrt` med Newton bommet på siste bit i både `f32` og `f64`; nå eksakt heltallsrot av significanden med én avrunding til nærmeste partall (`f32`/`f64.wast`).
   5. `trunc`/`ceil`/`floor` mistet fortegnet på null (`-0.5` ga `+0`), og `trunc` av NaN ga «integer overflow»; nå `-0` og `Trap::InvalidConversion` med teksten «invalid conversion to integer».
 - Assemblerfeil rettet underveis, alle funnet ved å kjøre korpuset: funksjonskroppens størrelsesfelt talte med sitt eget lengdeprefiks (dekoderen leste feil), undernormale flyttall ble kodet som minste normale (førte til 200 feil i `f32`/`f64`), `(type $t)` må løses etter at alle felt er lest, og parametrene en type fører med seg må bli lokale 0..n (2 saker i `func.wast`).
+
+## 2026-11-15 – V6 fullført og tagget
+- `just ci` grønn: 52 testsuitter, fuzz med 300 000 mutasjoner, benchmarks, de langsomme testene og `no_std`-bygg for begge arkitekturer. Samme runde: spec-korpuset i tekstformat, 0 feil.
+- `docs/reports/v6.md` skrevet med bevis og karakterer: 5 på alt utenom oppgave 3 (4: 1 676 korpussaker hoppes over fordi motoren er MVP) og oppgave 12 (4: tolken er 2,39x tregere enn wasmi, og fartsmålet hører til AOT i V7).
+- V6 merget til `main` og tagget `v6`. Ny gren `v7` med plan i `docs/milestones/v7.md`: AOT for x86-64 og ARM64, sikkerhet (grensesjekk, stakk, fellesperre), spec-korpuset på AOT og benchmark innen 2x av Rust.
+- Åpent for V7: `qemu-user` finnes ikke på denne Macen (D4). Beslutningen om hvordan den andre arkitekturen bevises skrives i `docs/decisions.md` før backendene skrives.
