@@ -3658,6 +3658,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         // `Int` into `Int??` goes through `Int?` first.
         self.coerce(f, from, inner, span);
+        let _ = span;
         match self.repr(inner) {
             Repr::Ptr if self.optional_inner(inner).is_none() => {}
             Repr::Ptr => self.box_ptr(f),
