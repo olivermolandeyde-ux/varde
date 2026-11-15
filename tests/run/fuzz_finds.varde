@@ -18,6 +18,15 @@ fn mellom(n: Int) throws -> Int {
     }
 }
 
+// The body always leaves; the catch gives the value.
+fn fang(n: Int) throws -> Int {
+    do {
+        return try k(n: n)
+    } catch E.a {
+        -2
+    }
+}
+
 // A value that is never optional is never nil.
 fn smart(verdi: Int) -> Int {
     if verdi != nil {
@@ -27,5 +36,5 @@ fn smart(verdi: Int) -> Int {
 }
 
 fn main() {
-    print("\((try? mellom(n: 1)) ?? 5) \((try? mellom(n: 3)) ?? 5) \(smart(verdi: 41))")
+    print("\((try? mellom(n: 1)) ?? 5) \((try? mellom(n: 3)) ?? 5) \(smart(verdi: 41)) \((try? fang(n: 1)) ?? 5)")
 }

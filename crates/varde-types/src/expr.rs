@@ -964,6 +964,18 @@ impl Body<'_, '_> {
                 }
                 if !matches!(op, BinOp::Shl | BinOp::Shr) {
                     self.expect(tb, ta, b.span);
+                } else {
+                    // The amount may be any integer type, but an integer.
+                    let rb = self.resolve(tb);
+                    if rb != Types::ERROR
+                        && !matches!(self.env.types.get(rb), Ty::Prim(p) if p.is_integer())
+                    {
+                        let shown = self.show(rb);
+                        self.error(
+                            b.span,
+                            format!("bit operators need integers, found '{shown}'"),
+                        );
+                    }
                 }
                 ta
             }
@@ -1890,6 +1902,7 @@ impl Body<'_, '_> {
             .get("Error")
             .map(|e| self.env.types.intern(Ty::Named(*e, vec![])))
             .unwrap_or(Types::ERROR);
+        let mut from_catch = None;
         for (pattern, block) in catches {
             self.scoped_pub(|this| {
                 match pattern {
@@ -1897,6 +1910,9 @@ impl Body<'_, '_> {
                     None => this.bind("feil", error_ty, false),
                 }
                 let c = this.block(block, expected);
+                if this.resolve(c) != Types::NEVER && from_catch.is_none() {
+                    from_catch = Some(c);
+                }
                 // Like the branches of an `if`: each catch gives the value.
                 if let Some(w) = expected.filter(|w| *w != Types::VOID)
                     && !this.fits(c, w)
@@ -1909,6 +1925,13 @@ impl Body<'_, '_> {
             && !self.fits(t, w)
         {
             self.expect(t, w, tail_span(body));
+        }
+        // A body that always leaves: the value comes from a catch.
+        if self.resolve(t) == Types::NEVER {
+            return match expected.filter(|w| *w != Types::VOID) {
+                Some(w) => w,
+                None => from_catch.unwrap_or(t),
+            };
         }
         t
     }

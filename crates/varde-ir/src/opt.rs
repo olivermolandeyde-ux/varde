@@ -32,6 +32,126 @@ pub fn optimize(m: &mut Module, checked: Checked) {
         }
     }
     remove_unreachable(m);
+    for f in &mut m.funcs {
+        coalesce_locals(f);
+    }
+}
+
+// ----- sharing locals -----
+
+/// One use of a local: where (pre-order position), whether it reads, and
+/// the loops around it (by their start position).
+struct Use {
+    at: usize,
+    read: bool,
+    loops: Vec<usize>,
+}
+
+fn collect_uses(
+    body: &[Instr],
+    pos: &mut usize,
+    loops: &mut Vec<usize>,
+    uses: &mut HashMap<u32, Vec<Use>>,
+    loop_end: &mut HashMap<usize, usize>,
+) {
+    for i in body {
+        *pos += 1;
+        let here = *pos;
+        let mut note = |l: u32, read: bool| {
+            uses.entry(l).or_default().push(Use {
+                at: here,
+                read,
+                loops: loops.clone(),
+            })
+        };
+        match i {
+            Instr::LocalGet(l) => note(*l, true),
+            Instr::LocalSet(l) | Instr::LocalTee(l) => note(*l, false),
+            Instr::Block(_, b) => collect_uses(b, pos, loops, uses, loop_end),
+            Instr::Loop(_, b) => {
+                loops.push(here);
+                collect_uses(b, pos, loops, uses, loop_end);
+                loops.pop();
+                loop_end.insert(here, *pos);
+            }
+            Instr::If(_, t, e) => {
+                collect_uses(t, pos, loops, uses, loop_end);
+                collect_uses(e, pos, loops, uses, loop_end);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Gives locals whose lifetimes do not overlap the same slot. A local
+/// read before it is written relies on starting at zero and keeps a slot
+/// of its own; one used in a loop it was set before lives to the loop's
+/// end, since the next round may read it.
+pub fn coalesce_locals(f: &mut Func) {
+    let first_local = f.params.len() as u32;
+    let mut uses: HashMap<u32, Vec<Use>> = HashMap::new();
+    let mut loop_end: HashMap<usize, usize> = HashMap::new();
+    collect_uses(&f.body, &mut 0, &mut Vec::new(), &mut uses, &mut loop_end);
+    let mut intervals: Vec<(usize, usize, u32, bool)> = Vec::new();
+    for (&l, list) in &uses {
+        if l < first_local {
+            continue;
+        }
+        let start = list.iter().map(|u| u.at).min().unwrap_or(0);
+        let mut end = list.iter().map(|u| u.at).max().unwrap_or(0);
+        let first_read = list.iter().min_by_key(|u| u.at).is_some_and(|u| u.read);
+        for u in list {
+            for lp in &u.loops {
+                // Set before the loop, used in it: live to its end.
+                if start < *lp {
+                    end = end.max(loop_end[lp]);
+                }
+            }
+        }
+        intervals.push((start, end, l, first_read));
+    }
+    intervals.sort();
+    // Slots per type: (slot index, busy until).
+    let mut slots: Vec<(ValType, usize)> = Vec::new();
+    let mut map: HashMap<u32, u32> = HashMap::new();
+    for (start, end, l, exclusive) in intervals {
+        let t = f.locals[(l - first_local) as usize];
+        let free = (!exclusive)
+            .then(|| {
+                slots
+                    .iter()
+                    .position(|(st, busy)| *st == t && *busy < start && *busy != usize::MAX)
+            })
+            .flatten();
+        let slot = match free {
+            Some(k) => k,
+            None => {
+                slots.push((t, 0));
+                slots.len() - 1
+            }
+        };
+        slots[slot].1 = if exclusive { usize::MAX } else { end };
+        map.insert(l, first_local + slot as u32);
+    }
+    fn rename(body: &mut [Instr], map: &HashMap<u32, u32>) {
+        for i in body {
+            match i {
+                Instr::LocalGet(l) | Instr::LocalSet(l) | Instr::LocalTee(l) => {
+                    if let Some(n) = map.get(l) {
+                        *l = *n;
+                    }
+                }
+                Instr::Block(_, b) | Instr::Loop(_, b) => rename(b, map),
+                Instr::If(_, t, e) => {
+                    rename(t, map);
+                    rename(e, map);
+                }
+                _ => {}
+            }
+        }
+    }
+    rename(&mut f.body, &map);
+    f.locals = slots.into_iter().map(|(t, _)| t).collect();
 }
 
 // ----- folding and dead code -----
@@ -496,5 +616,73 @@ mod tests {
         // A block that is branched to stays.
         let kept = vec![Block(BlockType::Empty, vec![LocalGet(0), BrIf(0), Nop])];
         assert_eq!(fold(kept.clone(), C), kept);
+    }
+
+    #[test]
+    fn locals_share_slots_only_when_lifetimes_do_not_overlap() {
+        use Instr::*;
+        let func = |body: Vec<Instr>, locals: usize| Func {
+            name: "f".into(),
+            params: vec![],
+            results: vec![],
+            locals: vec![ValType::I32; locals],
+            body,
+            export: None,
+        };
+        // Two temporaries one after the other: one slot.
+        let mut f = func(
+            vec![
+                I32Const(1),
+                LocalSet(0),
+                LocalGet(0),
+                Drop,
+                I32Const(2),
+                LocalSet(1),
+                LocalGet(1),
+                Drop,
+            ],
+            2,
+        );
+        coalesce_locals(&mut f);
+        assert_eq!(f.locals.len(), 1);
+        // A counter set before a loop and a temporary inside it: two slots,
+        // or the temporary would overwrite the counter.
+        let mut f = func(
+            vec![
+                I32Const(0),
+                LocalSet(0),
+                Loop(
+                    BlockType::Empty,
+                    vec![
+                        I32Const(5),
+                        LocalSet(1),
+                        LocalGet(1),
+                        Drop,
+                        LocalGet(0),
+                        I32Const(1),
+                        Op(super::Op::I32Add),
+                        LocalSet(0),
+                        Br(0),
+                    ],
+                ),
+            ],
+            2,
+        );
+        coalesce_locals(&mut f);
+        assert_eq!(f.locals.len(), 2);
+        // Read before written: relies on the zero start, never shared.
+        let mut f = func(
+            vec![
+                LocalGet(0),
+                Drop,
+                I32Const(1),
+                LocalSet(1),
+                LocalGet(1),
+                Drop,
+            ],
+            2,
+        );
+        coalesce_locals(&mut f);
+        assert_eq!(f.locals.len(), 2);
     }
 }

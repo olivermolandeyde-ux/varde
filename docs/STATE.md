@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 14–15 i `docs/milestones/v4.md`: ≥40 kjøretester, `examples::all_main_examples_run`, codegen-fuzz, benchmark med hele kjeden; så rapport og karakter
-- **Sist gjort:** oppgave 13: `varde-ir/src/opt.rs` (konstantfolding som aldri fjerner en felle, utflating av blokker og død kode, inlining av funksjoner med én bruker eller svært små, fjerning av ubrukte funksjoner). Akseptansetester `optimize::*`; alle kjøretester gir samme utdata med og uten optimalisering, og modulene blir mindre. Rettet: tellere i `for` over tekst/lister ble ikke nullstilt i en ytre løkke.
-- **Neste steg:** flere kjøretester (mål ≥40), test som kjører alle 15 eksempler med forventet utdata, fuzz som kjører generert kode, benchmark.
+- **Oppgave:** V4-rapport: skriv `docs/reports/v4.md`, få karakter fra en fersk underagent som kjører testene selv, rett alt under 4, slå sammen til main, tag `v4`
+- **Sist gjort:** oppgave 14–15: alle 15 eksempler med `main` gir riktig utdata uten lekkasjer; 42 kjøretester; codegen-fuzz (med og uten optimalisering, sammenlignet) fant seks feil, alle rettet med tester; benchmark med hele kjeden: 100 000 linjer variert kode kompilert på ~0,6 s og kjørt. Lokale variabler gjenbrukes nå (stor `main` overskred grensen for antall lokale).
+- **Neste steg:** rapport og vurdering.
 - **Blokkert:** ingenting
 
 ## Husk

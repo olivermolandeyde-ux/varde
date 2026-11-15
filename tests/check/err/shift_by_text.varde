@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: bit operators need integers, found 'String'
+// at: 2:18
+fn f(x: Int) -> Int {
+    let y = x >> "a"
+    y
+}
