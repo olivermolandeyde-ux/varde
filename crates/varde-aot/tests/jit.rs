@@ -626,6 +626,248 @@ mod arm64 {
         jit.call(&[], instance.as_mut_ptr());
         assert_eq!(instance[3], varde_aot::TRAP_INDIRECT as u64);
     }
+    fn f64c(v: f64, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::F64(v.to_bits())),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    fn fop(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    fn fun(op: u8, a: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::F64],
+        }
+    }
+
+    /// An f64 comparison leaves an i32.
+    fn fcmp(op: u8, a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(op),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    /// `op(a, b) == want`, as an i32 the caller can add up.
+    fn pair(insts: &mut Vec<Inst>, next: &mut u32, op: u8, a: f64, b: f64, want: f64) -> u32 {
+        let ra = *next;
+        let rb = *next + 1;
+        let rd = *next + 2;
+        let re = *next + 3;
+        let rq = *next + 4;
+        *next += 5;
+        insts.push(f64c(a, ra));
+        insts.push(f64c(b, rb));
+        insts.push(fop(op, ra, rb, rd));
+        insts.push(f64c(want, re));
+        insts.push(fcmp(0x61, rd, re, rq));
+        rq
+    }
+
+    /// `op(a) == want`, as an i32.
+    fn single(insts: &mut Vec<Inst>, next: &mut u32, op: u8, a: f64, want: f64) -> u32 {
+        let ra = *next;
+        let rd = *next + 1;
+        let re = *next + 2;
+        let rq = *next + 3;
+        *next += 4;
+        insts.push(f64c(a, ra));
+        insts.push(fun(op, ra, rd));
+        insts.push(f64c(want, re));
+        insts.push(fcmp(0x61, rd, re, rq));
+        rq
+    }
+
+    #[test]
+    fn floating_point_arithmetic_and_comparisons() {
+        let mut insts = Vec::new();
+        let mut next = 0u32;
+        let mut checks = vec![
+            pair(&mut insts, &mut next, 0xA0, 1.5, 2.25, 3.75), // add
+            pair(&mut insts, &mut next, 0xA1, 1.0, 0.25, 0.75), // sub
+            pair(&mut insts, &mut next, 0xA2, 2.0, 3.5, 7.0),   // mul
+            pair(&mut insts, &mut next, 0xA3, 1.0, 4.0, 0.25),  // div
+            pair(&mut insts, &mut next, 0xA4, 3.0, 2.0, 2.0),   // min
+            pair(&mut insts, &mut next, 0xA5, 3.0, 2.0, 3.0),   // max
+            single(&mut insts, &mut next, 0x99, -3.5, 3.5),     // abs
+            single(&mut insts, &mut next, 0x9A, 2.5, -2.5),     // neg
+            single(&mut insts, &mut next, 0x9F, 9.0, 3.0),      // sqrt
+        ];
+        let mut acc = checks.remove(0);
+        for c in checks {
+            let d = next;
+            next += 1;
+            insts.push(num(0x6A, acc, c, d));
+            acc = d;
+        }
+        assert_eq!(call(&one(insts, acc), &[]), 9);
+    }
+
+    #[test]
+    fn an_unordered_comparison_is_false() {
+        // lt, le and gt are false for NaN, and ne is true.
+        let mut insts = Vec::new();
+        let mut next = 0u32;
+        let nan = f64::NAN;
+        let nanr = next;
+        let oner = next + 1;
+        next += 2;
+        insts.push(f64c(nan, nanr));
+        insts.push(f64c(1.0, oner));
+        let mut checks = Vec::new();
+        for op in [0x63u8, 0x65, 0x64] {
+            let c = next;
+            next += 1;
+            insts.push(fcmp(op, nanr, oner, c));
+            checks.push(c);
+        }
+        // Those three are false, so each subtraction leaves the count intact.
+        let mut acc = next;
+        next += 1;
+        insts.push(konst(3, acc));
+        for c in checks {
+            let d = next;
+            next += 1;
+            insts.push(num(0x6B, acc, c, d));
+            acc = d;
+        }
+        // ne is true, so add it directly.
+        let ne = next;
+        next += 1;
+        insts.push(fcmp(0x62, nanr, nanr, ne));
+        let sum = next;
+        insts.push(num(0x6A, acc, ne, sum));
+        assert_eq!(call(&one(insts, sum), &[]), 4);
+    }
+
+    #[test]
+    fn floats_travel_through_memory_and_calls() {
+        let mut insts = Vec::new();
+        let mut next = 0u32;
+        let addr = next;
+        let v = next + 1;
+        let back = next + 2;
+        let want = next + 3;
+        let q1 = next + 4;
+        next += 5;
+        insts.push(konst(0, addr));
+        insts.push(f64c(2.5, v));
+        insts.push(Inst {
+            op: Op::Store(
+                StoreOp::F64,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr), Reg(v)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        });
+        insts.push(Inst {
+            op: Op::Load(
+                LoadOp::F64,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(addr)],
+            dst: vec![Reg(back)],
+            dst_ty: vec![ValType::F64],
+        });
+        insts.push(f64c(2.5, want));
+        insts.push(fcmp(0x61, back, want, q1));
+
+        // A call that returns an f64 puts it in a float result register.
+        let got = next;
+        let two = next + 1;
+        let q2 = next + 2;
+        next += 3;
+        insts.push(Inst {
+            op: Op::Call(1),
+            src: Vec::new(),
+            dst: vec![Reg(got)],
+            dst_ty: vec![ValType::F64],
+        });
+        insts.push(f64c(6.25, two));
+        insts.push(fcmp(0x61, got, two, q2));
+
+        let both = next;
+        insts.push(num(0x6A, q1, q2, both));
+
+        let caller = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: Vec::new(),
+                param_types: Vec::new(),
+                insts,
+                term: Terminator::Return(vec![Reg(both)]),
+            }],
+        };
+        let callee = Function {
+            index: 1,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::F64],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: Vec::new(),
+                param_types: Vec::new(),
+                insts: vec![f64c(6.25, 0)],
+                term: Terminator::Return(vec![Reg(0)]),
+            }],
+        };
+        let program = Program {
+            functions: vec![caller, callee],
+        };
+        let mut memory = vec![0u8; 4096];
+        assert_eq!(call_with(&program, &[], &mut memory), 2);
+    }
+
+    #[test]
+    fn a_float_argument_arrives() {
+        // f(x) = x == 1.5
+        let f = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![ValType::F64],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![Reg(0)],
+                param_types: vec![ValType::F64],
+                insts: vec![f64c(1.5, 1), fcmp(0x61, 0, 1, 2)],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        let program = Program { functions: vec![f] };
+        assert_eq!(call(&program, &[1.5f64.to_bits()]), 1);
+        assert_eq!(call(&program, &[2.5f64.to_bits()]), 0);
+    }
+
     fn uleb(mut v: u32) -> Vec<u8> {
         let mut out = Vec::new();
         loop {

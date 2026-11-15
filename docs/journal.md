@@ -267,3 +267,11 @@
 - Bevis: `the_runtime_lays_out_the_instance_and_table` (ARM64 nativt) dekoder en håndbygd modul med tabell, element-segment, data-segment og global, koder den, lar `layout` fylle instansen og kjører funksjon 1 gjennom tabellen: 65 fra data-segmentet pluss 7 fra globalen = 72. Testen sjekker også at data-byten og tabelloppføringen (type, adresse) er riktige.
 - `Jit` fikk `call_at(word, …)` slik at en test kan starte i en vilkårlig funksjon; trampolinen tar måladressen som parameter.
 - 53 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 16 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 8): f64 på ARM64
+- Flyttall på ARM64 (D49): egen registerfil (`d6`–`d19`), konstanter, `f64`-regning (`add`, `sub`, `mul`, `div`, `min`, `max`), `abs`, `neg`, `sqrt`, sammenligning, last/lagring i minnet, globale verdier, blokkparametre, argumenter og resultater over kall.
+- `d0`–`d5` er reservert for resultater: epilogen gjenoppretter de lagrede registrene etter at resultatene er skrevet, så en allokerbar `d0` ville blitt overskrevet. Det var nettopp feilen testen `floats_travel_through_memory_and_calls` fant (fikk 1 i stedet for 2).
+- `f64.lt` og `f64.le` sammenlignes med operandene byttet om, så `GT`/`GE` er falske for NaN; `an_unordered_comparison_is_false` krever at `lt`, `le` og `gt` er falske og `ne` sann for NaN. To testfeil ble rettet underveis (et sammenligningsopkode med flyttallsresultat, og feil sum i NaN-sjekken) – koderen var riktig begge gangene.
+- Testene dekker også minne rundt (`store`/`load` av 2.5), et kall som returnerer 6.25, og en `f64`-parameter som kommer fram gjennom trampolinen.
+- `f32` og x86-64-flyttall avvises fortsatt eksplisitt med `Unsupported`.
+- 57 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.

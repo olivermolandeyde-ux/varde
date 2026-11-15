@@ -178,3 +178,8 @@ Typeindeksen er modulens egen typeindeks, ikke en hash: begge sider av sammenlig
 ## D48 – Instanslayout og tabell
 `varde-aot` har fått `runtime::layout`, som fyller instansen fra en validert modul: minnebase og -størrelse, stakkgrense (0 = ingen), fellekode, tabelladresse og -lengde, og globale initialverdier fra ord 6. Data-segmentene kopieres inn i minnet, og kalltabellen bygges fra element-segmentene med absolutte adresser (`code_base + offset * stride`, der stride er 1 for x86-64-byte og 4 for ARM64-ord).
 Verten eier minnet og koden og oppgir adressene; `varde-aot` tar aldri stilling til `mmap`, sider eller `malloc`. Tabellen ligger i en egen `Vec` som `Layout` holder på, så pekeren i instansen forblir gyldig så lenge layouten lever.
+
+### D49 – Flyttall på ARM64
+`f64` har fått egne registre: `d6`–`d19` er allokerbare og `d0`–`d5` er reservert for resultater, av samme grunn som `x0`–`x7` ikke er allokerbare – epilogen gjenoppretter de lagrede registrene etter at resultatene er skrevet. `d30` og `d31` er skrape.
+Flyttall går på stakken som bitmønster, 8 byte per verdi (også `f32`, når den kommer), så rammen og argumentoverføringen er den samme som for heltall. `f64.lt` og `f64.le` sammenlignes med operandene byttet om, slik at `GT`/`GE` blir falske for NaN; `eq` og `ne` virker direkte fordi `fcmp` setter `Z=0` når paret er uordnet.
+`f32` og hele x86-64-flyttall er fortsatt avvist med `Unsupported`, ikke stilltiende feilkodet.

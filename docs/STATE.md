@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 påbegynt
-- **Oppgave:** 7 i `docs/milestones/v7.md`: instanslayouten (`runtime::layout`) er ferdig; igjen gjenstår kall av importerte vertsfunksjoner, `memory.grow` med allokator, og en `Runtime` som kaller funksjoner og returnerer verdier eller felle
-- **Sist gjort:** `runtime::layout` (D48) fyller instansen fra en validert modul: minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde, data-segmenter kopiert inn i minnet og kalltabellen bygd fra element-segmentene med absolutte adresser. `Jit::call_at` gjør at tester kan starte i en vilkårlig funksjon. Bevis: `the_runtime_lays_out_the_instance_and_table` kjører en modul med tabell, element, data og global natively og får 72 (65 fra data + 7 fra globalen). 53 tester grønne; clippy og `just nostd` grønne
-- **Neste steg:** flyttall (`f32`/`f64`) og kall av importerte vertsfunksjoner, deretter resten av oppgave 7
+- **Oppgave:** 7 i `docs/milestones/v7.md`: layouten er ferdig og `f64` kodes på ARM64. Igjen: kall av importerte vertsfunksjoner, `memory.grow` med allokator, og `f32`/x86-64-flyttall
+- **Sist gjort:** `f64` på ARM64 (D49): egne flyttallregistre `d6`–`d19` og resultatregistre `d0`–`d5`, konstanter, regning, `abs`/`neg`/`sqrt`, sammenligning med riktig NaN-oppførsel, last/lagring, globale, argumenter og resultater over kall. Én ekte feil ble rettet: `d0`–`d5` var allokerbare og ble overskrevet av epilogen etter at resultatet var skrevet. 57 tester grønne; clippy `-D warnings` og `just nostd` grønne
+- **Neste steg:** `f32` og x86-64-flyttall (SSE i emulatoren), deretter kall av importerte vertsfunksjoner og `memory.grow`
 - **Blokkert:** ingenting
 
 ## Husk
@@ -24,6 +24,6 @@ STATUS: CONTINUE
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
 - Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
-- `call_indirect` er på plass (D47) og tabellen fylles av `runtime::layout` (D48). Flyttall mangler fortsatt, så det er ikke prøvd om hele Varde-korpuset kodes ennå.
+- `call_indirect` er på plass (D47) og tabellen fylles av `runtime::layout` (D48). `f64` kodes på ARM64 (D49); `f32`, x86-64-flyttall og kall av importerte funksjoner mangler, så hele Varde-korpuset kan ennå ikke kodes.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
