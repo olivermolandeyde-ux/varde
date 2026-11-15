@@ -203,7 +203,7 @@ A bare identifier in a pattern always introduces a new binding. Enum cases are w
 
 **Built-in types.** `Int` (64-bit signed), `Int8`…`Int64`, `UInt8`…`UInt64`, `Float` (64-bit), `Float32`, `Bool`, `String` (UTF-8), `Char` (one Unicode scalar value), `Void`.
 
-**Arithmetic.** Integer overflow, division by zero and out-of-range conversions trap; they never wrap silently. Wrapping arithmetic is available as methods (`a.wrappingAdd(b)`).
+**Arithmetic.** Integer overflow, division by zero and out-of-range conversions trap; they never wrap silently. A literal that does not fit its type (`let a: Int8 = 300`, `let b: UInt8 = -1`) is a compile error. Wrapping arithmetic is available as methods (`a.wrappingAdd(b)`).
 
 **Compound types.** Arrays `[T]`, dictionaries `[K: V]`, tuples, optionals `T?`, function types, and the user-defined `struct`, `class`, `enum`.
 
@@ -241,7 +241,7 @@ fn areal(form: Form) -> Float {
 
 **Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A `var` field with a default value, and an optional field, may be left out (an optional field then starts as `nil`). A `let` field with a value is fixed and is not a parameter. Other ways to build a value are written as `static fn`; a `static fn` is called on the type (`Punkt.null()`), never on a value. There is no `init` and no `deinit`. Number types convert with their name: `Float(n)`, and from text `Int("42")`, which gives `Int?`.
 
-**Inference.** Local types are inferred from the initial value. Function signatures are always written out. `let` is immutable, `var` is mutable.
+**Inference.** Local types are inferred from the initial value; when the value says nothing (`[]`, `nil`, `{ x in x }`), the type must be written. A generic argument that neither the arguments nor the expected type decide is an error. A name can be declared once per block. A struct cannot contain itself by value (directly, in a tuple or an optional); an enum may, since its payloads are stored separately. Function signatures are always written out. `let` is immutable, `var` is mutable.
 
 **Optionals.** `T?` is either a value or `nil`. A `T?` cannot be used as a `T`. Ways to get the value out: `if let`, `guard let`, `match`, `a ?? fallback`, `a?.felt` (optional chaining), and `a!` (traps on `nil`). After a successful `!= nil` test on a `let` binding, the binding has type `T` inside the branch (smart cast).
 
@@ -281,7 +281,7 @@ Varde has no garbage collector and no manual free.
 
 **Mutation.** A `let` binding of a value type is deeply immutable. Methods that change `self` are marked `mut fn` and can only be called through a `var`. Parameters are immutable.
 
-**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races: services share no memory, and message arguments and results must be value types or handles. Passing a `class` instance or a closure in a message is a compile error.
+**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races: services share no memory, and message arguments and results must be value types or handles. Passing a `class` instance or a closure in a message is a compile error, also when it is inside a struct, an enum payload or a protocol value (a protocol value could hold a class).
 
 ```varde
 class Node {
@@ -402,7 +402,7 @@ app Teller {
 }
 ```
 
-**State.** A field marked `@tilstand` (or `@state`) is reactive: when it changes, the views that read it are rebuilt. Other fields are plain.
+**State.** A field marked `@tilstand` (or `@state`) in an app or a component is reactive: when it changes, the views that read it are rebuilt. Other fields are plain.
 
 **`vis` blocks** (or `view`) are builder blocks. Each statement that is an expression of a view type becomes a child, in order. `if`, `match` and `for` are allowed and produce conditional and repeated children. A `vis` block must not have side effects other than building views; assignments to state inside `vis` are compile errors (they belong in event closures).
 
@@ -447,6 +447,8 @@ async fn bruk(lager: Lager) throws -> Int {
     try await lager.hent("skruer")
 }
 ```
+
+**Private inside.** From outside a service, only its messages can be used. Its fields and plain functions are private, because they run as service code and may block; a service (like an app) cannot be extended.
 
 **Messages.** `try await lager.hent("skruer")` sends a message through a Tindr Gate and suspends until the reply arrives. Every message call can fail, because the service may crash or be gone, so from the caller's side every message is `async throws` whatever the handler declares; the error is the handler's own or a `TjenesteFeil`. Arguments and results are copied; handles can be sent, which is how rights are delegated.
 
@@ -518,9 +520,9 @@ fn trygg(størrelse: Int) -> String {
 
 ## 13. `comptime`
 
-`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. There are no macros.
+`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. A constant used before its own declaration needs a written type. There are no macros.
 
-Any function may be called at compile time as long as it takes no handles (§7), does not call `print`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
+Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
 
 ```varde
 fn fakultet(n: Int) -> Int {
@@ -762,6 +764,20 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1108 | '…' says it conforms to '…', but has no function '…' | '…' sier den følger '…', men har ingen funksjon '…' |
 | E1109 | '…' in '…' does not match the requirement in '…': expected '…', found '…' | '…' i '…' passer ikke med kravet i '…': forventet '…', fant '…' |
 | E1110 | '…' can only conform to protocols; '…' is not one | '…' kan bare følge protokoller; '…' er ikke en |
+| E1111 | '@…' is only for the standard library | '@…' er bare for standardbiblioteket |
+| E1112 | '…' is private to the service '…'; from outside, only its messages can be used | '…' er privat for tjenesten '…'; utenfra kan bare meldingene brukes |
+| E1113 | 'comptime' code cannot use capability handles | 'comptime'-kode kan ikke bruke håndtak |
+| E1114 | 'comptime' code cannot call '…': it prints, starts tasks, uses a handle, or may block or wait | 'comptime'-kode kan ikke kalle '…': den skriver ut, starter oppgaver, bruker et håndtak, eller kan blokkere eller vente |
+| E1115 | cannot tell the type of this value; write it: let name: Type = ... | kan ikke avgjøre typen til denne verdien; skriv den: let navn: Type = ... |
+| E1116 | cannot tell what '…' is in this call to '…'; give it more to go on, such as a type on the variable | kan ikke avgjøre hva '…' er i dette kallet til '…'; gi mer å gå på, som en type på variabelen |
+| E1117 | '…' is already declared in this block | '…' er allerede deklarert i denne blokken |
+| E1118 | '…' contains itself, so it would never end; use a class, an array or an optional class reference | '…' inneholder seg selv og ville aldri ta slutt; bruk en klasse, en liste eller en valgfri klassereferanse |
+| E1119 | protocol '…' cannot conform to itself | protokollen '…' kan ikke følge seg selv |
+| E1120 | the value of '…' is not known here: it depends on itself or comes later; give it a type: const …: Type = ... | verdien av '…' er ikke kjent her: den avhenger av seg selv eller kommer senere; gi den en type: const …: Type = ... |
+| E1121 | a program has one entry: one 'fn main' or one 'app'; this file has … | et program har ett inngangspunkt: én 'fn main' eller én 'app'; denne fila har … |
+| E1122 | the number … does not fit in '…' | tallet … får ikke plass i '…' |
+| E1123 | '…' cannot be negative | '…' kan ikke være negativ |
+| E1124 | app '…' has no 'vis' block | appen '…' har ingen 'vis'-blokk |
 
 ## 15. Compilation model
 

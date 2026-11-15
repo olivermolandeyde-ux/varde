@@ -106,3 +106,35 @@ fn blocking_is_fine_where_it_belongs() {
         assert_eq!(errors(&src), Vec::<String>::new(), "{body}");
     }
 }
+
+#[test]
+fn service_code_does_not_leak_out() {
+    let private = |name: &str| {
+        format!(
+            "'{name}' is private to the service 'T'; from outside, only its messages can be used"
+        )
+    };
+    // A plain function of a service may block, so it must stay inside.
+    let src = format!(
+        "{TUNG}tjeneste T {{\n    fn h() {{ tung() }}\n    melding m() {{}}\n}}\napp A {{\n    uses t: T\n    vis {{ Knapp(\"x\") {{ t.h() }} }}\n}}\n"
+    );
+    assert_eq!(errors(&src), [private("h")]);
+    // Nor can it be reached by extending the service.
+    let src = format!(
+        "{TUNG}tjeneste T {{\n    melding m() {{}}\n}}\nextend T {{\n    fn h() {{ tung() }}\n}}\n"
+    );
+    assert_eq!(errors(&src), ["cannot extend 'T'"]);
+    // A blocking closure made in service code stays blocking.
+    let src = format!(
+        "{TUNG}tjeneste T {{\n    melding m() {{\n        let f = {{ tung() }}\n        let g: () -> Int = f\n    }}\n}}\n"
+    );
+    assert_eq!(
+        errors(&src),
+        ["expected '() -> Int', found 'blocking () -> Int'"]
+    );
+    // Messages are the way in, and they are async.
+    let src = format!(
+        "{TUNG}tjeneste T {{\n    melding m() -> Int {{ tung() }}\n}}\napp A {{\n    uses t: T\n    @tilstand var n = 0\n    vis {{ Knapp(\"x\") {{ n = (try? await t.m()) ?? 0 }} }}\n}}\n"
+    );
+    assert_eq!(errors(&src), Vec::<String>::new());
+}

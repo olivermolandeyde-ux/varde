@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: functions
 // error: too many arguments for 'g': it takes 1
+// at: 3:10
 fn g(a: Int) {}
 fn f() {
     g(1, 2)

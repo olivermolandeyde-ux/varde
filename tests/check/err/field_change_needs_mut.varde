@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: mutation
 // error: 'a' cannot be changed here; mark the method 'mut fn'
+// at: 3:14
 struct S {
     var a: Int
     fn f() { a = 2 }

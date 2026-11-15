@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: statements
 // error: a 'let' or 'var' without a value needs a type
+// at: 2:9
 fn f() {
     let a
 }

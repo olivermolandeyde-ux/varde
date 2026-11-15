@@ -149,3 +149,44 @@ fn uses_hands_the_app_its_handles() {
     let src = "app A {\n    uses filer: Files\n    uses nett: Net\n    @tilstand var t = \"\"\n    vis { Tekst(t) }\n    async fn hent() {\n        let d = filer.mappe(\"x\")\n        t = (try? await (try await nett.hent(\"https://a\")).tekst()) ?? \"\"\n        let _ = d\n    }\n}\n";
     assert_eq!(errors(src), Vec::<String>::new());
 }
+
+#[test]
+fn user_code_cannot_declare_library_attributes() {
+    // `@builtin` would let a body-less function return a handle from nothing.
+    for (src, attr) in [
+        ("@builtin fn ond() -> Clock {}\n", "builtin"),
+        (
+            "struct S {\n    @builtin static fn mk() -> Dir {}\n}\n",
+            "builtin",
+        ),
+        ("@handle class Egen {}\n", "handle"),
+        (
+            "struct S {\n    @property fn n() -> Int { 1 }\n}\n",
+            "property",
+        ),
+        ("@alias(\"g\") fn f() {}\n", "alias"),
+    ] {
+        let found = errors(src);
+        assert!(
+            found.contains(&format!("'@{attr}' is only for the standard library")),
+            "{src}: {found:?}"
+        );
+    }
+    // And the forged handle does not type-check as a usable function.
+    let found =
+        errors("@builtin fn ond() -> Clock {}\nfn f() -> Int { ond().nå().millisekunder }\n");
+    assert!(
+        found.iter().any(|m| m.contains("must return a value")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn comptime_cannot_touch_handles() {
+    assert_eq!(
+        errors("fn h(c: Clock) -> Int { 1 }\nfn g(c: Clock) -> Int { comptime h(c) }\n"),
+        ["'comptime' code cannot use capability handles"]
+    );
+    let indirect = "fn h(c: Clock) -> Int { 1 }\nfn k() -> Int { 2 }\nconst A = k()\nfn ok() -> Int { comptime k() }\n";
+    assert_eq!(errors(indirect), Vec::<String>::new());
+}

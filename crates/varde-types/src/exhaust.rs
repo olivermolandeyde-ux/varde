@@ -49,6 +49,10 @@ fn ctors(b: &mut Body, ty: TyId) -> Option<Vec<Ctor>> {
                 fields: vec![],
             },
         ]),
+        Ty::Void => Some(vec![Ctor {
+            name: String::new(),
+            fields: vec![],
+        }]),
         Ty::Tuple(items) => Some(vec![Ctor {
             name: String::new(),
             fields: items,
@@ -85,6 +89,12 @@ fn lower(b: &mut Body, p: &Pattern, ty: TyId) -> Pat {
             let Some(cs) = ctors(b, ty) else {
                 return Pat::Partial;
             };
+            // `true` against a `Bool?` means `.some(true)`.
+            if let Ty::Optional(inner) = b.env.types.get(ty).clone()
+                && !matches!(e.kind, ExprKind::Nil)
+            {
+                return Pat::Ctor(0, vec![lower(b, p, inner)]);
+            }
             let name = match &e.kind {
                 ExprKind::Bool(true) => "true",
                 ExprKind::Bool(false) => "false",
@@ -151,11 +161,22 @@ fn witness(b: &mut Body, tys: &[TyId], rows: &[Vec<Pat>], depth: u32) -> Option<
     let Some((&first, rest)) = tys.split_first() else {
         return if rows.is_empty() { Some(vec![]) } else { None };
     };
+    // No row left: any value is uncovered.
+    if rows.is_empty() {
+        return Some(vec!["_".to_string(); tys.len()]);
+    }
     // Very deep nesting: give up proving and assume it is covered.
     if depth > 32 {
         return None;
     }
-    match ctors(b, first) {
+    // Only wildcards in this column: splitting it into cases cannot help,
+    // and doing so anyway is exponential for recursive enums.
+    let only_wildcards = rows.iter().all(|r| matches!(r[0], Pat::Any));
+    match if only_wildcards {
+        None
+    } else {
+        ctors(b, first)
+    } {
         Some(cs) => {
             for (i, c) in cs.iter().enumerate() {
                 let arity = c.fields.len();

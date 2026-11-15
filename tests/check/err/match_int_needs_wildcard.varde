@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: match
 // error: this 'match' does not cover every value; missing: _
+// at: 2:11
 fn f(n: Int) -> Int {
     match n {
         0 => 1

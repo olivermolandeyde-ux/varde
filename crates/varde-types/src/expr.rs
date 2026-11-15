@@ -50,13 +50,25 @@ impl Body<'_, '_> {
         let want = expected.map(|t| self.resolve(t));
         match &e.kind {
             ExprKind::Error => Types::ERROR,
-            ExprKind::Int(_) => match want.map(|t| self.env.types.get(t).clone()) {
-                Some(Ty::Prim(p)) if p.is_number() => want.unwrap_or(Types::prim(Prim::Int)),
-                Some(Ty::Optional(t)) if matches!(self.env.types.get(t), Ty::Prim(p) if p.is_number()) => {
-                    t
+            ExprKind::Int(value) => {
+                let t = match want.map(|t| self.env.types.get(t).clone()) {
+                    Some(Ty::Prim(p)) if p.is_number() => want.unwrap_or(Types::prim(Prim::Int)),
+                    Some(Ty::Optional(t)) if matches!(self.env.types.get(t), Ty::Prim(p) if p.is_number()) => {
+                        t
+                    }
+                    _ => Types::prim(Prim::Int),
+                };
+                if let Ty::Prim(p) = self.env.types.get(t).clone()
+                    && !literal_fits(*value, p, self.negating)
+                {
+                    let sign = if self.negating { "-" } else { "" };
+                    self.error(
+                        e.span,
+                        format!("the number {sign}{value} does not fit in '{}'", p.name()),
+                    );
                 }
-                _ => Types::prim(Prim::Int),
-            },
+                t
+            }
             ExprKind::Float(_) => match want.map(|t| self.env.types.get(t).clone()) {
                 Some(Ty::Prim(Prim::Float32)) => Types::prim(Prim::Float32),
                 _ => Types::prim(Prim::Float),
@@ -127,7 +139,7 @@ impl Body<'_, '_> {
                     self.element(vt, v, value.span);
                 }
                 if let Some(&h) = self.env.known.get("Hashable")
-                    && !pairs.is_empty()
+                    && !matches!(self.resolve(k), r if matches!(self.env.types.get(r), Ty::Var(_)))
                     && !self.conforms(k, h)
                 {
                     let shown = self.show(k);
@@ -269,7 +281,13 @@ impl Body<'_, '_> {
                     let ty = self.env.types.intern(Ty::Named(id, args));
                     self.env.types.intern(Ty::Meta(ty))
                 }
-                Decl::Const(c) => c.ty.unwrap_or(Types::ERROR),
+                Decl::Const(c) => match c.ty {
+                    Some(t) => t,
+                    None => {
+                        self.error(span, format!("the value of '{name}' is not known here: it depends on itself or comes later; give it a type: const {name}: Type = ..."));
+                        Types::ERROR
+                    }
+                },
                 Decl::Generic { .. } => Types::ERROR,
             },
             None => {
@@ -323,6 +341,17 @@ impl Body<'_, '_> {
                 subst.extend(self.instantiate(&f.generics));
                 let ret = self.env.types.subst(f.ret, &subst);
                 if f.property {
+                    // Reading a property runs it: the same rules as a call.
+                    let c = Callable {
+                        name: name.to_string(),
+                        params: vec![],
+                        ret,
+                        is_async: f.is_async,
+                        blocking: f.blocking,
+                        throws: f.throws,
+                    };
+                    let awaited = std::mem::take(&mut self.awaited);
+                    self.effects(&c, awaited, span.start, span);
                     return ret;
                 }
                 if f.message {
@@ -417,6 +446,8 @@ impl Body<'_, '_> {
         let b = self.resolve(b);
         let (recv, wrap) = match (self.env.types.get(b).clone(), optional) {
             (Ty::Optional(t), true) => (t, true),
+            // `s?.n.antall`: the chain after `?.` stays optional as a whole.
+            (Ty::Optional(t), false) if in_chain(base) => (t, true),
             (Ty::Error, _) => return Types::ERROR,
             (_, true) => {
                 let shown = self.show(b);
@@ -476,12 +507,45 @@ impl Body<'_, '_> {
             _ => {}
         }
         match self.member(recv, name) {
-            Some(found) => self.found_type(found, span, name),
+            Some(found) => {
+                if self.sealed(recv, &found, name, span) {
+                    return Types::ERROR;
+                }
+                self.found_type(found, span, name)
+            }
             None => {
                 self.no_member(recv, name, span);
                 Types::ERROR
             }
         }
+    }
+
+    /// Only messages reach a service from outside (§10). Its fields and
+    /// plain functions are private: they run as service code (they may
+    /// block), so letting app code call them would let it block too.
+    fn sealed(&mut self, recv: TyId, found: &Found, name: &str, span: Span) -> bool {
+        let Some((decl, _)) = self.env.decl_of(recv) else {
+            return false;
+        };
+        if self
+            .env
+            .ty_info(decl)
+            .is_none_or(|t| t.kind != Kind::Service)
+        {
+            return false;
+        }
+        let inside = self
+            .ctx
+            .self_ty
+            .and_then(|t| self.env.decl_of(t))
+            .is_some_and(|(d, _)| d == decl);
+        let message = matches!(found, Found::Method { id, .. } if self.env.fn_info(*id).is_some_and(|f| f.message));
+        if inside || message {
+            return false;
+        }
+        let service = self.env.name_of(decl);
+        self.error(span, format!("'{name}' is private to the service '{service}'; from outside, only its messages can be used"));
+        true
     }
 
     fn no_member(&mut self, recv: TyId, name: &str, span: Span) {
@@ -622,8 +686,17 @@ impl Body<'_, '_> {
     fn unary(&mut self, op: UnOp, inner: &Expr, expected: Option<TyId>, span: Span) -> TyId {
         match op {
             UnOp::Neg => {
+                self.negating = matches!(inner.kind, ExprKind::Int(_));
                 let t = self.expr(inner, expected);
+                self.negating = false;
                 self.numeric(t, inner.span);
+                let r = self.resolve(t);
+                if let Ty::Prim(p) = self.env.types.get(r).clone()
+                    && p.is_integer()
+                    && p.name().starts_with('U')
+                {
+                    self.error(span, format!("'{}' cannot be negative", p.name()));
+                }
                 t
             }
             UnOp::BitNot => {
@@ -903,17 +976,140 @@ impl Body<'_, '_> {
     }
 
     /// `comptime` may only run code that cannot touch the world (§13).
-    fn comptime_pure(&mut self, e: &Expr) {
-        let mut bad = None;
-        visit_calls(e, &mut |callee: &Expr| {
-            if let ExprKind::Ident(n) = &callee.kind
-                && (n == "print" || n == "spawn")
+    pub(crate) fn comptime_pure(&mut self, e: &Expr) {
+        // Nothing in the expression may be a handle (`comptime h(klokke)`).
+        let mut subs = Vec::new();
+        visit_exprs(e, &mut |x| subs.push((x.span.start, x.span.end)));
+        for (start, end) in subs {
+            if let Some(&t) = self.table.get(&(self.env.file, start, end))
+                && self.mentions_handle(t, &mut Vec::new())
             {
-                bad.get_or_insert(callee.span);
+                self.error(
+                    Span { start, end },
+                    "'comptime' code cannot use capability handles",
+                );
+                return;
+            }
+        }
+        let mut callees: Vec<(String, Span)> = Vec::new();
+        visit_exprs(e, &mut |x| {
+            if let ExprKind::Call { callee, .. } = &x.kind {
+                match &callee.kind {
+                    ExprKind::Ident(n) => callees.push((n.clone(), callee.span)),
+                    ExprKind::Member(_, n) => callees.push((n.name.clone(), n.span)),
+                    _ => {}
+                }
             }
         });
-        if let Some(span) = bad {
-            self.error(span, "'comptime' code cannot print or start tasks");
+        let mut seen = Vec::new();
+        for (name, span) in callees {
+            if name == "print" || name == "spawn" {
+                self.error(span, "'comptime' code cannot print or start tasks");
+                return;
+            }
+            if self.impure_name(&name, &mut seen) {
+                self.error(span, format!("'comptime' code cannot call '{name}': it prints, starts tasks, uses a handle, or may block or wait"));
+                return;
+            }
+        }
+    }
+
+    /// Whether some user function called `name` (a global, or any method
+    /// with that name, to be safe) can affect the world.
+    fn impure_name(&mut self, name: &str, seen: &mut Vec<DeclId>) -> bool {
+        let ids: Vec<DeclId> = (0..self.env.decls.len() as u32)
+            .map(DeclId)
+            .filter(|id| {
+                self.env
+                    .fn_info(*id)
+                    .is_some_and(|f| f.name == name && f.file != crate::env::STD)
+            })
+            .collect();
+        ids.into_iter().any(|id| self.impure_fn(id, seen))
+    }
+
+    fn impure_fn(&mut self, id: DeclId, seen: &mut Vec<DeclId>) -> bool {
+        if seen.contains(&id) {
+            return false;
+        }
+        seen.push(id);
+        let Some(f) = self.env.fn_info(id).cloned() else {
+            return false;
+        };
+        if f.is_async || f.blocking || f.message {
+            return true;
+        }
+        let types: Vec<TyId> = f.params.iter().map(|p| p.ty).chain([f.ret]).collect();
+        if types
+            .into_iter()
+            .any(|t| self.mentions_handle(t, &mut Vec::new()))
+        {
+            return true;
+        }
+        let Some(body) = f.body else { return false };
+        let mut callees = Vec::new();
+        for stmt in &body.stmts {
+            visit_stmt(stmt, &mut |x| {
+                if let ExprKind::Call { callee, .. } = &x.kind {
+                    match &callee.kind {
+                        ExprKind::Ident(n) => callees.push(n.clone()),
+                        ExprKind::Member(_, n) => callees.push(n.name.clone()),
+                        _ => {}
+                    }
+                }
+            });
+        }
+        callees
+            .into_iter()
+            .any(|n| n == "print" || n == "spawn" || self.impure_name(&n, seen))
+    }
+
+    /// A handle type, or a value type that carries one somewhere inside.
+    pub(crate) fn mentions_handle(&mut self, ty: TyId, seen: &mut Vec<TyId>) -> bool {
+        let ty = self.resolve(ty);
+        if seen.contains(&ty) {
+            return false;
+        }
+        seen.push(ty);
+        match self.env.types.get(ty).clone() {
+            Ty::Optional(t) | Ty::Array(t) | Ty::Meta(t) => self.mentions_handle(t, seen),
+            Ty::Dict(k, v) => self.mentions_handle(k, seen) || self.mentions_handle(v, seen),
+            Ty::Tuple(items) => items.into_iter().any(|t| self.mentions_handle(t, seen)),
+            Ty::Fn(f) => f
+                .params
+                .into_iter()
+                .chain([f.ret])
+                .any(|t| self.mentions_handle(t, seen)),
+            Ty::Named(d, args) => {
+                let Some(info) = self.env.ty_info(d).cloned() else {
+                    return false;
+                };
+                if matches!(info.kind, Kind::Handle | Kind::Service) {
+                    return true;
+                }
+                let subst: HashMap<DeclId, TyId> = info
+                    .generics
+                    .iter()
+                    .copied()
+                    .zip(args.iter().copied())
+                    .collect();
+                let inner: Vec<TyId> = info
+                    .fields
+                    .iter()
+                    .map(|f| f.ty)
+                    .chain(info.uses.iter().map(|u| u.1))
+                    .chain(
+                        info.cases
+                            .iter()
+                            .flat_map(|c| c.fields.iter().map(|(_, t)| *t)),
+                    )
+                    .collect();
+                inner.into_iter().any(|t| {
+                    let t = self.env.types.subst(t, &subst);
+                    self.mentions_handle(t, seen)
+                })
+            }
+            _ => false,
         }
     }
 
@@ -959,6 +1155,16 @@ impl Body<'_, '_> {
         let pending: Vec<_> = self.pending_bounds.drain(bounds_mark..).collect();
         for (generics, subst) in pending {
             self.check_bounds(&generics, &subst, span);
+            // A type parameter nothing decided: `id(nil)`, or `f()` with an unused `T`.
+            for g in &generics {
+                let Some(&t) = subst.get(g) else { continue };
+                let t = self.resolve(t);
+                if self.env.types.has_vars(t) {
+                    let (g_name, f_name) = (self.env.name_of(*g), callable.name.clone());
+                    self.error(span, format!("cannot tell what '{g_name}' is in this call to '{f_name}'; give it more to go on, such as a type on the variable"));
+                    break;
+                }
+            }
         }
         self.resolve(ret)
     }
@@ -983,7 +1189,12 @@ impl Body<'_, '_> {
                 self.env.error_with(d);
             }
         }
-        if c.blocking && !self.ctx.can_block {
+        // Inside a closure, a blocking call makes the closure itself blocking,
+        // even where blocking is allowed: otherwise a closure made in
+        // service code could be passed on as an ordinary function.
+        if c.blocking && self.ctx.closure_blocks.is_some() {
+            self.ctx.closure_blocks = Some(true);
+        } else if c.blocking && !self.ctx.can_block {
             match self.ctx.closure_blocks {
                 Some(_) => self.ctx.closure_blocks = Some(true),
                 None => {
@@ -1079,8 +1290,13 @@ impl Body<'_, '_> {
                 }
                 let b = self.expr(base, None);
                 let b = self.resolve(b);
+                let mut chained = false;
                 let recv = match (self.env.types.get(b).clone(), optional) {
                     (Ty::Optional(t), true) => t,
+                    (Ty::Optional(t), false) if in_chain(base) => {
+                        chained = true;
+                        t
+                    }
                     (Ty::Error, _) => return None,
                     (Ty::Optional(_), false) => {
                         let d = Diagnostic::new(
@@ -1099,7 +1315,20 @@ impl Body<'_, '_> {
                 if let Ty::Meta(t) = self.env.types.get(recv).clone() {
                     return self.static_callable(t, &name.name, name.span);
                 }
-                let mut c = match self.member(recv, &name.name) {
+                let found = self.member(recv, &name.name);
+                if let Some(f) = &found
+                    && self.sealed(recv, f, &name.name, name.span)
+                {
+                    return None;
+                }
+                // A `mut fn` changes its receiver, so the receiver must be a `var`.
+                if let Some(Found::Method { id, .. }) = &found
+                    && self.env.fn_info(*id).is_some_and(|f| f.mutating)
+                    && !self.is_reference(recv)
+                {
+                    self.check_mutable(base);
+                }
+                let mut c = match found {
                     Some(Found::Method { id, .. })
                         if self.env.fn_info(id).is_some_and(|f| f.is_static) =>
                     {
@@ -1130,14 +1359,15 @@ impl Body<'_, '_> {
                         return None;
                     }
                 };
-                if optional {
+                if optional || chained {
                     c.ret = self.optional_of(c.ret);
                 }
                 Some(c)
             }
             _ => {
                 let t = self.expr(callee, None);
-                self.fn_value_callable(t, "this function", callee.span)
+                let label = callee_label(callee);
+                self.fn_value_callable(t, &label, callee.span)
             }
         }
     }
@@ -1509,7 +1739,7 @@ impl Body<'_, '_> {
                     {
                         let r = self.resolve(local.0);
                         if let Ty::Optional(inner) = self.env.types.get(r).clone() {
-                            self.bind(name, inner, false);
+                            self.bind_again(name, inner, false);
                         }
                     }
                 }
@@ -1715,7 +1945,10 @@ impl Body<'_, '_> {
         let ty = self.resolve(ty);
         match &p.kind {
             PatternKind::Wildcard => {}
-            PatternKind::Bind(name) => self.bind(name, ty, mutable),
+            PatternKind::Bind(name) => {
+                self.bind(name, ty, mutable);
+                self.report_duplicate(p.span);
+            }
             PatternKind::Literal(e) => {
                 if !refutable {
                     self.error(
@@ -1738,6 +1971,7 @@ impl Body<'_, '_> {
                     self.expect(t, ty, e.span);
                 }
             }
+            PatternKind::Tuple(items) if items.is_empty() && ty == Types::VOID => {}
             PatternKind::Tuple(items) => match self.env.types.get(ty).clone() {
                 Ty::Tuple(ts) if ts.len() == items.len() => {
                     for (item, t) in items.iter().zip(ts) {
@@ -1954,12 +2188,18 @@ impl Body<'_, '_> {
         let value = self.scoped_pub(|this| {
             for (p, t) in c.params.iter().zip(&params) {
                 this.bind(&p.name.name, *t, false);
+                this.report_duplicate(p.name.span);
             }
             this.block(&c.body, Some(ret))
         });
         let r = self.resolve(ret);
         if r != Types::VOID && value != Types::NEVER {
-            self.expect(value, ret, c.body.span);
+            // At the value the closure gives, not the whole closure.
+            let at = match c.body.stmts.last() {
+                Some(varde_syntax::Stmt::Expr(e)) => e.span,
+                _ => c.body.span,
+            };
+            self.expect(value, ret, at);
         } else if matches!(self.env.types.get(r), Ty::Var(_)) {
             self.unify(ret, value);
         }
@@ -1987,36 +2227,135 @@ impl Body<'_, '_> {
     }
 }
 
-/// Calls every callee inside `e` (for the `comptime` check).
-fn visit_calls(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+/// Every expression inside `e`, `e` included, also inside closures and
+/// blocks.
+fn visit_exprs(e: &Expr, f: &mut dyn FnMut(&Expr)) {
+    f(e);
     match &e.kind {
         ExprKind::Call {
             callee,
             args,
             trailing,
         } => {
-            f(callee);
-            visit_calls(callee, f);
+            visit_exprs(callee, f);
             for a in args {
-                visit_calls(&a.value, f);
+                visit_exprs(&a.value, f);
             }
             if let Some(c) = trailing {
-                for s in &c.body.stmts {
-                    if let varde_syntax::Stmt::Expr(x) = s {
-                        visit_calls(x, f);
-                    }
-                }
+                c.body.stmts.iter().for_each(|s| visit_stmt(s, f));
             }
         }
-        ExprKind::Unary(_, x) | ExprKind::Paren(x) | ExprKind::Force(x) => visit_calls(x, f),
+        ExprKind::Unary(_, x) | ExprKind::Paren(x) | ExprKind::Force(x) => visit_exprs(x, f),
+        ExprKind::Cast { expr, .. } | ExprKind::Is(expr, _) => visit_exprs(expr, f),
         ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => {
-            visit_calls(a, f);
-            visit_calls(b, f);
+            visit_exprs(a, f);
+            visit_exprs(b, f);
         }
-        ExprKind::Member(b, _) | ExprKind::OptMember(b, _) => visit_calls(b, f),
+        ExprKind::Member(b, _) | ExprKind::OptMember(b, _) => visit_exprs(b, f),
         ExprKind::Array(items) | ExprKind::Tuple(items) => {
-            items.iter().for_each(|i| visit_calls(i, f))
+            items.iter().for_each(|i| visit_exprs(i, f))
         }
+        ExprKind::Dict(pairs) => pairs.iter().for_each(|(k, v)| {
+            visit_exprs(k, f);
+            visit_exprs(v, f);
+        }),
+        ExprKind::Str(parts) => parts.iter().for_each(|p| {
+            if let StrPart::Expr(x) = p {
+                visit_exprs(x, f);
+            }
+        }),
+        ExprKind::If { conds, then, els } => {
+            for c in conds {
+                match c {
+                    Cond::Let(_, x) | Cond::Expr(x) => visit_exprs(x, f),
+                }
+            }
+            then.stmts.iter().for_each(|s| visit_stmt(s, f));
+            if let Some(x) = els {
+                visit_exprs(x, f);
+            }
+        }
+        ExprKind::Block(b) => b.stmts.iter().for_each(|s| visit_stmt(s, f)),
+        ExprKind::Match { subject, arms } => {
+            visit_exprs(subject, f);
+            for a in arms {
+                if let Some(g) = &a.guard {
+                    visit_exprs(g, f);
+                }
+                visit_exprs(&a.body, f);
+            }
+        }
+        ExprKind::Do { body, catches } => {
+            body.stmts.iter().for_each(|s| visit_stmt(s, f));
+            catches
+                .iter()
+                .for_each(|(_, b)| b.stmts.iter().for_each(|s| visit_stmt(s, f)));
+        }
+        ExprKind::Closure(c) => c.body.stmts.iter().for_each(|s| visit_stmt(s, f)),
         _ => {}
+    }
+}
+
+fn visit_stmt(s: &varde_syntax::Stmt, f: &mut dyn FnMut(&Expr)) {
+    use varde_syntax::Stmt;
+    match s {
+        Stmt::Let { init, .. } => init.iter().for_each(|x| visit_exprs(x, f)),
+        Stmt::Return(x, _) => x.iter().for_each(|x| visit_exprs(x, f)),
+        Stmt::Throw(x) | Stmt::Expr(x) => visit_exprs(x, f),
+        Stmt::While { conds, body } | Stmt::Guard { conds, body } => {
+            for c in conds {
+                match c {
+                    Cond::Let(_, x) | Cond::Expr(x) => visit_exprs(x, f),
+                }
+            }
+            body.stmts.iter().for_each(|s| visit_stmt(s, f));
+        }
+        Stmt::For { seq, body, .. } => {
+            visit_exprs(seq, f);
+            body.stmts.iter().for_each(|s| visit_stmt(s, f));
+        }
+        Stmt::Defer(b) => b.stmts.iter().for_each(|s| visit_stmt(s, f)),
+        Stmt::Assign { target, value, .. } => {
+            visit_exprs(target, f);
+            visit_exprs(value, f);
+        }
+        Stmt::Break(_) | Stmt::Continue(_) => {}
+    }
+}
+
+/// Whether a literal fits in an integer type (`-128` fits in Int8).
+fn literal_fits(value: u64, p: Prim, negative: bool) -> bool {
+    let max: u64 = match p {
+        Prim::Int8 => 127,
+        Prim::Int16 => 32_767,
+        Prim::Int32 => 2_147_483_647,
+        Prim::Int | Prim::Int64 => i64::MAX as u64,
+        Prim::UInt8 => 255,
+        Prim::UInt16 => 65_535,
+        Prim::UInt32 => 4_294_967_295,
+        _ => u64::MAX,
+    };
+    let signed = p.is_integer() && !p.name().starts_with('U');
+    value <= max || (negative && signed && value == max + 1)
+}
+
+/// A name for a callee in messages: `f`, `t.mk`, `f(...)`.
+fn callee_label(e: &Expr) -> String {
+    match &e.kind {
+        ExprKind::Ident(n) => n.clone(),
+        ExprKind::Member(_, n) | ExprKind::OptMember(_, n) => n.name.clone(),
+        ExprKind::Call { callee, .. } => format!("{}(...)", callee_label(callee)),
+        ExprKind::Paren(x) => callee_label(x),
+        _ => "(...)".to_string(),
+    }
+}
+
+/// Whether `e` is part of an optional chain started by `?.`.
+fn in_chain(e: &Expr) -> bool {
+    match &e.kind {
+        ExprKind::OptMember(..) => true,
+        ExprKind::Member(b, _) | ExprKind::Index(b, _) => in_chain(b),
+        ExprKind::Call { callee, .. } => in_chain(callee),
+        _ => false,
     }
 }

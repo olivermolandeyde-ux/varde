@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: extensions
 // error: an extension cannot add stored fields
+// at: 3:9
 struct S {}
 extend S {
     var a: Int = 1

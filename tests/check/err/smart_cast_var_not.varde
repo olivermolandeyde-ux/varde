@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: optionals
 // error: cannot add 'Int?' and 'Int'
+// at: 4:16
 fn f() -> Int {
     var a: Int? = 1
     if a != nil {

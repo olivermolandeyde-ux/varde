@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: operators
 // error: '~' needs an integer, found 'Bool'
+// at: 2:14
 fn f() {
     let a = ~true
 }

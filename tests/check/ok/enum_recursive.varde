@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums
+enum Tre {
+    blad(Int)
+    node(Tre, Tre)
+}
+fn sum(t: Tre) -> Int {
+    match t {
+        .blad(n) => n
+        .node(a, b) => sum(a) + sum(b)
+    }
+}

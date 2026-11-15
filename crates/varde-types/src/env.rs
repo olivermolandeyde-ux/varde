@@ -174,6 +174,29 @@ impl<'a> Env<'a> {
         }
     }
 
+    /// Whether a standard-library attribute is present. These attributes
+    /// (`@builtin`, `@handle`, `@alias`, `@property`) change what the checker
+    /// trusts, so in the user's file they are an error and have no effect:
+    /// otherwise `@builtin fn ond() -> Clock {}` would forge a handle.
+    fn std_attr(&mut self, attrs: &[Attr], name: &str) -> bool {
+        let Some(a) = attr(attrs, name) else {
+            return false;
+        };
+        if self.file == STD {
+            return true;
+        }
+        let span = a.name.span;
+        self.error(span, format!("'@{name}' is only for the standard library"));
+        false
+    }
+
+    fn std_aliases(&mut self, attrs: &[Attr]) -> Vec<String> {
+        match attr(attrs, "alias") {
+            Some(a) if self.std_attr(attrs, "alias") => attr_strings(a),
+            _ => Vec::new(),
+        }
+    }
+
     pub fn error(&mut self, span: Span, message: impl Into<String>) {
         let diagnostic = Diagnostic::new(span, message);
         self.errors.push(Located {
@@ -279,10 +302,8 @@ impl<'a> Env<'a> {
             }
         }
         for item in &ast.items {
-            let aliases: Vec<String> = attr(&item.attrs, "alias")
-                .map(attr_strings)
-                .unwrap_or_default();
-            let builtin = attr(&item.attrs, "builtin").is_some();
+            let aliases: Vec<String> = self.std_aliases(&item.attrs);
+            let builtin = self.std_attr(&item.attrs, "builtin");
             match &item.kind {
                 ItemKind::Fn(f) => {
                     let id = self.declare_fn(f, None, builtin, false, item.span);
@@ -300,7 +321,7 @@ impl<'a> Env<'a> {
                 ItemKind::Type(t) => {
                     let kind = match t.kind {
                         TypeKind::Struct => Kind::Struct,
-                        TypeKind::Class if attr(&item.attrs, "handle").is_some() => Kind::Handle,
+                        TypeKind::Class if self.std_attr(&item.attrs, "handle") => Kind::Handle,
                         TypeKind::Class => Kind::Class,
                         TypeKind::Enum => Kind::Enum,
                     };
@@ -455,10 +476,10 @@ impl<'a> Env<'a> {
                         .collect();
                     let mut members = HashMap::new();
                     for (f, attrs) in p.fns.iter().zip(&p.fn_attrs) {
-                        let builtin = f.body.is_none() || attr(attrs, "builtin").is_some();
+                        let builtin = f.body.is_none() || self.std_attr(attrs, "builtin");
                         let fid = self.declare_fn(f, Some(id), builtin, false, f.name.span);
                         self.resolve_fn(fid, f, &scope);
-                        let aliases = attr(attrs, "alias").map(attr_strings).unwrap_or_default();
+                        let aliases = self.std_aliases(attrs);
                         for n in std::iter::once(f.name.name.clone()).chain(aliases) {
                             members.insert(n, fid);
                         }
@@ -585,10 +606,8 @@ impl<'a> Env<'a> {
         let mut views = Vec::new();
         let mut restart = None;
         for m in members {
-            let builtin = attr(&m.attrs, "builtin").is_some();
-            let aliases = attr(&m.attrs, "alias")
-                .map(attr_strings)
-                .unwrap_or_default();
+            let builtin = self.std_attr(&m.attrs, "builtin");
+            let aliases = self.std_aliases(&m.attrs);
 
             match &m.kind {
                 MemberKind::Field(f) => {
@@ -627,7 +646,7 @@ impl<'a> Env<'a> {
                     let message = matches!(m.kind, MemberKind::Message(_));
                     let id = self.declare_fn(f, Some(owner), builtin, message, f.name.span);
                     self.resolve_fn(id, f, scope);
-                    if attr(&m.attrs, "property").is_some()
+                    if self.std_attr(&m.attrs, "property")
                         && let Decl::Fn(info) = &mut self.decls[id.0 as usize]
                     {
                         info.property = true;
@@ -646,6 +665,17 @@ impl<'a> Env<'a> {
                 }
                 MemberKind::Uses(name, t) => {
                     let ty = self.resolve_type(t, scope);
+                    let taken = uses
+                        .iter()
+                        .any(|(n, _, _): &(String, TyId, Span)| *n == name.name)
+                        || table.contains_key(&name.name)
+                        || fields.iter().any(|f| f.name == name.name);
+                    if taken {
+                        self.error(
+                            name.span,
+                            format!("'{}' is declared more than once in this type", name.name),
+                        );
+                    }
                     uses.push((name.name.clone(), ty, name.span));
                 }
                 MemberKind::View(b) => views.push(b),
@@ -682,7 +712,14 @@ impl<'a> Env<'a> {
         // `extend [T]` and `extend Array` both reach the Array declaration;
         // generic arguments written in the target are the type's own.
         let target = self.resolve_type_lenient(&e.target);
-        let Some((id, _)) = self.decl_of(target) else {
+        // Services and apps are closed: extending them would add code that
+        // runs as their own (and may block) but can be called from outside.
+        let closed = self
+            .decl_of(target)
+            .and_then(|(d, _)| self.ty_info(d))
+            .is_some_and(|t| matches!(t.kind, Kind::Service | Kind::App));
+        let found = if closed { None } else { self.decl_of(target) };
+        let Some((id, _)) = found else {
             self.error(
                 e.target.span,
                 format!("cannot extend '{}'", self.show(target)),
@@ -695,6 +732,16 @@ impl<'a> Env<'a> {
             .iter()
             .map(|t| self.resolve_type(t, &scope))
             .collect();
+        for (t, c) in e.conforms.iter().zip(&conforms) {
+            let protocol = matches!(self.types.get(*c), Ty::Named(d, _) if self.ty_info(*d).is_some_and(|i| i.kind == Kind::Protocol));
+            if !protocol && *c != Types::ERROR {
+                let (target, shown) = (self.show(target), self.show(*c));
+                self.error(
+                    t.span,
+                    format!("'{target}' can only conform to protocols; '{shown}' is not one"),
+                );
+            }
+        }
         // `extend [Int]` (not `extend Array`): its methods only apply to [Int].
         let concrete = !matches!(&e.target.kind, TypeExpr::Named { args, .. } if args.is_empty());
         let receiver = concrete.then(|| self.resolve_type(&e.target, &[]));

@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: apps
+// error: a program has one entry: one 'fn main' or one 'app'; this file has 2
+// at: 2:1
+fn main() {}
+app A {
+    vis { Tekst("x") }
+}

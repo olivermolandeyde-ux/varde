@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: services, errors
 // error: 'm' can throw, so the call must be marked with 'try'
+// at: 4:33
 tjeneste S {
     melding m() -> Int { 1 }
 }

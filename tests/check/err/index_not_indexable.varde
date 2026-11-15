@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: collections
 // error: 'Int' cannot be indexed with [...]
+// at: 1:23
 fn f(a: Int) -> Int { a[0] }

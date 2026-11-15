@@ -73,6 +73,11 @@ pub struct Body<'e, 'a> {
     pub generic_scope: Vec<DeclId>,
     /// Something inside the current `try` can throw.
     pub(crate) threw: bool,
+    /// A name the last `bind` declared twice, reported by the caller that
+    /// knows where it is written.
+    pub(crate) pending_duplicate: Option<String>,
+    /// The operand of a unary minus is being checked (for literal ranges).
+    pub(crate) negating: bool,
     /// Generic bounds to check once a call's arguments are known.
     pub(crate) pending_bounds: Vec<(Vec<DeclId>, HashMap<DeclId, TyId>)>,
     /// Expressions recorded by this body, resolved when it is finished.
@@ -92,6 +97,8 @@ impl<'e, 'a> Body<'e, 'a> {
             generic_scope: Vec::new(),
             threw: false,
             pending_bounds: Vec::new(),
+            pending_duplicate: None,
+            negating: false,
             recorded: Vec::new(),
         }
     }
@@ -109,10 +116,31 @@ impl<'e, 'a> Body<'e, 'a> {
 
     // ----- scopes -----
 
+    /// Declares a name. Declaring it twice in the same block is an error
+    /// (a new block, a closure or a `match` arm may reuse it).
     pub fn bind(&mut self, name: &str, ty: TyId, mutable: bool) {
         if name == "_" {
             return;
         }
+        if self
+            .scopes
+            .last()
+            .is_some_and(|s| s.iter().any(|(n, _)| n == name))
+        {
+            self.pending_duplicate = Some(name.to_string());
+        }
+        self.bind_again(name, ty, mutable);
+    }
+
+    pub(crate) fn report_duplicate(&mut self, span: Span) {
+        if let Some(name) = self.pending_duplicate.take() {
+            self.error(span, format!("'{name}' is already declared in this block"));
+        }
+    }
+
+    /// Declares a name that may already exist in this block: the narrowed
+    /// type of `x` after `x != nil`.
+    pub(crate) fn bind_again(&mut self, name: &str, ty: TyId, mutable: bool) {
         if let Some(scope) = self.scopes.last_mut() {
             scope.push((name.to_string(), Local { ty, mutable }));
         }
@@ -310,10 +338,11 @@ impl<'e, 'a> Body<'e, 'a> {
                         .zip(y.clone().iter())
                         .all(|(p, q)| self.fits(*p, *q))
             }
+            // `[Int]` is not `[Int?]` or `[Form]`: a list is stored as it is.
+            // A list literal is checked element by element instead.
             (Ty::Array(x), Ty::Array(y)) => {
                 let (x, y) = (*x, *y);
-                // `[Sirkel]` into `[Form]`: a literal of conforming values.
-                self.unify(x, y) || self.fits(x, y)
+                self.unify(x, y)
             }
             _ => self.unify(a, e),
         }
@@ -490,6 +519,13 @@ impl<'e, 'a> Body<'e, 'a> {
                 if value == Types::VOID && init.is_some() {
                     self.error(pattern.span, "this expression has no value to store");
                 }
+                // `let a = []` or `let a = nil`: nothing says what it holds.
+                if self.env.types.has_vars(value) {
+                    self.error(
+                        pattern.span,
+                        "cannot tell the type of this value; write it: let name: Type = ...",
+                    );
+                }
                 self.pattern(pattern, value, *mutable, false);
                 Types::VOID
             }
@@ -650,7 +686,7 @@ impl<'e, 'a> Body<'e, 'a> {
     }
 
     /// Reports an assignment to something that cannot change.
-    fn check_mutable(&mut self, target: &Expr) {
+    pub(crate) fn check_mutable(&mut self, target: &Expr) {
         match &target.kind {
             ExprKind::Ident(name) => {
                 if let Some(l) = self.lookup(name) {

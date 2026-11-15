@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: enums
 // error: case 'a' has no fields; write it without ()
+// at: 2:16
 enum R { a, b }
 fn f() -> R { .a() }

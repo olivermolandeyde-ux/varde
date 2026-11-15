@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: the number 300 does not fit in 'Int8'
+// at: 2:19
+fn f() {
+    let a: Int8 = 300
+}

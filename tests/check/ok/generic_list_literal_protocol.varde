@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+protocol P {}
+struct A: P {}
+fn f() -> [P] { [A(), A()] }

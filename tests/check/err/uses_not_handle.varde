@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: capabilities
 // error: 'uses tall' needs a capability handle or a service, not 'Int'
+// at: 3:10
 app A {
+    vis { Tekst("x") }
     uses tall: Int
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: blocking
 // error: expected '() -> Int', found 'blocking () -> Int'
+// at: 3:22
 blocking fn tung() -> Int { 1 }
 fn bruk(f: () -> Int) -> Int { f() }
 fn g() -> Int { bruk(tung) }

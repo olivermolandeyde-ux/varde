@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: functions
 // error: this function must return a value of type 'Int'
+// at: 2:5
 fn f() -> Int {
     return
 }

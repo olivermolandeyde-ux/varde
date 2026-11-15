@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+fn f() -> Int8 {
+    let a: Int8 = -128
+    let b: Int8 = 127
+    a + b
+}

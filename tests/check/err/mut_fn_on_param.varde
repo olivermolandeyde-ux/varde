@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: mutation
+// error: 'p' is a 'let' constant and cannot be changed; declare it with 'var'
+// at: 6:5
+struct P {
+    var x: Int
+    mut fn inc() { x += 1 }
+}
+fn g(p: P) {
+    p.inc()
+}

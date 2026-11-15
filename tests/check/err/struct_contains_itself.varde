@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+// error: 'S' contains itself, so it would never end; use a class, an array or an optional class reference
+// at: 1:1
+struct S {
+    var s: S
+}

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: operators
 // error: cannot compare 'Int' with 'String'
+// at: 2:5
 fn f() -> Bool {
     1 == "1"
 }

@@ -79,9 +79,12 @@ pub fn check_program(user: &File) -> Checked<'_> {
             env.known.insert(name, id);
         }
     }
-    let user_pending = env.declare(USER, user);
+    // The library is resolved before the user's names exist, so a user
+    // type called `Task` cannot change what `spawn` returns.
     env.resolve(STD, std_pending);
+    let user_pending = env.declare(USER, user);
     env.resolve(USER, user_pending);
+    entries(&mut env, user);
     let mut table = ExprTypes::new();
     initialisers(&mut env, &mut table);
     bodies(&mut env, &mut table);
@@ -145,7 +148,10 @@ fn initialisers(env: &mut Env, table: &mut ExprTypes) {
                 let scope = info.generics.clone();
                 for (f_index, field) in info.fields.iter().enumerate() {
                     let Some(init) = field.init else { continue };
-                    let mut body = Body::new(env, table, Ctx::plain(Types::VOID));
+                    let mut ctx = Ctx::plain(Types::VOID);
+                    // A service's fields start in service code (they may block).
+                    ctx.can_block = info.kind == Kind::Service;
+                    let mut body = Body::new(env, table, ctx);
                     body.generic_scope = scope.clone();
                     let declared = (field.ty != Types::ERROR).then_some(field.ty);
                     let t = body.expr(init, declared);
@@ -175,6 +181,8 @@ fn initialisers(env: &mut Env, table: &mut ExprTypes) {
                 env.file = c.file;
                 let mut body = Body::new(env, table, Ctx::plain(Types::VOID));
                 let t = body.expr(c.value, c.ty);
+                // A constant is always computed while compiling (§13).
+                body.comptime_pure(c.value);
                 let t = match c.ty {
                     Some(d) => body.expect(t, d, c.value.span),
                     None => body.resolve(t),
@@ -229,6 +237,7 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                 body.generic_scope = generic_scope;
                 for p in &f.params {
                     body.bind(&p.name, p.ty, false);
+                    body.report_duplicate(f.span);
                     if let Some(d) = p.default {
                         let t = body.expr(d, Some(p.ty));
                         body.expect(t, p.ty, d.span);
@@ -265,6 +274,18 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                 }
                 if info.file != STD {
                     requirements(env, id);
+                    if info.kind == Kind::Struct && self_containing(env, id) {
+                        env.error(info.span, format!("'{}' contains itself, so it would never end; use a class, an array or an optional class reference", info.name));
+                    }
+                    if info.kind == Kind::Protocol && protocol_cycle(env, id) {
+                        env.error(
+                            info.span,
+                            format!("protocol '{}' cannot conform to itself", info.name),
+                        );
+                    }
+                    if info.kind == Kind::App && info.views.is_empty() {
+                        env.error(info.span, format!("app '{}' has no 'vis' block", info.name));
+                    }
                 }
                 for field in &info.fields {
                     if field.state && !matches!(info.kind, Kind::App | Kind::Component) {
@@ -302,30 +323,58 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
 /// Message arguments and results cross between services, so they must be
 /// values or handles: no class instances and no closures (§6).
 fn sendable(env: &mut Env, f: &crate::env::FnInfo, span: Span) {
-    let mut bad = Vec::new();
-    for t in f.params.iter().map(|p| p.ty).chain([f.ret]) {
-        let mut stack = vec![t];
-        while let Some(t) = stack.pop() {
-            match env.types.get(t).clone() {
-                Ty::Fn(_) => bad.push(t),
-                Ty::Optional(x) | Ty::Array(x) => stack.push(x),
-                Ty::Dict(k, v) => stack.extend([k, v]),
-                Ty::Tuple(items) => stack.extend(items),
-                Ty::Named(d, args) => {
-                    if env.ty_info(d).is_some_and(|i| i.kind == Kind::Class) {
-                        bad.push(t);
+    let mut bad: Vec<TyId> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut stack: Vec<TyId> = f.params.iter().map(|p| p.ty).chain([f.ret]).collect();
+    // Looks inside every value that would be copied: tuples, collections,
+    // struct fields and enum payloads. A protocol value is refused, since
+    // it could hold a class instance.
+    while let Some(t) = stack.pop() {
+        if !seen.insert(t) {
+            continue;
+        }
+        match env.types.get(t).clone() {
+            Ty::Fn(_) => bad.push(t),
+            Ty::Optional(x) | Ty::Array(x) => stack.push(x),
+            Ty::Dict(k, v) => stack.extend([k, v]),
+            Ty::Tuple(items) => stack.extend(items),
+            Ty::Named(d, args) => {
+                let Some(info) = env.ty_info(d).cloned() else {
+                    continue;
+                };
+                match info.kind {
+                    Kind::Class | Kind::Protocol | Kind::App => bad.push(t),
+                    Kind::Handle | Kind::Service => {}
+                    Kind::Struct | Kind::Enum | Kind::Component => {
+                        let subst: HashMap<DeclId, TyId> = info
+                            .generics
+                            .iter()
+                            .copied()
+                            .zip(args.iter().copied())
+                            .collect();
+                        let inner: Vec<TyId> = info
+                            .fields
+                            .iter()
+                            .map(|fl| fl.ty)
+                            .chain(
+                                info.cases
+                                    .iter()
+                                    .flat_map(|c| c.fields.iter().map(|(_, t)| *t)),
+                            )
+                            .collect();
+                        for t in inner {
+                            stack.push(env.types.subst(t, &subst));
+                        }
                     }
-                    stack.extend(args);
                 }
-                _ => {}
             }
+            _ => {}
         }
     }
     for t in bad {
         let shown = env.show(t);
         env.error(span, format!("message '{}' cannot send '{shown}'; messages carry values and handles, not class instances or closures", f.name));
     }
-    let _: HashMap<(), ()> = HashMap::new();
 }
 
 /// A type that says it conforms to a protocol must have every function the
@@ -409,4 +458,88 @@ fn requirements(env: &mut Env, id: DeclId) {
             }
         }
     }
+}
+
+/// A program has one entry: `fn main` or one `app` (§11).
+fn entries(env: &mut Env, user: &File) {
+    let spans: Vec<Span> = user
+        .items
+        .iter()
+        .filter(|i| match &i.kind {
+            varde_syntax::ItemKind::App(_) => true,
+            varde_syntax::ItemKind::Fn(f) => f.name.name == "main",
+            _ => false,
+        })
+        .map(|i| i.span)
+        .collect();
+    if spans.len() > 1 {
+        env.file = USER;
+        let at = Span {
+            start: spans[1].start,
+            end: spans[1].start,
+        };
+        env.error(
+            at,
+            format!(
+                "a program has one entry: one 'fn main' or one 'app'; this file has {}",
+                spans.len()
+            ),
+        );
+    }
+}
+
+/// A struct that holds itself by value (directly, in a tuple, an optional or
+/// another struct) would have no end. Arrays, dictionaries, classes and enum
+/// payloads are stored separately and may refer back.
+fn self_containing(env: &mut Env, id: DeclId) -> bool {
+    let mut stack: Vec<TyId> = env
+        .ty_info(id)
+        .map(|t| t.fields.iter().map(|f| f.ty).collect())
+        .unwrap_or_default();
+    let mut seen = Vec::new();
+    while let Some(t) = stack.pop() {
+        if seen.contains(&t) {
+            continue;
+        }
+        seen.push(t);
+        match env.types.get(t).clone() {
+            Ty::Optional(x) => stack.push(x),
+            Ty::Tuple(items) => stack.extend(items),
+            Ty::Named(d, _) if d == id => return true,
+            Ty::Named(d, _) => {
+                if let Some(info) = env.ty_info(d)
+                    && info.kind == Kind::Struct
+                {
+                    stack.extend(info.fields.iter().map(|f| f.ty));
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn protocol_cycle(env: &Env, id: DeclId) -> bool {
+    let mut stack: Vec<TyId> = env
+        .ty_info(id)
+        .map(|t| t.conforms.clone())
+        .unwrap_or_default();
+    let mut seen = Vec::new();
+    while let Some(c) = stack.pop() {
+        let Ty::Named(d, _) = env.types.get(c) else {
+            continue;
+        };
+        if *d == id {
+            return true;
+        }
+        if !seen.contains(d) {
+            seen.push(*d);
+            stack.extend(
+                env.ty_info(*d)
+                    .map(|t| t.conforms.clone())
+                    .unwrap_or_default(),
+            );
+        }
+    }
+    false
 }

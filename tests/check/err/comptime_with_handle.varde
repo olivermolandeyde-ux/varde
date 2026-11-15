@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: comptime, capabilities
+// error: 'comptime' code cannot use capability handles
+// at: 2:36
+fn h(c: Clock) -> Int { 1 }
+fn g(c: Clock) -> Int { comptime h(c) }

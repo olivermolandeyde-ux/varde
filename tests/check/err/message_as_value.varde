@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: services
 // error: 'm' is a message; call it: await m(...)
+// at: 5:15
 tjeneste S {
     melding m() {}
 }

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: operators
 // error: a range needs integers, found 'Float'
+// at: 2:14
 fn f() {
     for x in 0.5..<2.0 { }
 }

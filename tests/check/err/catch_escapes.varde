@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: errors
 // error: errors that no 'catch' matches would escape; add a final 'catch { ... }' or mark the function 'throws'
+// at: 4:26
 enum F: Error { a }
 fn g() throws {}
 fn f() {

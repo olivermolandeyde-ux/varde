@@ -833,6 +833,76 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "'{}' can only conform to protocols; '{}' is not one",
         "'{}' kan bare følge protokoller; '{}' er ikke en",
     ),
+    (
+        "E1111",
+        "'@{}' is only for the standard library",
+        "'@{}' er bare for standardbiblioteket",
+    ),
+    (
+        "E1112",
+        "'{}' is private to the service '{}'; from outside, only its messages can be used",
+        "'{}' er privat for tjenesten '{}'; utenfra kan bare meldingene brukes",
+    ),
+    (
+        "E1113",
+        "'comptime' code cannot use capability handles",
+        "'comptime'-kode kan ikke bruke håndtak",
+    ),
+    (
+        "E1114",
+        "'comptime' code cannot call '{}': it prints, starts tasks, uses a handle, or may block or wait",
+        "'comptime'-kode kan ikke kalle '{}': den skriver ut, starter oppgaver, bruker et håndtak, eller kan blokkere eller vente",
+    ),
+    (
+        "E1115",
+        "cannot tell the type of this value; write it: let name: Type = ...",
+        "kan ikke avgjøre typen til denne verdien; skriv den: let navn: Type = ...",
+    ),
+    (
+        "E1116",
+        "cannot tell what '{}' is in this call to '{}'; give it more to go on, such as a type on the variable",
+        "kan ikke avgjøre hva '{}' er i dette kallet til '{}'; gi mer å gå på, som en type på variabelen",
+    ),
+    (
+        "E1117",
+        "'{}' is already declared in this block",
+        "'{}' er allerede deklarert i denne blokken",
+    ),
+    (
+        "E1118",
+        "'{}' contains itself, so it would never end; use a class, an array or an optional class reference",
+        "'{}' inneholder seg selv og ville aldri ta slutt; bruk en klasse, en liste eller en valgfri klassereferanse",
+    ),
+    (
+        "E1119",
+        "protocol '{}' cannot conform to itself",
+        "protokollen '{}' kan ikke følge seg selv",
+    ),
+    (
+        "E1120",
+        "the value of '{}' is not known here: it depends on itself or comes later; give it a type: const {}: Type = ...",
+        "verdien av '{}' er ikke kjent her: den avhenger av seg selv eller kommer senere; gi den en type: const {}: Type = ...",
+    ),
+    (
+        "E1121",
+        "a program has one entry: one 'fn main' or one 'app'; this file has {}",
+        "et program har ett inngangspunkt: én 'fn main' eller én 'app'; denne fila har {}",
+    ),
+    (
+        "E1122",
+        "the number {} does not fit in '{}'",
+        "tallet {} får ikke plass i '{}'",
+    ),
+    (
+        "E1123",
+        "'{}' cannot be negative",
+        "'{}' kan ikke være negativ",
+    ),
+    (
+        "E1124",
+        "app '{}' has no 'vis' block",
+        "appen '{}' har ingen 'vis'-blokk",
+    ),
     // Lowering (only reachable if the checker was skipped)
     (
         "E0301",

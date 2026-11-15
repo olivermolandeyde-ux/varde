@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: errors
 // error: 'Int' cannot be thrown; error types must conform to 'Error'
+// at: 2:11
 fn f() throws {
     throw 1
 }

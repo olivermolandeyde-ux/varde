@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, services
+// error: expected '() -> ()', found 'blocking () -> ()'
+// at: 5:27
+blocking fn w() {}
+tjeneste T {
+    melding m() {
+        let f = { w() }
+        let g: () -> () = f
+    }
+}
