@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Kontrakten mellom Varde og Tindr
 
-**Versjon 0.2.** Dette er første fullstendige utkast. Bare loggdelen er implementert (i mock-verten). Resten implementeres i V5 og kan endres fram til da; hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
+**Versjon 0.3.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`) fra V5. Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
 
 Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og testes i `vapi::all_api_files_parse`. Denne teksten forklarer dem.
 
@@ -9,17 +9,17 @@ Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og 
 1. En Varde-app eller -tjeneste er én WebAssembly-modul. Den kan bare påvirke verden ved å kalle funksjoner i importmodulen `tindr`.
 2. **Alt går via håndtak.** Hver vertsfunksjon tar et håndtak som første parameter. Parseren for `.vapi` nekter funksjoner uten.
 3. Et håndtak er et `i32` større enn 0. Tallet gjelder bare for denne modulen; verten slår det opp i modulens egen tabell og sjekker typen. Feil type eller ukjent tall stopper modulen (trap). En modul kan altså ikke gjette seg til rettigheter.
-4. Håndtakene modulen får ved start, kommer fra `uses`-linjene i kilden (manifestet i `.tindrapp`). Logg-håndtaket er alltid nummer 1, og `uses`-linjene får nummer 2, 3, … i den rekkefølgen de står i manifestet. Håndtak som lages senere (en åpnet fil, en `Dir`) får tallene verten velger.
+4. Håndtakene modulen får ved start, kommer fra `uses`-linjene i kilden (manifestet i `.tindrapp`). Logg-håndtaket er alltid nummer 1. I en *app* er håndtak 2 vinduet (`Ui`), og `uses`-linjene får nummer 3, 4, … i den rekkefølgen de står i manifestet. I en *tjeneste* får `uses`-linjene nummer 2, 3, …. Håndtak som lages senere (en åpnet fil, en `Dir`) får tallene verten velger.
 5. Minne som sendes til en `async fn` (buffere, tekst, svarplass) må ligge urørt og gyldig til `resume` er kalt for den operasjonen. Verten leser og skriver i det i mellomtiden.
-6. En pågående asynkron operasjon kan ikke avbrytes i 0.2. Varde-koden slipper bare resultatet. Å lukke håndtaket operasjonen går på, avslutter den med status 5.
+6. En pågående asynkron operasjon kan ikke avbrytes i 0.3. Varde-koden slipper bare resultatet. Å lukke håndtaket operasjonen går på, avslutter den med status 5.
 7. Tekst er UTF-8 og sendes som peker + lengde inn i modulens minne. Verten sjekker grensene og at teksten er gyldig UTF-8; brudd gir trap.
 
 ## Modulen eksporterer
 | Navn | Type | Betydning |
 |---|---|---|
 | `memory` | minne | Modulens lineære minne. |
-| `main` | `() -> ()` | Startpunkt i 0.2. Erstattes av `start` når UI og tjenester kommer (V5). |
-| `start` | `() -> ()` | Kalles én gang etter oppstart (fra V5). |
+| `main` | `() -> ()` | Startpunkt for programmer med `fn main` (ingen UI, ingen meldinger). |
+| `start` | `() -> ()` | Startpunkt for apper og tjenester: kalles én gang etter oppstart. En app tegner første tre her. |
 | `resume` | `(op: i32, status: i32, value: i64)` | Svar på et asynkront kall (se under). |
 | `alloc` | `(len: i32) -> i32` | Verten ber om plass i modulens minne for data den skal levere. |
 | `ui_event` | `(callback: i32, ptr: i32, len: i32)` | Brukeren gjorde noe i UI-et. |
@@ -30,7 +30,7 @@ Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og 
 |---|---|
 | `fn` | Returnerer med en gang. |
 | `async fn` | Returnerer med en gang med et operasjonsnummer (`i32`). Senere kaller verten `resume(op, status, value)` nøyaktig én gang. `status` 0 betyr ok, og `value` er resultatet som står etter `->` i `.vapi`. |
-| `blocking fn` | Kan vente før den returnerer. Varde-kompilatoren tillater dem bare i `blocking`-kode, og Tindr skal bare tilby dem til tjenester, aldri til apper med UI. |
+| `blocking fn` | Kan vente før den returnerer. Varde-kompilatoren tillater dem bare i `blocking`-kode, og Tindr skal bare tilby dem til tjenester, aldri til apper med UI. Den har ingen `resume`, så en feil gis som et negativt resultat: `-status` (se under). |
 
 ## Statuskoder
 | Kode | Betydning |
@@ -46,20 +46,22 @@ Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og 
 
 En synkron funksjon som skal gi et håndtak, gir 0 hvis den feiler.
 
+En `blocking fn` returnerer med en gang den er ferdig, uten `resume`. Feiler den, er resultatet `-status` med kodene over (D34). Varde gjør det om til den samme `VertsFeil` som et asynkront kall ville gitt, så `try fil.lesAltNå()` kaster `finnesIkke` når filen mangler og `ioFeil` når lesingen feiler.
+
 ## Delene
 | Fil | Håndtak | Innhold |
 |---|---|---|
 | `api/core.vapi` | – | `main`, `start` og `resume`. |
 | `api/log.vapi` | `Log` | `log_write`: én linje tekst til loggen. Verten legger til linjeskift. |
 | `api/time.vapi` | `Clock` | Klokkeslett, monoton tid, asynkron og blokkerende venting. |
-| `api/files.vapi` | `Files`, `Dir`, `File` | `Files` er appens eget lagringsområde. `Dir` er én mappe og alt under, aldri noe over. Navn med `..`, ledende `/` eller NUL avvises med kode 3. |
+| `api/files.vapi` | `Files`, `Dir`, `File` | `Files` er appens eget lagringsområde. `Dir` er én mappe og alt under, aldri noe over. Navn med `..`, ledende `/` eller NUL avvises med kode 3. `file_size_now` og `file_read_now` er de blokkerende formene for tjenester (`File.lesAltNå`). |
 | `api/net.vapi` | `Net`, `Response` | HTTP GET og lesing av svaret i biter. |
 | `api/ui.vapi` | `Ui` | Appen beskriver visningen som et tre av noder; verten eier layout, tegning og inndata. |
 | `api/gate.vapi` | `Gate` | Meldinger til og fra tjenester, og overlevering av håndtak. `gate_attach` tar håndtaket som rått `i32` fordi det kan være av hvilken som helst type; verten sjekker at det er et levende håndtak i modulen. |
 | `api/media.vapi` | `Camera`, `Microphone`, `VideoStream`, `AudioStream` | Opptak av bilde og lyd. Tindr viser brukeren at opptak pågår så lenge en strøm er åpen. |
 
 ### UI-treet
-Appen kaller `ui_begin`, så `ui_node` for hver node (med en `id` appen velger og holder stabil mellom oppdateringer), `ui_text`/`ui_prop`/`ui_on` for innhold, og til slutt `ui_commit`. Noder som ikke ble nevnt, fjernes. Verten sammenligner med forrige tre og tegner bare det som er endret.
+Appen kaller `ui_begin`, så `ui_node` for hver node (med en `id` appen velger og holder stabil mellom oppdateringer), `ui_text`/`ui_hint`/`ui_prop`/`ui_on` for innhold, og til slutt `ui_commit`. Noder som ikke ble nevnt, fjernes. Verten sammenligner med forrige tre og tegner bare det som er endret.
 
 | `kind` | Node | | `prop` | Egenskap | | `event` | Hendelse |
 |---|---|---|---|---|---|---|---|
@@ -76,4 +78,4 @@ Avstander og utfylling er trinn, ikke piksler: 0 ingen, 1 `.xs`, 2 `.s`, 3 `.m`,
 En tjeneste er en egen modul. En klient har en `Gate` til den og sender forespørsler med `gate_call`. Tjenesten får `gate_message` og svarer med `gate_reply`. Krasjer tjenesten (trap), får alle ventende kall status 7, og Tindr starter den på nytt etter `restart`-regelen i manifestet. Klientens `Gate` peker da på den nye instansen.
 
 ## Mock-verten
-`varde-host-mock` implementerer kontrakten på utviklermaskinen. I 0.2 støtter den bare `log_write`. Resten står i `docs/STUBS.md` og kommer i V5: UI som tekst-tre, filer i en midlertidig mappe.
+`varde-host-mock` implementerer hele kontrakten 0.3 på utviklermaskinen: UI som tekst-tre, filer i en midlertidig mappe (både asynkrone og blokkerende kall), nett og klokke styrt av testen, og tjenester som kan krasje og startes på nytt. Kameramodulene i `api/media.vapi` er ikke koblet til ennå (se `docs/STUBS.md`).

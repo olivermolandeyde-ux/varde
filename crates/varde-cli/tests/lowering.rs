@@ -23,7 +23,7 @@ fn what_is_not_lowered_yet_is_reported_not_miscompiled() {
     // Varde, so `check` accepts it.
     for src in [
         "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
-        "fn main() { let t = spawn { 1 } }",
+        "async fn g() -> Int { 1 }\nasync fn f() { while (await g()) > 5 { } }\napp A { vis { Kolonne { Knapp(\"x\") { await f() } } } }",
     ] {
         assert!(
             varde_cli::check(src).is_ok(),

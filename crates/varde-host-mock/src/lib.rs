@@ -5,11 +5,16 @@
 //! Runs modules with `wasmi`, a third-party interpreter that is allowed as a
 //! test tool only until V6 replaces it with `varde-wasm`.
 
+pub mod host;
+
 use varde_rt::{ENTRY, HOST_MODULE, LOG_HANDLE, LOG_WRITE, MEMORY};
 use wasmi::{Caller, Config, Engine, Error, Linker, Module, Store};
 
 /// Instruction budget per run, so a looping app cannot hang a test.
 pub const FUEL: u64 = 100_000_000;
+
+/// What a service gets for each message (it may do blocking work).
+pub const SERVICE_FUEL: u64 = 20_000_000_000;
 
 /// Everything an app did that the host could observe.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -44,6 +49,10 @@ fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String>
     config.consume_fuel(true);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
+    // Apps and services are run through `host::App`, not by `main`.
+    if module.get_export(ENTRY).is_none() {
+        return Err(format!("no '{ENTRY}' export (this is an app or a service)"));
+    }
     let mut store = Store::new(&engine, Output::default());
     store.set_fuel(fuel).map_err(|e| e.to_string())?;
 

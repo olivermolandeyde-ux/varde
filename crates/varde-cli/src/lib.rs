@@ -34,12 +34,26 @@ pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     Ok(varde_wasmgen::emit(&compile_module(src, true)?))
 }
 
+/// Compiles one unit of the file (an `app`, a `tjeneste` or `main`).
+pub fn compile_unit(src: &str, unit: Option<&str>) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    Ok(varde_wasmgen::emit(&compile_module_unit(src, true, unit)?))
+}
+
 /// Compiles to the IR, with or without the optimisations.
 pub fn compile_module(src: &str, optimize: bool) -> Result<varde_ir::ir::Module, Vec<Diagnostic>> {
+    compile_module_unit(src, optimize, None)
+}
+
+/// `compile_module` for a named unit.
+pub fn compile_module_unit(
+    src: &str,
+    optimize: bool,
+    unit: Option<&str>,
+) -> Result<varde_ir::ir::Module, Vec<Diagnostic>> {
     let (program, errors) = varde_syntax::parse_all(src);
     if !errors.is_empty() {
         return Err(errors);
     }
     let mut checked = checked(&program)?;
-    varde_ir::lower::lower_with(&mut checked, optimize).map_err(|e| vec![e])
+    varde_ir::lower::lower_unit(&mut checked, optimize, unit).map_err(|e| vec![e])
 }

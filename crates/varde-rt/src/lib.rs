@@ -5,7 +5,7 @@
 #![no_std]
 
 /// Version of the host contract this crate describes.
-pub const CONTRACT_VERSION: &str = "0.2";
+pub const CONTRACT_VERSION: &str = "0.3";
 /// Import module name of every Tindr host function.
 pub const HOST_MODULE: &str = "tindr";
 /// `log_write(handle: i32, ptr: i32, len: i32)`: write one UTF-8 line to a log.

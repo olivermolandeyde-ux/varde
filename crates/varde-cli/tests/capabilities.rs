@@ -190,3 +190,38 @@ fn comptime_cannot_touch_handles() {
     let indirect = "fn h(c: Clock) -> Int { 1 }\nfn k() -> Int { 2 }\nconst A = k()\nfn ok() -> Int { comptime k() }\n";
     assert_eq!(errors(indirect), Vec::<String>::new());
 }
+
+/// The host checks every handle number a module passes: a wrong number or
+/// a handle of another kind stops the module (a trap), never the host.
+#[test]
+fn host_rejects_bad_handles() {
+    use varde_host_mock::host::{App, Handle};
+    let src = "app A {
+    uses klokke: Clock
+    @tilstand var t = \"\"
+    vis { Kolonne { Tekst(t)
+        Knapp(\"Tid\") { t = \"\\(klokke.nå().timer)\" } } }
+}
+";
+    let wasm = varde_cli::compile(src).unwrap();
+    // The right handle works.
+    let mut ok = App::load(&wasm, true, &[Handle::Clock]).unwrap();
+    ok.start().unwrap();
+    ok.press("Tid").unwrap();
+    // Slot 3 holds a folder handle where the module expects a clock.
+    let mut wrong = App::load(&wasm, true, &[Handle::Files]).unwrap();
+    wrong.start().unwrap();
+    let e = wrong.press("Tid").unwrap_err();
+    assert!(
+        e.starts_with("trap:") && e.contains("is a Files, not a Clock"),
+        "{e}"
+    );
+    // Slot 3 holds nothing at all.
+    let mut none = App::load(&wasm, true, &[]).unwrap();
+    none.start().unwrap();
+    let e = none.press("Tid").unwrap_err();
+    assert!(
+        e.starts_with("trap:") && e.contains("does not exist"),
+        "{e}"
+    );
+}

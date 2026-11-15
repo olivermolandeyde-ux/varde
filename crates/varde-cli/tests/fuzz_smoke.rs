@@ -256,7 +256,10 @@ fn parser_never_panics() {
             Ok(wasm) => {
                 accepted += 1;
                 if let Err(e) = varde_host_mock::run(&wasm) {
-                    assert!(e.starts_with("trap"), "iteration {i}: {e}\nsource: {src:?}");
+                    assert!(
+                        e.starts_with("trap") || e.starts_with("no 'main' export"),
+                        "iteration {i}: {e}\nsource: {src:?}"
+                    );
                 }
             }
         }
@@ -573,4 +576,114 @@ fn codegen_never_panics() {
     }
     println!("codegen fuzz: {iters} inputs, {compiled} compiled, {ran} ran to the end");
     assert!(iters < 100 || compiled > 0, "no mutated program compiled");
+}
+
+/// What the host says to a module is not trusted either: apps and services
+/// get answers for operations that do not exist, wrong statuses, huge
+/// values, events for callbacks that are not there, and requests that are
+/// not valid messages. A module may trap (the host then starts it over),
+/// but it must never take the host down, and a clean answer leaves no
+/// operation in a half state (the next press still works).
+#[test]
+fn host_boundary_never_crashes_the_module() {
+    use varde_host_mock::host::{App, Handle, Restart, World};
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map_or(300, |n| n / 100);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let read = |n: &str| std::fs::read_to_string(root.join("examples").join(n)).unwrap();
+    let async_src = format!(
+        "{}app Test {{\n    uses nett: Net\n    uses klokke: Clock\n    @tilstand var t = \"\"\n    vis {{ Kolonne {{ Tekst(t)\n        Knapp(\"Alle\") {{ await alle() }}\n        Knapp(\"Frist\") {{ await frist() }} }} }}\n    async fn alle() {{ let r = await hentAlle(nett, [\"https://a.example/1\"])\n        t = \"\\(r.antall)\" }}\n    async fn frist() {{ t = await medFrist(klokke, nett) }}\n}}\n",
+        read("14_async.varde")
+    );
+    let service_src = read("16_tjeneste.varde");
+    let mut cases: Vec<(Vec<u8>, Vec<Handle>)> = Vec::new();
+    for (src, unit, uses) in [
+        (read("01_teller.varde"), "Teller", vec![]),
+        (read("17_komponenter.varde"), "Gjøremål", vec![]),
+        (
+            read("13_capabilities.varde"),
+            "Notater",
+            vec![Handle::Files, Handle::Clock],
+        ),
+        (async_src, "Test", vec![Handle::Net, Handle::Clock]),
+    ] {
+        let wasm =
+            varde_cli::compile_unit(&src, Some(unit)).unwrap_or_else(|e| panic!("{unit}: {e:?}"));
+        cases.push((wasm, uses));
+    }
+    let mut rng = Rng(0x4057_b0d4_0000_0003);
+    let wild = |rng: &mut Rng| -> i64 {
+        match rng.below(6) {
+            0 => 0,
+            1 => -1,
+            2 => i64::MAX,
+            3 => i64::MIN,
+            4 => (rng.next() % 40) as i64,
+            _ => rng.next() as i64,
+        }
+    };
+    let mut traps = 0u64;
+    for i in 0..iters {
+        let (wasm, uses) = &cases[i as usize % cases.len()];
+        let mut app = App::load(wasm, true, uses).expect("loads");
+        app.start().expect("starts");
+        for _ in 0..12 {
+            let r = match rng.below(5) {
+                0 => app.answer(
+                    wild(&mut rng) as i32,
+                    (rng.next() % 12) as i32,
+                    wild(&mut rng),
+                ),
+                1 => app.event_raw(
+                    wild(&mut rng) as i32,
+                    wild(&mut rng) as i32,
+                    (rng.next() % 64) as i32,
+                ),
+                2 => app.event_raw((rng.next() % 48) as i32, 0, 0),
+                3 => {
+                    let titles = ["Øk", "Alle", "Frist", "Last", "Lagre", "Legg til"];
+                    let _ = app.press(titles[rng.below(titles.len())]);
+                    app.settle()
+                }
+                _ => app.advance((rng.next() % 1000) as i64),
+            };
+            if let Err(e) = r {
+                assert!(
+                    e.starts_with("trap:") || e.starts_with("no ") || e.contains("no handler"),
+                    "the host failed, not the module: {e}"
+                );
+                if e.starts_with("trap:") {
+                    traps += 1;
+                    break;
+                }
+            }
+        }
+    }
+    // Services: the bytes of a request are whatever the host makes of them.
+    let service = varde_cli::compile_unit(&service_src, Some("Lager")).unwrap();
+    for _ in 0..iters {
+        let world = World::new();
+        world
+            .add_service(
+                "Lager",
+                &service,
+                &[],
+                Restart::Always {
+                    max: 1_000_000,
+                    per_ms: 1,
+                },
+            )
+            .expect("service starts");
+        let mut app = App::load_in(&world, &service, false, &[]).expect("loads");
+        for _ in 0..6 {
+            let n = rng.below(40);
+            let bytes: Vec<u8> = (0..n).map(|_| rng.next() as u8).collect();
+            if let Err(e) = app.deliver_request(wild(&mut rng) as i32, &bytes) {
+                assert!(e.starts_with("trap:") || e.starts_with("no "), "{e}");
+            }
+        }
+    }
+    println!("host boundary fuzz: {iters} rounds, {traps} module traps");
 }

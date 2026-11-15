@@ -37,3 +37,100 @@ fn no_live_objects_after_main() {
         assert_eq!(live_after_main(src), 0, "{src}");
     }
 }
+
+/// Tasks, awaited operations, errors that cross tasks, and service calls
+/// free what they use: after many rounds an app holds no more than after
+/// the first.
+#[test]
+fn tasks_and_services_free_everything() {
+    use varde_host_mock::host::{App, Handle, Restart, World};
+    let race = "app Race {
+    uses klokke: Clock
+    @tilstand var tekst = \"start\"
+    vis { Kolonne { Tekst(tekst)
+        Knapp(\"Løp\") { await løp() }
+        Knapp(\"Feil\") { await feil() } } }
+    async fn vent(ms: Int, svar: Int) -> Int {
+        await klokke.vent(millisekunder: ms)
+        return svar
+    }
+    async fn løp() {
+        let a = spawn { await vent(50, 1) }
+        let b = spawn { await vent(20, 2) }
+        let vinner = await første(a, b)
+        tekst = match vinner {
+            .venstre(x) => \"a \\(x)\"
+            .høyre(x) => \"b \\(x)\"
+        }
+    }
+    async fn feil() {
+        do {
+            let _x = try await ødelagt()
+        } catch { tekst = \"fanget\" }
+    }
+    async fn ødelagt() throws -> Int { throw Svikt.tull }
+}
+enum Svikt: Error { tull }
+";
+    let wasm = varde_cli::compile(race).unwrap_or_else(|e| panic!("{e:?}"));
+    let mut a = App::load(&wasm, true, &[Handle::Clock]).unwrap();
+    a.start().unwrap();
+    let mut counts = vec![];
+    for round in 0..25 {
+        a.press("Løp").unwrap();
+        a.advance(60).unwrap();
+        a.press("Feil").unwrap();
+        a.settle().unwrap();
+        assert_eq!(a.pending_ops(), 0, "round {round}");
+        counts.push(a.live().expect("live count"));
+    }
+    assert_eq!(counts[0], counts[24], "{counts:?}");
+
+    // A service call, with errors thrown across and a crash in the middle.
+    let world = World::new();
+    let svc = "enum E: Error { nei }
+tjeneste S {
+    var n = 0
+    melding pluss(a: String) -> Int { n += 1\n return n }
+    melding feil() throws { throw E.nei }
+    melding krasj() { let a = [1]\n print(\"\\(a[3])\") }
+    restart .alltid(maks: 1000, perSekunder: 1)
+}
+app K {
+    uses s: S
+    @tilstand var t = \"\"
+    vis { Kolonne { Tekst(t)
+        Knapp(\"Kall\") { await kall() } } }
+    async fn kall() {
+        do {
+            let a = try await s.pluss(\"hei\")
+            try await s.feil()
+            t = \"\\(a)\"
+        } catch E.nei { t = \"nei\" } catch { t = \"krasjet\" }
+        do { try await s.krasj() } catch { t = \"krasjet\" }
+    }
+}
+";
+    let service = varde_cli::compile_unit(svc, Some("S")).unwrap_or_else(|e| panic!("{e:?}"));
+    world
+        .add_service(
+            "S",
+            &service,
+            &[],
+            Restart::Always {
+                max: 1000,
+                per_ms: 1,
+            },
+        )
+        .unwrap();
+    let client = varde_cli::compile_unit(svc, Some("K")).unwrap();
+    let mut k = App::load_in(&world, &client, true, &[Handle::Gate("S".into())]).unwrap();
+    k.start().unwrap();
+    let mut counts = vec![];
+    for _ in 0..25 {
+        k.press("Kall").unwrap();
+        k.settle().unwrap();
+        counts.push(k.live().expect("live count"));
+    }
+    assert_eq!(counts[0], counts[24], "{counts:?}");
+}

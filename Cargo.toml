@@ -27,3 +27,13 @@ unimplemented = "deny"
 # (docs/decisions.md D16).
 [profile.dev.package.varde-syntax]
 opt-level = 1
+
+# The interpreter that runs compiled test programs; slow in a debug build.
+[profile.dev.package.wasmi]
+opt-level = 1
+[profile.dev.package.wasmi_core]
+opt-level = 1
+[profile.dev.package.wasmi_ir]
+opt-level = 1
+[profile.dev.package.wasmi_collections]
+opt-level = 1

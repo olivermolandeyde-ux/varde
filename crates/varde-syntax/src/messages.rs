@@ -278,6 +278,21 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "this is valid Varde, but the compiler cannot generate code for it yet",
         "dette er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå",
     ),
+    (
+        "E0295",
+        "this file has several units ({}); choose one with --unit",
+        "denne filen har flere enheter ({}); velg én med --unit",
+    ),
+    (
+        "E0296",
+        "no app or service named '{}'",
+        "ingen app eller tjeneste heter '{}'",
+    ),
+    (
+        "E0297",
+        "services are not compiled yet",
+        "tjenester kompileres ikke ennå",
+    ),
     // Type checker (V3)
     (
         "E1000",
@@ -917,6 +932,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "E1125",
         "a '{}' can never be a '{}'; 'as?' and 'is' test protocol values and numbers",
         "en '{}' kan aldri være en '{}'; 'as?' og 'is' tester protokollverdier og tall",
+    ),
+    (
+        "E1131",
+        "'{}' cannot be weak: only a reference to a class can be weak",
+        "'{}' kan ikke være weak: bare en referanse til en klasse kan være weak",
     ),
     // Lowering (only reachable if the checker was skipped)
     (

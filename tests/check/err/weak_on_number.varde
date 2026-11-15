@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: weak
+// error: 'x' cannot be weak: only a reference to a class can be weak
+// at: 2:14
+struct P {
+    weak var x: Int
+}

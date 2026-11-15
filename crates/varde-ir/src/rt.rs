@@ -18,6 +18,7 @@ use ValType::{F64, I32, I64};
 /// Largest payload served from the free lists; larger blocks are not reused.
 const SMALL: i32 = 512;
 
+#[derive(Clone)]
 pub struct Rt {
     pub log_write: u32,
     pub live: GlobalId,
