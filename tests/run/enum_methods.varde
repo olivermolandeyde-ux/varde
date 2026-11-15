@@ -1,0 +1,28 @@
+// SPDX-License-Identifier: Apache-2.0
+// Methods on an enum.
+enum Lys {
+    rød, gul, grønn
+
+    fn neste() -> Lys {
+        match self {
+            .rød => .grønn
+            .grønn => .gul
+            .gul => .rød
+        }
+    }
+
+    fn tekst() -> String {
+        match self {
+            .rød => "stopp"
+            _ => "kjør"
+        }
+    }
+}
+
+fn main() {
+    var l = Lys.rød
+    for _ in 0..<4 {
+        print("\(l) \(l.tekst())")
+        l = l.neste()
+    }
+}

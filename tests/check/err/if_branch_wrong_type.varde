@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: expected 'Int', found 'String'
+// at: 2:38
+fn f(t: String?) -> Int {
+    if let x = t { x.antall } else { "x" }
+}

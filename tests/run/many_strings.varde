@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// Many strings built and joined, all freed after main.
+fn main() {
+    var deler: [String] = []
+    for i in 0..<50 {
+        deler.leggTil("x\(i)")
+    }
+    let tekst = deler.sammen(",")
+    print("\(deler.antall) \(tekst.antall) \(deler[49])")
+}

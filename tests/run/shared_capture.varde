@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Two closures share one captured variable.
+fn lagPar() -> (() -> Int, () -> Int) {
+    var n = 0
+    let øk = {
+        n += 1
+        n
+    }
+    let les = { n }
+    (øk, les)
+}
+
+fn main() {
+    let (øk, les) = lagPar()
+    øk()
+    øk()
+    print("\(les())")
+}

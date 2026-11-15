@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: expected 'Int', found 'String'
+// at: 2:25
+fn f(b: Bool) -> Int {
+    let v: Int = if b { "y" } else { 2 }
+    v
+}

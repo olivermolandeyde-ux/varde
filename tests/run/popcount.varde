@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: Apache-2.0
+// Bits of a UInt64.
+fn ener(n: UInt64) -> Int {
+    var x = n
+    var c = 0
+    while x != 0 {
+        c += Int(x & 1)
+        x = x >> 1
+    }
+    c
+}
+
+fn main() {
+    print("\(ener(n: 255)) \(ener(n: 18446744073709551615)) \(ener(n: 0))")
+}

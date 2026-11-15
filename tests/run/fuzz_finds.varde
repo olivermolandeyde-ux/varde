@@ -1,0 +1,31 @@
+// SPDX-License-Identifier: Apache-2.0
+// Programs the code generation fuzzer found broken (V4).
+enum E: Error {
+    a
+}
+
+fn k(n: Int) throws -> Int {
+    if n == 1 { throw E.a }
+    n
+}
+
+// Both the body and the catch leave the function.
+fn mellom(n: Int) throws -> Int {
+    do {
+        return try k(n: n)
+    } catch E.a {
+        return -1
+    }
+}
+
+// A value that is never optional is never nil.
+fn smart(verdi: Int) -> Int {
+    if verdi != nil {
+        return verdi + 1
+    }
+    0
+}
+
+fn main() {
+    print("\((try? mellom(n: 1)) ?? 5) \((try? mellom(n: 3)) ?? 5) \(smart(verdi: 41))")
+}

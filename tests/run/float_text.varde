@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// Text form of floats (D24).
+fn main() {
+    print("\(1.5) \(100.0) \(0.1) \(1e16) \(1e15) \(0.00001) \(0.000001) \(-2.5)")
+}

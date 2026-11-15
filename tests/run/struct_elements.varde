@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Changing a struct inside a list leaves copies alone.
+struct P {
+    var x: Int
+}
+
+fn main() {
+    var ps = [P(x: 1), P(x: 2)]
+    let kopi = ps
+    ps[0].x += 10
+    ps[1] = P(x: 5)
+    print("\(ps[0].x) \(ps[1].x) \(kopi[0].x) \(kopi[1].x)")
+}

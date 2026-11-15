@@ -1441,6 +1441,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.close_block(repr.block());
         self.pop_scope(f);
         if all_never {
+            f.b.trap();
             Types::NEVER
         } else {
             want.unwrap_or(Types::VOID)
@@ -4493,6 +4494,12 @@ impl<'a> Lowerer<'_, 'a> {
                     a
                 };
                 let t = self.expr(f, x);
+                if self.optional_inner(t).is_none() && self.repr(t) != Repr::Ptr {
+                    // A value that is never optional is never nil.
+                    self.discard(f, t);
+                    f.b.i32(i32::from(op == BinOp::Ne));
+                    return ty;
+                }
                 let o = f.b.local(ValType::I32);
                 f.b.tee(o);
                 f.b.op(Op::I32Eqz);
@@ -4792,6 +4799,7 @@ impl<'a> Lowerer<'_, 'a> {
         };
         f.close_block(repr.block());
         if then_never && else_never {
+            f.b.trap();
             Types::NEVER
         } else {
             want.unwrap_or(Types::VOID)
@@ -5589,6 +5597,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.close_block(repr.block());
         never = all_never;
         if never {
+            // Validation cannot see that no path gets here.
+            f.b.trap();
             Types::NEVER
         } else {
             want.unwrap_or(Types::VOID)

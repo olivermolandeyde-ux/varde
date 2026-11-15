@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// defer in a loop runs at the end of every round, also on continue and break.
+fn main() {
+    for i in 0..<4 {
+        defer { print("slutt \(i)") }
+        if i == 1 { continue }
+        if i == 3 { break }
+        print("kropp \(i)")
+    }
+}

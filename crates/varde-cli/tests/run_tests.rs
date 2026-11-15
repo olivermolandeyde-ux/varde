@@ -41,6 +41,6 @@ fn all_run_tests_pass() {
             Err(e) => failures.push(format!("{name}: {e}")),
         }
     }
-    assert!(ran >= 4, "found only {ran} run tests in {}", dir.display());
+    assert!(ran >= 40, "found only {ran} run tests in {}", dir.display());
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

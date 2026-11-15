@@ -24,12 +24,17 @@ pub struct Output {
 /// Instantiates `wasm`, calls its entry function and returns what it logged.
 /// Any trap, contract violation or exhausted budget is an error.
 pub fn run(wasm: &[u8]) -> Result<Output, String> {
+    run_with_fuel(wasm, FUEL)
+}
+
+/// `run` with a smaller budget, for fuzzing, where many programs loop.
+pub fn run_with_fuel(wasm: &[u8], fuel: u64) -> Result<Output, String> {
     let mut config = Config::default();
     config.consume_fuel(true);
     let engine = Engine::new(&config);
     let module = Module::new(&engine, wasm).map_err(|e| format!("invalid module: {e}"))?;
     let mut store = Store::new(&engine, Output::default());
-    store.set_fuel(FUEL).map_err(|e| e.to_string())?;
+    store.set_fuel(fuel).map_err(|e| e.to_string())?;
 
     let mut linker = Linker::new(&engine);
     linker

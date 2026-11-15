@@ -94,7 +94,9 @@ fn every_run_test_behaves_the_same_optimised() {
         }
         let src = std::fs::read_to_string(&path).expect("source");
         let (plain, opt) = (module(&src, false), module(&src, true));
-        assert_eq!(run(&plain), run(&opt), "{}", path.display());
+        let plain_result = run(&plain);
+        assert!(plain_result.is_ok(), "{}: {plain_result:?}", path.display());
+        assert_eq!(plain_result, run(&opt), "{}", path.display());
         let size = |m: &Module| varde_wasmgen::emit(m).len();
         let (a, b) = (size(&plain), size(&opt));
         println!("{}: {a} -> {b} bytes", path.display());

@@ -1840,9 +1840,24 @@ impl Body<'_, '_> {
         if self.fits(rt, re) {
             return re;
         }
-        if expected.is_some() {
-            // Each branch was already checked against the expected type.
-            return expected.unwrap_or(rt);
+        if expected == Some(Types::VOID) {
+            // A statement: the values are not used.
+            return Types::VOID;
+        }
+        if let Some(w) = expected {
+            // The expected type only guided the branches; check them now,
+            // each where its value comes from.
+            if !self.fits(rt, w) {
+                self.expect(rt, w, tail_span(then));
+            }
+            if !self.fits(re, w) {
+                let span = match &els.kind {
+                    ExprKind::Block(b) => tail_span(b),
+                    _ => els.span,
+                };
+                self.expect(re, w, span);
+            }
+            return w;
         }
         let (x, y) = (self.show(rt), self.show(re));
         self.error(
@@ -1881,8 +1896,19 @@ impl Body<'_, '_> {
                     Some(p) => this.catch_pattern(p),
                     None => this.bind("feil", error_ty, false),
                 }
-                this.block(block, expected);
+                let c = this.block(block, expected);
+                // Like the branches of an `if`: each catch gives the value.
+                if let Some(w) = expected.filter(|w| *w != Types::VOID)
+                    && !this.fits(c, w)
+                {
+                    this.expect(c, w, tail_span(block));
+                }
             });
+        }
+        if let Some(w) = expected.filter(|w| *w != Types::VOID)
+            && !self.fits(t, w)
+        {
+            self.expect(t, w, tail_span(body));
         }
         t
     }
@@ -2446,5 +2472,13 @@ fn in_chain(e: &Expr) -> bool {
         ExprKind::Member(b, _) | ExprKind::Index(b, _) => in_chain(b),
         ExprKind::Call { callee, .. } => in_chain(callee),
         _ => false,
+    }
+}
+
+/// Where a block's value comes from: its last expression, or the block.
+fn tail_span(b: &varde_syntax::Block) -> Span {
+    match b.stmts.last() {
+        Some(varde_syntax::Stmt::Expr(e)) => e.span,
+        _ => b.span,
     }
 }

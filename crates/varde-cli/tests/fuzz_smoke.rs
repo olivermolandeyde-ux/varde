@@ -459,3 +459,96 @@ fn checker_never_panics() {
     );
     assert!(checked > 0 && with_errors > 0);
 }
+
+/// Valid programs, mutated token by token, compiled with and without the
+/// optimiser: code generation must never panic or produce a module the
+/// host rejects, and both builds must do the same (same log, or both
+/// trap or run out of budget).
+#[test]
+fn codegen_never_panics() {
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse::<u64>().ok())
+        .map_or(400, |n| n / 10);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["examples", "tests/run"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    let spans: Vec<Vec<(usize, usize)>> = seeds
+        .iter()
+        .map(|s| {
+            varde_syntax::lex(s)
+                .map(|l| l.tokens)
+                .unwrap_or_default()
+                .iter()
+                .filter(|t| t.kind != varde_syntax::TokenKind::Eof)
+                .map(|t| (t.span.start, t.span.end))
+                .collect()
+        })
+        .collect();
+    let mut words: Vec<String> = seeds
+        .iter()
+        .zip(&spans)
+        .flat_map(|(s, l)| l.iter().map(|(a, b)| s[*a..*b].to_string()))
+        .collect();
+    words.sort();
+    words.dedup();
+    let mut rng = Rng(0xc0de_6e4e_0000_0002);
+    let (mut compiled, mut ran) = (0u64, 0u64);
+    for i in 0..iters {
+        let k = rng.below(seeds.len());
+        let (seed, list) = (&seeds[k], &spans[k]);
+        if list.is_empty() {
+            continue;
+        }
+        let mut src = seed.clone();
+        let (a, b) = list[rng.below(list.len())];
+        let replacement = match rng.below(3) {
+            0 => words[rng.below(words.len())].clone(),
+            1 => String::new(),
+            _ => format!("{} {}", &seed[a..b], &seed[a..b]),
+        };
+        src.replace_range(a..b, &replacement);
+        if varde_cli::check(&src).is_err() {
+            continue;
+        }
+        if let Ok(path) = std::env::var("VARDE_FUZZ_TRACE") {
+            std::fs::write(path, &src).unwrap();
+        }
+        let (Ok(plain), Ok(opt)) = (
+            varde_cli::compile_module(&src, false),
+            varde_cli::compile_module(&src, true),
+        ) else {
+            continue;
+        };
+        compiled += 1;
+        let run = |m: &varde_ir::ir::Module| {
+            match varde_host_mock::run_with_fuel(&varde_wasmgen::emit(m), 2_000_000) {
+                Ok(o) => Ok(o.log),
+                Err(e) => {
+                    assert!(
+                        !e.starts_with("invalid module"),
+                        "iteration {i}: {e}\nsource: {src:?}"
+                    );
+                    // Traps and an empty budget are allowed; which one hit
+                    // first can differ, since optimised code uses less fuel.
+                    Err(())
+                }
+            }
+        };
+        let (x, y) = (run(&plain), run(&opt));
+        if let (Ok(x), Ok(y)) = (&x, &y) {
+            assert_eq!(
+                x, y,
+                "iteration {i}: optimised code differs\nsource: {src:?}"
+            );
+            ran += 1;
+        }
+    }
+    println!("codegen fuzz: {iters} inputs, {compiled} compiled, {ran} ran to the end");
+    assert!(iters < 100 || compiled > 0, "no mutated program compiled");
+}
