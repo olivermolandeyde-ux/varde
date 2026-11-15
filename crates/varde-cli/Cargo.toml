@@ -18,6 +18,8 @@ varde-host-mock.workspace = true
 
 [dev-dependencies]
 varde-rt.workspace = true
+# Only for the engine benchmark (task 12); `wasmi` leaves with V6 task 10.
+wasmi.workspace = true
 
 [[bin]]
 name = "varde"
