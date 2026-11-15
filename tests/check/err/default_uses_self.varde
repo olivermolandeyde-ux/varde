@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+// error: unknown name 'n'
+// at: 3:19
+struct S {
+    var n: Int
+    fn f(a: Int = n) -> Int { a }
+}

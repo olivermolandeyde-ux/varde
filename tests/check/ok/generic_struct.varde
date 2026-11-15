@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+struct Stabel<T> {
+    var e: [T] = []
+    mut fn dytt(v: T) { e.leggTil(v) }
+    fn topp() -> T? { e.siste }
+}
+fn f() -> Int {
+    var s: Stabel<Int> = Stabel()
+    s.dytt(1)
+    s.topp() ?? 0
+}

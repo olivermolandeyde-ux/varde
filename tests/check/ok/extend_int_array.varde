@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: extensions
+extend [Int] {
+    fn sum() -> Int {
+        var s = 0
+        for n in self { s += n }
+        s
+    }
+}
+fn f() -> Int { [1, 2].sum() }

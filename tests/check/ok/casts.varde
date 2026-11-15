@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: casts
+protocol P {}
+struct A: P {}
+fn f(x: P, n: Int) -> Float {
+    let a = x as? A
+    let b = x is A
+    n as Float
+}

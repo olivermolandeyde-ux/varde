@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: patterns
+// error: a literal can only be matched in 'match' or 'catch', not bound with 'let'
+// at: 2:9
+fn f() {
+    let 1 = 1
+}

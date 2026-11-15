@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: inference, closures
+// error: cannot tell the type of this value; write it: let name: Type = ...
+// at: 2:9
+fn f() {
+    let g = { x in x }
+}

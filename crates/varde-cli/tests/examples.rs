@@ -105,3 +105,29 @@ fn compilable_examples_run() {
     let wasm = varde_cli::compile(&src).unwrap();
     assert_eq!(varde_host_mock::run(&wasm).unwrap().log, "Hei, verden!\n");
 }
+
+/// Examples that cannot be type-checked yet, with the reason; each is in
+/// docs/STUBS.md.
+const NOT_YET: &[(&str, &str)] = &[(
+    "18_moduler.varde",
+    "imports a module from another package (V8)",
+)];
+
+#[test]
+fn all_examples_type_check() {
+    let mut failures = Vec::new();
+    for (name, src) in examples() {
+        let expected_to_fail = NOT_YET.iter().any(|(n, _)| *n == name);
+        match (varde_cli::check(&src), expected_to_fail) {
+            (Ok(_), false) | (Err(_), true) => {}
+            (Ok(_), true) => failures.push(format!("{name} checks now; remove it from NOT_YET")),
+            (Err(e), false) => failures.push(
+                e.iter()
+                    .map(|d| d.render(&name, &src))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

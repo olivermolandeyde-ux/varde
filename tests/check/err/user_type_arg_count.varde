@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: wrong number of type arguments for 'S': expected 1, found 0
+// at: 2:9
+struct S<T> { var a: T }
+fn f(s: S) {}

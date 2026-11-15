@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+protocol Form { fn areal() -> Float }
+struct K: Form {
+    var s: Float
+    fn areal() -> Float { s }
+}
+struct S: Form {
+    var r: Float
+    fn areal() -> Float { r }
+}
+fn f() -> [Form] { [K(s: 1.0), S(r: 2.0)] }

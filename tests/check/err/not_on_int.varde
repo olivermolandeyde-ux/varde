@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: expected 'Bool', found 'Int'
+// at: 2:14
+fn f() {
+    let a = !1
+}

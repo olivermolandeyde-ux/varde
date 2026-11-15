@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: unknown name 'hent'
+// at: 2:26
+async fn f() throws -> Int {
+    let svar = try await hent("https://tindr.example")
+    svar.status
+}

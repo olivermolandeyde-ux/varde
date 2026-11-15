@@ -63,38 +63,56 @@ fn cli_prints_in_the_chosen_language() {
     let no_env = run(&["run"], Some("no"));
     std::fs::remove_file(&file).unwrap();
     assert!(
-        en.starts_with("error[E0205]: unknown function 'skriv'\n"),
+        en.starts_with("error[E1042]: unknown name 'skriv'\n"),
         "{en}"
     );
-    assert!(
-        no.starts_with("feil[E0205]: ukjent funksjon 'skriv'\n"),
-        "{no}"
-    );
+    assert!(no.starts_with("feil[E1042]: ukjent navn 'skriv'\n"), "{no}");
     assert_eq!(no, no_env);
     assert!(no.contains("--> "), "{no}");
 }
 
+/// The code table in docs/spec.md §14, as it should be.
+fn code_table() -> String {
+    let mut rows: Vec<(&str, &str, &str)> = varde_syntax::messages::catalogue().collect();
+    rows.sort();
+    let cell = |t: &str| t.replace("{}", "…").replace('|', "\\|");
+    let mut table = String::from("| Code | English | Norsk |\n|---|---|---|\n");
+    for (code, en, no) in rows {
+        table.push_str(&format!("| {code} | {} | {} |\n", cell(en), cell(no)));
+    }
+    table
+}
+
+/// The spec with its code table replaced by `table`.
+fn with_table(spec: &str, table: &str) -> String {
+    let start = spec
+        .find("| Code | English | Norsk |\n")
+        .expect("code table in spec");
+    let rest = &spec[start..];
+    let len: usize = rest
+        .lines()
+        .take_while(|l| l.starts_with('|'))
+        .map(|l| l.len() + 1)
+        .sum();
+    format!("{}{table}{}", &spec[..start], &spec[start + len..])
+}
+
+/// `VARDE_WRITE_CODES=1 cargo test -p varde-cli --test diagnostics` rewrites
+/// the table after adding a message; otherwise the test checks it.
 #[test]
 fn spec_lists_every_code_in_the_catalogue() {
-    let spec = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec.md"))
-        .unwrap();
-    let source = std::fs::read_to_string(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../varde-syntax/src/messages.rs"
-    ))
-    .unwrap();
-    let mut codes = 0;
-    for part in source.split("\"E").skip(1) {
-        let code = format!("E{}", &part[..4]);
-        if code[1..].chars().all(|c| c.is_ascii_digit()) && code != "E0000" {
-            codes += 1;
-            assert!(
-                spec.contains(&format!("| {code} |")),
-                "{code} missing from docs/spec.md §14"
-            );
-        }
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec.md");
+    let spec = std::fs::read_to_string(path).unwrap();
+    let wanted = with_table(&spec, &code_table());
+    if std::env::var("VARDE_WRITE_CODES").is_ok() {
+        std::fs::write(path, &wanted).unwrap();
+        return;
     }
-    assert!(codes >= 60, "found only {codes} codes");
+    assert!(varde_syntax::messages::catalogue().count() >= 170);
+    assert!(
+        spec == wanted,
+        "docs/spec.md §14 is out of date; run: VARDE_WRITE_CODES=1 cargo test -p varde-cli --test diagnostics"
+    );
 }
 
 #[test]

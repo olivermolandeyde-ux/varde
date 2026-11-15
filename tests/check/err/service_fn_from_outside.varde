@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services, blocking
+// error: 'h' is private to the service 'T'; from outside, only its messages can be used
+// at: 8:26
+blocking fn w() {}
+tjeneste T {
+    fn h() { w() }
+    melding m() {}
+}
+app A {
+    uses t: T
+    vis { Knapp("x") { t.h() } }
+}

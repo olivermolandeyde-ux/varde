@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking
+blocking fn tung() -> Int { 1 }
+blocking fn f() -> Int {
+    let g = { tung() }
+    g()
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: if
+// error: the branches of this 'if' have different types: 'Int' and 'String'
+// at: 2:29
+fn f(a: Bool) {
+    let x = if a { 1 } else { "en" }
+}

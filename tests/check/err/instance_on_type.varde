@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+// error: 'len' is not static; call it on a value of the type
+// at: 5:19
+struct P {
+    var x: Int
+    fn len() -> Int { x }
+}
+fn f() -> Int { P.len() }

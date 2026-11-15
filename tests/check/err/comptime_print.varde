@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: comptime, capabilities
+// error: 'comptime' code cannot print or start tasks
+// at: 5:20
+fn g() -> Int {
+    print("x")
+    1
+}
+const A = comptime print("x")

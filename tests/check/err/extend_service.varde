@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services, blocking
+// error: cannot extend 'T'
+// at: 5:8
+blocking fn w() {}
+tjeneste T {
+    melding m() {}
+}
+extend T {
+    fn h() { w() }
+}

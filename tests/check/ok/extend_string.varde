@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: extensions
+extend String {
+    fn gjenta(n: Int) -> String {
+        var ut = ""
+        for _ in 0..<n { ut += self }
+        ut
+    }
+}
+fn f() -> String { "ab".gjenta(n: 2) }

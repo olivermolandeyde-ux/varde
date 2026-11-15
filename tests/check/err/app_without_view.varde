@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: apps
+// error: app 'A' has no 'vis' block
+// at: 1:1
+app A {
+    @tilstand var n = 0
+}

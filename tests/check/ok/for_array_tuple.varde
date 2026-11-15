@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: loops
+fn f(liste: [String]) {
+    for (i, navn) in liste.nummerert() {
+        print("\(i): \(navn)")
+    }
+}

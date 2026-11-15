@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: 'ui' is a module; use a name from it, like ui.Navn
+// at: 3:13
+import tindr.ui
+fn f() {
+    let a = ui
+}

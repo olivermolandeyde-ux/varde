@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: 'P' is a protocol and has no values of its own; create a type that conforms to it
+// at: 2:15
+protocol P {}
+fn f() -> P { P() }

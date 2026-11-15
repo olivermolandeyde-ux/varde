@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names, capabilities
+// error: 'c' is declared more than once in this type
+// at: 3:10
+app A {
+    uses c: Clock
+    uses c: Clock
+    vis { Tekst("x") }
+}

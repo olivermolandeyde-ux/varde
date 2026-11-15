@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: views
+// error: a view block takes no parameters
+// at: 3:17
+app A {
+    vis {
+        Kolonne { x in Tekst("a") }
+    }
+}

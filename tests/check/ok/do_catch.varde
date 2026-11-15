@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+enum F: Error {
+    tom
+    stor(n: Int)
+}
+fn g() throws -> Int { 1 }
+fn f() -> Int {
+    do {
+        try g()
+    } catch .stor(n) {
+        n
+    } catch {
+        print("\(feil)")
+        0
+    }
+}

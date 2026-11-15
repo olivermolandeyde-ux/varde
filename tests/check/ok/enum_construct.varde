@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums
+enum Form {
+    sirkel(radius: Float)
+    punkt
+}
+fn f() -> [Form] {
+    [.sirkel(radius: 1.0), Form.punkt, Form.sirkel(radius: 2.0)]
+}

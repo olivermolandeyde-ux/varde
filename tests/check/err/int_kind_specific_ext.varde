@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: extensions
+// error: '[String]' has no member 'sum'
+// at: 4:30
+extend [Int] {
+    fn sum() -> Int { 0 }
+}
+fn f(a: [String]) -> Int { a.sum() }

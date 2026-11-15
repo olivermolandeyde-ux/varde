@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: patterns
+// error: a tuple pattern with 2 items cannot match 'Int'
+// at: 2:9
+fn f() {
+    let (a, b) = 1
+}

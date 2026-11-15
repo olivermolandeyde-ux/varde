@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: 'Int' is not an enum; '.a' cannot match it
+// at: 3:9
+fn f(n: Int) -> Int {
+    match n {
+        .a => 1
+        _ => 0
+    }
+}

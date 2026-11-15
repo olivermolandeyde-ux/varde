@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: mutation
+struct P {
+    var x: Int
+    mut fn inc() { x += 1 }
+}
+fn f() -> Int {
+    var p = P(x: 1)
+    p.inc()
+    p.x
+}

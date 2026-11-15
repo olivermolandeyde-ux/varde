@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: expected 'Omstart', found 'Int'
+// at: 2:13
+tjeneste S {
+    restart 5
+}

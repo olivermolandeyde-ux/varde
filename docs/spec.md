@@ -44,7 +44,7 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 - Floats: `3.14`, `1e9`, `2.5e-3`. A float needs a digit on both sides of the point.
 - Booleans: `true`, `false`. The empty optional: `nil`.
 - Strings: `"text"`. Escapes: `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\u{1F600}`. A string cannot contain a raw line break.
-- Interpolation: `"Trykk: \(antall)"` evaluates the expression in the parentheses and inserts its text form. Any expression is allowed, including nested strings.
+- Interpolation: `"Trykk: \(antall)"` evaluates the expression in the parentheses and inserts its text form. Any expression is allowed, including nested strings, as long as it has a value that is not a function.
 
 **Operators and punctuation:**
 
@@ -53,11 +53,11 @@ Source files are UTF-8 and end in `.varde`. A byte order mark at the start is ig
 
 `>>` is read as two `>` that touch, so nested generic types need no space. `>=` is always one token: write `var s: A<B<Int>> = ...` with a space before `=`.
 
-**Attributes** are written `@name` or `@name(arguments)` before a declaration, for example `@tilstand`.
+**Attributes** are written `@name` or `@name(arguments)` before a declaration, for example `@tilstand`. The compiler knows `@tilstand`/`@state` (§9) and, in the standard library, `@builtin` (implemented by the compiler or runtime; the body is ignored), `@handle` (a capability handle, §7), `@alias("name")` (a second spelling, §14) and `@property` (a function without parameters read without parentheses: `liste.antall`). Other attributes are ignored for now.
 
 **Touching tokens.** In five places a token must directly follow the previous one, with no space: the `(` of attribute arguments, of an enum case's fields and of a case pattern's arguments; a postfix `!`; and the `?` of an optional type and of `as?`, `try?`, `try!`. This is what tells `a as? Int ?? 0` (a cast, then `??`) from `Int??` (an optional optional).
 
-**Library names are not keywords.** `print`, `spawn`, `Task`, `Result`, `Error`, `Innhold` and the view names (`Kolonne`, `Tekst`, …) are ordinary names from the standard library.
+**Library names are not keywords.** `print`, `spawn`, `Task`, `Result`, `Error`, `Innhold` and the view names (`Kolonne`, `Tekst`, …) are ordinary names from the standard library, which is Varde source in `std/` of the compiler repository. A declaration in the user's file hides a library declaration with the same name.
 
 ## 3. Grammar
 
@@ -90,7 +90,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     struct_decl   = "struct" ident [ generics ] [ conforms ] "{" { member sep } "}" ;
     class_decl    = "class" ident [ generics ] [ conforms ] "{" { member sep } "}" ;
     enum_decl     = "enum" ident [ generics ] [ conforms ] "{" { ( case | member ) sep } "}" ;
-    protocol_decl = "protocol" ident [ generics ] [ conforms ] "{" { fn_head [ block ] sep } "}" ;
+    protocol_decl = "protocol" ident [ generics ] [ conforms ] "{" { { attribute } fn_head [ block ] sep } "}" ;
     extend_decl   = "extend" type [ conforms ] "{" { member sep } "}" ;
     const_decl    = "const" ident [ ":" type ] "=" expr ;
     conforms      = ":" type { "," type } ;
@@ -203,7 +203,7 @@ A bare identifier in a pattern always introduces a new binding. Enum cases are w
 
 **Built-in types.** `Int` (64-bit signed), `Int8`…`Int64`, `UInt8`…`UInt64`, `Float` (64-bit), `Float32`, `Bool`, `String` (UTF-8), `Char` (one Unicode scalar value), `Void`.
 
-**Arithmetic.** Integer overflow, division by zero and out-of-range conversions trap; they never wrap silently. Wrapping arithmetic is available as methods (`a.wrappingAdd(b)`).
+**Arithmetic.** Integer overflow, division by zero and out-of-range conversions trap; they never wrap silently. A literal that does not fit its type (`let a: Int8 = 300`, `let b: UInt8 = -1`) is a compile error. Wrapping arithmetic is available as methods (`a.wrappingAdd(b)`).
 
 **Compound types.** Arrays `[T]`, dictionaries `[K: V]`, tuples, optionals `T?`, function types, and the user-defined `struct`, `class`, `enum`.
 
@@ -239,19 +239,21 @@ fn areal(form: Form) -> Float {
 }
 ```
 
-**Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A field with a default value may be left out. Other ways to build a value are written as `static fn`. There is no `init` and no `deinit`.
+**Creating values.** A `struct` or `class` gets one constructor, called with the type's name. Its parameters are the stored fields in declaration order, with their names: `Punkt(x: 1.0, y: 2.0)`. A `var` field with a default value, and an optional field, may be left out (an optional field then starts as `nil`). A `let` field with a value is fixed and is not a parameter. Other ways to build a value are written as `static fn`; a `static fn` is called on the type (`Punkt.null()`), never on a value. There is no `init` and no `deinit`. Number types convert with their name: `Float(n)`, and from text `Int("42")`, which gives `Int?`.
 
-**Inference.** Local types are inferred from the initial value. Function signatures are always written out. `let` is immutable, `var` is mutable.
+**Inference.** Local types are inferred from the initial value; when the value says nothing (`[]`, `nil`, `{ x in x }`), the type must be written. A generic argument that neither the arguments nor the expected type decide is an error. A name can be declared once per block. A struct cannot contain itself by value (directly, in a tuple or an optional); an enum may, since its payloads are stored separately. Function signatures are always written out. `let` is immutable, `var` is mutable.
 
 **Optionals.** `T?` is either a value or `nil`. A `T?` cannot be used as a `T`. Ways to get the value out: `if let`, `guard let`, `match`, `a ?? fallback`, `a?.felt` (optional chaining), and `a!` (traps on `nil`). After a successful `!= nil` test on a `let` binding, the binding has type `T` inside the branch (smart cast).
 
 **Result.** `Result<T, E>` is `enum Result<T, E> { ok(T), err(E) }`. See §12.
 
-**Protocol values and casts.** A value whose static type is a protocol (`let f: Form`, or the built-in `Error`) carries its real type with it. `x is T` tests the real type and `x as? T` gives a `T?`. Plain `as` is only for conversions that cannot fail (number widening, a type to a protocol it conforms to); a narrowing number conversion with `as` traps if the value does not fit.
+**Protocol values and casts.** A value whose static type is a protocol (`let f: Form`, or the built-in `Error`) carries its real type with it. `x is T` tests the real type and `x as? T` gives a `T?`. `as?` and `is` are only for protocol values and between numbers; between other types the answer is known while compiling, and allowing them would let a cast remove `blocking` from a function type or turn a number into a handle. Plain `as` is only for conversions that cannot fail (number widening, a type to a protocol it conforms to); a narrowing number conversion with `as` traps if the value does not fit.
 
 **Generics.** Types and functions take type parameters with optional protocol bounds: `fn størst<T: Comparable>(a: T, b: T) -> T`. Generics are compiled by monomorphisation. Type arguments are never written in expressions; they are inferred, if needed from a type annotation: `var s: Stabel<Int> = Stabel()`.
 
-**Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block.
+**Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block. A type that conforms must have every required function without a default, with the same signature (parameter types, result, `async`, `blocking`, `throws`, `mut` and `static`), including the requirements of protocols the protocol conforms to. `extend [Int] { ... }` adds functions to `[Int]` only, not to every array.
+
+**Default values** of parameters are evaluated where the call is made, so they may not block, await, throw or use `self`.
 
 **Arguments.** Arguments are positional. Any argument may also be written with its parameter name (`Kolonne(avstand: .m)`); the name must match and the order is unchanged. Parameters with default values may be left out; once one is skipped, later arguments must be named.
 
@@ -281,7 +283,7 @@ Varde has no garbage collector and no manual free.
 
 **Mutation.** A `let` binding of a value type is deeply immutable. Methods that change `self` are marked `mut fn` and can only be called through a `var`. Parameters are immutable.
 
-**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races: services share no memory, and message arguments and results must be value types or handles. Passing a `class` instance or a closure in a message is a compile error.
+**Safety.** There are no raw pointers, no uninitialised variables (definite assignment is checked), no out-of-bounds access (indexing traps), and no data races: services share no memory, and message arguments and results must be value types or handles. Passing a `class` instance or a closure in a message is a compile error, also when it is inside a struct, an enum payload or a protocol value (a protocol value could hold a class).
 
 ```varde
 class Node {
@@ -402,7 +404,7 @@ app Teller {
 }
 ```
 
-**State.** A field marked `@tilstand` (or `@state`) is reactive: when it changes, the views that read it are rebuilt. Other fields are plain.
+**State.** A field marked `@tilstand` (or `@state`) in an app or a component is reactive: when it changes, the views that read it are rebuilt. Other fields are plain.
 
 **`vis` blocks** (or `view`) are builder blocks. Each statement that is an expression of a view type becomes a child, in order. `if`, `match` and `for` are allowed and produce conditional and repeated children. A `vis` block must not have side effects other than building views; assignments to state inside `vis` are compile errors (they belong in event closures).
 
@@ -447,6 +449,8 @@ async fn bruk(lager: Lager) throws -> Int {
     try await lager.hent("skruer")
 }
 ```
+
+**Private inside.** From outside a service, only its messages can be used. Its fields and plain functions are private, because they run as service code and may block; a service (like an app) cannot be extended.
 
 **Messages.** `try await lager.hent("skruer")` sends a message through a Tindr Gate and suspends until the reply arrives. Every message call can fail, because the service may crash or be gone, so from the caller's side every message is `async throws` whatever the handler declares; the error is the handler's own or a `TjenesteFeil`. Arguments and results are copied; handles can be sent, which is how rights are delegated.
 
@@ -518,9 +522,9 @@ fn trygg(størrelse: Int) -> String {
 
 ## 13. `comptime`
 
-`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. There are no macros.
+`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. A constant used before its own declaration needs a written type. There are no macros.
 
-Any function may be called at compile time as long as it takes no handles (§7), does not call `print`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
+Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
 
 ```varde
 fn fakultet(n: Int) -> Int {
@@ -578,7 +582,7 @@ A diagnostic looks like this:
       |          ^
       = forslag: skriv `==` i stedet
 
-Codes never change meaning once released. `E00xx` are lexical errors, `E01xx` syntax errors, `E02xx` semantic errors, `E03xx` code generation, `E04xx` contract files (`.vapi`) and `E05xx` the formatter. One mistake gives one diagnostic: after an error the parser skips to the next statement or declaration, and an error on a line the lexer could not read is not repeated by the parser. At most 50 errors are reported per file. An error at the end of the file is reported just after the last token.
+Codes never change meaning once released. `E00xx` are lexical errors, `E01xx` syntax errors, `E02xx` semantic errors, `E03xx` code generation, `E04xx` contract files (`.vapi`), `E05xx` the formatter and `E1xxx` the type checker. One mistake gives one diagnostic: after an error the parser skips to the next statement or declaration, and an error on a line the lexer could not read is not repeated by the parser. At most 50 errors are reported per file. An error at the end of the file is reported just after the last token.
 
 Suggestions are given for misspelled keywords, Norwegian keywords in an English-mode file, `=` used as a comparison, and missing commas, brackets, braces, quotes and separators. Applying a suggestion always gives code that parses at that point.
 
@@ -651,6 +655,132 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0407 | unknown type '…'; declare it with 'handle …' | ukjent type '…'; deklarer den med 'handle …' |
 | E0501 | formatting would change the meaning of this file; the file was left as it is (this is a bug in varde fmt) | formatering ville endret betydningen av fila; fila er ikke endret (dette er en feil i varde fmt) |
 | E0502 | '…' is a keyword in Norwegian mode; rename it before switching | '…' er et nøkkelord i norsk modus; gi det nytt navn før du bytter |
+| E1000 | expected '…', found '…' | forventet '…', fant '…' |
+| E1001 | a 'let' or 'var' without a value needs a type | en 'let' eller 'var' uten verdi trenger en type |
+| E1002 | this expression has no value to store | dette uttrykket har ingen verdi som kan lagres |
+| E1003 | this function must return a value of type '…' | denne funksjonen må returnere en verdi av typen '…' |
+| E1004 | 'break' and 'continue' can only be used inside a loop | 'break' og 'continue' kan bare brukes inne i en løkke |
+| E1005 | 'throw' needs a function marked 'throws' or a surrounding 'do' with 'catch' | 'throw' krever en funksjon merket 'throws' eller en omsluttende 'do' med 'catch' |
+| E1006 | the 'else' of a 'guard' must leave the scope (return, throw, break or continue) | 'else' i en 'guard' må forlate skopet (return, throw, break eller continue) |
+| E1007 | a 'vis' block can only contain views; this is '…' | en 'vis'-blokk kan bare inneholde visninger; dette er '…' |
+| E1008 | '…' cannot be thrown; error types must conform to 'Error' | '…' kan ikke kastes; feiltyper må følge 'Error' |
+| E1009 | '…' cannot be used in a 'for' loop; it is not a sequence | '…' kan ikke brukes i en 'for'-løkke; det er ikke en sekvens |
+| E1010 | a 'vis' block cannot change state; do it in an event closure such as Knapp("...") { ... } | en 'vis'-blokk kan ikke endre tilstand; gjør det i en hendelses-closure som Knapp("...") { ... } |
+| E1011 | '…' is a 'let' constant and cannot be changed; declare it with 'var' | '…' er en 'let'-konstant og kan ikke endres; deklarer den med 'var' |
+| E1012 | field '…' is a 'let' and cannot be changed | feltet '…' er en 'let' og kan ikke endres |
+| E1013 | '…' cannot be changed here; mark the method 'mut fn' | '…' kan ikke endres her; merk metoden 'mut fn' |
+| E1014 | 'self' cannot be changed here; mark the method 'mut fn' | 'self' kan ikke endres her; merk metoden 'mut fn' |
+| E1015 | this cannot be assigned to | dette kan ikke tilordnes |
+| E1016 | cannot tell the type of field '…'; write it: var …: Type | kan ikke avgjøre typen til feltet '…'; skriv den: var …: Type |
+| E1017 | '…' must return a value of type '…'; its last statement gives none | '…' må returnere en verdi av typen '…'; den siste setningen gir ingen |
+| E1018 | 'uses …' needs a capability handle or a service, not '…' | 'uses …' trenger et håndtak eller en tjeneste, ikke '…' |
+| E1019 | '@tilstand' is only for the fields of an app or a component | '@tilstand' er bare for felt i en app eller en komponent |
+| E1020 | message '…' cannot send '…'; messages carry values and handles, not class instances or closures | meldingen '…' kan ikke sende '…'; meldinger bærer verdier og håndtak, ikke klasseinstanser eller closures |
+| E1021 | '…' is declared more than once in this type | '…' er deklarert mer enn én gang i denne typen |
+| E1022 | '…' is declared more than once | '…' er deklarert mer enn én gang |
+| E1023 | module '…' not found; only 'tindr' and 'varde' modules exist until packages arrive (V8) | fant ikke modulen '…'; bare 'tindr'- og 'varde'-moduler finnes før pakker kommer (V8) |
+| E1024 | field '…' needs a type or an initial value | feltet '…' trenger en type eller en startverdi |
+| E1025 | cannot extend '…' | kan ikke utvide '…' |
+| E1026 | an extension cannot add stored fields | en utvidelse kan ikke legge til lagrede felt |
+| E1027 | unknown module '…'; import it first | ukjent modul '…'; importer den først |
+| E1028 | type parameter '…' takes no type arguments | typeparameteren '…' tar ingen typeargumenter |
+| E1029 | wrong number of type arguments for '…': expected …, found … | feil antall typeargumenter for '…': forventet …, fant … |
+| E1030 | '…' takes no type arguments | '…' tar ingen typeargumenter |
+| E1031 | '…' is not a type | '…' er ikke en type |
+| E1032 | unknown type '…'; did you mean '…'? | ukjent type '…'; mente du '…'? |
+| E1033 | unknown type '…' | ukjent type '…' |
+| E1034 | 'self' can only be used inside the methods of a type | 'self' kan bare brukes i metodene til en type |
+| E1035 | '…' cannot be a dictionary key; keys must conform to 'Hashable' | '…' kan ikke være nøkkel i en ordbok; nøkler må følge 'Hashable' |
+| E1036 | '…' cannot be indexed with [...] | '…' kan ikke indekseres med [...] |
+| E1037 | '!' is only for optional values; this is '…' | '!' er bare for valgfrie verdier; dette er '…' |
+| E1038 | all elements must have the same type: expected '…', found '…' | alle elementene må ha samme type: forventet '…', fant '…' |
+| E1039 | '…' cannot be shown as text | '…' kan ikke vises som tekst |
+| E1040 | '…' is a module; use a name from it, like ….Navn | '…' er en modul; bruk et navn fra den, som ….Navn |
+| E1041 | unknown name '…'; did you mean '…'? | ukjent navn '…'; mente du '…'? |
+| E1042 | unknown name '…' | ukjent navn '…' |
+| E1043 | '…' is a message; call it: await …(...) | '…' er en melding; kall den: await …(...) |
+| E1044 | '?.' is only for optional values; this is '…', use '.' | '?.' er bare for valgfrie verdier; dette er '…', bruk '.' |
+| E1045 | this value is optional ('…'); use '?.' or unwrap it first | denne verdien er valgfri ('…'); bruk '?.' eller pakk den ut først |
+| E1046 | this value is optional; use '?.' or unwrap it first | denne verdien er valgfri; bruk '?.' eller pakk den ut først |
+| E1047 | this tuple has … items; '.…' does not exist | dette tuppelet har … elementer; '.…' finnes ikke |
+| E1048 | '…' has no member '…'; did you mean '…'? | '…' har ikke medlemmet '…'; mente du '…'? |
+| E1049 | '…' has no member '…' | '…' har ikke medlemmet '…' |
+| E1050 | '…' has no static member '…' | '…' har ikke det statiske medlemmet '…' |
+| E1051 | '…' is not static; call it on a value of the type | '…' er ikke statisk; kall den på en verdi av typen |
+| E1052 | '…' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter | '…' er et håndtak og kan ikke lages eller nås fra et typenavn; be om det med 'uses' eller ta det som parameter |
+| E1053 | cannot tell which type '.…' belongs to; write the type name first | kan ikke avgjøre hvilken type '.…' tilhører; skriv typenavnet først |
+| E1054 | '~' needs an integer, found '…' | '~' trenger et heltall, fant '…' |
+| E1055 | 'await' can only be used in an async function, a message handler or an event closure | 'await' kan bare brukes i en asynkron funksjon, en meldingsbehandler eller en hendelses-closure |
+| E1056 | there is nothing to await here; 'await' is for calls to async functions | det er ingenting å vente på her; 'await' er for kall til asynkrone funksjoner |
+| E1057 | 'try' needs a function marked 'throws' or a surrounding 'do' with 'catch'; or use 'try?' | 'try' krever en funksjon merket 'throws' eller en omsluttende 'do' med 'catch'; eller bruk 'try?' |
+| E1058 | nothing here can throw; remove 'try' | ingenting her kan kaste; fjern 'try' |
+| E1059 | expected a number, found '…' | forventet et tall, fant '…' |
+| E1060 | '%' needs integers; for floats use a library function | '%' trenger heltall; for flyttall, bruk en bibliotekfunksjon |
+| E1061 | cannot mix '…' and '…' in arithmetic; convert one of them | kan ikke blande '…' og '…' i regning; konverter den ene |
+| E1062 | cannot add '…' and '…' | kan ikke legge sammen '…' og '…' |
+| E1063 | cannot do arithmetic on '…' and '…' | kan ikke regne med '…' og '…' |
+| E1064 | '??' needs an optional value on the left; this is '…' | '??' trenger en valgfri verdi til venstre; dette er '…' |
+| E1065 | cannot compare '…' with '…' | kan ikke sammenligne '…' med '…' |
+| E1066 | '…' cannot be compared with this operator; it does not conform to '…' | '…' kan ikke sammenlignes med denne operatoren; den følger ikke '…' |
+| E1067 | a range needs integers, found '…' | et område trenger heltall, fant '…' |
+| E1068 | bit operators need integers, found '…' | bitoperatorer trenger heltall, fant '…' |
+| E1069 | '…' cannot be converted to '…' with 'as'; use 'as?' to test at run time | '…' kan ikke konverteres til '…' med 'as'; bruk 'as?' for å teste mens programmet kjører |
+| E1070 | 'comptime' code cannot print or start tasks | 'comptime'-kode kan ikke skrive ut eller starte oppgaver |
+| E1071 | '…' is async, so the call must be awaited | '…' er asynkron, så kallet må ha 'await' |
+| E1072 | '…' can throw, so the call must be marked with 'try' | '…' kan kaste, så kallet må merkes med 'try' |
+| E1073 | '…' may block, so it can only be called from a 'blocking fn' or from service code; use an async variant, or move the work into a 'tjeneste' | '…' kan blokkere, så den kan bare kalles fra en 'blocking fn' eller fra tjenestekode; bruk en asynkron variant, eller flytt arbeidet til en 'tjeneste' |
+| E1074 | '…' is '…', which cannot be called | '…' er '…', som ikke kan kalles |
+| E1075 | '…' is a protocol and has no values of its own; create a type that conforms to it | '…' er en protokoll og har ingen egne verdier; lag en type som følger den |
+| E1076 | enum values are made from their cases, like ….case or .case | enum-verdier lages av tilfellene sine, som ….tilfelle eller .tilfelle |
+| E1077 | '…' is an app; Tindr starts it, it cannot be created with () | '…' er en app; Tindr starter den, den kan ikke lages med () |
+| E1078 | '…' is a service; Tindr starts it, it cannot be created with () | '…' er en tjeneste; Tindr starter den, den kan ikke lages med () |
+| E1079 | case '…' has no fields; write it without () | tilfellet '…' har ingen felt; skriv det uten () |
+| E1080 | too many arguments for '…': it takes … | for mange argumenter til '…': den tar … |
+| E1081 | argument '…' is missing before '…' | argumentet '…' mangler før '…' |
+| E1082 | argument '…' is in the wrong place; arguments keep the order of the parameters | argumentet '…' står på feil plass; argumentene følger rekkefølgen til parametrene |
+| E1083 | '…' takes no named argument '…' | '…' tar ikke det navngitte argumentet '…' |
+| E1084 | '…' has no parameter named '…'; it has: … | '…' har ingen parameter som heter '…'; den har: … |
+| E1085 | '…' does not take a trailing closure here | '…' tar ikke en avsluttende closure her |
+| E1086 | missing arguments for '…': … | mangler argumenter til '…': … |
+| E1087 | '…' does not conform to '…', which '…' requires here | '…' følger ikke '…', som '…' krever her |
+| E1088 | 'if let' and 'guard let' need an optional value; this is '…' | 'if let' og 'guard let' trenger en valgfri verdi; dette er '…' |
+| E1089 | the branches of this 'if' have different types: '…' and '…' | grenene i denne 'if' har ulike typer: '…' og '…' |
+| E1090 | errors that no 'catch' matches would escape; add a final 'catch { ... }' or mark the function 'throws' | feil som ingen 'catch' fanger, ville sluppet ut; legg til en siste 'catch { ... }' eller merk funksjonen 'throws' |
+| E1091 | no error type has a case '…' | ingen feiltype har tilfellet '…' |
+| E1092 | '.…' is a case of several error types; write one of: … | '.…' er et tilfelle i flere feiltyper; skriv én av: … |
+| E1093 | the arms of this 'match' have different types: '…' and '…' | armene i denne 'match' har ulike typer: '…' og '…' |
+| E1094 | this 'match' does not cover every value; missing: … | denne 'match' dekker ikke alle verdier; mangler: … |
+| E1095 | a literal can only be matched in 'match' or 'catch', not bound with 'let' | en literal kan bare matches i 'match' eller 'catch', ikke bindes med 'let' |
+| E1096 | this pattern is '…', but the value is '…' | dette mønsteret er '…', men verdien er '…' |
+| E1097 | a tuple pattern with … items cannot match '…' | et tuppelmønster med … elementer kan ikke matche '…' |
+| E1098 | a '…' pattern cannot match a '…' value | et '…'-mønster kan ikke matche en '…'-verdi |
+| E1099 | '…' has no cases to match | '…' har ingen tilfeller å matche |
+| E1100 | '…' is not an enum; '.…' cannot match it | '…' er ikke en enum; '.…' kan ikke matche den |
+| E1101 | '…' has no case '…'; its cases are: … | '…' har ikke tilfellet '…'; tilfellene er: … |
+| E1102 | wrong number of fields in the pattern for case '…': expected …, found … | feil antall felt i mønsteret for tilfellet '…': forventet …, fant … |
+| E1103 | case '…' has no field named '…' | tilfellet '…' har ikke et felt som heter '…' |
+| E1104 | a view block takes no parameters | en visningsblokk tar ingen parametre |
+| E1105 | wrong number of closure parameters: expected …, found … | feil antall parametre i closure: forventet …, fant … |
+| E1106 | internal compiler error in the standard library: … | intern kompilatorfeil i standardbiblioteket: … |
+| E1107 | '…' is static; call it on the type: ….…() | '…' er statisk; kall den på typen: ….…() |
+| E1108 | '…' says it conforms to '…', but has no function '…' | '…' sier den følger '…', men har ingen funksjon '…' |
+| E1109 | '…' in '…' does not match the requirement in '…': expected '…', found '…' | '…' i '…' passer ikke med kravet i '…': forventet '…', fant '…' |
+| E1110 | '…' can only conform to protocols; '…' is not one | '…' kan bare følge protokoller; '…' er ikke en |
+| E1111 | '@…' is only for the standard library | '@…' er bare for standardbiblioteket |
+| E1112 | '…' is private to the service '…'; from outside, only its messages can be used | '…' er privat for tjenesten '…'; utenfra kan bare meldingene brukes |
+| E1113 | 'comptime' code cannot use capability handles | 'comptime'-kode kan ikke bruke håndtak |
+| E1114 | 'comptime' code cannot call '…': it prints, starts tasks, uses a handle, or may block or wait | 'comptime'-kode kan ikke kalle '…': den skriver ut, starter oppgaver, bruker et håndtak, eller kan blokkere eller vente |
+| E1115 | cannot tell the type of this value; write it: let name: Type = ... | kan ikke avgjøre typen til denne verdien; skriv den: let navn: Type = ... |
+| E1116 | cannot tell what '…' is in this call to '…'; give it more to go on, such as a type on the variable | kan ikke avgjøre hva '…' er i dette kallet til '…'; gi mer å gå på, som en type på variabelen |
+| E1117 | '…' is already declared in this block | '…' er allerede deklarert i denne blokken |
+| E1118 | '…' contains itself, so it would never end; use a class, an array or an optional class reference | '…' inneholder seg selv og ville aldri ta slutt; bruk en klasse, en liste eller en valgfri klassereferanse |
+| E1119 | protocol '…' cannot conform to itself | protokollen '…' kan ikke følge seg selv |
+| E1120 | the value of '…' is not known here: it depends on itself or comes later; give it a type: const …: Type = ... | verdien av '…' er ikke kjent her: den avhenger av seg selv eller kommer senere; gi den en type: const …: Type = ... |
+| E1121 | a program has one entry: one 'fn main' or one 'app'; this file has … | et program har ett inngangspunkt: én 'fn main' eller én 'app'; denne fila har … |
+| E1122 | the number … does not fit in '…' | tallet … får ikke plass i '…' |
+| E1123 | '…' cannot be negative | '…' kan ikke være negativ |
+| E1124 | app '…' has no 'vis' block | appen '…' har ingen 'vis'-blokk |
+| E1125 | a '…' can never be a '…'; 'as?' and 'is' test protocol values and numbers | en '…' kan aldri være en '…'; 'as?' og 'is' tester protokollverdier og tall |
 
 ## 15. Compilation model
 

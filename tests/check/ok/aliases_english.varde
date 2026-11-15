@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+fn f(a: [Int]) -> Int {
+    var b = a
+    b.append(1)
+    b.count
+}

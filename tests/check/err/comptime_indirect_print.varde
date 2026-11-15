@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: comptime
+// error: 'comptime' code cannot call 'p2': it prints, starts tasks, uses a handle, or may block or wait
+// at: 6:20
+fn p() -> Int {
+    print("x")
+    1
+}
+fn p2() -> Int { p() }
+const K = comptime p2()

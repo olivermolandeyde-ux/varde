@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: message 'm' cannot send '() -> Int'; messages carry values and handles, not class instances or closures
+// at: 2:13
+tjeneste S {
+    melding m(f: () -> Int) {}
+}

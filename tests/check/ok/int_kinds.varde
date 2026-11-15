@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+fn f() -> UInt8 {
+    let a: UInt8 = 200
+    a
+}

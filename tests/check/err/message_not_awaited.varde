@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services, async
+// error: 'm' is async, so the call must be awaited
+// at: 4:38
+tjeneste S {
+    melding m() -> Int { 1 }
+}
+async fn f(s: S) throws -> Int { try s.m() }

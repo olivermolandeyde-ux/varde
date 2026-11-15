@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+// error: expected 'Form', found 'S'
+// at: 5:7
+protocol Form {}
+struct S {}
+fn g(f: Form) {}
+fn f() {
+    g(S())
+}

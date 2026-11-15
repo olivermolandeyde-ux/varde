@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+#språk norsk
+funksjon f(a: Int) -> Int {
+    hvis a > 0 { returner a }
+    returner 0
+}

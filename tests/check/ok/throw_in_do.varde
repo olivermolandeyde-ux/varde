@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+enum F: Error { tom }
+fn f() {
+    do {
+        throw F.tom
+    } catch {
+        print("fanget")
+    }
+}

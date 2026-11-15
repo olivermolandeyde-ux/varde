@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: async
+async fn g() -> Int { 1 }
+async fn f() -> Int {
+    let t = spawn { await g() }
+    await t.verdi()
+}

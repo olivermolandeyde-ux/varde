@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: protocols
+protocol Hils {
+    fn navn() -> String
+    fn hils() -> String { "Hei " + navn() }
+}
+struct A: Hils {
+    fn navn() -> String { "a" }
+}
+fn f() -> String { A().hils() }

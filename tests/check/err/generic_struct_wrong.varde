@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: expected 'Int', found 'String'
+// at: 2:25
+struct B<T> { var v: T }
+fn f() -> B<Int> { B(v: "x") }

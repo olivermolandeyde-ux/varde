@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: unknown type 'Strng'; did you mean 'String'?
+// at: 1:9
+fn f(a: Strng) {}

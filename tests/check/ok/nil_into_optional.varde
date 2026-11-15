@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+fn f() -> Int? {
+    let a: Int? = nil
+    a
+}

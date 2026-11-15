@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, views
+// error: 'tung' may block, so it can only be called from a 'blocking fn' or from service code; use an async variant, or move the work into a 'tjeneste'
+// at: 4:18
+blocking fn tung() -> Int { 1 }
+app A {
+    vis {
+        Tekst("\(tung())")
+    }
+}

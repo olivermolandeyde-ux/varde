@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+tjeneste Lager {
+    var n = 0
+    melding legg(antall: Int) { n += antall }
+    melding hent() -> Int { n }
+    restart .alltid(maks: 3, perSekunder: 60)
+}
+async fn bruk(l: Lager) throws -> Int {
+    try await l.legg(antall: 2)
+    try await l.hent()
+}

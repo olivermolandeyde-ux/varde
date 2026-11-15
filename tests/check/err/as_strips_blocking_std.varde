@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, casts
+// error: a 'blocking (Int) -> ()' can never be a '(Int) -> ()'; 'as?' and 'is' test protocol values and numbers
+// at: 6:24
+app A {
+    uses k: Clock
+    vis {
+        Knapp("x") {
+            let g: blocking (Int) -> () = k.sov
+            if let h = g as? (Int) -> () { h(5000) }
+        }
+    }
+}

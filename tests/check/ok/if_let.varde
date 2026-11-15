@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+fn f(a: String?) -> Int {
+    if let t = a {
+        t.antall
+    } else {
+        0
+    }
+}

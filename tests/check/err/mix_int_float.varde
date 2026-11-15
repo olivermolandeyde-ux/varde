@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: cannot mix 'Float' and 'Int' in arithmetic; convert one of them
+// at: 2:5
+fn f(a: Int, b: Float) -> Float {
+    b + a
+}

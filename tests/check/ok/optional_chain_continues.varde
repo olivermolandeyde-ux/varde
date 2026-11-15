@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+struct N { var n: String }
+fn f(s: N?) -> Int {
+    s?.n.antall ?? 0
+}

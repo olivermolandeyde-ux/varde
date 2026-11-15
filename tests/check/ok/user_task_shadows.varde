@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+struct Task {}
+async fn f() -> Int {
+    let t = spawn { 1 }
+    await t.verdi()
+}

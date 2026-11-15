@@ -1,0 +1,163 @@
+// SPDX-License-Identifier: Apache-2.0
+// The core of the standard library, available in every file without import.
+// Functions marked @builtin are implemented by the compiler and runtime
+// (V4/V5); their bodies here are empty. @alias gives the second spelling of
+// a name (docs/decisions.md D13).
+
+// ----- protocols -----
+
+protocol Equatable {}
+protocol Hashable: Equatable {}
+protocol Comparable: Equatable {}
+protocol Error {}
+/// Anything that can be shown inside "\(...)" and by print.
+protocol Tekstbar {}
+/// Something a `for` loop can walk through.
+protocol Sequence<Element> {}
+
+// ----- numbers, text, truth -----
+
+@builtin struct Int {
+    @builtin @alias("toFloat") fn somFloat() -> Float {}
+    @builtin @property @alias("abs") fn absolutt() -> Int {}
+    @builtin @alias("wrappingAdd") fn omsluttPluss(annet: Int) -> Int {}
+    @builtin @alias("wrappingMul") fn omsluttGange(annet: Int) -> Int {}
+    @builtin static fn fra(tekst: String) -> Int? {}
+}
+@builtin struct Int8 {}
+@builtin struct Int16 {}
+@builtin struct Int32 {}
+@builtin struct Int64 {}
+@builtin struct UInt8 {}
+@builtin struct UInt16 {}
+@builtin struct UInt32 {
+    @builtin @alias("wrappingMul") fn omsluttGange(annet: UInt32) -> UInt32 {}
+}
+@builtin struct UInt64 {}
+@builtin struct Float {
+    @builtin fn sqrt() -> Float {}
+    @builtin @alias("rounded") fn avrundet() -> Float {}
+    @builtin @alias("toInt") fn somInt() -> Int {}
+}
+@builtin struct Float32 {}
+@builtin struct Bool {}
+@builtin struct Char {
+    /// The digit value of '0'...'9', otherwise nil.
+    @builtin @property @alias("digit") fn siffer() -> Int? {}
+}
+@builtin struct String {
+    @builtin @property @alias("count") fn antall() -> Int {}
+    @builtin @property @alias("isEmpty") fn erTom() -> Bool {}
+    @builtin @property fn bytes() -> [UInt8] {}
+    @builtin @alias("uppercased") fn store() -> String {}
+    @builtin @alias("lowercased") fn små() -> String {}
+    @builtin @alias("contains") fn inneholder(del: String) -> Bool {}
+    @builtin @alias("hasPrefix") fn starterMed(del: String) -> Bool {}
+    @builtin @alias("split") fn splitt(skille: String) -> [String] {}
+    @builtin @alias("repeated") fn gjentatt(ganger: Int) -> String {}
+}
+
+extend Int: Comparable, Hashable, Tekstbar {}
+extend Int8: Comparable, Hashable, Tekstbar {}
+extend Int16: Comparable, Hashable, Tekstbar {}
+extend Int32: Comparable, Hashable, Tekstbar {}
+extend Int64: Comparable, Hashable, Tekstbar {}
+extend UInt8: Comparable, Hashable, Tekstbar {}
+extend UInt16: Comparable, Hashable, Tekstbar {}
+extend UInt32: Comparable, Hashable, Tekstbar {}
+extend UInt64: Comparable, Hashable, Tekstbar {}
+extend Float: Comparable, Tekstbar {}
+extend Float32: Comparable, Tekstbar {}
+extend Bool: Hashable, Tekstbar {}
+extend Char: Comparable, Hashable, Tekstbar {}
+extend String: Comparable, Hashable, Tekstbar, Sequence<Char> {}
+
+// ----- collections -----
+
+@builtin struct Array<Element>: Sequence<Element>, Tekstbar {
+    @builtin @property @alias("count") fn antall() -> Int {}
+    @builtin @property @alias("isEmpty") fn erTom() -> Bool {}
+    @builtin @property @alias("first") fn første() -> Element? {}
+    @builtin @property @alias("last") fn siste() -> Element? {}
+    @builtin @alias("append") mut fn leggTil(element: Element) {}
+    @builtin @alias("removeLast") mut fn fjernSiste() -> Element? {}
+    @builtin @alias("removeAll") mut fn fjernAlle() {}
+    @builtin fn map<U>(f: (Element) -> U) -> [U] {}
+    @builtin fn flatMap<U>(f: (Element) -> [U]) -> [U] {}
+    @builtin fn filter(f: (Element) -> Bool) -> [Element] {}
+    @builtin fn fold<U>(start: U, f: (U, Element) -> U) -> U {}
+    @builtin @alias("allSatisfy") fn alle(f: (Element) -> Bool) -> Bool {}
+    @builtin @alias("enumerated") fn nummerert() -> [(Int, Element)] {}
+    @builtin @alias("joined") fn sammen(skille: String) -> String {}
+    @builtin @alias("sorted") fn sortert() -> [Element] {}
+}
+
+@builtin struct Dictionary<Key, Value>: Sequence<(Key, Value)>, Tekstbar {
+    @builtin @property @alias("count") fn antall() -> Int {}
+    @builtin @property @alias("isEmpty") fn erTom() -> Bool {}
+    @builtin @property @alias("values") fn verdier() -> [Value] {}
+    @builtin @property @alias("keys") fn nøkler() -> [Key] {}
+    @builtin @alias("sorted") fn sortert() -> [(Key, Value)] {}
+}
+
+/// `a..<b` and `a...b`.
+@builtin struct Range<Bound>: Sequence<Bound> {
+    @builtin fn map<U>(f: (Bound) -> U) -> [U] {}
+}
+
+enum Optional<Wrapped> {
+    some(Wrapped)
+    none
+}
+
+enum Result<Value, Failure> {
+    ok(Value)
+    err(Failure)
+}
+
+// ----- compile-time reflection -----
+
+/// A type passed as a value to `comptime` code (docs/spec.md §13).
+@builtin struct Type {
+    @builtin @property @alias("fields") fn felter() -> [Felt] {}
+}
+
+/// One stored field of a type, as seen by `comptime` code.
+struct Felt {
+    let navn: String
+}
+
+// ----- printing, tasks, services -----
+
+/// Writes one line to the default log. The only effect a function without
+/// handles can have (docs/spec.md §7).
+@builtin fn print(tekst: String) {}
+
+@builtin class Task<Value> {
+    @builtin @alias("value") async fn verdi() -> Value {}
+}
+
+/// Starts a child task (docs/spec.md §8).
+@builtin fn spawn<T>(arbeid: async () -> T) -> Task<T> {}
+
+/// Either of two values; the result of `første`.
+enum Enten<A, B> {
+    venstre(A)
+    høyre(B)
+}
+
+/// Waits for whichever task finishes first.
+@builtin @alias("first") async fn første<A, B>(a: Task<A>, b: Task<B>) -> Enten<A, B> {}
+
+/// Errors every message call can give (docs/spec.md §10).
+enum TjenesteFeil: Error {
+    krasjet
+    borte
+}
+
+/// Restart policy of a service.
+enum Omstart {
+    aldri
+    alltid(maks: Int, perSekunder: Int)
+    vedFeil
+}

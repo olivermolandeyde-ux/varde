@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: inference
+fn f(x: Float) -> Float {
+    1 + x
+}

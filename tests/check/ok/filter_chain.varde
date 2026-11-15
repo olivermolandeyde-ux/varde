@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closures
+fn f(liste: [Int]) -> Int {
+    liste.filter { x in x > 0 }.antall
+}

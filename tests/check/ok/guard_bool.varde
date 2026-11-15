@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+fn f(a: Int) -> Int {
+    guard a > 0 else { return 0 }
+    a
+}

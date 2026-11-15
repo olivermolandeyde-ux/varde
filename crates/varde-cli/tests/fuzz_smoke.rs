@@ -234,7 +234,12 @@ fn parser_never_panics() {
                 let _ = d.report("fuzz", &src, varde_syntax::Lang::Norwegian);
             }
         }
-        match varde_cli::compile(&src) {
+        let started = std::time::Instant::now();
+        let compiled = varde_cli::compile(&src);
+        if std::env::var("VARDE_FUZZ_SLOW").is_ok() && started.elapsed().as_millis() > 20 {
+            println!("SLOW {:?} {:?}", started.elapsed(), src);
+        }
+        match compiled {
             Err(errors) => {
                 rejected += 1;
                 for d in &errors {
@@ -360,4 +365,97 @@ fn fmt_is_idempotent() {
     }
     println!("fuzz fmt: {iters} inputs, {formatted} formatted");
     assert!(formatted > 0);
+}
+
+/// Programs that parse but are wrong in every way: the examples with words
+/// swapped, removed or repeated. The checker must never panic, and every
+/// error must have a valid position and a catalogue entry.
+#[test]
+fn checker_never_panics() {
+    let iters: u64 = std::env::var("VARDE_FUZZ_ITERS")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(3000);
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let seeds: Vec<String> = ["examples", "tests/run", "tests/check/ok"]
+        .iter()
+        .flat_map(|dir| std::fs::read_dir(root.join(dir)).unwrap())
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+        .map(|p| std::fs::read_to_string(p).unwrap())
+        .collect();
+    // Every token text in the seeds, to swap in.
+    let mut words: Vec<String> = Vec::new();
+    let mut spans: Vec<Vec<(usize, usize)>> = Vec::new();
+    for s in &seeds {
+        let tokens = varde_syntax::lex(s).map(|l| l.tokens).unwrap_or_default();
+        let list: Vec<(usize, usize)> = tokens
+            .iter()
+            .filter(|t| t.kind != varde_syntax::TokenKind::Eof)
+            .map(|t| (t.span.start, t.span.end))
+            .collect();
+        words.extend(list.iter().map(|(a, b)| s[*a..*b].to_string()));
+        spans.push(list);
+    }
+    words.sort();
+    words.dedup();
+    let mut rng = Rng(0x0c4e_c4e7_0000_0001);
+    let (mut checked, mut with_errors) = (0u64, 0u64);
+    for i in 0..iters {
+        let k = rng.below(seeds.len());
+        let (seed, list) = (&seeds[k], &spans[k]);
+        if list.is_empty() {
+            continue;
+        }
+        let mut src = seed.clone();
+        // Apply edits from the back so earlier spans stay valid.
+        let mut picks: Vec<usize> = (0..=rng.below(3)).map(|_| rng.below(list.len())).collect();
+        picks.sort_unstable();
+        picks.dedup();
+        for &p in picks.iter().rev() {
+            let (a, b) = list[p];
+            let replacement = match rng.below(3) {
+                0 => words[rng.below(words.len())].clone(),
+                1 => String::new(),
+                _ => format!("{} {}", &seed[a..b], &seed[a..b]),
+            };
+            src.replace_range(a..b, &replacement);
+        }
+        if varde_syntax::parse(&src).is_err() {
+            continue;
+        }
+        checked += 1;
+        // A stack overflow aborts without a message; with this set, the
+        // file holds the input that did it.
+        if let Ok(path) = std::env::var("VARDE_FUZZ_TRACE") {
+            std::fs::write(path, &src).unwrap();
+        }
+        if let Err(errors) = varde_cli::check(&src) {
+            with_errors += 1;
+            for d in &errors {
+                let (start, end) = (d.span.start, d.span.end);
+                assert!(
+                    start <= end && end <= src.len(),
+                    "iteration {i}: {d:?}\nsource: {src:?}"
+                );
+                assert!(
+                    src.is_char_boundary(start) && src.is_char_boundary(end),
+                    "{src:?}"
+                );
+                assert!(
+                    varde_syntax::messages::lookup(&d.message).complete,
+                    "not in the catalogue: {:?}\nsource: {src:?}",
+                    d.message
+                );
+                if let Some(fix) = &d.suggestion {
+                    assert!(fix.span.end <= src.len() && src.is_char_boundary(fix.span.start));
+                }
+                let _ = d.report("fuzz", &src, varde_syntax::Lang::Norwegian);
+            }
+        }
+    }
+    println!(
+        "fuzz checker: {iters} mutations, {checked} parsed and checked, {with_errors} with type errors"
+    );
+    assert!(checked > 0 && with_errors > 0);
 }

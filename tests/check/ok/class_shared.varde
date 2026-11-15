@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: classes
+class Node {
+    var navn: String
+    weak var forelder: Node?
+}
+fn f() {
+    let a = Node(navn: "a")
+    a.navn = "b"
+}

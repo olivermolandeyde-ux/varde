@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: if
+fn f(a: Int) -> String {
+    if a > 0 { "pos" } else { "ikke" }
+}

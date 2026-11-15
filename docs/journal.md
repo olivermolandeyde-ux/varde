@@ -45,3 +45,17 @@
 - Demo med tre feil viste en følgefeil: uavsluttet `(` i en overhoppet setning slukte blokken. Rettet med parentes-stabel.
 - V2-gjennomgang (fersk underagent): 3 på forslag til retting, 4 på gjenoppretting, norsk modus og fuzzing. Rettet alt; underagentens egen mutasjonsfuzzing fant `3 .25` og norsk-modus-feil som min fuzzer ikke fant. Lærdom: fuzz-testen må ikke svelge feil (`if let Ok`), og muterte eksempler er et godt frø.
 - V2 tagget.
+
+## 2026-11-15 – V3 Typer (del 1)
+- Repoet flyttet til `~/Developer/varde` (D18).
+- Typesjekken skrevet: internerte typer, deklarasjonstabell, tosidig sjekk med ukjente som løses ved unifisering, mønstre og dekningssjekk for `match`, regler for async/try/blokkering/håndtak/`vis`.
+- Standardbiblioteket er Varde-kilde i `std/` (`@builtin`, `@alias`, `@property`, `@handle`). Grammatikken utvidet: attributter på protokollkrav.
+- Eksemplene avslørte sju mangler i sjekken på første forsøk (event-closures må få endre tilstand, brukernavn må skygge bibliotek, `self` i `extend String`, `extend [Int]` gjelder bare `[Int]`, `Int("42")`, interpolasjon av alle verdier, `Type` for comptime). Alle rettet.
+- Fuzz: ingen krasj, men 9 ganger tregere fordi standardbiblioteket bygges for hver sjekk.
+
+## 2026-11-15 – V3 Typer (del 2)
+- 241 testtilfeller fant en krasj i dekningssjekken og sju andre feil; rettet.
+- Akseptansetester for mål 1 og 3, mutasjonsfuzzing gjennom typesjekken, benchmark (100 000 linjer på ~0,2 s).
+- Fersk underagent: 2 på standardbibliotek/@handle, capability og blokkering, 3 på structs/mut fn og tjenester. Ekte hull: `@builtin` i brukerkode laget håndtak fra ingenting; tjenestens vanlige funksjoner kunne kalles fra UI og blokkere; blokkerende closures slapp ut av tjenestekode; `mut fn` på `let`. Alt rettet med tester, pluss ti mindre funn.
+- Under rettingen: rekursivt enum gjorde dekningssjekken eksponentiell (11 s); protokollsykler ga stack overflow i medlemsoppslag. Begge rettet. Fuzzeren fant det siste, men kunne ikke si hvilken inndata; `VARDE_FUZZ_TRACE` lagrer nå inndataen.
+- Andre angrep på mål 1 og 3 (fersk underagent, ~200 programmer): `as?` sjekket ingenting og kunne vaske `blocking` bort eller gi håndtak. Rettet; D19 og D20 skrevet. V3 tagget.

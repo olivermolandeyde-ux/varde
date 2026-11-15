@@ -73,7 +73,7 @@ fn check(files: &[&str], lang: Lang) -> Result<(), String> {
     let mut reports = String::new();
     for file in files {
         let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
-        for d in varde_syntax::parse_all(&src).1 {
+        for d in varde_cli::check(&src).err().unwrap_or_default() {
             reports.push_str(&d.report(file, &src, lang));
             reports.push('\n');
         }

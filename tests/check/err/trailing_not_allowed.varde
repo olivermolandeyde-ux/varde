@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closures
+// error: 'g' does not take a trailing closure here
+// at: 3:5
+fn g(a: Int) {}
+fn f() {
+    g(1) { }
+}

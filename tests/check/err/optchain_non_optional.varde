@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+// error: '?.' is only for optional values; this is 'P', use '.'
+// at: 2:25
+struct P { var x: Int }
+fn f(p: P) -> Int? { p?.x }

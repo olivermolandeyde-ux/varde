@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+struct A { var b: B? }
+struct B { var c: Int }
+fn f(a: A) -> Int {
+    a.b?.c ?? 0
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: loops
+fn f(d: [String: Int]) -> Int {
+    var s = 0
+    for (_, v) in d { s += v }
+    s
+}

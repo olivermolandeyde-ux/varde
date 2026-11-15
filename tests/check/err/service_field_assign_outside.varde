@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: 'x' is private to the service 'T'; from outside, only its messages can be used
+// at: 6:7
+tjeneste T {
+    var x = 1
+    melding m() {}
+}
+fn f(t: T) {
+    t.x = 2
+}

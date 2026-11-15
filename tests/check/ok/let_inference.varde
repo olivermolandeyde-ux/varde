@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: inference
+fn f() -> Int {
+    let a = 1
+    let b = a + 2
+    b * 3
+}

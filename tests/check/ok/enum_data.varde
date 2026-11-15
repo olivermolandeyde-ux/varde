@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums, match
+enum Form {
+    sirkel(radius: Float)
+    punkt
+}
+fn areal(f: Form) -> Float {
+    match f {
+        .sirkel(r) => 3.14 * r * r
+        .punkt => 0.0
+    }
+}

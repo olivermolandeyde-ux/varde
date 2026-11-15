@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, services
+// error: 'w' may block, so it can only be called from a 'blocking fn' or from service code; use an async variant, or move the work into a 'tjeneste'
+// at: 3:24
+blocking fn w() -> Int { 1 }
+tjeneste T {
+    melding m(a: Int = w()) -> Int { a }
+}

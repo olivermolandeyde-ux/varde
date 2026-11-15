@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, capabilities
+// error: 'sov' may block, so it can only be called from a 'blocking fn' or from service code; use an async variant, or move the work into a 'tjeneste'
+// at: 4:14
+app A {
+    vis { Tekst("x") }
+    uses klokke: Clock
+    fn f() { klokke.sov(millisekunder: 10) }
+}

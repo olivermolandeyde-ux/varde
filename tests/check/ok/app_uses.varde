@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities, apps
+app A {
+    uses filer: Files
+    @tilstand var tekst = ""
+    vis { Tekst(tekst) }
+    async fn last() {
+        let d = filer.mappe("x")
+        tekst = (try? await (try await d.åpne("a")).lesAlt()) ?? ""
+    }
+}

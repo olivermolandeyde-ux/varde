@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: 'UInt8' cannot be negative
+// at: 2:20
+fn f() {
+    let a: UInt8 = -1
+}

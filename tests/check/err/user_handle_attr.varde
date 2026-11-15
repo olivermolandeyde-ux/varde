@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: '@handle' is only for the standard library
+// at: 1:2
+@handle class Min {}

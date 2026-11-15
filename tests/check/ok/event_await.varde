@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: views, async
+app A {
+    uses klokke: Clock
+    @tilstand var n = 0
+    vis {
+        Knapp("Vent") {
+            await klokke.vent(millisekunder: 10)
+            n += 1
+        }
+    }
+}

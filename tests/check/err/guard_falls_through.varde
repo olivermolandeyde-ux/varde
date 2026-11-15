@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// error: the 'else' of a 'guard' must leave the scope (return, throw, break or continue)
+// at: 2:26
+fn f(a: Int?) {
+    guard let x = a else { print("nei") }
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: unknown name 'skriv'
+// at: 2:5
+fn f() {
+    skriv("a")
+}

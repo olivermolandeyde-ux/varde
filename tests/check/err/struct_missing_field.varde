@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+// error: missing arguments for 'P': y
+// at: 3:21
+struct P { var x: Int
+ var y: Int }
+fn f() -> P { P(x: 1) }

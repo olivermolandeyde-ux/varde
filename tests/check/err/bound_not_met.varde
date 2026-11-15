@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: 'P' does not conform to 'Comparable', which 'T' requires here
+// at: 4:5
+struct P { var x: Int }
+fn størst<T: Comparable>(a: T, b: T) -> T { a }
+fn f() {
+    størst(P(x: 1), P(x: 2))
+}

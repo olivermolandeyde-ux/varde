@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+struct S {
+    var a: Int
+    var b: Int = 2
+}
+fn f() -> Int { S(a: 1).b + S(a: 1, b: 3).b }

@@ -64,3 +64,16 @@ Valg: **(c)**, målt til maks 448 KB. (a) svekker språket for å dekke over en 
 Alternativer: (a) skrive ut syntakstreet på nytt (som rustfmt), (b) skrive ut tokenene på nytt med faste regler for mellomrom og innrykk, og beholde forfatterens linjeskift (som gofmt), (c) bare rette innrykk.
 Valg: **(b)**. Kommentarer, tallskrivemåte (`1_000`, `0xff`) og strenger beholdes uten ekstra arbeid, og treet kan ikke endre seg fordi tokenene er de samme. Der mellomrom avhenger av betydning (generiske `<>` mot sammenligning, prefiks `-`, `.m` som kortform), legger parseren igjen posisjonsmerker som formatereren bruker. (a) gir automatisk linjebryting, men må flette inn kommentarer i et tre som ikke har plass til dem. (c) er for lite.
 Følge: ingen automatisk bryting av lange linjer (gofmt gjør det heller ikke); punktet «linjebrudd ved 100 tegn» i V2-planen utgår. Som sikkerhetsnett parser `fmt` resultatet og nekter å skrive hvis treet ble et annet. Utdata har alltid LF-linjeskift (CRLF gjøres om), fire mellomrom innrykk og ingen tabulatorer.
+
+## D18 – Repoet ligger i en iCloud-synket mappe
+`~/Desktop` synkes med iCloud Drive. Det ga 108 konfliktkopier av testfiler («navn 2.varde», alle byte-like originalene) og to kopier inne i `.git`. Kopiene er flyttet ut (ikke slettet). `git fsck` var rent.
+Alternativer: (a) flytte repoet ut av Skrivebordet, (b) la byggefilene ligge i `target.nosync` (iCloud hopper over mapper med det navnet), (c) ingenting.
+Først ble (b) valgt, fordi det kunne gjøres inne i repoet. Oliver sa ja til (a) 2026-11-15: repoet ligger nå i `~/Developer/varde`, som ikke synkes. `target.nosync` er fjernet igjen; byggefilene ligger i vanlig `target/`. Testen `parse_cases` ville telt konfliktkopier som ekte tilfeller, så nye «* 2.varde»-filer viser seg som feil tall.
+
+## D19 – Håndtak kan deles videre av tjenester
+En tjeneste kan sende et håndtak den selv har fått, til den som kaller (`melding gi() -> Clock`). Da kan en app bruke et håndtak den ikke ba om i manifestet sitt.
+Alternativer: (a) forby håndtak i meldingssvar, (b) tillate det (delegering), (c) kreve at mottakeren også har `uses` for typen.
+Valg: **(b)**. Slik virker capability-systemer: rettigheter gis videre av den som har dem, og spec §7 sier at håndtak kan sendes. Tjenesten som deler, er selv deklarert i appens manifest (`uses t: T`), og Tindr ser hva tjenesten fikk. (c) ville gjort delegering umulig, som er hele poenget med Gates. Følge for Tindr: manifestet viser hva appen ber om direkte, ikke alt den kan få gjennom tjenester; `docs/FOR-TINDR.md` sier fra ved neste kontraktsendring.
+
+## D20 – Hvor standardverdier evalueres
+Standardverdien til en parameter evalueres der kallet skjer (som i Swift). Derfor sjekkes den uten tilgang til `self`, og den kan ikke blokkere, vente eller kaste. Ellers kunne en melding med `a: Int = tungBeregning()` blokkere en app som kaller den uten argument.

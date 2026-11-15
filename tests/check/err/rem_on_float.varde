@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: '%' needs integers; for floats use a library function
+// at: 1:27
+fn f(a: Float) -> Float { a % 2.0 }
