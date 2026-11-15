@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums, match
+enum Retning { nord, sør }
+fn snu(r: Retning) -> Retning {
+    match r {
+        .nord => .sør
+        .sør => .nord
+    }
+}

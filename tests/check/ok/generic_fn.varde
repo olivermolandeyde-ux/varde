@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+fn størst<T: Comparable>(a: T, b: T) -> T {
+    if a > b { a } else { b }
+}
+fn f() -> Int { størst(1, 2) }

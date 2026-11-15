@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+fn f(n: Int) -> String {
+    match n {
+        0 => "null"
+        1 | 2 => "få"
+        3...9 => "noen"
+        _ => "mange"
+    }
+}

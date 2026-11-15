@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: 'Int' takes no type arguments
+fn f(a: Int<Int>) {}

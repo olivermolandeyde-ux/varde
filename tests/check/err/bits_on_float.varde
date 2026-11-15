@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: bit operators need integers, found 'Float'
+fn f(a: Float) {
+    let b = a & 1.0
+}

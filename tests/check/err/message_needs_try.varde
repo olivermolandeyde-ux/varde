@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services, errors
+// error: 'm' can throw, so the call must be marked with 'try'
+tjeneste S {
+    melding m() -> Int { 1 }
+}
+async fn f(s: S) -> Int { await s.m() }

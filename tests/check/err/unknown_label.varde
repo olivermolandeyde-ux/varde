@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+// error: 'g' has no parameter named 'b'; it has: a
+fn g(a: Int) {}
+fn f() {
+    g(b: 1)
+}

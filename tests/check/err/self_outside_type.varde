@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: 'self' can only be used inside the methods of a type
+// at: 2:13
+fn f() {
+    let a = self
+}

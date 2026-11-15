@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match, optionals
+// error: this 'match' does not cover every value; missing: nil
+fn f(a: Int?) -> Int {
+    match a {
+        .some(x) => x
+    }
+}

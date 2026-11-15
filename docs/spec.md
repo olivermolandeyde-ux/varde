@@ -758,6 +758,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1104 | a view block takes no parameters | en visningsblokk tar ingen parametre |
 | E1105 | wrong number of closure parameters: expected …, found … | feil antall parametre i closure: forventet …, fant … |
 | E1106 | internal compiler error in the standard library: … | intern kompilatorfeil i standardbiblioteket: … |
+| E1107 | '…' is static; call it on the type: ….…() | '…' er statisk; kall den på typen: ….…() |
 
 ## 15. Compilation model
 

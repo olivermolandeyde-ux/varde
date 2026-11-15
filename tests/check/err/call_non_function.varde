@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+// error: 'a' is 'Int', which cannot be called
+fn f() {
+    let a = 1
+    a()
+}

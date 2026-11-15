@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: type parameter 'T' takes no type arguments
+fn f<T>(a: T<Int>) {}

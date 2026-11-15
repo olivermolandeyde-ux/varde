@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+fn fak(n: Int) -> Int {
+    if n <= 1 { 1 } else { n * fak(n - 1) }
+}

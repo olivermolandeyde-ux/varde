@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: casts
+// error: 'String' cannot be converted to 'Int' with 'as'; use 'as?' to test at run time
+fn f() -> Int { "x" as Int }

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: async
+// error: there is nothing to await here; 'await' is for calls to async functions
+fn g() -> Int { 1 }
+async fn f() -> Int { await g() }

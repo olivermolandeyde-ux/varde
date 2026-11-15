@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums
+// error: cannot tell which type '.nord' belongs to; write the type name first
+fn f() {
+    let a = .nord
+}

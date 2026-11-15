@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: expected 'Int', found 'Float'
+fn f() -> Int {
+    let a = 1.5
+    a
+}

@@ -236,7 +236,12 @@ fn bodies(env: &mut Env, table: &mut ExprTypes) {
                         let shown = body.show(ret);
                         body.error(block.span, format!("'{}' must return a value of type '{shown}'; its last statement gives none", f.name));
                     } else {
-                        body.expect(value, ret, block.span);
+                        // Report at the value itself, not the whole body.
+                        let at = match block.stmts.last() {
+                            Some(varde_syntax::Stmt::Expr(e)) => e.span,
+                            _ => block.span,
+                        };
+                        body.expect(value, ret, at);
                     }
                 }
                 body.finish();

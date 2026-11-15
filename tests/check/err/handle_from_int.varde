@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: 'Int' cannot be converted to 'Dir' with 'as'; use 'as?' to test at run time
+fn f() {
+    let d = 3 as Dir
+}

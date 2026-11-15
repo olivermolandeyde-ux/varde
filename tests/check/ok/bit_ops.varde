@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+fn f(a: Int) -> Int {
+    (a & 0xff) | (a >> 2) ^ ~a
+}

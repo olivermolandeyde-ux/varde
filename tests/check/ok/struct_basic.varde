@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+struct P {
+    var x: Float
+    var y: Float
+    fn len() -> Float { (x * x + y * y).sqrt() }
+}
+fn f() -> Float {
+    let p = P(x: 3.0, y: 4.0)
+    p.len()
+}

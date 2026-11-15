@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: extensions
+// error: cannot extend '(Int, Int)'
+extend (Int, Int) { }

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+fn hils(navn: String, hilsen: String = "Hei", utrop: Bool = false) -> String {
+    "\(hilsen), \(navn)"
+}
+fn f() {
+    hils("Ola")
+    hils("Ola", utrop: true)
+    hils(navn: "Ola", hilsen: "Morn")
+}

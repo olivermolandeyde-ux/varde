@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: unknown name 'åpne'
+async fn f() throws -> String {
+    let fil = try await åpne("a.txt")
+    try await fil.lesAlt()
+}

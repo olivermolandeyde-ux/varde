@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: collections
+fn f() -> Int {
+    var d: [String: Int] = [:]
+    d["a"] = 1
+    (d["a"] ?? 0) + d.antall
+}

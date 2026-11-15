@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: strings
+// error: '()' cannot be shown as text
+fn g() {}
+fn f() {
+    print("\(g())")
+}

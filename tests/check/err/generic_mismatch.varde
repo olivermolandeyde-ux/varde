@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: expected 'Int', found 'String'
+fn same<T>(a: T, b: T) -> T { a }
+fn f() {
+    same(1, "a")
+}

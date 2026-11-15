@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: mutation
+// error: field 'a' is a 'let' and cannot be changed
+struct S { let a: Int }
+fn f() {
+    var s = S(a: 1)
+    s.a = 2
+}

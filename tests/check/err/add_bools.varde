@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: cannot add 'Bool' and 'Bool'
+fn f() {
+    let a = true + false
+}

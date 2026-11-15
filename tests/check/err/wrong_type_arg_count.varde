@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: generics
+// error: wrong number of type arguments for 'Optional': expected 1, found 2
+fn f(a: Optional<Int, Int>) {}

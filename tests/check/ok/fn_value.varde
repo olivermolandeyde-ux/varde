@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+fn dobbel(x: Int) -> Int { x * 2 }
+fn bruk(f: (Int) -> Int) -> Int { f(3) }
+fn g() -> Int { bruk(dobbel) }

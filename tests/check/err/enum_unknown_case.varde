@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums
+// error: 'R' has no static member 'c'
+enum R { a, b }
+fn f() -> R { R.c }

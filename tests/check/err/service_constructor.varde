@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: 'S' is a service; Tindr starts it, it cannot be created with ()
+tjeneste S {}
+fn f() {
+    let s = S()
+}

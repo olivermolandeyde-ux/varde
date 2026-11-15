@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+// error: 'lag' is static; call it on the type: P.lag()
+struct P {
+    var x: Int
+    static fn lag() -> P { P(x: 0) }
+}
+fn f(p: P) { p.lag() }

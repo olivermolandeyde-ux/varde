@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+// error: 'if let' and 'guard let' need an optional value; this is 'Int'
+fn f(a: Int) {
+    if let x = a { }
+}

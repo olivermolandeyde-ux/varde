@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: async
+// error: 'g' is async, so the call must be awaited
+async fn g() -> Int { 1 }
+async fn f() -> Int { g() }

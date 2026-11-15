@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: apps
+// error: '@tilstand' is only for the fields of an app or a component
+struct S {
+    @tilstand var n = 0
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: 'a' is declared more than once in this type
+struct S {
+    var a: Int
+    fn a() {}
+}

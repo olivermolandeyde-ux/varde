@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+enum F: Error { tom }
+fn g(a: Int) throws -> Int {
+    if a < 0 { throw F.tom }
+    a
+}
+fn f() throws -> Int {
+    try g(1)
+}

@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: this 'match' does not cover every value; missing: .b, .c
+enum R { a, b, c }
+fn f(r: R) -> Int {
+    match r {
+        .a => 1
+    }
+}

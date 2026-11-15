@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: expected 'Int', found 'String'
+// at: 3:7
+fn g(a: Int) {}
+fn f() {
+    g("x")
+}

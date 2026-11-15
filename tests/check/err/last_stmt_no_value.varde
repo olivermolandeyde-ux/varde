@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: functions
+// error: 'f' must return a value of type 'Int'; its last statement gives none
+fn f() -> Int {
+    let a = 1
+}

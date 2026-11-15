@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: views
+// error: a 'vis' block cannot change state; do it in an event closure such as Knapp("...") { ... }
+app A {
+    @tilstand var n = 0
+    vis {
+        n = 1
+    }
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: collections
+// error: 'P' cannot be a dictionary key; keys must conform to 'Hashable'
+struct P { var x: Int }
+fn f() {
+    let d = [P(x: 1): 2]
+}

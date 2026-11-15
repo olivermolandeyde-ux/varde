@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: apps
+// error: 'A' is an app; Tindr starts it, it cannot be created with ()
+app A {}
+fn f() {
+    let a = A()
+}

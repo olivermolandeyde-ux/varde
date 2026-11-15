@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: 'R' has no case 'c'; its cases are: a, b
+enum R { a, b }
+fn f(r: R) -> Int {
+    match r {
+        .c => 1
+        _ => 0
+    }
+}

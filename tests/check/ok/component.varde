@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: components, views
+komponent Rad(tittel: String, verdi: Int = 0) {
+    vis {
+        Rekke { Tekst(tittel) }
+    }
+}
+app A {
+    vis {
+        Rad("a")
+        Rad("b", verdi: 2)
+    }
+}

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs, mutation
+struct P {
+    var x: Int
+    mut fn flytt(d: Int) { x += d }
+}
+fn f() -> Int {
+    var p = P(x: 1)
+    p.flytt(2)
+    p.x
+}

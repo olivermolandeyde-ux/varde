@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: the arms of this 'match' have different types: 'Int' and 'String'
+fn f(n: Int) {
+    let a = match n {
+        0 => 1
+        _ => "x"
+    }
+}

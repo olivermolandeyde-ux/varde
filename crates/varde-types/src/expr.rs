@@ -288,7 +288,7 @@ impl Body<'_, '_> {
                     .iter()
                     .filter(|n| {
                         let d = varde_syntax::edit_distance(name, n);
-                        d > 0 && d <= (name.chars().count() / 3).max(1)
+                        d > 0 && name.chars().count() >= 3 && d <= (name.chars().count() / 3).max(1)
                     })
                     .min_by_key(|n| varde_syntax::edit_distance(name, n))
                     .cloned()
@@ -494,7 +494,7 @@ impl Body<'_, '_> {
             .iter()
             .filter(|n| {
                 let d = varde_syntax::edit_distance(name, n);
-                d > 0 && d <= (name.chars().count() / 3).max(1)
+                d > 0 && name.chars().count() >= 3 && d <= (name.chars().count() / 3).max(1)
             })
             .min_by_key(|n| varde_syntax::edit_distance(name, n))
             .cloned();
@@ -667,7 +667,8 @@ impl Body<'_, '_> {
                 t
             }
             UnOp::Try | UnOp::TryOpt | UnOp::TryForce => {
-                if op == UnOp::Try && !self.ctx.can_throw {
+                // A `try` inside `try?`/`try!` is covered by the outer one.
+                if op == UnOp::Try && !self.ctx.can_throw && self.tries == 0 {
                     self.error(span, "'try' needs a function marked 'throws' or a surrounding 'do' with 'catch'; or use 'try?'");
                 }
                 self.tries += 1;
@@ -937,6 +938,9 @@ impl Body<'_, '_> {
         let callable = match self.callable(callee, args, want) {
             Some(c) => c,
             None => {
+                // The callee is already an error; do not also complain that
+                // the surrounding `try` or `await` has nothing to do.
+                self.threw = true;
                 for a in args {
                     self.expr(&a.value, None);
                 }
@@ -947,8 +951,10 @@ impl Body<'_, '_> {
             }
         };
         let ret = callable.ret;
-        if let Some(w) = want {
-            // Lets the expected type pick generic arguments: `let s: Stabel<Int> = Stabel()`.
+        // The expected type picks generic arguments first, so a mistake is
+        // reported where it is made: `let s: Stabel<Int> = Stabel()`. An
+        // expected `()` (a statement) says nothing about the result.
+        if let Some(w) = want.filter(|w| *w != Types::VOID) {
             let r = self.resolve(ret);
             if self.env.types.has_vars(r) {
                 self.fits(ret, w);
@@ -1100,6 +1106,17 @@ impl Body<'_, '_> {
                     return self.static_callable(t, &name.name, name.span);
                 }
                 let mut c = match self.member(recv, &name.name) {
+                    Some(Found::Method { id, .. })
+                        if self.env.fn_info(id).is_some_and(|f| f.is_static) =>
+                    {
+                        let shown = self.show(recv);
+                        let message = format!(
+                            "'{}' is static; call it on the type: {shown}.{}()",
+                            name.name, name.name
+                        );
+                        self.error(name.span, message);
+                        return None;
+                    }
                     Some(Found::Method { id, subst }) => {
                         let mut c = self.fn_callable(id, subst);
                         // A message to a service: always async and throwing (D15).
@@ -1420,8 +1437,13 @@ impl Body<'_, '_> {
             })
             .collect();
         if !missing.is_empty() {
+            // At the closing parenthesis, after any error in the arguments.
+            let at = Span {
+                start: span.end.saturating_sub(1),
+                end: span.end,
+            };
             self.error(
-                span,
+                at,
                 format!("missing arguments for '{}': {}", c.name, missing.join(", ")),
             );
         }

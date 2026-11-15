@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: this tuple has 2 items; '.2' does not exist
+fn f() -> Int {
+    let t = (1, 2)
+    t.2
+}

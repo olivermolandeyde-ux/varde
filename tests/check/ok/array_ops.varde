@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: collections
+fn f() -> Int {
+    var a = [3, 1, 2]
+    a.leggTil(4)
+    a[0] = 5
+    a.sortert().første ?? 0
+}

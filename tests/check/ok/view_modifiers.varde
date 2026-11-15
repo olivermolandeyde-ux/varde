@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: views
+app A {
+    vis {
+        Tekst("a").stil(.dempet).utfylling(.l)
+    }
+}

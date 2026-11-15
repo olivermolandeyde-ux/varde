@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: this 'match' does not cover every value; missing: .some(.y)
+enum A { x, y }
+fn f(a: A?) -> Int {
+    match a {
+        .some(.x) => 1
+        nil => 0
+    }
+}

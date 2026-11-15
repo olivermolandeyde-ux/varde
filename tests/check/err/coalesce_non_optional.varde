@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: optionals
+// error: '??' needs an optional value on the left; this is 'Int'
+fn f(a: Int) -> Int { a ?? 0 }

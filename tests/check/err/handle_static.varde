@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: 'Files' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter
+fn f() {
+    let d = Files.standard()
+}

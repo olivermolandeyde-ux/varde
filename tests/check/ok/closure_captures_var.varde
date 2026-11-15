@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closures
+fn teller() -> () -> Int {
+    var n = 0
+    return {
+        n += 1
+        n
+    }
+}

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: enums
+// error: expected 'Float', found 'String'
+enum F { s(r: Float) }
+fn f() -> F { .s(r: "x") }

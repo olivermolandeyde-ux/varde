@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: blocking, services
+blocking fn tung() -> Int { 1 }
+tjeneste S {
+    melding m() -> Int { tung() }
+}

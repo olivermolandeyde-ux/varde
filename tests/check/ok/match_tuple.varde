@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+fn f(p: (Bool, Bool)) -> Int {
+    match p {
+        (true, true) => 3
+        (true, false) => 2
+        (false, _) => 0
+    }
+}

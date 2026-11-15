@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: loops
+fn f() -> Int {
+    var i = 0
+    while i < 10 {
+        i += 1
+        if i == 5 { break }
+    }
+    i
+}

@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: expected a number, found 'String'
+fn f() {
+    let a = -"x"
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: structs
+struct P {
+    var x: Int
+    static fn null() -> P { P(x: 0) }
+}
+fn f() -> P { P.null() }

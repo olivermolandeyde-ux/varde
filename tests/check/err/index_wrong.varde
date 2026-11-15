@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: collections
+// error: expected 'Int', found 'String'
+fn f(a: [Int]) -> Int { a["x"] }

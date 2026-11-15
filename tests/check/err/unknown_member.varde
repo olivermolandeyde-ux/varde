@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: 'P' has no member 'y'
+struct P { var x: Int }
+fn f(p: P) -> Int { p.y }

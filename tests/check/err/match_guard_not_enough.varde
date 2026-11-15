@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: this 'match' does not cover every value; missing: false
+fn f(b: Bool) -> Int {
+    match b {
+        true => 1
+        false if 1 > 0 => 0
+    }
+}

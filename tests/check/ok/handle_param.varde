@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+async fn les(mappe: Dir) throws -> String {
+    let fil = try await mappe.åpne("a.txt")
+    try await fil.lesAlt()
+}

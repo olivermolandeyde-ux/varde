@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: expected 'Files', found 'Dir'
+fn f(d: Dir) -> Files { d.mappe("x") }

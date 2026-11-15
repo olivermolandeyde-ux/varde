@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: loops
+// error: 'Int' cannot be used in a 'for' loop; it is not a sequence
+fn f() {
+    for x in 5 { }
+}

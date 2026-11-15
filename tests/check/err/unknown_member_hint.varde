@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: names
+// error: '[Int]' has no member 'antal'; did you mean 'antall'?
+fn f(a: [Int]) -> Int { a.antal }

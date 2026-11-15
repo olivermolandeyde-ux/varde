@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: statements
+// error: this expression has no value to store
+fn g() {}
+fn f() {
+    let a = g()
+}

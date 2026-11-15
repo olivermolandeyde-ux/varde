@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: casts
+fn f() -> Int {
+    let a = Int("42") ?? 0
+    let b = Float("1.5") ?? 0.0
+    a + Int(b)
+}

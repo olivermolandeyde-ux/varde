@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: views
+// error: a 'vis' block can only contain views; this is 'Int'
+app A {
+    vis {
+        1 + 2
+    }
+}

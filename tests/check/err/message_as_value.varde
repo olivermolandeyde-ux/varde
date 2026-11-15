@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: 'm' is a message; call it: await m(...)
+tjeneste S {
+    melding m() {}
+}
+fn f(s: S) {
+    let g = s.m
+}

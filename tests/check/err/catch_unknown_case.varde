@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+// error: no error type has a case 'zz'
+enum F: Error { a }
+fn g() throws {}
+fn f() {
+    do { try g() } catch .zz { } catch { }
+}

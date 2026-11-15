@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: match
+// error: wrong number of fields in the pattern for case 's': expected 2, found 1
+enum F { s(Float, Float) }
+fn f(x: F) -> Float {
+    match x {
+        .s(a) => a
+    }
+}

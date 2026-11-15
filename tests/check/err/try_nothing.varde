@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+// error: nothing here can throw; remove 'try'
+fn g() -> Int { 1 }
+fn f() -> Int { try? g() ?? 0 }

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: types
+// error: expected 'Int', found 'String'
+// at: 2:18
+fn f() {
+    let a: Int = "x"
+}

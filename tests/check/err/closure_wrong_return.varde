@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: closures
+// error: expected 'String', found 'Int'
+fn f(a: [Int]) -> [String] {
+    a.map { x in x }
+}

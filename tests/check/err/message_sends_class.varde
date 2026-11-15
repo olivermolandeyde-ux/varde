@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: services
+// error: message 'm' cannot send 'C'; messages carry values and handles, not class instances or closures
+class C {}
+tjeneste S {
+    melding m(c: C) {}
+}

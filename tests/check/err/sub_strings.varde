@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: cannot do arithmetic on 'String' and 'String'
+fn f() {
+    let a = "a" - "b"
+}

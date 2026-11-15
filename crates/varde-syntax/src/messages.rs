@@ -813,6 +813,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "internal compiler error in the standard library: {}",
         "intern kompilatorfeil i standardbiblioteket: {}",
     ),
+    (
+        "E1107",
+        "'{}' is static; call it on the type: {}.{}()",
+        "'{}' er statisk; kall den på typen: {}.{}()",
+    ),
     // Lowering (only reachable if the checker was skipped)
     (
         "E0301",

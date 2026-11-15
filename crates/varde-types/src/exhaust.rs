@@ -130,10 +130,16 @@ fn lower(b: &mut Body, p: &Pattern, ty: TyId) -> Pat {
             let subs = if args.is_empty() {
                 vec![Pat::Any; fields.len()]
             } else {
-                args.iter()
+                // A wrong number of fields is reported elsewhere; here the
+                // row must still have one entry per field.
+                let arity = fields.len();
+                let mut subs: Vec<Pat> = args
+                    .iter()
                     .zip(fields)
                     .map(|(a, t)| lower(b, &a.pattern, t))
-                    .collect()
+                    .collect();
+                subs.resize(arity, Pat::Any);
+                subs
             };
             Pat::Ctor(i, subs)
         }

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+// error: 'g' can throw, so the call must be marked with 'try'
+fn g() throws -> Int { 1 }
+fn f() throws -> Int { g() }

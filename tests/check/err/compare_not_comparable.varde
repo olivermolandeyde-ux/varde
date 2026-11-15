@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: operators
+// error: 'P' cannot be compared with this operator; it does not conform to 'Comparable'
+struct P { var x: Int }
+fn f(a: P, b: P) -> Bool { a < b }

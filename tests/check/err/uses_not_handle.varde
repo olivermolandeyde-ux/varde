@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: capabilities
+// error: 'uses tall' needs a capability handle or a service, not 'Int'
+app A {
+    uses tall: Int
+}
