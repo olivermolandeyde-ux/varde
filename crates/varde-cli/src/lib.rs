@@ -30,5 +30,5 @@ pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     // Code generation still covers only the V0 subset (docs/STUBS.md).
     varde_types::check(&program)?;
     let module = varde_ir::lower(&program).map_err(|e| vec![e])?;
-    Ok(varde_wasmgen::emit(&module))
+    Ok(varde_wasmgen::emit(&varde_ir::to_ir(&module)))
 }

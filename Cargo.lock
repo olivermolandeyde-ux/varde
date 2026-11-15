@@ -179,6 +179,7 @@ dependencies = [
 name = "varde-ir"
 version = "0.0.0"
 dependencies = [
+ "varde-rt",
  "varde-syntax",
  "varde-types",
 ]
@@ -203,7 +204,6 @@ name = "varde-wasmgen"
 version = "0.0.0"
 dependencies = [
  "varde-ir",
- "varde-rt",
 ]
 
 [[package]]
