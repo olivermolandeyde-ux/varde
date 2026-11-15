@@ -174,3 +174,113 @@ fn awaiting_a_sleep_suspends_and_resumes() {
     assert!(a.tree().contains("Tekst \"ferdig\""), "{}", a.tree());
     assert_eq!(a.pending_ops(), 0);
 }
+
+#[test]
+fn awaits_inside_loops_and_branches() {
+    use varde_host_mock::host::Handle;
+    let src = "app Lopp {
+    uses klokke: Clock
+    @tilstand var logg: [String] = []
+    vis {
+        Kolonne {
+            Tekst(\"\\(logg.sammen(\" \"))\")
+            Knapp(\"Gå\") { await gå() }
+        }
+    }
+    async fn gå() {
+        for i in 0..<3 {
+            logg.leggTil(\"a\\(i)\")
+            await klokke.vent(millisekunder: 10)
+            logg.leggTil(\"b\\(i)\")
+        }
+        var n = 0
+        while n < 2 {
+            await klokke.vent(millisekunder: 5)
+            n += 1
+            logg.leggTil(\"w\\(n)\")
+        }
+        if n == 2 {
+            await klokke.vent(millisekunder: 1)
+            logg.leggTil(\"ja\")
+        } else {
+            logg.leggTil(\"nei\")
+        }
+        logg.leggTil(\"slutt\")
+    }
+}
+";
+    let mut a = app_with(src, &[Handle::Clock]);
+    a.press("Gå").unwrap();
+    let shown = |a: &App| a.tree().lines().nth(1).unwrap().trim().to_string();
+    assert_eq!(shown(&a), "Tekst \"a0\"");
+    a.advance(10).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a0 b0 a1\"");
+    a.advance(20).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a0 b0 a1 b1 a2 b2\"");
+    a.advance(5).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a0 b0 a1 b1 a2 b2 w1\"");
+    a.advance(5).unwrap();
+    a.advance(1).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a0 b0 a1 b1 a2 b2 w1 w2 ja slutt\"");
+    assert_eq!(a.pending_ops(), 0);
+}
+
+#[test]
+fn awaits_in_do_catch_and_match_and_errors_cross_tasks() {
+    use varde_host_mock::host::Handle;
+    let src = "enum Tregt: Error {
+    for_sent
+}
+
+app Feil {
+    uses klokke: Clock
+    @tilstand var logg = \"\"
+    vis {
+        Kolonne {
+            Tekst(logg)
+            Knapp(\"Gå\") { await gå() }
+        }
+    }
+    async fn hent(n: Int) throws -> Int {
+        await klokke.vent(millisekunder: 1)
+        if n > 1 { throw Tregt.for_sent }
+        return n
+    }
+    async fn gå() {
+        do {
+            let a = try await hent(n: 1)
+            logg += \"a\\(a) \"
+            let b = try await hent(n: 2)
+            logg += \"b\\(b) \"
+        } catch Tregt.for_sent {
+            await klokke.vent(millisekunder: 1)
+            logg += \"sent \"
+        } catch {
+            logg += \"annet \"
+        }
+        match logg.antall {
+            0 => {
+                await klokke.vent(millisekunder: 1)
+                logg += \"null\"
+            }
+            _ => {
+                await klokke.vent(millisekunder: 1)
+                logg += \"ikke null\"
+            }
+        }
+    }
+}
+";
+    let mut a = app_with(src, &[Handle::Clock]);
+    a.press("Gå").unwrap();
+    let shown = |a: &App| a.tree().lines().nth(1).unwrap().trim().to_string();
+    assert_eq!(shown(&a), "Tekst \"\"");
+    a.advance(1).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a1 \"");
+    a.advance(1).unwrap();
+    a.advance(1).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a1 sent \"");
+    a.advance(1).unwrap();
+    assert_eq!(shown(&a), "Tekst \"a1 sent ikke null\"");
+    assert_eq!(a.pending_ops(), 0);
+}

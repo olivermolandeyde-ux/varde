@@ -696,6 +696,85 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::Return);
     }
 
+    /// In an async function, starts code that runs only when the function is
+    /// running normally (not resuming): pushes `state == 0` and opens a
+    /// block. `awaits` says whether the construct has an `await` inside;
+    /// without one there is nothing to resume into and no guard is made.
+    pub(super) fn rewind_guard_start(&mut self, f: &mut Fx<'a>, awaits: bool) -> bool {
+        let Some(ctx) = f.async_ctx.clone().filter(|_| awaits) else {
+            return false;
+        };
+        f.b.get(ctx.state);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        true
+    }
+
+    pub(super) fn rewind_guard_end(&mut self, f: &mut Fx<'a>, started: bool) {
+        if started {
+            let body = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, body, vec![]));
+        }
+    }
+
+    /// The range of `await` numbers inside a block of this function.
+    pub(super) fn awaits_in_block(&self, f: &Fx<'a>, b: &Block) -> Option<(u32, u32)> {
+        f.async_ctx
+            .as_ref()
+            .and_then(|c| await_range_block(&c.numbers, b))
+    }
+
+    pub(super) fn awaits_in_expr(&self, f: &Fx<'a>, e: &Expr) -> Option<(u32, u32)> {
+        f.async_ctx
+            .as_ref()
+            .and_then(|c| await_range_expr(&c.numbers, e))
+    }
+
+    /// Pushes whether the saved state is inside `range`.
+    pub(super) fn state_in(&mut self, f: &mut Fx<'a>, range: Option<(u32, u32)>) {
+        let state = f.async_ctx.as_ref().map_or(0, |c| c.state);
+        match range {
+            Some((lo, hi)) => {
+                f.b.get(state);
+                f.b.i32(lo as i32);
+                f.b.op(Op::I32GeU);
+                f.b.get(state);
+                f.b.i32(hi as i32);
+                f.b.op(Op::I32LeU);
+                f.b.op(Op::I32And);
+            }
+            None => f.b.i32(0),
+        }
+    }
+
+    /// The conditions of an `if`: tested when running; when resuming,
+    /// the branch with the `await` in it is taken without testing.
+    pub(super) fn cond_tests_rewind(
+        &mut self,
+        f: &mut Fx<'a>,
+        conds: &'a [Cond],
+        fail: Label,
+        then: &'a Block,
+        els: Option<&'a Expr>,
+    ) {
+        let (rt, re) = (self.awaits_in_block(f, then), els.and_then(|e| self.awaits_in_expr(f, e)));
+        let Some(ctx) = f.async_ctx.clone().filter(|_| rt.is_some() || re.is_some()) else {
+            return self.cond_tests(f, conds, fail);
+        };
+        f.b.get(ctx.state);
+        f.b.op(Op::I32Eqz);
+        f.b.open();
+        self.cond_tests(f, conds, fail);
+        let running = f.b.close();
+        f.b.open();
+        // Resuming: into the `then` branch if the await is there.
+        self.state_in(f, rt);
+        f.b.op(Op::I32Eqz);
+        f.b.br_if(fail);
+        let resuming = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, running, resuming));
+    }
+
     /// `await e` in an async function.
     pub(super) fn await_expr(
         &mut self,
@@ -851,6 +930,38 @@ pub(super) fn await_range(numbers: &BTreeMap<(usize, usize), u32>, s: &Stmt) -> 
         }
     });
     range
+}
+
+/// The first and last `await` number inside a block, if any.
+pub(super) fn await_range_block(
+    numbers: &BTreeMap<(usize, usize), u32>,
+    b: &Block,
+) -> Option<(u32, u32)> {
+    let mut range: Option<(u32, u32)> = None;
+    visit_block(b, &mut |e| note_await(numbers, e, &mut range));
+    range
+}
+
+/// The first and last `await` number inside an expression, if any.
+pub(super) fn await_range_expr(
+    numbers: &BTreeMap<(usize, usize), u32>,
+    e: &Expr,
+) -> Option<(u32, u32)> {
+    let mut range: Option<(u32, u32)> = None;
+    visit_expr(e, &mut |x| note_await(numbers, x, &mut range));
+    range
+}
+
+fn note_await(
+    numbers: &BTreeMap<(usize, usize), u32>,
+    e: &Expr,
+    range: &mut Option<(u32, u32)>,
+) {
+    if matches!(e.kind, ExprKind::Unary(UnOp::Await, _))
+        && let Some(&k) = numbers.get(&(e.span.start, e.span.end))
+    {
+        *range = Some(range.map_or((k, k), |(lo, hi)| (lo.min(k), hi.max(k))));
+    }
 }
 
 /// Calls `f` on every expression in the block, outer before inner, but

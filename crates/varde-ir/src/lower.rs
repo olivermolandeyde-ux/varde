@@ -995,14 +995,6 @@ impl<'a> Lowerer<'_, 'a> {
     /// control flow (`if`, loops, `match`, `do`), which is not done yet.
     fn needs_rewind(&self, s: &Stmt) -> bool {
         match s {
-            Stmt::While { .. } | Stmt::For { .. } | Stmt::Guard { .. } => true,
-            Stmt::Expr(e) => matches!(
-                e.kind,
-                ExprKind::If { .. }
-                    | ExprKind::Match { .. }
-                    | ExprKind::Do { .. }
-                    | ExprKind::Block(_)
-            ),
             _ => false,
         }
     }
@@ -1105,7 +1097,11 @@ impl<'a> Lowerer<'_, 'a> {
                 let again = f.b.open();
                 // The variables of `while let`, fresh in every round.
                 f.scopes.push(Scope::default());
+                // Resuming inside the body: no test, straight into it.
+                let awaits = self.awaits_in_block(f, body).is_some();
+                let started = self.rewind_guard_start(f, awaits);
                 self.cond_tests(f, conds, exit);
+                self.rewind_guard_end(f, started);
                 f.loops.push(LoopCtx {
                     exit,
                     next: again,
@@ -1127,8 +1123,11 @@ impl<'a> Lowerer<'_, 'a> {
             Stmt::Guard { conds, body } => {
                 let ok = f.b.open();
                 let fail = f.b.open();
+                let awaits = self.awaits_in_block(f, body).is_some();
+                let started = self.rewind_guard_start(f, awaits);
                 self.cond_tests(f, conds, fail);
                 f.b.br(ok);
+                self.rewind_guard_end(f, started);
                 f.close_block(BlockType::Empty);
                 self.block_stmts(f, body);
                 f.close_block(BlockType::Empty);
@@ -1533,6 +1532,15 @@ impl<'a> Lowerer<'_, 'a> {
     /// `match subject { arms }`: the first arm whose pattern (and guard)
     /// holds gives the value.
     fn match_expr(&mut self, f: &mut Fx<'a>, subject: &'a Expr, arms: &'a [Arm], ty: TyId) -> TyId {
+        // In an async function an `await` in an arm is resumed into (D31):
+        // the subject is not evaluated again, and the arm is chosen by where
+        // the `await` is.
+        let arm_ranges: Vec<Option<(u32, u32)>> = arms
+            .iter()
+            .map(|a| self.awaits_in_expr(f, &a.body))
+            .collect();
+        let awaits = arm_ranges.iter().any(Option::is_some);
+        let subject_guard = self.rewind_guard_start(f, awaits);
         let st = self.expr(f, subject);
         let vt = self.repr(st).val().unwrap_or(ValType::I32);
         let s = f.b.local(vt);
@@ -1540,6 +1548,7 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.i32(0);
         }
         f.b.set(s);
+        self.rewind_guard_end(f, subject_guard);
         // The subject lives in a scope of its own, released on every exit.
         f.scopes.push(Scope::default());
         if self.repr(st) == Repr::Ptr {
@@ -1556,18 +1565,30 @@ impl<'a> Lowerer<'_, 'a> {
         let want = (repr != Repr::Void).then_some(ty);
         let end = f.b.open();
         let mut all_never = true;
-        for arm in arms {
+        for (k, arm) in arms.iter().enumerate() {
             let next = f.b.open();
             f.scopes.push(Scope::default());
+            let declare_guard = self.rewind_guard_start(f, awaits);
             if let Some(first) = arm.patterns.first() {
                 self.declare_binds(f, first);
             }
+            self.rewind_guard_end(f, declare_guard);
             let declared: Vec<Var> = f
                 .scopes
                 .last()
                 .map(|sc| sc.vars.iter().map(|(_, v)| *v).collect())
                 .unwrap_or_default();
             let matched = f.b.open();
+            if awaits && let Some(state) = f.async_ctx.as_ref().map(|c| c.state) {
+                // Resuming: this arm if the `await` is in it, else the next.
+                f.b.get(state);
+                f.b.open();
+                self.state_in(f, arm_ranges[k]);
+                f.b.br_if(matched);
+                f.b.br(next);
+                let resuming = f.b.close();
+                f.b.emit(Instr::If(BlockType::Empty, resuming, vec![]));
+            }
             for p in &arm.patterns {
                 let attempt = f.b.open();
                 self.test(f, p, s, st, attempt);
@@ -1578,12 +1599,14 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.br(next);
             f.close_block(BlockType::Empty);
             if let Some(g) = &arm.guard {
+                let guard_started = self.rewind_guard_start(f, awaits);
                 let ok = f.b.open();
                 self.expr(f, g);
                 f.b.br_if(ok);
                 self.unbind(f, &declared);
                 f.b.br(next);
                 f.close_block(BlockType::Empty);
+                self.rewind_guard_end(f, guard_started);
             }
             let t = self.expr(f, &arm.body);
             if t == Types::NEVER {
@@ -1640,6 +1663,10 @@ impl<'a> Lowerer<'_, 'a> {
         // The scope of the loop itself: the sequence and the counters.
         f.scopes.push(Scope::default());
         let outer = f.scopes.len();
+        // Resuming inside the body: the sequence and counters are in the
+        // frame already, and the head has run for this element.
+        let awaits = self.awaits_in_block(f, body).is_some();
+        let init_guard = self.rewind_guard_start(f, awaits);
         let kind = match &seq.kind {
             ExprKind::Binary(op @ (BinOp::RangeExcl | BinOp::RangeIncl), lo, hi)
                 if self.repr(elem) == Repr::I64 =>
@@ -1707,9 +1734,11 @@ impl<'a> Lowerer<'_, 'a> {
                 return;
             }
         };
+        self.rewind_guard_end(f, init_guard);
         let unsigned = self.prim(elem) == Some(Prim::UInt64);
         let exit = f.b.open();
         let again = f.b.open();
+        let head_guard = self.rewind_guard_start(f, awaits);
         // Test, then put the next element on the stack.
         match kind {
             Kind::Range { i, end, inclusive } => {
@@ -1776,6 +1805,7 @@ impl<'a> Lowerer<'_, 'a> {
         }
         f.scopes.push(Scope::default());
         self.bind_pattern(f, pattern, elem);
+        self.rewind_guard_end(f, head_guard);
         let next = f.b.open();
         f.loops.push(LoopCtx {
             exit,
@@ -5432,7 +5462,7 @@ impl<'a> Lowerer<'_, 'a> {
         let fail = f.b.open();
         // The variables of `if let` live in the `then` branch.
         f.scopes.push(Scope::default());
-        self.cond_tests(f, conds, fail);
+        self.cond_tests_rewind(f, conds, fail, then, els);
         let then_never = self.block_value(f, then, want) == Types::NEVER;
         if then_never {
             f.scopes.pop();
@@ -6400,8 +6430,29 @@ impl<'a> Lowerer<'_, 'a> {
     ) -> TyId {
         let repr = self.repr(ty);
         let want = (repr != Repr::Void).then_some(ty);
+        // In an async function the body or a `catch` can be resumed into.
+        let body_range = self.awaits_in_block(f, body);
+        let catch_ranges: Vec<Option<(u32, u32)>> = catches
+            .iter()
+            .map(|(_, b)| self.awaits_in_block(f, b))
+            .collect();
+        let awaits = body_range.is_some() || catch_ranges.iter().any(Option::is_some);
+        if awaits && want.is_some() {
+            self.not_yet(f, body.span);
+        }
         let end = f.b.open();
         let caught = f.b.open();
+        // The body runs when running normally or resuming inside it.
+        let body_guard = if awaits && let Some(state) = f.async_ctx.as_ref().map(|c| c.state) {
+            f.b.get(state);
+            f.b.op(Op::I32Eqz);
+            self.state_in(f, body_range);
+            f.b.op(Op::I32Or);
+            f.b.open();
+            true
+        } else {
+            false
+        };
         f.handlers.push(Handler::Jump {
             label: caught,
             depth: f.scopes.len(),
@@ -6411,14 +6462,20 @@ impl<'a> Lowerer<'_, 'a> {
         f.handlers.pop();
         let mut never = t == Types::NEVER;
         f.b.br(end);
+        if body_guard {
+            let inner = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, inner, vec![]));
+        }
         f.close_block(BlockType::Empty);
         // Take the error out of the register; it lives in a scope.
         let et = self.error_type();
         let e = f.b.local(ValType::I32);
+        let take_guard = self.rewind_guard_start(f, awaits);
         f.b.global_get(self.err);
         f.b.set(e);
         f.b.i32(0);
         f.b.global_set(self.err);
+        self.rewind_guard_end(f, take_guard);
         f.scopes.push(Scope::default());
         f.bind(
             "",
@@ -6429,9 +6486,20 @@ impl<'a> Lowerer<'_, 'a> {
             },
         );
         let mut all_never = never;
-        for (pattern, block) in catches {
+        for (k, (pattern, block)) in catches.iter().enumerate() {
             let next = f.b.open();
             f.scopes.push(Scope::default());
+            // Resuming inside a `catch`: only that one runs, without testing.
+            if awaits && let Some(state) = f.async_ctx.as_ref().map(|c| c.state) {
+                f.b.get(state);
+                f.b.open();
+                self.state_in(f, catch_ranges[k]);
+                f.b.op(Op::I32Eqz);
+                f.b.br_if(next);
+                let resuming = f.b.close();
+                f.b.emit(Instr::If(BlockType::Empty, resuming, vec![]));
+            }
+            let pattern_guard = self.rewind_guard_start(f, awaits);
             match pattern {
                 Some(p) => {
                     self.declare_binds(f, p);
@@ -6459,6 +6527,7 @@ impl<'a> Lowerer<'_, 'a> {
                     );
                 }
             }
+            self.rewind_guard_end(f, pattern_guard);
             let t = self.block_value(f, block, want);
             if t == Types::NEVER {
                 f.scopes.pop();
