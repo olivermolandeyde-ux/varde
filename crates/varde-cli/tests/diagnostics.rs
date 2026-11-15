@@ -29,7 +29,7 @@ fn every_checker_message_is_in_the_catalogue() {
         "import a\nfn main() {}",
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
-        "enum F: Error { a }\nfn f() throws { throw F.a }\nfn main() { try? f() }",
+        "fn main() { let t = spawn { 1 } }",
         "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
     ];
     for src in programs {

@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 12 i `docs/milestones/v4.md` (`throws`/`try`/`catch`, `comptime`, konstanter)
-- **Sist gjort:** oppgave 11: protokollmetoder sendes statisk når typen er kjent (standardmetoder lages per type), protokollverdier er en boks med typenummer, og en fordeler per metode bygges når alle typene er kjent. `is`/`as?`/`is`-mønster på protokollverdier. Generiske typer og funksjoner monomorfiseres. Eksempel 10 og 21 kjører. Kjøretesten `protocols`.
-- **Neste steg:** feil: et globalt feilregister (spec-design i v4.md), `throw`, `try`, `try?`, `try!`, `do/catch`. Så eksempel 09, 19 (comptime), 20 (norsk). `mut fn` på protokollverdi gir fortsatt E0294.
+- **Oppgave:** 13 i `docs/milestones/v4.md` (optimaliseringer: konstantfolding, inlining, død kode), så 14–15 (≥40 kjøretester, alle 15 eksempler, lekkasjer, fuzz, benchmark)
+- **Sist gjort:** oppgave 12: feilregister (D27), `throw`/`try`/`try?`/`try!`/`do`-`catch` med mønstre, tekstform for protokollverdier, typer som verdier (`felter(Bruker)`). Typesjekken slår nå opp typen i `catch Type.case`. Eksempel 09, 19 og 20 kjører; alle 15 eksempler med `main` kjører nå. Kjøretestene `errors` og `comptime_values`.
+- **Neste steg:** optimaliseringspass på IR (folding, inlining av små funksjoner, fjerne død kode) med tester `optimize::*`; så kjøretester opp til ≥40, `examples::all_main_examples_run`, codegen-fuzz og benchmark.
 - **Blokkert:** ingenting
 
 ## Husk

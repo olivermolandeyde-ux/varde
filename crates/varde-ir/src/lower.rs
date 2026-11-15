@@ -60,6 +60,13 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
     let Checked { env, types, .. } = checked;
     let mut m = Module::default();
     let rt = Rt::new(&mut m);
+    // The error being thrown (a protocol box of `Error`), or 0.
+    let err = m.add_global(crate::ir::Global {
+        name: "error".into(),
+        ty: ValType::I32,
+        mutable: true,
+        init: Instr::I32Const(0),
+    });
     let mut l = Lowerer {
         env,
         table: types,
@@ -77,6 +84,8 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         type_ids: Vec::new(),
         dispatch: HashMap::new(),
         conform_fns: HashMap::new(),
+        err,
+        proto_texts: Vec::new(),
     };
     let main = l
         .env
@@ -145,6 +154,20 @@ struct Lowerer<'c, 'a> {
     dispatch: HashMap<DeclId, FuncId>,
     /// Per protocol: `conforms(type_id) -> Bool`.
     conform_fns: HashMap<DeclId, FuncId>,
+    /// The error register (D27).
+    err: crate::ir::GlobalId,
+    /// Text functions of protocol values, rebuilt with the dispatchers.
+    proto_texts: Vec<(TyId, bool, FuncId)>,
+}
+
+/// Where a thrown error goes from here.
+#[derive(Debug, Clone, Copy)]
+enum Handler {
+    /// A `do` block or a `try?`: leave the scopes from `depth` up and
+    /// branch to `label`.
+    Jump { label: Label, depth: usize },
+    /// `try!`: an error is a bug, trap.
+    Trap,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -240,6 +263,8 @@ struct Fx<'a> {
     /// The trailing closure of the call being lowered, for its last
     /// parameter.
     trailing: Option<&'a Closure>,
+    /// Innermost last; empty: errors leave the function.
+    handlers: Vec<Handler>,
 }
 
 impl Fx<'_> {
@@ -656,10 +681,11 @@ impl<'a> Lowerer<'_, 'a> {
             borrowed: HashSet::new(),
             captured: HashSet::new(),
             trailing: None,
+            handlers: Vec::new(),
             mut_self: info.mutating,
             owner: info.owner,
         };
-        let Some(body) = info.body.filter(|_| !info.throws) else {
+        let Some(body) = info.body else {
             // Errors come in a later step; a function without a body is a
             // protocol requirement (docs/STUBS.md).
             self.not_yet(&f, info.span);
@@ -821,6 +847,11 @@ impl<'a> Lowerer<'_, 'a> {
     /// Returns true if the statement never finishes (return, break, ...).
     fn stmt(&mut self, f: &mut Fx<'a>, s: &'a Stmt) -> bool {
         match s {
+            // `do` as a statement gives no value, whatever its body ends in.
+            Stmt::Expr(Expr {
+                kind: ExprKind::Do { body, catches },
+                ..
+            }) => self.do_expr(f, body, catches, Types::VOID) == Types::NEVER,
             Stmt::Expr(e) => {
                 let t = self.expr(f, e);
                 self.discard(f, t);
@@ -933,7 +964,11 @@ impl<'a> Lowerer<'_, 'a> {
                 false
             }
             Stmt::Throw(e) => {
-                self.not_yet(f, e.span);
+                let t = self.expr(f, e);
+                let et = self.error_type();
+                self.coerce(f, t, et, e.span);
+                f.b.global_set(self.err);
+                self.propagate(f);
                 true
             }
         }
@@ -1113,6 +1148,9 @@ impl<'a> Lowerer<'_, 'a> {
     /// Fails to `fail` unless the borrowed value in local `v` (of type
     /// `ty`) matches. Binds nothing and runs no code with effects.
     fn test(&mut self, f: &mut Fx<'a>, p: &'a Pattern, v: u32, ty: TyId, fail: Label) {
+        if let Some((x, concrete)) = self.unbox_for(f, p, v, ty, Some(fail)) {
+            return self.test(f, p, x, concrete, fail);
+        }
         match &p.kind {
             PatternKind::Wildcard | PatternKind::Bind(_) => {}
             PatternKind::Literal(e) if matches!(e.kind, ExprKind::Nil) => {
@@ -1211,9 +1249,47 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// A case pattern on a protocol value (`catch .tom`): the value inside
+    /// the box, borrowed, after checking (with `fail`) that it is of the
+    /// pattern's type.
+    fn unbox_for(
+        &mut self,
+        f: &mut Fx<'a>,
+        p: &'a Pattern,
+        v: u32,
+        ty: TyId,
+        fail: Option<Label>,
+    ) -> Option<(u32, TyId)> {
+        if !matches!(p.kind, PatternKind::Case { .. } | PatternKind::Literal(_))
+            || !self.is_protocol(ty)
+        {
+            return None;
+        }
+        let pt = self.type_at(f, p.span);
+        if self.is_protocol(pt) || pt == Types::ERROR {
+            return None;
+        }
+        if let Some(fail) = fail {
+            self.proto_is(f, v, pt);
+            f.b.op(Op::I32Eqz);
+            f.b.br_if(fail);
+        }
+        let repr = self.repr(pt);
+        let x = f.b.local(repr.val().unwrap_or(ValType::I32));
+        if repr != Repr::Void {
+            f.b.get(v);
+            f.b.load(mem(repr), HEADER + SLOT);
+            f.b.set(x);
+        }
+        Some((x, pt))
+    }
+
     /// Fills the variables a matched pattern binds (declared before),
     /// from the borrowed value in local `v`.
     fn bind(&mut self, f: &mut Fx<'a>, p: &'a Pattern, v: u32, ty: TyId) {
+        if let Some((x, concrete)) = self.unbox_for(f, p, v, ty, None) {
+            return self.bind(f, p, x, concrete);
+        }
         match &p.kind {
             PatternKind::Bind(name) => {
                 if let Some(var) = f.lookup(name) {
@@ -2309,6 +2385,7 @@ impl<'a> Lowerer<'_, 'a> {
             borrowed: HashSet::new(),
             captured: HashSet::new(),
             trailing: None,
+            handlers: Vec::new(),
             mut_self: false,
             owner: None,
         }
@@ -2388,6 +2465,11 @@ impl<'a> Lowerer<'_, 'a> {
             export: None,
         });
         self.text_fns.insert((ty, quoted), id);
+        if self.is_protocol(ty) {
+            // Depends on the types boxed; built with the dispatchers.
+            self.proto_texts.push((ty, quoted, id));
+            return id;
+        }
         let mut f = Self::scratch(&params, &[ValType::I32]);
         let acc = f.b.local(ValType::I32);
         let v = 0;
@@ -3585,6 +3667,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.closure(f, c, ty);
                 ty
             }
+            ExprKind::Do { body, catches } => self.do_expr(f, body, catches, ty),
             ExprKind::Force(inner) => {
                 let t = self.expr(f, inner);
                 let Some(w) = self.optional_inner(t) else {
@@ -3776,6 +3859,9 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
             None => {
+                if let Some(t) = self.type_value(f, name) {
+                    return t;
+                }
                 let key = (f.file, span.start, span.end);
                 if let Some(Res::Fn { id, subst }) = self.env.resolved.get(&key).cloned()
                     && let Ty::Fn(_) = self.env.types.get(ty)
@@ -3787,6 +3873,40 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
         }
+    }
+
+    /// A type used as a value (`felter(Bruker)`, spec §13): a `Type`,
+    /// which holds the list of its fields.
+    fn type_value(&mut self, f: &mut Fx<'a>, name: &str) -> Option<TyId> {
+        let d = *self.env.globals.get(name)?;
+        if !matches!(self.env.decl(d), Decl::Type(_)) {
+            return None;
+        }
+        let type_decl = *self.env.known.get("Type")?;
+        let felt = *self.env.globals.get("Felt")?;
+        let felt_ty = self.env.types.intern(Ty::Named(felt, vec![]));
+        let ty = self.env.types.intern(Ty::Named(d, vec![]));
+        let names: Vec<String> = self.slots(ty)?.into_iter().map(|s| s.name).collect();
+        let felt_slots = self.slots(felt_ty)?;
+        let drop = self.arr_drop(felt_ty);
+        let a = f.b.local(ValType::I32);
+        f.b.i32(names.len() as i32);
+        f.b.i32(drop);
+        f.b.call(self.rt.arr_alloc);
+        f.b.set(a);
+        for (i, n) in names.iter().enumerate() {
+            f.b.get(a);
+            let v = f.b.local(ValType::I32);
+            self.push_str(f, n);
+            f.b.set(v);
+            self.alloc_instance(f, felt_ty, &felt_slots, vec![Some(v)]);
+            f.b.store(Mem::I32, ARR_ELEMS + 8 * i as u32);
+        }
+        f.b.get(a);
+        f.b.i32(names.len() as i32);
+        f.b.store(Mem::I32, ARR_LEN);
+        f.b.get(a);
+        Some(self.env.types.intern(Ty::Named(type_decl, vec![])))
     }
 
     /// A named function used as a value: a closure that calls it.
@@ -4043,9 +4163,34 @@ impl<'a> Lowerer<'_, 'a> {
             // Async code runs to completion until V5 connects the host, and
             // comptime values are computed when used (docs/STUBS.md).
             UnOp::Await | UnOp::Comptime => self.expr(f, inner),
-            UnOp::Try | UnOp::TryOpt | UnOp::TryForce => {
-                self.not_yet(f, span);
-                self.zero(f, ty);
+            // The calls inside check the register themselves.
+            UnOp::Try => self.expr(f, inner),
+            UnOp::TryForce => {
+                f.handlers.push(Handler::Trap);
+                let t = self.expr(f, inner);
+                f.handlers.pop();
+                t
+            }
+            UnOp::TryOpt => {
+                let _ = span;
+                let end = f.b.open();
+                let failed = f.b.open();
+                f.handlers.push(Handler::Jump {
+                    label: failed,
+                    depth: f.scopes.len(),
+                });
+                let t = self.expr(f, inner);
+                f.handlers.pop();
+                self.coerce(f, t, ty, inner.span);
+                f.b.br(end);
+                f.close_block(BlockType::Empty);
+                // The error is dropped; the value is nil.
+                f.b.global_get(self.err);
+                f.b.call(self.rt.release);
+                f.b.i32(0);
+                f.b.global_set(self.err);
+                f.b.i32(0);
+                f.close_block(BlockType::Value(ValType::I32));
                 ty
             }
         }
@@ -4789,6 +4934,7 @@ impl<'a> Lowerer<'_, 'a> {
             borrowed: HashSet::new(),
             captured: captured_names(&c.body),
             trailing: None,
+            handlers: Vec::new(),
         };
         let env_param = params.len() as u32 - 1;
         for (off, v, repr) in &stores {
@@ -5079,6 +5225,33 @@ impl<'a> Lowerer<'_, 'a> {
             b.trap();
             *self.m.func_mut(fid) = b.finish("dispatch", None);
         }
+        for (proto, quoted, fid) in self.proto_texts.clone() {
+            let mut b = FuncBuilder::new(&[ValType::I32], &[ValType::I32]);
+            let Ty::Named(pd, _) = self.env.types.get(proto).clone() else {
+                continue;
+            };
+            for (tid, ty) in types.iter().enumerate() {
+                if !self.conforms(*ty, pd) {
+                    continue;
+                }
+                let text = self.text_fn(*ty, quoted);
+                let repr = self.repr(*ty);
+                b.get(0);
+                b.load(Mem::I32, HEADER);
+                b.i32(tid as i32);
+                b.op(Op::I32Eq);
+                b.if_(|b| {
+                    if repr != Repr::Void {
+                        b.get(0);
+                        b.load(mem(repr), HEADER + SLOT);
+                    }
+                    b.call(text);
+                    b.emit(Instr::Return);
+                });
+            }
+            b.trap();
+            *self.m.func_mut(fid) = b.finish("text", None);
+        }
         let mut protos: Vec<(DeclId, FuncId)> =
             self.conform_fns.iter().map(|(k, v)| (*k, *v)).collect();
         protos.sort();
@@ -5152,11 +5325,6 @@ impl<'a> Lowerer<'_, 'a> {
         let trailing = f.trailing.take();
         let mut id = id;
         let mut info = self.env.fn_info(id).cloned().expect("resolved function");
-        if info.throws {
-            self.not_yet(f, span);
-            self.zero(f, ty);
-            return ty;
-        }
         let mut subst: HashMap<DeclId, TyId> = subst
             .into_iter()
             .map(|(k, v)| (k, self.concrete(v, &f.subst)))
@@ -5266,10 +5434,144 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(s);
             f.b.call(self.rt.release);
         }
+        if info.throws {
+            self.check_error(f);
+        }
         if ret == Types::NEVER {
             f.b.trap();
         }
         ret
+    }
+
+    /// After a call that may throw: if the error register is set, send
+    /// the error to the innermost handler.
+    fn check_error(&mut self, f: &mut Fx<'a>) {
+        f.b.global_get(self.err);
+        f.b.open();
+        self.propagate(f);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+    }
+
+    /// Sends the error in the register on: to a `do`/`try?`, a trap for
+    /// `try!`, or out of the function (with a zero result).
+    fn propagate(&mut self, f: &mut Fx<'a>) {
+        match f.handlers.last().copied() {
+            Some(Handler::Trap) => f.b.trap(),
+            Some(Handler::Jump { label, depth }) => {
+                for d in (depth..f.scopes.len()).rev() {
+                    self.cleanup_scope(f, d);
+                }
+                f.b.br(label);
+            }
+            None => {
+                let ret = f.ret;
+                self.zero(f, ret);
+                let repr = self.repr(ret);
+                self.return_from(f, repr);
+            }
+        }
+    }
+
+    fn error_type(&mut self) -> TyId {
+        match self.env.known.get("Error") {
+            Some(e) => self.env.types.intern(Ty::Named(*e, vec![])),
+            None => Types::ERROR,
+        }
+    }
+
+    /// `do { ... } catch pattern { ... } catch { ... }`.
+    fn do_expr(
+        &mut self,
+        f: &mut Fx<'a>,
+        body: &'a Block,
+        catches: &'a [(Option<Pattern>, Block)],
+        ty: TyId,
+    ) -> TyId {
+        let repr = self.repr(ty);
+        let want = (repr != Repr::Void).then_some(ty);
+        let end = f.b.open();
+        let caught = f.b.open();
+        f.handlers.push(Handler::Jump {
+            label: caught,
+            depth: f.scopes.len(),
+        });
+        let t = self.block_value(f, body, want);
+        f.handlers.pop();
+        let mut never = t == Types::NEVER;
+        f.b.br(end);
+        f.close_block(BlockType::Empty);
+        // Take the error out of the register; it lives in a scope.
+        let et = self.error_type();
+        let e = f.b.local(ValType::I32);
+        f.b.global_get(self.err);
+        f.b.set(e);
+        f.b.i32(0);
+        f.b.global_set(self.err);
+        f.scopes.push(Scope::default());
+        f.bind(
+            "",
+            Var {
+                local: e,
+                ty: et,
+                repr: Repr::Ptr,
+            },
+        );
+        let mut all_never = never;
+        for (pattern, block) in catches {
+            let next = f.b.open();
+            f.scopes.push(Scope::default());
+            match pattern {
+                Some(p) => {
+                    self.declare_binds(f, p);
+                    self.test(f, p, e, et, next);
+                    self.bind(f, p, e, et);
+                }
+                None => {
+                    self.read_var(
+                        f,
+                        Var {
+                            local: e,
+                            ty: et,
+                            repr: Repr::Ptr,
+                        },
+                    );
+                    let v = f.b.local(ValType::I32);
+                    f.b.set(v);
+                    f.bind(
+                        "feil",
+                        Var {
+                            local: v,
+                            ty: et,
+                            repr: Repr::Ptr,
+                        },
+                    );
+                }
+            }
+            let t = self.block_value(f, block, want);
+            if t == Types::NEVER {
+                f.scopes.pop();
+            } else {
+                all_never = false;
+                self.pop_scope(f);
+                // Leaving: release the error too.
+                self.cleanup_scope(f, f.scopes.len() - 1);
+                f.b.br(end);
+            }
+            f.close_block(BlockType::Empty);
+        }
+        // No catch matched: throw it on.
+        f.b.get(e);
+        f.b.global_set(self.err);
+        f.scopes.pop();
+        self.propagate(f);
+        f.close_block(repr.block());
+        never = all_never;
+        if never {
+            Types::NEVER
+        } else {
+            want.unwrap_or(Types::VOID)
+        }
     }
 
     /// Evaluates the arguments in parameter order, filling in defaults at
@@ -5379,6 +5681,8 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(t);
             }
             ("Array" | "Dictionary", _) if self.collection_builtin(f, name, self_ty, ret) => {}
+            // A `Type` value is its list of fields.
+            ("Type", "felter") => {}
             ("Range", "map") => {
                 let c = f.b.local(ValType::I32);
                 f.b.set(c);

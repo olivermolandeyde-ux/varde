@@ -778,6 +778,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E1123 | '…' cannot be negative | '…' kan ikke være negativ |
 | E1124 | app '…' has no 'vis' block | appen '…' har ingen 'vis'-blokk |
 | E1125 | a '…' can never be a '…'; 'as?' and 'is' test protocol values and numbers | en '…' kan aldri være en '…'; 'as?' og 'is' tester protokollverdier og tall |
+| E1126 | '…' is not an error type | '…' er ikke en feiltype |
 
 ## 15. Compilation model
 

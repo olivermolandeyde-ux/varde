@@ -724,6 +724,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "ingen feiltype har tilfellet '{}'",
     ),
     (
+        "E1126",
+        "'{}' is not an error type",
+        "'{}' er ikke en feiltype",
+    ),
+    (
         "E1092",
         "'.{}' is a case of several error types; write one of: {}",
         "'.{}' er et tilfelle i flere feiltyper; skriv én av: {}",

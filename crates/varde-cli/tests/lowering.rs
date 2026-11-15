@@ -23,7 +23,7 @@ fn what_is_not_lowered_yet_is_reported_not_miscompiled() {
     // Varde, so `check` accepts it.
     for src in [
         "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
-        "enum F: Error { a }\nfn f() throws -> Int { throw F.a }\nfn main() { let a = try? f() }",
+        "fn main() { let t = spawn { 1 } }",
     ] {
         assert!(
             varde_cli::check(src).is_ok(),

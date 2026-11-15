@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// rule: errors
+// error: 'Ukjent' is not an error type
+// at: 6:13
+enum F: Error { a }
+fn f() throws { throw F.a }
+fn g() {
+    do {
+        try f()
+    } catch Ukjent.a {
+    } catch {
+    }
+}

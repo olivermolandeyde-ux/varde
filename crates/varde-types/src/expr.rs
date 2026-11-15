@@ -1944,7 +1944,21 @@ impl Body<'_, '_> {
                 }
             }
         } else {
-            Types::ERROR
+            // `catch ParseFeil.tom`: the path names the type.
+            let found = (path.len() == 1)
+                .then(|| self.env.globals.get(&path[0].name).copied())
+                .flatten()
+                .filter(|d| self.env.ty_info(*d).is_some_and(|t| t.kind == Kind::Enum));
+            match found {
+                Some(d) => self.env.types.intern(Ty::Named(d, vec![])),
+                None => {
+                    self.error(
+                        path[0].span,
+                        format!("'{}' is not an error type", path[0].name),
+                    );
+                    Types::ERROR
+                }
+            }
         };
         self.pattern(p, ty, false, true);
     }
