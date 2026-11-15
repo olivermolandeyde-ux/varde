@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V4 Kodegenerering (V0–V3 er ferdige og tagget)
-- **Oppgave:** 7 i `docs/milestones/v4.md` (structs, klasser, `weak`, metoder)
-- **Sist gjort:** V4 oppgave 1–6: IR, koder, runtime i modulen, lavering fase 1 (`crates/varde-ir/src/lower.rs`). V0-koden er fjernet. 8 kjøretester (alle sjekker 0 levende objekter etter `main`) og felletester for overflyt, deling og skift.
-- **Neste steg:** structs og klasser (blokker med felt, copy-on-write, `weak`), metoder med `self`, så enums/`match`/Optional (oppgave 8). Ting som ikke er lavert ennå gir E0294; listen i `crates/varde-cli/tests/lowering.rs` skal krympe.
+- **Oppgave:** 8 i `docs/milestones/v4.md` (enums, `match`, Optional); deretter siste rest av 7
+- **Sist gjort:** oppgave 7 nesten ferdig: structs med copy-on-write, klasser, metoder (`self` lånes, `mut fn` gir `self` tilbake), konstruktører med standardverdier, typekonstanter, `weak`-felt (svak celle), `Float.sqrt` m.fl. Kjøretestene `structs` og `classes`, lekkasjetestene `leaks.rs` (sterk sykel lekker 2, `weak` gir 0).
+- **Neste steg:** Optional (`if let`, `??`, `!`, `?.`, `== nil`), enums med data og `match`. Når Optional virker: test at et `weak`-felt leses som `nil` etter at objektet er borte, og kryss av oppgave 7.
 - **Blokkert:** ingenting
 
 ## Husk

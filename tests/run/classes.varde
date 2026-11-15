@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: Apache-2.0
+// Classes are shared: every reference sees the same object.
+struct P {
+    var x: Int
+
+    mut fn dobbel() {
+        x *= 2
+    }
+}
+
+class Teller {
+    var navn: String
+    var antall: Int = 0
+    var pos: P = P(x: 0)
+    weak var venn: Teller?
+
+    fn øk() {
+        antall += 1
+    }
+
+    fn beskriv() -> String {
+        "\(navn)=\(antall)"
+    }
+}
+
+fn økMange(t: Teller, ganger: Int) {
+    for _ in 0..<ganger {
+        t.øk()
+    }
+}
+
+fn main() {
+    let a = Teller(navn: "a")
+    let samme = a
+    samme.øk()
+    a.øk()
+    økMange(t: a, ganger: 3)
+    print(a.beskriv())
+    let b = Teller(navn: "b")
+    a.venn = b
+    b.venn = a
+    a.pos.x = 5
+    a.pos.dobbel()
+    samme.navn = "A"
+    print("\(a.pos.x) \(samme.pos.x) \(a.navn)")
+    let c = Teller(navn: "c", antall: 7)
+    print(c.beskriv())
+}

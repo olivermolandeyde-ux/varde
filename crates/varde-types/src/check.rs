@@ -112,7 +112,7 @@ pub fn check_program(user: &File) -> Checked<'_> {
 }
 
 /// `self` inside a type: the type with its own generic parameters.
-fn self_type(env: &mut Env, owner: DeclId) -> TyId {
+pub fn self_type(env: &mut Env, owner: DeclId) -> TyId {
     let generics = env
         .ty_info(owner)
         .map(|t| t.generics.clone())

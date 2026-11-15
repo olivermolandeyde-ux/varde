@@ -22,7 +22,7 @@ fn what_is_not_lowered_yet_is_reported_not_miscompiled() {
     // Shrinks as V4 goes on (docs/STUBS.md); every entry must stay valid
     // Varde, so `check` accepts it.
     for src in [
-        "struct S { let x: Int }\nfn main() { let s = S(x: 1) }",
+        "enum F: Error { a }\nfn f() throws -> Int { throw F.a }\nfn main() { let a = try? f() }",
         "fn main() { let a = [1, 2] }",
         "fn main() { let f = { (x: Int) -> Int in x } }",
         "enum E { a, b }\nfn main() { let e: E = .a\nmatch e {\n.a => print(\"a\")\n.b => print(\"b\")\n} }",

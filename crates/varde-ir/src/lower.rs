@@ -8,14 +8,15 @@
 
 use std::collections::{HashMap, VecDeque};
 
+use varde_rt::layout::{HEADER, RC, SLOT};
 use varde_syntax::{
-    Arg, AssignOp, BinOp, Block, Closure, Cond, Diagnostic, Expr, ExprKind, Pattern, PatternKind,
-    Span, Stmt, StrPart, UnOp,
+    Arg, AssignOp, BinOp, Block, Closure, Cond, Diagnostic, Expr, ExprKind, Ident, Pattern,
+    PatternKind, Span, Stmt, StrPart, UnOp,
 };
 use varde_types::body::ExprTypes;
-use varde_types::env::{Decl, Env, FileId, ParamInfo, Res};
+use varde_types::env::{Decl, Env, FileId, FnInfo, Kind, ParamInfo, Res};
 use varde_types::ty::{DeclId, Prim, Ty, TyId, Types};
-use varde_types::{Checked, USER};
+use varde_types::{Checked, USER, self_type};
 
 use crate::builder::{FuncBuilder, Label};
 use crate::ir::{BlockType, Func, FuncId, Instr, Mem, Module, Op, ValType};
@@ -68,6 +69,7 @@ pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
         queue: VecDeque::new(),
         strings: HashMap::new(),
         failed: None,
+        type_fns: HashMap::new(),
     };
     let main = l
         .env
@@ -109,6 +111,45 @@ struct Lowerer<'c, 'a> {
     strings: HashMap<String, u32>,
     /// The first construct that cannot be lowered yet.
     failed: Option<Diagnostic>,
+    /// Per struct or class type: how to drop and how to copy its block.
+    type_fns: HashMap<TyId, TypeFns>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct TypeFns {
+    /// Table index of the drop function, or -1 if nothing to release.
+    drop: i32,
+    /// `unique(block) -> block`: the block itself if it has one owner,
+    /// otherwise a copy (copy-on-write, D21).
+    unique: FuncId,
+}
+
+/// A stored field of a struct or class instance.
+#[derive(Debug, Clone)]
+struct Slot<'a> {
+    name: String,
+    ty: TyId,
+    repr: Repr,
+    /// Holds a weak cell, not the object (spec §6).
+    weak: bool,
+    offset: u32,
+    init: Option<&'a Expr>,
+}
+
+/// Something that can be assigned to or mutated in place.
+#[derive(Debug, Clone)]
+enum Place<'a> {
+    Local(Var),
+    Field {
+        /// Local holding the instance: a unique struct block (borrowed) or
+        /// a class instance (owned when `owned`).
+        parent: u32,
+        owned: bool,
+        /// The parent is a struct: its block is unique, so the field's
+        /// value can be moved out and back.
+        unique: bool,
+        slot: Slot<'a>,
+    },
 }
 
 /// A local variable.
@@ -143,6 +184,12 @@ struct Fx<'a> {
     ret: TyId,
     /// The file whose spans the expressions being lowered come from.
     file: FileId,
+    /// `self` in a method: borrowed from the caller, never released here.
+    self_var: Option<Var>,
+    /// A `mut fn` gives its (possibly copied) `self` back as a last result.
+    mut_self: bool,
+    /// The type whose method this is, for its constants.
+    owner: Option<DeclId>,
 }
 
 impl Fx<'_> {
@@ -171,6 +218,36 @@ impl Fx<'_> {
         let body = self.b.close();
         self.b.emit(Instr::Loop(BlockType::Empty, body));
     }
+}
+
+/// The memory access for a value of `repr`.
+fn mem(repr: Repr) -> Mem {
+    match repr {
+        Repr::I64 => Mem::I64,
+        Repr::F64 => Mem::F64,
+        _ => Mem::I32,
+    }
+}
+
+/// Which argument goes to which parameter: positional ones in order,
+/// labelled ones by name. The checker has made sure they keep the order
+/// of the parameters.
+fn match_args<'e>(names: &[&str], args: &'e [Arg]) -> Vec<Option<&'e Arg>> {
+    let mut out = vec![None; names.len()];
+    let mut next = 0;
+    for arg in args {
+        let at = match &arg.name {
+            None => next,
+            Some(label) => (next..names.len())
+                .find(|&i| names[i] == label.name)
+                .unwrap_or(next),
+        };
+        if let Some(slot) = out.get_mut(at) {
+            *slot = Some(arg);
+        }
+        next = at + 1;
+    }
+    out
 }
 
 /// Bits in an integer type.
@@ -264,16 +341,20 @@ impl<'a> Lowerer<'_, 'a> {
             .fn_info(id)
             .cloned()
             .expect("instance of a function");
-        let mut params = Vec::new();
-        if info.owner.is_some() && !info.is_static {
-            params.push(ValType::I32);
-        }
+        let self_repr = match self.self_ty(&info, &subst) {
+            Some(t) => self.repr(t),
+            None => Repr::Void,
+        };
+        let mut params: Vec<ValType> = self_repr.val().into_iter().collect();
         for p in &info.params {
             let t = self.concrete(p.ty, &subst);
             params.extend(self.repr(t).val());
         }
         let ret = self.concrete(info.ret, &subst);
-        let results: Vec<ValType> = self.repr(ret).val().into_iter().collect();
+        let mut results: Vec<ValType> = self.repr(ret).val().into_iter().collect();
+        if info.mutating {
+            results.extend(self_repr.val());
+        }
         let f = self.m.add_func(Func {
             name: info.name.clone(),
             params,
@@ -301,13 +382,28 @@ impl<'a> Lowerer<'_, 'a> {
             loops: Vec::new(),
             ret,
             file: info.file,
+            self_var: None,
+            mut_self: info.mutating,
+            owner: info.owner,
         };
-        let Some(body) = info.body.filter(|_| info.owner.is_none() && !info.throws) else {
-            // Methods and errors come in a later step (docs/STUBS.md).
+        let Some(body) = info.body.filter(|_| !info.throws) else {
+            // Errors come in a later step; a function without a body is a
+            // protocol requirement (docs/STUBS.md).
             self.not_yet(&f, info.span);
             return;
         };
         let mut index = 0;
+        if let Some(t) = self.self_ty(&info, &f.subst) {
+            let repr = self.repr(t);
+            if repr != Repr::Void {
+                f.self_var = Some(Var {
+                    local: 0,
+                    ty: t,
+                    repr,
+                });
+                index = 1;
+            }
+        }
         for p in &info.params {
             let t = self.concrete(p.ty, &f.subst);
             let repr = self.repr(t);
@@ -346,7 +442,20 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(l) = tmp {
             f.b.get(l);
         }
+        if let Some(s) = f.self_var.filter(|_| f.mut_self) {
+            f.b.get(s.local);
+        }
         f.b.emit(Instr::Return);
+    }
+
+    /// The type of `self` in a method, if it has one.
+    fn self_ty(&mut self, info: &FnInfo<'a>, subst: &HashMap<DeclId, TyId>) -> Option<TyId> {
+        let owner = info.owner.filter(|_| !info.is_static)?;
+        let t = match info.receiver {
+            Some(r) => r,
+            None => self_type(self.env, owner),
+        };
+        Some(self.concrete(t, subst))
     }
 
     /// Runs the defers and releases the variables of scope `depth`. The
@@ -685,14 +794,6 @@ impl<'a> Lowerer<'_, 'a> {
     }
 
     fn assign(&mut self, f: &mut Fx<'a>, target: &'a Expr, op: AssignOp, value: &'a Expr) {
-        let var = match &target.kind {
-            ExprKind::Ident(name) => f.lookup(name),
-            _ => None,
-        };
-        let Some(var) = var else {
-            self.not_yet(f, target.span);
-            return;
-        };
         let bin = match op {
             AssignOp::Set => None,
             AssignOp::Add => Some(BinOp::Add),
@@ -701,20 +802,394 @@ impl<'a> Lowerer<'_, 'a> {
             AssignOp::Div => Some(BinOp::Div),
             AssignOp::Rem => Some(BinOp::Rem),
         };
-        if bin.is_some() {
-            self.read_var(f, var);
-        }
-        let t = self.expr(f, value);
-        self.coerce(f, t, var.ty, value.span);
+        let Some(place) = self.place(f, Some(target)) else {
+            self.not_yet(f, target.span);
+            return;
+        };
+        let ty = self.place_ty(&place);
+        let Some(vt) = self.repr(ty).val() else {
+            self.end_place(f, &place);
+            return;
+        };
+        let v = f.b.local(vt);
         if let Some(bin) = bin {
-            self.arith(f, bin, var.ty, target.span);
-        }
-        if var.repr == Repr::Ptr {
+            self.take(f, &place);
+            let t = self.expr(f, value);
+            self.coerce(f, t, ty, value.span);
+            self.arith(f, bin, ty, target.span);
+            f.b.set(v);
+            self.put(f, &place, v, false);
+        } else {
+            let t = self.expr(f, value);
+            self.coerce(f, t, ty, value.span);
+            f.b.set(v);
             // The old value goes after the new one exists: `s = s + "x"`.
-            f.b.get(var.local);
+            self.put(f, &place, v, true);
+        }
+        self.end_place(f, &place);
+    }
+
+    fn place_ty(&self, p: &Place<'a>) -> TyId {
+        match p {
+            Place::Local(v) => v.ty,
+            Place::Field { slot, .. } => slot.ty,
+        }
+    }
+
+    /// Finds the place `target` names (`None`: `self`), evaluating the
+    /// instances on the way. Struct instances on the way are made unique,
+    /// so writing to them cannot be seen through other copies.
+    fn place(&mut self, f: &mut Fx<'a>, target: Option<&'a Expr>) -> Option<Place<'a>> {
+        let Some(target) = target else {
+            return f.self_var.map(Place::Local);
+        };
+        match &target.kind {
+            ExprKind::SelfRef => f.self_var.map(Place::Local),
+            ExprKind::Paren(inner) => self.place(f, Some(inner)),
+            ExprKind::Ident(name) => {
+                if let Some(v) = f.lookup(name) {
+                    return Some(Place::Local(v));
+                }
+                let sv = f.self_var?;
+                let slot = self.slot(sv.ty, name)?;
+                self.field_place(f, Place::Local(sv), slot)
+            }
+            ExprKind::Member(base, name) => {
+                let bt = self.type_at(f, base.span);
+                let slot = self.slot(bt, &name.name)?;
+                if self.is_class(bt) {
+                    // A class instance is shared; write into it directly.
+                    self.expr(f, base);
+                    let parent = f.b.local(ValType::I32);
+                    f.b.set(parent);
+                    return Some(Place::Field {
+                        parent,
+                        owned: true,
+                        unique: false,
+                        slot,
+                    });
+                }
+                let base_place = self.place(f, Some(base))?;
+                self.field_place(f, base_place, slot)
+            }
+            _ => None,
+        }
+    }
+
+    /// The field `slot` of the instance at `base`.
+    fn field_place(
+        &mut self,
+        f: &mut Fx<'a>,
+        base: Place<'a>,
+        slot: Slot<'a>,
+    ) -> Option<Place<'a>> {
+        let base_ty = self.place_ty(&base);
+        let class = self.is_class(base_ty);
+        if class {
+            // Our own reference to the shared instance.
+            match &base {
+                Place::Local(v) => self.read_var(f, *v),
+                Place::Field { parent, slot, .. } => {
+                    f.b.get(*parent);
+                    self.load_field(f, slot);
+                }
+            }
+        } else {
+            // Borrowed from `base`, which owns the unique block.
+            self.unique_at(f, &base, base_ty);
+        }
+        self.end_place(f, &base);
+        let parent = f.b.local(ValType::I32);
+        f.b.set(parent);
+        Some(Place::Field {
+            parent,
+            owned: class,
+            unique: !class,
+            slot,
+        })
+    }
+
+    /// Makes the struct block at `p` unique and leaves it on the stack
+    /// (borrowed: `p` still owns it).
+    fn unique_at(&mut self, f: &mut Fx<'a>, p: &Place<'a>, ty: TyId) {
+        let unique = self.type_fns(ty).unique;
+        let v = f.b.local(ValType::I32);
+        self.take(f, p);
+        f.b.call(unique);
+        f.b.tee(v);
+        self.put(f, p, v, false);
+    }
+
+    /// Moves the value out of the place, leaving it to be `put` back. A
+    /// field of a shared class instance cannot be moved: it is copied.
+    fn take(&mut self, f: &mut Fx<'a>, p: &Place<'a>) {
+        match p {
+            Place::Local(v) => f.b.get(v.local),
+            Place::Field {
+                parent,
+                unique,
+                slot,
+                ..
+            } => {
+                f.b.get(*parent);
+                if *unique && !slot.weak {
+                    f.b.load(mem(slot.repr), slot.offset);
+                } else {
+                    self.load_field(f, slot);
+                }
+            }
+        }
+    }
+
+    /// Stores the owned value in local `v` into the place; `release` says
+    /// whether the old value is still there (not taken) and must go.
+    fn put(&mut self, f: &mut Fx<'a>, p: &Place<'a>, v: u32, release: bool) {
+        match p {
+            Place::Local(var) => {
+                if release && var.repr == Repr::Ptr {
+                    f.b.get(var.local);
+                    f.b.call(self.rt.release);
+                }
+                f.b.get(v);
+                f.b.set(var.local);
+            }
+            Place::Field {
+                parent,
+                unique,
+                slot,
+                ..
+            } => {
+                let moved = *unique && !slot.weak && !release;
+                f.b.get(*parent);
+                f.b.get(v);
+                self.store_field(f, slot, !moved);
+            }
+        }
+    }
+
+    fn end_place(&mut self, f: &mut Fx<'a>, p: &Place<'a>) {
+        if let Place::Field {
+            parent,
+            owned: true,
+            ..
+        } = p
+        {
+            f.b.get(*parent);
             f.b.call(self.rt.release);
         }
-        f.b.set(var.local);
+    }
+
+    // ----- instances -----
+
+    fn is_class(&self, ty: TyId) -> bool {
+        match self.env.types.get(ty) {
+            Ty::Named(d, _) => self.env.ty_info(*d).is_some_and(|t| t.kind == Kind::Class),
+            _ => false,
+        }
+    }
+
+    /// The stored fields of a struct or class type, in order.
+    fn slots(&mut self, ty: TyId) -> Option<Vec<Slot<'a>>> {
+        let Ty::Named(decl, args) = self.env.types.get(ty).clone() else {
+            return None;
+        };
+        let info = self.env.ty_info(decl)?;
+        if !matches!(info.kind, Kind::Struct | Kind::Class) {
+            return None;
+        }
+        let subst: HashMap<DeclId, TyId> = info.generics.iter().copied().zip(args).collect();
+        let fields: Vec<_> = info
+            .fields
+            .iter()
+            .map(|fi| (fi.name.clone(), fi.ty, fi.weak, fi.init))
+            .collect();
+        let mut slots = Vec::new();
+        for (i, (name, t, weak, init)) in fields.into_iter().enumerate() {
+            let ty = self.concrete(t, &subst);
+            slots.push(Slot {
+                name,
+                ty,
+                repr: if weak { Repr::Ptr } else { self.repr(ty) },
+                weak,
+                offset: HEADER + SLOT * i as u32,
+                init,
+            });
+        }
+        Some(slots)
+    }
+
+    fn slot(&mut self, ty: TyId, name: &str) -> Option<Slot<'a>> {
+        self.slots(ty)?.into_iter().find(|s| s.name == name)
+    }
+
+    /// Replaces the borrowed instance on the stack by the field's value
+    /// (owned).
+    fn load_field(&mut self, f: &mut Fx<'a>, slot: &Slot<'a>) {
+        f.b.load(mem(slot.repr), slot.offset);
+        if slot.weak {
+            f.b.call(self.rt.weak_get);
+        } else if slot.repr == Repr::Ptr {
+            let v = f.b.local(ValType::I32);
+            f.b.tee(v);
+            f.b.get(v);
+            f.b.call(self.rt.retain);
+        }
+    }
+
+    /// Stores the owned value on top into the field of the borrowed
+    /// instance below it, releasing the old value if `release_old`.
+    fn store_field(&mut self, f: &mut Fx<'a>, slot: &Slot<'a>, release_old: bool) {
+        let Some(t) = slot.repr.val() else {
+            f.b.drop_value();
+            return;
+        };
+        let v = f.b.local(t);
+        let p = f.b.local(ValType::I32);
+        f.b.set(v);
+        f.b.set(p);
+        if slot.weak {
+            // A weak field holds the object's cell, not the object.
+            f.b.get(v);
+            f.b.call(self.rt.weak_of);
+            f.b.get(v);
+            f.b.call(self.rt.release);
+            f.b.set(v);
+        }
+        if release_old && slot.repr == Repr::Ptr {
+            f.b.get(p);
+            f.b.load(Mem::I32, slot.offset);
+            f.b.call(self.rt.release);
+        }
+        f.b.get(p);
+        f.b.get(v);
+        f.b.store(mem(slot.repr), slot.offset);
+    }
+
+    /// The drop and copy functions of a struct or class type, made on
+    /// first use.
+    fn type_fns(&mut self, ty: TyId) -> TypeFns {
+        if let Some(t) = self.type_fns.get(&ty) {
+            return *t;
+        }
+        let slots = self.slots(ty).unwrap_or_default();
+        let ptrs: Vec<u32> = slots
+            .iter()
+            .filter(|s| s.repr == Repr::Ptr)
+            .map(|s| s.offset)
+            .collect();
+        let size = SLOT as i32 * slots.len() as i32;
+        let drop = if ptrs.is_empty() {
+            -1
+        } else {
+            let mut b = FuncBuilder::new(&[ValType::I32], &[]);
+            for &o in &ptrs {
+                b.get(0);
+                b.load(Mem::I32, o);
+                b.call(self.rt.release);
+            }
+            let id = self.m.add_func(b.finish("drop", None));
+            self.m.table_index(id) as i32
+        };
+        // unique(p): p if it has one owner; else a copy that owns its own
+        // references, and p loses ours.
+        let mut b = FuncBuilder::new(&[ValType::I32], &[ValType::I32]);
+        let (rc, q) = (b.local(ValType::I32), b.local(ValType::I32));
+        b.get(0);
+        b.load(Mem::I32, RC);
+        b.tee(rc);
+        b.i32(1);
+        b.op(Op::I32LeU);
+        b.if_(|b| {
+            b.get(0);
+            b.emit(Instr::Return);
+        });
+        b.i32(size);
+        b.i32(drop);
+        b.call(self.rt.alloc);
+        b.tee(q);
+        b.i32(HEADER as i32);
+        b.op(Op::I32Add);
+        b.get(0);
+        b.i32(HEADER as i32);
+        b.op(Op::I32Add);
+        b.i32(size);
+        b.emit(Instr::MemoryCopy);
+        for &o in &ptrs {
+            b.get(q);
+            b.load(Mem::I32, o);
+            b.call(self.rt.retain);
+        }
+        b.get(0);
+        b.get(rc);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.store(Mem::I32, RC);
+        b.get(q);
+        let unique = self.m.add_func(b.finish("unique", None));
+        let fns = TypeFns { drop, unique };
+        self.type_fns.insert(ty, fns);
+        fns
+    }
+
+    /// `Type(field: value, ...)`: a new instance; fields without an
+    /// argument get their default, computed here (D20).
+    fn construct(&mut self, f: &mut Fx<'a>, ty: TyId, args: &'a [Arg], span: Span) -> TyId {
+        let Some(slots) = self.slots(ty) else {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        };
+        let (file, subst) = match self.env.types.get(ty).clone() {
+            Ty::Named(d, a) => {
+                let info = self.env.ty_info(d).expect("type");
+                (info.file, info.generics.iter().copied().zip(a).collect())
+            }
+            _ => (f.file, HashMap::new()),
+        };
+        let names: Vec<&str> = slots.iter().map(|s| s.name.as_str()).collect();
+        let given = match_args(&names, args);
+        let mut values = Vec::new();
+        for (slot, arg) in slots.iter().zip(given) {
+            let t = match (arg, slot.init) {
+                (Some(a), _) => self.expr(f, &a.value),
+                (None, Some(init)) => self.foreign(f, file, subst.clone(), init),
+                (None, None) => {
+                    self.zero(f, slot.ty);
+                    slot.ty
+                }
+            };
+            self.coerce(f, t, slot.ty, span);
+            let local = slot.repr.val().map(|vt| {
+                let l = f.b.local(vt);
+                f.b.set(l);
+                l
+            });
+            values.push(local);
+        }
+        let fns = self.type_fns(ty);
+        let p = f.b.local(ValType::I32);
+        f.b.i32(SLOT as i32 * slots.len() as i32);
+        f.b.i32(fns.drop);
+        f.b.call(self.rt.alloc);
+        f.b.set(p);
+        for (slot, v) in slots.iter().zip(values) {
+            if let Some(v) = v {
+                f.b.get(p);
+                f.b.get(v);
+                self.store_field(f, slot, false);
+            }
+        }
+        f.b.get(p);
+        ty
+    }
+
+    /// A constant declared in a type: `Rektangel.KANTER`.
+    fn member_const(&self, owner: DeclId, name: &str) -> Option<(FileId, &'a Expr)> {
+        let id = *self.env.ty_info(owner)?.members.get(name)?;
+        match self.env.decl(id) {
+            Decl::Const(c) => Some((c.file, c.value)),
+            _ => None,
+        }
     }
 
     fn read_var(&mut self, f: &mut Fx<'a>, var: Var) {
@@ -796,6 +1271,18 @@ impl<'a> Lowerer<'_, 'a> {
                 Types::prim(Prim::String)
             }
             ExprKind::Paren(inner) => self.expr(f, inner),
+            ExprKind::SelfRef => match f.self_var {
+                Some(v) => {
+                    self.read_var(f, v);
+                    v.ty
+                }
+                None => {
+                    self.not_yet(f, e.span);
+                    self.zero(f, ty);
+                    ty
+                }
+            },
+            ExprKind::Member(base, name) => self.member(f, base, name, ty),
             ExprKind::Ident(name) => self.ident(f, name, e.span, ty),
             ExprKind::Unary(op, inner) => self.unary(f, *op, inner, ty, e.span),
             ExprKind::Binary(op, a, b) => self.binary(f, *op, a, b, ty, e.span),
@@ -828,13 +1315,25 @@ impl<'a> Lowerer<'_, 'a> {
             self.read_var(f, var);
             return var.ty;
         }
-        let constant = self
-            .env
-            .globals
-            .get(name)
-            .and_then(|id| match self.env.decl(*id) {
-                Decl::Const(c) => Some((c.file, c.value)),
-                _ => None,
+        // A field of `self`, read without `self.`.
+        if let Some(sv) = f.self_var
+            && let Some(slot) = self.slot(sv.ty, name)
+        {
+            f.b.get(sv.local);
+            self.load_field(f, &slot);
+            return slot.ty;
+        }
+        let constant = f
+            .owner
+            .and_then(|o| self.member_const(o, name))
+            .or_else(|| {
+                self.env
+                    .globals
+                    .get(name)
+                    .and_then(|id| match self.env.decl(*id) {
+                        Decl::Const(c) => Some((c.file, c.value)),
+                        _ => None,
+                    })
             });
         match constant {
             // A constant's value is computed where it is used.
@@ -849,6 +1348,45 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
         }
+    }
+
+    /// `base.name`: a field, a property, or a constant of a type.
+    fn member(&mut self, f: &mut Fx<'a>, base: &'a Expr, name: &'a Ident, ty: TyId) -> TyId {
+        let key = (f.file, name.span.start, name.span.end);
+        if let Some(Res::Fn { id, subst }) = self.env.resolved.get(&key).cloned() {
+            return self.fn_call(f, name.span, Some(base), id, subst, &[], ty);
+        }
+        let bt = self.type_at(f, base.span);
+        if let Ty::Meta(t) = self.env.types.get(bt).clone() {
+            let found = match self.env.types.get(t) {
+                Ty::Named(d, _) => self.member_const(*d, &name.name),
+                _ => None,
+            };
+            return match found {
+                Some((file, value)) => {
+                    let v = self.foreign(f, file, HashMap::new(), value);
+                    self.coerce(f, v, ty, name.span);
+                    ty
+                }
+                None => {
+                    self.not_yet(f, name.span);
+                    self.zero(f, ty);
+                    ty
+                }
+            };
+        }
+        let Some(slot) = self.slot(bt, &name.name) else {
+            self.not_yet(f, name.span);
+            self.zero(f, ty);
+            return ty;
+        };
+        self.expr(f, base);
+        let p = f.b.local(ValType::I32);
+        f.b.tee(p);
+        self.load_field(f, &slot);
+        f.b.get(p);
+        f.b.call(self.rt.release);
+        slot.ty
     }
 
     /// Lowers an expression from another declaration (a constant's value,
@@ -1396,29 +1934,16 @@ impl<'a> Lowerer<'_, 'a> {
             .cloned();
         let ty = self.type_at(f, e.span);
         match res {
-            Some(Res::Fn { id, subst }) => {
-                let info = self.env.fn_info(id).cloned().expect("resolved function");
-                if info.owner.is_some() || info.throws || trailing.is_some() {
-                    self.not_yet(f, e.span);
-                    self.zero(f, ty);
-                    return ty;
-                }
-                let subst: HashMap<DeclId, TyId> = subst
-                    .into_iter()
-                    .map(|(k, v)| (k, self.concrete(v, &f.subst)))
-                    .collect();
-                let ret = self.concrete(info.ret, &subst);
-                self.arguments(f, &info.params, info.file, &subst, args);
-                if info.builtin {
-                    self.builtin(f, &info.name, &info.params, &subst, callee.span);
-                } else {
-                    let fid = self.instance(id, subst);
-                    f.b.call(fid);
-                }
-                if ret == Types::NEVER {
-                    f.b.trap();
-                }
-                ret
+            Some(Res::Fn { id, subst }) if trailing.is_none() => {
+                let receiver = match &callee.kind {
+                    ExprKind::Member(base, _) => Some(&**base),
+                    _ => None,
+                };
+                self.fn_call(f, e.span, receiver, id, subst, args, ty)
+            }
+            Some(Res::Construct(t)) if trailing.is_none() => {
+                let t = self.concrete(t, &f.subst);
+                self.construct(f, t, args, e.span)
             }
             Some(Res::Convert(to)) if args.len() == 1 => {
                 let to = self.concrete(to, &f.subst);
@@ -1441,6 +1966,94 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// A call of a function or method (also a property read, with no
+    /// arguments). `receiver` is the expression before the dot; a method
+    /// called without one works on `self`.
+    #[allow(clippy::too_many_arguments)]
+    fn fn_call(
+        &mut self,
+        f: &mut Fx<'a>,
+        span: Span,
+        receiver: Option<&'a Expr>,
+        id: DeclId,
+        subst: Vec<(DeclId, TyId)>,
+        args: &'a [Arg],
+        ty: TyId,
+    ) -> TyId {
+        let info = self.env.fn_info(id).cloned().expect("resolved function");
+        if info.throws {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        }
+        let subst: HashMap<DeclId, TyId> = subst
+            .into_iter()
+            .map(|(k, v)| (k, self.concrete(v, &f.subst)))
+            .collect();
+        let ret = self.concrete(info.ret, &subst);
+        let self_ty = self.self_ty(&info, &subst);
+        // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
+        let receiver = receiver.filter(|_| self_ty.is_some());
+        let mut place = None;
+        match self_ty {
+            None => {}
+            Some(_) if info.mutating => {
+                // The callee gets `self` and gives it back, maybe copied.
+                let Some(p) = self.place(f, receiver) else {
+                    self.not_yet(f, span);
+                    self.zero(f, ty);
+                    return ty;
+                };
+                self.take(f, &p);
+                place = Some(p);
+            }
+            Some(st) => match receiver {
+                Some(r) => {
+                    let t = self.expr(f, r);
+                    self.coerce(f, t, st, r.span);
+                }
+                None => match f.self_var {
+                    Some(v) => self.read_var(f, v),
+                    None => self.not_yet(f, span),
+                },
+            },
+        }
+        // Builtins take `self` owned; Varde methods borrow it.
+        let borrowed = match self_ty {
+            Some(st) if !info.builtin && !info.mutating && self.repr(st) == Repr::Ptr => {
+                let s = f.b.local(ValType::I32);
+                f.b.tee(s);
+                Some(s)
+            }
+            _ => None,
+        };
+        self.arguments(f, &info.params, info.file, &subst, args);
+        if info.builtin {
+            let owner = info.owner.map(|o| self.env.name_of(o)).unwrap_or_default();
+            self.builtin(f, &owner, &info.name, self_ty, &info.params, &subst, span);
+        } else {
+            let fid = self.instance(id, subst);
+            f.b.call(fid);
+        }
+        if let Some(p) = place {
+            let st = self.place_ty(&p);
+            if let Some(vt) = self.repr(st).val() {
+                let v = f.b.local(vt);
+                f.b.set(v);
+                self.put(f, &p, v, false);
+            }
+            self.end_place(f, &p);
+        }
+        if let Some(s) = borrowed {
+            f.b.get(s);
+            f.b.call(self.rt.release);
+        }
+        if ret == Types::NEVER {
+            f.b.trap();
+        }
+        ret
+    }
+
     /// Evaluates the arguments in parameter order, filling in defaults at
     /// the caller (D20).
     fn arguments(
@@ -1451,61 +2064,120 @@ impl<'a> Lowerer<'_, 'a> {
         subst: &HashMap<DeclId, TyId>,
         args: &'a [Arg],
     ) {
-        let default = |this: &mut Self, f: &mut Fx<'a>, j: usize| {
-            let pty = this.concrete(params[j].ty, subst);
-            match params[j].default {
-                Some(d) => {
-                    let t = this.foreign(f, file, subst.clone(), d);
-                    this.coerce(f, t, pty, d.span);
-                }
-                None => this.zero(f, pty),
-            }
-        };
-        let mut next = 0;
-        for arg in args {
-            let at = match &arg.name {
-                None => next,
-                Some(label) => (next..params.len())
-                    .find(|&i| params[i].name == label.name)
-                    .unwrap_or(next),
-            };
-            for j in next..at {
-                default(self, f, j);
-            }
-            let Some(p) = params.get(at) else { break };
+        let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
+        for (p, arg) in params.iter().zip(match_args(&names, args)) {
             let pty = self.concrete(p.ty, subst);
-            let t = self.expr(f, &arg.value);
-            self.coerce(f, t, pty, arg.value.span);
-            next = at + 1;
-        }
-        for j in next..params.len() {
-            default(self, f, j);
+            let t = match (arg, p.default) {
+                (Some(a), _) => self.expr(f, &a.value),
+                (None, Some(d)) => self.foreign(f, file, subst.clone(), d),
+                (None, None) => {
+                    self.zero(f, pty);
+                    pty
+                }
+            };
+            self.coerce(
+                f,
+                t,
+                pty,
+                arg.map_or(Span { start: 0, end: 0 }, |a| a.value.span),
+            );
         }
     }
 
-    /// A library function the compiler implements; its arguments are on
-    /// the stack.
+    /// A library function the compiler implements. `self` (if any) and
+    /// the arguments are on the stack, owned; it leaves the result.
+    #[allow(clippy::too_many_arguments)]
     fn builtin(
         &mut self,
         f: &mut Fx<'a>,
+        owner: &str,
         name: &str,
+        self_ty: Option<TyId>,
         params: &[ParamInfo<'a>],
         subst: &HashMap<DeclId, TyId>,
         span: Span,
     ) {
-        match name {
-            "print" => {
-                let s = f.b.local(ValType::I32);
-                f.b.tee(s);
-                f.b.call(self.rt.print);
-                f.b.get(s);
-                f.b.call(self.rt.release);
+        // Consumes the string on the stack after `use_it` has borrowed it.
+        let with_str = |this: &mut Self, f: &mut Fx<'a>, use_it: &dyn Fn(&mut FuncBuilder, u32)| {
+            let s = f.b.local(ValType::I32);
+            f.b.set(s);
+            use_it(&mut f.b, s);
+            f.b.get(s);
+            f.b.call(this.rt.release);
+        };
+        match (owner, name) {
+            ("", "print") => {
+                let print = self.rt.print;
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.call(print);
+                });
+            }
+            ("String", "antall") => {
+                let chars = self.rt.str_chars;
+                with_str(self, f, &|b, s| {
+                    b.get(s);
+                    b.call(chars);
+                });
+            }
+            ("String", "erTom") => with_str(self, f, &|b, s| {
+                b.get(s);
+                b.load(Mem::I32, varde_rt::layout::STR_LEN);
+                b.op(Op::I32Eqz);
+            }),
+            ("Float", "sqrt") => f.b.op(Op::F64Sqrt),
+            ("Float", "somInt") => f.b.op(Op::I64TruncF64S),
+            ("Float", "avrundet") => {
+                // Halves away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
+                let (x, t) = (f.b.local(ValType::F64), f.b.local(ValType::F64));
+                f.b.tee(x);
+                f.b.op(Op::F64Trunc);
+                f.b.tee(t);
+                f.b.get(x);
+                f.b.get(t);
+                f.b.op(Op::F64Sub);
+                f.b.op(Op::F64Abs);
+                f.b.f64(0.5);
+                f.b.op(Op::F64Ge);
+                f.b.if_(|b| {
+                    b.get(t);
+                    b.f64(1.0);
+                    b.f64(-1.0);
+                    b.get(x);
+                    b.f64(0.0);
+                    b.op(Op::F64Ge);
+                    b.emit(Instr::Select);
+                    b.op(Op::F64Add);
+                    b.set(t);
+                });
+                f.b.drop_value();
+                f.b.get(t);
+            }
+            ("Int", "somFloat") => f.b.op(Op::F64ConvertI64S),
+            ("Int", "absolutt") => {
+                // 0 - x for negative x, which traps for Int.min.
+                let x = f.b.local(ValType::I64);
+                f.b.tee(x);
+                f.b.i64(0);
+                f.b.op(Op::I64LtS);
+                f.b.open();
+                f.b.i64(0);
+                f.b.get(x);
+                f.b.call(self.rt.sub_ovf);
+                let then = f.b.close();
+                f.b.open();
+                f.b.get(x);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I64), then, els));
             }
             _ => {
                 self.not_yet(f, span);
                 for p in params.iter().rev() {
                     let t = self.concrete(p.ty, subst);
                     self.discard(f, t);
+                }
+                if let Some(st) = self_ty {
+                    self.discard(f, st);
                 }
             }
         }

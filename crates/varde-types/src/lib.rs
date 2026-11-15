@@ -9,7 +9,7 @@ mod exhaust;
 mod expr;
 pub mod ty;
 
-pub use check::{Checked, USER, check_program, std_file};
+pub use check::{Checked, USER, check_program, self_type, std_file};
 
 /// How far `candidate` is from `word`, if it is close enough to suggest.
 /// The length check comes first, so a very long misspelled name costs

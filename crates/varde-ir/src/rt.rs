@@ -42,6 +42,8 @@ pub struct Rt {
     pub sub_ovf: FuncId,
     pub mul_ovf: FuncId,
     pub live_count: FuncId,
+    pub weak_of: FuncId,
+    pub weak_get: FuncId,
     true_str: u32,
     false_str: u32,
     pub empty_str: u32,
@@ -127,6 +129,8 @@ impl Rt {
             sub_ovf: placeholder(m, "rt_sub_ovf"),
             mul_ovf: placeholder(m, "rt_mul_ovf"),
             live_count: placeholder(m, "rt_live"),
+            weak_of: placeholder(m, "rt_weak_of"),
+            weak_get: placeholder(m, "rt_weak_get"),
             true_str,
             false_str,
             empty_str,
@@ -167,6 +171,8 @@ impl Rt {
         Self::put(m, self.add_ovf, Self::ovf_fn("rt_add_ovf", Op::I64Add));
         Self::put(m, self.sub_ovf, Self::ovf_fn("rt_sub_ovf", Op::I64Sub));
         Self::put(m, self.mul_ovf, Self::mul_ovf_fn());
+        Self::put(m, self.weak_of, self.weak_of_fn());
+        Self::put(m, self.weak_get, self.weak_get_fn());
         let mut b = FuncBuilder::new(&[], &[I32]);
         b.global_get(self.live);
         Self::put(
@@ -174,6 +180,52 @@ impl Rt {
             self.live_count,
             b.finish("rt_live", Some(varde_rt::LIVE_EXPORT)),
         );
+    }
+
+    /// `weak_of(object) -> cell`: the object's weak cell (+1), made on
+    /// first use, or 0 for nil. The cell's one slot points at the object
+    /// without owning it; `free` clears it.
+    fn weak_of_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let cell = b.local(I32);
+        b.get(0);
+        b.if_(|b| {
+            b.get(0);
+            b.load(Mem::I32, WEAK);
+            b.tee(cell);
+            b.op(Op::I32Eqz);
+            b.if_(|b| {
+                // The object holds the first reference to its cell.
+                b.i32(8);
+                b.i32(-1);
+                b.call(self.alloc);
+                b.tee(cell);
+                b.get(0);
+                b.store(Mem::I32, HEADER);
+                b.get(0);
+                b.get(cell);
+                b.store(Mem::I32, WEAK);
+            });
+            b.get(cell);
+            b.call(self.retain);
+        });
+        b.get(cell);
+        b.finish("rt_weak_of", None)
+    }
+
+    /// `weak_get(cell) -> object`: the object (+1), or 0 once it is gone.
+    fn weak_get_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let obj = b.local(I32);
+        b.get(0);
+        b.if_(|b| {
+            b.get(0);
+            b.load(Mem::I32, HEADER);
+            b.tee(obj);
+            b.call(self.retain);
+        });
+        b.get(obj);
+        b.finish("rt_weak_get", None)
     }
 
     /// `alloc(payload_bytes, drop_index) -> block`, zeroed, count 1.
