@@ -200,6 +200,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "varde-wasm"
+version = "0.0.0"
+dependencies = [
+ "varde-cli",
+]
+
+[[package]]
 name = "varde-wasmgen"
 version = "0.0.0"
 dependencies = [

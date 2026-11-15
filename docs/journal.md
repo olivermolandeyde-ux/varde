@@ -116,3 +116,9 @@
 - `just ci` grønn: 44 testsuitter, 170 tester (6 ignorert: benchmarkene og million-primtallene tas av `just ci`), fuzz med 300 000 mutasjoner, `no_std`-bygg for begge arkitekturer.
 - Rapport `docs/reports/v5.md`: karakter 5 på alt utenom oppgave 8 (avbrytelse av oppgaver, utsatt til V6 etter D35).
 - Merknad til neste runde: `--enhet` er ikke et flagg; `varde build` bruker `--unit`. Norske alias for flagg finnes ikke.
+
+## 2026-11-15 – V6 Egen WASM-motor (del 1)
+- Ny krate `varde-wasm`: `no_std` + `alloc`, ingen avhengigheter, bygger for `x86_64-unknown-none` og `aarch64-unknown-none` (lagt inn i `just nostd`). Dekoderen (D36, D37) leser magi, versjon, alle seksjoner (type, import, func, table, memory, global, export, start, element, code, data, data count) og hele MVP-instruksjonssettet pluss fortegnsutvidelse, `trunc_sat` og bulk-minne. Navn og datasegmenter lånes fra inndataene; hver feil bærer absolutt byte-posisjon.
+- Tre feil underveis, alle funnet av testene: (1) versjonsfeltet ble lest som LEB128, men det er fire rå byte, så alle seksjoner ble forskjøvet med tre; (2) hver del-leser startet på 0, så feil i en seksjon pekte på byte 0 – leserne bærer nå en absolutt base; (3) fortegnssjekken i LEB128 brukte en maske som tok med fortsettelsesbiten, så fem-bytes negative tall (`-1` = `ff ff ff ff 7f`) ble avvist.
+- Tester i `crates/varde-wasm/tests/decode.rs`: hello world (import `tindr.log_write`, `memory` og `main` eksportert), alle 50+ kjøretestene, alle hovedeksemplene, ugyldige moduler med riktig `ErrorKind`, alle prefikser av en modul, 20 000 mutasjoner og 20 000 tilfeldige bytelister – ingen krasj, og alt som dekodes har like mange funksjoner som kropper.
+- `just check` grønn med den nye kraten; milepælens oppgave 1 og 2 er krysset av.

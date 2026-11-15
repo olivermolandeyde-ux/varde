@@ -15,6 +15,7 @@ varde-types = { path = "crates/varde-types" }
 varde-ir = { path = "crates/varde-ir" }
 varde-wasmgen = { path = "crates/varde-wasmgen" }
 varde-rt = { path = "crates/varde-rt" }
+varde-wasm = { path = "crates/varde-wasm" }
 varde-host-mock = { path = "crates/varde-host-mock" }
 wasmi = "2.0.0"
 

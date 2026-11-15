@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V6 WASM-motor (V0–V5 er ferdige og tagget)
-- **Oppgave:** lag `docs/milestones/v6.md` fra roadmap i `AGENTS.md`, deretter første oppgave der
-- **Sist gjort:** V5 ferdig og tagget `v5`: kontrakt 0.3 er låst og implementert i mock-verten; apper tegner UI-treet, `async`/`await` suspenderer ekte, tjenester tar meldinger med supervisjon, og blokkerende kall (`sov`, `lesAltNå`) virker i tjenester. 170 tester, fuzz, benchmarks og `just ci` grønne (`docs/reports/v5.md`). Underveis fant fuzzeren at `weak` på et tall-felt ga ugyldig WASM; det er nå en typesjekkfeil (E1131) med test.
-- **Neste steg:** gren `v6`. Les roadmapen for V6: egen WASM-motor (`varde-wasm`, `no_std`): dekoder, validator og tolk, som skal kjøre de offisielle WASM-spesifikasjonstestene og overta for `wasmi` i testene. Kjente hull å ta med: avbrytelse av oppgaver (først når egen kjøretid finnes, D35), media-koblingen (`api/media.vapi`), og `wasmi`-avhengigheten i `varde-host-mock`.
+- **Milepæl:** V6 Egen WASM-motor (V0–V5 er ferdige og tagget)
+- **Oppgave:** 3 i `docs/milestones/v6.md`: offisiell `.wast`-leser og testkorpus i `tests/spec/`
+- **Sist gjort:** Kraten `varde-wasm` er opprettet (`no_std` + `alloc`, ingen avhengigheter) med dekoder for hele binærformatet: alle seksjoner, alle MVP-instruksjoner, fortegnsutvidelse, bulk-minne, LEB128 og feil med byte-posisjon. Fem tester: hello world, alle kjøretestene, alle hovedeksemplene, ødelagte moduler, og 20 000 muterte + 20 000 tilfeldige inndata uten krasj. Bygger for `x86_64-unknown-none` og `aarch64-unknown-none` (`just nostd`).
+- **Neste steg:** Task 3: legg den offisielle `.wast`-korpusen i `tests/spec/`, skriv vår egen leser for `.wast`/assertions (D40), og la `assert_malformed`/`assert_invalid` kjøre først. Deretter validator (task 4) og tolk (task 5). Kjente hull: `varde-wasm` dekoder bare MVP-pluss sign-extension og bulk-minne (ingen referansetyper, SIMD eller multi-memory); det er med vilje og står i milepælen.
 - **Blokkert:** ingenting
 
 ## Husk
@@ -13,5 +13,6 @@ STATUS: CONTINUE
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
 - `just ci` tar ca. 10 minutter; kjør den i bakgrunnen og les `/tmp`-loggen. Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- WASM-formatfeller som kostet en runde i V6: versjonsfeltet er fire rå byte (ikke LEB128), og hver del-leser må bære en absolutt base-offset, ellers peker alle feil på byte 0.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

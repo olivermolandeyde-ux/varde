@@ -116,6 +116,26 @@ WASM har ingen koroutiner, så en `async fn` kompileres slik at den kan stoppe o
 ## D32 – Meldinger til tjenester
 En melding er en forespørsel over en `Gate`: meldingsnummer (i32) og argumentene i et enkelt binært format uten typetegn (begge sider kjenner typene): heltall 8 byte i små-ende, `Float` 8 byte, `Bool` og `Char` 4 byte, tekst som 4 byte lengde + UTF-8, lister og ordbøker som 4 byte antall + elementene, structs og tupler felt for felt, enum som 4 byte tilfelle + feltene, valgfri verdi som 1 byte (0/1) + verdien, håndtak via `gate_attach` (nummeret i strømmen). Svaret har samme format med en statusbyte først (0 = ok, ellers feilkode; ved feil kastet av tjenesten følger feilen som protokollverdi-tilfelle). Tjenesten tar én melding om gangen, også når en melding venter på `await`.
 
+## D36 – Dekoderen leser binærformatet uten å kopiere
+WebAssembly-formatet er lengdeprefikset og kan leses forfra og bakover uten å gjette. Alternativer: (a) dekode til en egen eid representasjon med kopierte navn og kode, (b) låne skiver av inndataene (`&'a [u8]`, `&'a str`) og bare samle indekser og immediate-verdier, (c) bruke en tredjepartsdekoder.
+Valg: **(b)**. En modul er uforanderlig når den er lastet, så lån koster ingenting og sparer minne i Tindr. Hver feil bærer byte-posisjonen (`offset`) og en `ErrorKind`, og alle lengder sjekkes mot det som er igjen før noe allokeres, så en ondartet modul ikke kan få oss til å reservere minne. (a) dobler minnebruken uten å gjøre noe enklere. (c) bryter originalitetskravet.
+
+## D37 – Instruksjoner avkodes én gang, med immediate-verdier
+Alternativer: (a) en enum med én variant per opcode (rundt 200 varianter), (b) én enum med de strukturelle variantene og numeriske operasjoner som en validert opcode (`Num(NumOp)`), (c) beholde bytes og tyde dem under kjøring.
+Valg: **(b)**. Kontrollflyt, kall, lokale/globale, minne og konstanter trenger hver sin form uansett; de 128 numeriske operasjonene (0x45–0xC4) har samme form (ingen immediate) og får type og semantikk i validatoren og tolken. (c) gjør tolken treg og feilutsatt. (a) gir mye repetisjon uten å gi noe, siden validatoren uansett må ha en tabell per opcode.
+
+## D38 – Validator først, så tolk, uten vertsrekursjon
+Alternativer: (a) validere og kjøre i ett gjennomløp, (b) validere hele modulen ved lasting og så tolke den validerte listen, (c) ikke validere, og la tolken oppdage feil underveis.
+Valg: **(b)**. Tindr skal ikke kjøre en modul som ikke er gyldig, og en modul lastes én gang men kjøres mange ganger. Tolken bruker en egen stakk for kallrammer, så dyp rekursjon gir en vekst som kan måles og stoppes, ikke vertsstack. (a) gir dårligere feil (først ved kjøring) og blander to ansvar. (c) gjør «gyldig modul» udefinert og gir feller der spesifikasjonen krever avvisning.
+
+## D39 – Vertsgrensen som trait i motoren
+`varde-wasm` skal ikke kjenne Tindr. Alternativer: (a) motoren tar en funksjonspeker per import, (b) motoren tar en `Host`-trait med importoppslag og minnetilgang, (c) hver bruker limer inn sin egen importtabell i kopiert motorkode.
+Valg: **(b)**. `varde-host-mock` og Tindr implementerer samme trait; testene bruker den ekte vertskoden fra V5, så det som testes er kontrakten, ikke en attrap. (a) gir én peker per import og ingen sted å holde tilstand. (c) er kopiering.
+
+## D40 – Offisielle spesifikasjonstester uten tredjepart
+Roadmapen krever at de offisielle WASM-spesifikasjonstestene passerer. De ligger som `.wast` (WAT med assertions). Alternativer: (a) en tredjeparts `.wast`-leser, (b) skrive egen leser og eget WAT-skript i testkoden (std, ikke i kraten), (c) bare bruke modulene Varde selv lager.
+Valg: **(b)**. Korpusen er ren testdata, som `docs/third-party.md` fører opp med lisens; leseren er vår egen, i testkoden, og dekker bare det korpusen bruker (`module`, `assert_return`, `assert_trap`, `assert_invalid`, `assert_malformed`, `invoke`, `register`). (a) bryter originalitetskravet for kode vi leser og lærer av. (c) gir ingen uavhengig sjekk av validatoren og tolken.
+
 ## D34 – Blokkerende vertsfunksjoner og hvordan de feiler
 En `blocking fn` i kontrakten returnerer når den er ferdig, uten `resume`, så den har ingen statuskanal som `async fn`. Alternativer: (a) et eget feilregister i modulen som verten skriver til, (b) negative resultater der `-status` er feilkoden, (c) blokkerende funksjoner kan ikke feile.
 Valg: **(b)**. Det krever ingen ekstra eksport og ingen delt tilstand, og `file_size_now`/`file_read_now` (kontrakt 0.3) bruker det: et negativt resultat er `-status`, med samme koder som `resume`. Da blir `VertsFeil` den samme feilen uansett om kallet var asynkront eller blokkerende, og `try fil.lesAltNå()` kaster `finnesIkke` når filen mangler. (c) er uærlig: en fil kan mangle. (a) ville gjort verten avhengig av rekkefølgen mellom to kall.
