@@ -3,7 +3,7 @@ STATUS: CONTINUE
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 godt i gang
 - **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64`, `f32` og `copysign` (D49–D50, D54), vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: koblingen mot `varde-wasm`-instansen. `ceil`/`floor`/`trunc`/`nearest` og resten av `f32`-konverteringene står i `docs/STUBS.md`
 - **Sist gjort:** `f32` og `copysign` er kodet på begge arkitekturer (D54) med tre nye tester på hver backend; 75 tester i `varde-aot` grønne, clippy `-D warnings` og `just nostd` grønne. Tidligere i runden: tallkonverteringene (D53) og API-filene bumpet fra kontrakt 0.3 til 0.5, så `all_api_files_parse` er grønn
-- **Neste steg:** `ceil`/`floor`/`trunc`/`nearest`, `promote`/`demote` og `f32`-konverteringene (D54), deretter koblingen til `varde-wasm`-instansen og spec-korpuset (oppgave 8)
+- **Neste steg:** driveren i oppgave 7 (kjør en kompilert modul mot `varde-wasm`-instansen), så `ceil`/`floor`/`trunc`/`nearest`, `promote`/`demote` og `f32`-konverteringene, deretter spec-korpuset (oppgave 8). Deloppgavene og statusen står i `docs/milestones/v7.md`
 - **Blokkert:** ingenting
 
 ## Husk
