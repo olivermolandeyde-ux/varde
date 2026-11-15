@@ -215,7 +215,8 @@ app Klient {
         .add_service("Rekke", &service, &[Handle::Clock], Restart::Never)
         .expect("service starts");
     let client = varde_cli::compile_unit(src, Some("Klient")).unwrap_or_else(|e| panic!("{e:?}"));
-    let mut a = App::load_in(&world, &client, true, &[Handle::Gate("Rekke".into())]).expect("loads");
+    let mut a =
+        App::load_in(&world, &client, true, &[Handle::Gate("Rekke".into())]).expect("loads");
     a.start().expect("starts");
     a.press("Sakte").unwrap();
     a.press("Raskt").unwrap();
@@ -253,7 +254,8 @@ app K {
         .add_service("Sover", &service, &[Handle::Clock], Restart::Never)
         .expect("service starts");
     let client = varde_cli::compile_unit(src, Some("K")).unwrap_or_else(|e| panic!("{e:?}"));
-    let mut a = App::load_in(&world, &client, true, &[Handle::Gate("Sover".into())]).expect("loads");
+    let mut a =
+        App::load_in(&world, &client, true, &[Handle::Gate("Sover".into())]).expect("loads");
     a.start().expect("starts");
     a.press("Sov").unwrap();
     a.settle().unwrap();

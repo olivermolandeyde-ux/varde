@@ -1498,7 +1498,11 @@ impl<'a> Lowerer<'_, 'a> {
         let ExprKind::Call { args, .. } = &inner.kind else {
             return None;
         };
-        let Some(Res::Fn { id, .. }) = self.env.resolved.get(&(f.file, inner.span.start, inner.span.end)) else {
+        let Some(Res::Fn { id, .. }) =
+            self.env
+                .resolved
+                .get(&(f.file, inner.span.start, inner.span.end))
+        else {
             return None;
         };
         let info = self.env.fn_info(*id)?;
@@ -1508,7 +1512,14 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `await første(a, b)`: whichever task is done first gives its value,
     /// as `.venstre` or `.høyre`.
-    fn await_first(&mut self, f: &mut Fx<'a>, whole: Span, a: &'a Expr, b: &'a Expr, ty: TyId) -> TyId {
+    fn await_first(
+        &mut self,
+        f: &mut Fx<'a>,
+        whole: Span,
+        a: &'a Expr,
+        b: &'a Expr,
+        ty: TyId,
+    ) -> TyId {
         let ctx = f.async_ctx.clone().expect("async");
         let Some(&k) = ctx.numbers.get(&(whole.start, whole.end)) else {
             self.not_yet(f, whole);
@@ -1589,7 +1600,9 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(index);
         f.b.store(Mem::I32, HEADER);
         for (case, (_, fields)) in cases.iter().enumerate() {
-            let Some((_, ft)) = fields.first() else { continue };
+            let Some((_, ft)) = fields.first() else {
+                continue;
+            };
             let r = self.repr(*ft);
             f.b.get(index);
             f.b.i32(case as i32);

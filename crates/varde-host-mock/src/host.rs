@@ -1110,6 +1110,10 @@ impl App {
     /// A request for a service arrives: it gets room through `alloc`, the
     /// bytes, and a call of `gate_message`.
     fn deliver_request(&mut self, request: i32, bytes: &[u8]) -> R<()> {
+        // A service may block: every message gets a big budget of its own.
+        self.store
+            .set_fuel(crate::SERVICE_FUEL)
+            .map_err(|e| e.to_string())?;
         let gate = self
             .store
             .data_mut()

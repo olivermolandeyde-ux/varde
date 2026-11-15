@@ -29,7 +29,7 @@ fn every_checker_message_is_in_the_catalogue() {
         "import a\nfn main() {}",
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
-        "fn main() { let t = spawn { 1 } }",
+        "async fn g() -> Int { 1 }\nasync fn f() { while (await g()) > 5 { } }\napp A { vis { Kolonne { Knapp(\"x\") { await f() } } } }",
         "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
     ];
     for src in programs {

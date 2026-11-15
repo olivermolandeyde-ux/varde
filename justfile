@@ -26,5 +26,9 @@ fuzz iters="300000":
 bench:
     {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
 
-# everything + fuzz smoke test + benchmarks
-ci: test fuzz bench
+# tests that are too slow for every run
+slow:
+    {{t}} 600 cargo test --release -q -p varde-cli --test host_examples -- --ignored
+
+# everything + fuzz smoke test + benchmarks + slow tests
+ci: test fuzz bench slow
