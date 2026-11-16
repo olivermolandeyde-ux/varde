@@ -352,3 +352,11 @@ De to siste programmene hang sammen. `text_methods` ga `Int("42") == 1` og `prot
 `protocols` brukte den samme parsingen til å regne ut hvor mye minne den trengte; med speilvendt resultat ble `ok`-flagget brukt som størrelse, og modulen bad om 24 575 sider og gikk i sin egen `unreachable`-gren. Driveren reserverer nå 256 MiB `mmap` (kernel gir nullsider ved første berøring) i stedet for en `Vec`, så vekst ikke flytter basen.
 
 Alle 40 kjøretestene gir nå samme logg gjennom AOT som i tolken, og testen er ikke lenger `#[ignore]`-merket. Igjen før oppgave 8: de samme opkodene på x86-64 og en x86-vei i driveren.
+
+## 2026-11-16 – x86-64 tar igjen ARM64
+
+x86-64 fikk de opkodene ARM64 alt hadde: `i32`/`i64.extend8_s`/`extend16_s`/`extend32_s` (`0F BE`/`0F BF`/`0x63`, som emulatoren alt leste), `f32.demote_f64` og `f64.promote_f32` (`cvtsd2ss`/`cvtss2sd`, `F2`/`F3 0F 5A`), `select` med flyttall (en grein i stedet for `cmov` gjennom heltallsregistrene) og `ceil`/`floor`/`trunc`/`nearest` med SSE4.1 `roundss`/`roundsd` (`66`/`F3 0F 3A 0A/0B` med modus 0–3).
+
+Emulatoren lærte `0F 5A` (begge retninger) og `0F 3A` med `roundss`/`roundsd`; avrundingen bruker `f64::round_ties_even`, `floor`, `ceil` og `trunc`. Tre nye tester i `tests/emu.rs` beviser det: `sign_extensions_narrow_the_value`, `demote_and_promote_round_trip`, `select_picks_a_float_by_condition` og `the_rounding_modes_round_to_integral_values` — 34 tester i emulatoren, alle grønne.
+
+Igjen før spec-korpuset: driveren kjører bare native ARM64-kode, så x86 må kjøres gjennom emulatoren for at korpuset skal kunne kjøres på begge arkitekturer.

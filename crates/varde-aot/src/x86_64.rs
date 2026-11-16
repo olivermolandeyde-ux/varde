@@ -285,6 +285,49 @@ impl Asm {
         self.modrm_mem(dst, base, disp);
     }
 
+    fn movsx_rr(&mut self, dst: u8, src: u8, bytes: u8, w: bool) {
+        self.rex(w, dst, src);
+        self.emit(0x0F);
+        self.emit(if bytes == 1 { 0xBE } else { 0xBF });
+        self.modrm_rr(dst, src);
+    }
+
+    fn movsxd_rr(&mut self, dst: u8, src: u8) {
+        self.rex(true, dst, src);
+        self.emit(0x63);
+        self.modrm_rr(dst, src);
+    }
+
+    /// `cvtss2sd`: widen a single to a double.
+    fn cvtss2sd(&mut self, dst: u8, src: u8) {
+        self.emit(0xF3);
+        self.rex(false, dst, src);
+        self.emit(0x0F);
+        self.emit(0x5A);
+        self.modrm_rr(dst, src);
+    }
+
+    /// `cvtsd2ss`: narrow a double to a single.
+    fn cvtsd2ss(&mut self, dst: u8, src: u8) {
+        self.emit(0xF2);
+        self.rex(false, dst, src);
+        self.emit(0x0F);
+        self.emit(0x5A);
+        self.modrm_rr(dst, src);
+    }
+
+    /// `roundss`/`roundsd`: round to an integral float with the given imm8
+    /// mode (0 nearest with ties to even, 1 down, 2 up, 3 towards zero).
+    fn round(&mut self, single: bool, dst: u8, src: u8, mode: u8) {
+        self.emit(if single { 0xF3 } else { 0x66 });
+        self.rex(false, dst, src);
+        self.emit(0x0F);
+        self.emit(0x3A);
+        self.emit(if single { 0x0A } else { 0x0B });
+        self.modrm_rr(dst, src);
+        self.emit(mode);
+    }
+
     fn setcc(&mut self, cc: u8) {
         self.emit(0x0F);
         self.emit(0x90 + cc);
@@ -804,7 +847,20 @@ fn encode_inst(
         Op::Num(op) => encode_num(asm, ctx, inst, *op)?,
         Op::Select => {
             if ctx.is_float(inst.dst[0]) {
-                return Err(Unsupported::new("a float select"));
+                // The float values never leave their registers: a branch picks
+                // the one the condition asks for.
+                let cond = ctx.read(asm, inst.src[2], RAX);
+                asm.alu_imm8(7, cond, 0, false); // cmp cond, 0
+                let from_b = asm.label();
+                let done = asm.label();
+                asm.jcc_label(0x4, from_b); // JE: the condition is zero
+                ctx.read_float(asm, inst.src[0], XMM_A);
+                asm.jmp_label(done);
+                asm.place(from_b);
+                ctx.read_float(asm, inst.src[1], XMM_A);
+                asm.place(done);
+                ctx.write_float(asm, inst.dst[0], XMM_A);
+                return Ok(());
             }
             let wide = ctx.wide(inst.dst[0]);
             let a = ctx.read(asm, inst.src[0], RAX);
@@ -959,6 +1015,19 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
             asm.mov_rr(RAX, a, false);
             ctx.write(asm, dst, RAX);
         }
+        // The sign extensions: 8 and 16 bits sign-extend into the target
+        // width, and 32 into 64 with `movsxd`.
+        0xC0..=0xC3 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            let bytes = if op == 0xC0 || op == 0xC2 { 1 } else { 2 };
+            asm.movsx_rr(RAX, a, bytes, op == 0xC2 || op == 0xC3);
+            ctx.write(asm, dst, RAX);
+        }
+        0xC4 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.movsxd_rr(RAX, a);
+            ctx.write(asm, dst, RAX);
+        }
         _ => return Err(Unsupported::new("this numeric operation")),
     }
     Ok(())
@@ -1083,6 +1152,17 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             }
             ctx.write_float(asm, dst, XMM_A);
         }
+        // The width conversions stay in the float registers.
+        0xB6 => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            asm.cvtsd2ss(XMM_A, XMM_A);
+            ctx.write_float(asm, dst, XMM_A);
+        }
+        0xBB => {
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            asm.cvtss2sd(XMM_A, XMM_A);
+            ctx.write_float(asm, dst, XMM_A);
+        }
         // i64.reinterpret_f64 and f64.reinterpret_i64 are bit moves.
         0xBD => {
             ctx.read_float(asm, inst.src[0], XMM_A);
@@ -1189,6 +1269,18 @@ fn encode_float_num(
                 asm.movq_xmm_gpr(XMM_B, RAX);
                 asm.pd(if op == 0x99 { 0x54 } else { 0x57 }, XMM_A, XMM_B);
             }
+        }
+        0x9B..=0x9E => {
+            // The rounding modes: FRINTP is towards +inf, FRINTM towards -inf,
+            // FRINTZ towards zero and FRINTN to nearest with ties to even.
+            let mode = match op {
+                0x9B => 2,
+                0x9C => 1,
+                0x9D => 3,
+                _ => 0,
+            };
+            ctx.read_float(asm, inst.src[0], XMM_A);
+            asm.round(single, XMM_A, XMM_A, mode);
         }
         0x9F => {
             ctx.read_float(asm, inst.src[0], XMM_A);

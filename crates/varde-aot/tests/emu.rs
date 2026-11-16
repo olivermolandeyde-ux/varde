@@ -497,6 +497,48 @@ impl Emu<'_> {
                     self.xmm[reg as usize] = v.to_bits();
                     return Ok(Step::Next);
                 }
+                0x3A => {
+                    let third = self.byte();
+                    if third != 0x0A && third != 0x0B {
+                        return Err(format!("unknown opcode 0F 3A {third:02X}"));
+                    }
+                    let (reg, rm) = self.modrm(&rex);
+                    let imm = self.byte();
+                    if third == 0x0A {
+                        let a = f32::from_bits(self.xmm_bits(rm) as u32);
+                        let v = match imm & 3 {
+                            0 => a.round_ties_even(),
+                            1 => a.floor(),
+                            2 => a.ceil(),
+                            _ => a.trunc(),
+                        };
+                        self.xmm[reg as usize] = v.to_bits() as u64;
+                    } else {
+                        let a = f64::from_bits(self.xmm_bits(rm));
+                        let v = match imm & 3 {
+                            0 => a.round_ties_even(),
+                            1 => a.floor(),
+                            2 => a.ceil(),
+                            _ => a.trunc(),
+                        };
+                        self.xmm[reg as usize] = v.to_bits();
+                    }
+                    return Ok(Step::Next);
+                }
+                0x5A if f3 => {
+                    // cvtss2sd: the low single widened to a double.
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f32::from_bits(self.xmm_bits(rm) as u32);
+                    self.xmm[reg as usize] = (a as f64).to_bits();
+                    return Ok(Step::Next);
+                }
+                0x5A if f2 => {
+                    // cvtsd2ss: the double narrowed to a single.
+                    let (reg, rm) = self.modrm(&rex);
+                    let a = f64::from_bits(self.xmm_bits(rm));
+                    self.xmm[reg as usize] = (a as f32).to_bits() as u64;
+                    return Ok(Step::Next);
+                }
                 0x54 | 0x56 | 0x57 => {
                     let (reg, rm) = self.modrm(&rex);
                     let a = self.xmm[reg as usize];
@@ -1148,6 +1190,95 @@ mod tests {
         ];
         insts.push(num(0x6A, [20, 25], 26));
         check_value("single_precision_floats_run", insts, 26, 2);
+    }
+
+    #[test]
+    fn the_rounding_modes_round_to_integral_values() {
+        // trunc(-2.75) = -2, floor(-2.75) = -3, ceil(2.25) = 3 and
+        // nearest(2.5) = 2 (ties to even): four comparisons, all true.
+        let insts = vec![
+            f64c(-2.75, 10),
+            fun(0x9D, 10, 11),
+            f64c(-2.0, 12),
+            fcmp(0x61, 11, 12, 13),
+            fun(0x9C, 10, 14),
+            f64c(-3.0, 15),
+            fcmp(0x61, 14, 15, 16),
+            f64c(2.25, 17),
+            fun(0x9B, 17, 18),
+            f64c(3.0, 19),
+            fcmp(0x61, 18, 19, 20),
+            f64c(2.5, 21),
+            fun(0x9E, 21, 22),
+            f64c(2.0, 23),
+            fcmp(0x61, 22, 23, 24),
+            num(0x6A, [13, 16], 25),
+            num(0x6A, [20, 24], 26),
+            num(0x6A, [25, 26], 27),
+        ];
+        check_value("the_rounding_modes_round_to_integral_values", insts, 27, 4);
+    }
+
+    #[test]
+    fn sign_extensions_narrow_the_value() {
+        // i32.extend8_s(0x1FF) and i32.extend16_s(0x1FFFF) are both -1.
+        let insts = vec![
+            konst(0x1FF, 10),
+            Inst {
+                op: Op::Num(0xC0),
+                src: vec![Reg(10)],
+                dst: vec![Reg(11)],
+                dst_ty: vec![ValType::I32],
+            },
+            konst(0x1_FFFF, 12),
+            Inst {
+                op: Op::Num(0xC1),
+                src: vec![Reg(12)],
+                dst: vec![Reg(13)],
+                dst_ty: vec![ValType::I32],
+            },
+            num(0x6A, [11, 13], 14),
+        ];
+        check_value("sign_extensions_narrow_the_value", insts, 14, 0xFFFF_FFFE);
+    }
+
+    #[test]
+    fn demote_and_promote_round_trip() {
+        // (1.5 + 2.25) as f32 and back is still 3.75.
+        let insts = vec![
+            f64c(1.5, 10),
+            f64c(2.25, 11),
+            fop(0xA0, 10, 11, 12),
+            f32one(0xB6, 12, 13),
+            Inst {
+                op: Op::Num(0xBB),
+                src: vec![Reg(13)],
+                dst: vec![Reg(14)],
+                dst_ty: vec![ValType::F64],
+            },
+            f64c(3.75, 15),
+            fcmp(0x61, 14, 15, 16),
+        ];
+        check_value("demote_and_promote_round_trip", insts, 16, 1);
+    }
+
+    #[test]
+    fn select_picks_a_float_by_condition() {
+        // select(1.0, 2.0, 0) is 2.0.
+        let insts = vec![
+            f64c(1.0, 10),
+            f64c(2.0, 11),
+            konst(0, 12),
+            Inst {
+                op: Op::Select,
+                src: vec![Reg(10), Reg(11), Reg(12)],
+                dst: vec![Reg(13)],
+                dst_ty: vec![ValType::F64],
+            },
+            f64c(2.0, 14),
+            fcmp(0x61, 13, 14, 15),
+        ];
+        check_value("select_picks_a_float_by_condition", insts, 15, 1);
     }
 
     #[test]

@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden
-- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Først må x86-64 få de fire avrundingsopkodene, `promote`/`demote`, `select` med flyttall og `extend*_s`, og driveren må kunne kjøre x86-koden (i dag hopper testen over på andre arkitekturer)
-- **Sist gjort:** `Return` på ARM64 la resultatene på stakken i rekkefølge og leste dem tilbake fra bunnen, så flerverdi-kall fikk resultatene speilvendt — det var derfor `Int("42")` ga 1 (det var `ok`-flagget). x86 gjorde det riktig. Etter rettelsen er alle 40 kjøretestene like tolken gjennom AOT. Tidligere i runden: indeksfeilen i `call_indirect` (indeksen ligger øverst), `extend*_s`, `select` med flyttall, `demote`/`promote` og `ceil`/`floor`/`trunc`/`nearest` på ARM64. 72 tester grønne
-- **Neste steg:** de samme opkodene på x86-64 og en x86-vei i driveren, så spec-korpuset (oppgave 8)
+- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. x86-64 har nå samme opkoder som ARM64; igjen er en x86-vei i driveren (i dag hopper `tests/run.rs` over på andre arkitekturer)
+- **Sist gjort:** `Return` på ARM64 la resultatene på stakken i rekkefølge og leste dem tilbake fra bunnen, så flerverdi-kall fikk resultatene speilvendt — det var derfor `Int("42")` ga 1 (det var `ok`-flagget). x86 gjorde det riktig. Etter rettelsen er alle 40 kjøretestene like tolken gjennom AOT. Tidligere i runden: indeksfeilen i `call_indirect` (indeksen ligger øverst), `extend*_s`, `select` med flyttall, `demote`/`promote` og `ceil`/`floor`/`trunc`/`nearest` på ARM64. 78 tester grønne
+- **Neste steg:** la driveren kjøre x86-kode gjennom emulatoren, så spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk
