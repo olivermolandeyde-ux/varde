@@ -141,6 +141,24 @@ impl Asm {
         self.modrm_rr(src, dst);
     }
 
+    /// `bsr` and `bsf`: the index of the highest or lowest set bit. The
+    /// destination is undefined when the source is zero, which the caller
+    /// checks through ZF.
+    fn bit_scan(&mut self, dst: u8, src: u8, highest: bool, w: bool) {
+        self.rex(w, dst, src);
+        self.emit(0x0F);
+        self.emit(if highest { 0xBD } else { 0xBC });
+        self.modrm_rr(dst, src);
+    }
+
+    fn popcnt(&mut self, dst: u8, src: u8, w: bool) {
+        self.emit(0xF3);
+        self.rex(w, dst, src);
+        self.emit(0x0F);
+        self.emit(0xB8);
+        self.modrm_rr(dst, src);
+    }
+
     pub fn mov_imm(&mut self, dst: u8, imm: i64, w: bool) {
         self.rex(w, 0, dst);
         self.emit(0xB8 + (dst & 7));
@@ -1028,6 +1046,35 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         0xC4 => {
             let a = ctx.read(asm, inst.src[0], RAX);
             asm.movsxd_rr(RAX, a);
+            ctx.write(asm, dst, RAX);
+        }
+        // clz and ctz. When the value is zero the scan leaves its destination
+        // undefined, and the specification wants the full width.
+        0x67 | 0x68 | 0x79 | 0x7A => {
+            let width = if wide { 64i64 } else { 32 };
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RDX, a, wide);
+            asm.bit_scan(RDX, RDX, op == 0x67 || op == 0x79, wide);
+            let zero = asm.label();
+            let done = asm.label();
+            asm.jcc_label(0x4, zero); // JZ: the scan found no bit
+            if op == 0x67 || op == 0x79 {
+                // `bsr` is the highest bit, so `clz` is the width above it.
+                asm.mov_imm(RAX, width - 1, false);
+                asm.alu(0x29, RAX, RDX, false); // sub eax, edx
+            } else {
+                // `bsf` already counts from the bottom, which is `ctz`.
+                asm.mov_rr(RAX, RDX, false);
+            }
+            asm.jmp_label(done);
+            asm.place(zero);
+            asm.mov_imm(RAX, width, false);
+            asm.place(done);
+            ctx.write(asm, dst, RAX);
+        }
+        0x69 | 0x7B => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.popcnt(RAX, a, wide);
             ctx.write(asm, dst, RAX);
         }
         _ => return Err(Unsupported::new("this numeric operation")),

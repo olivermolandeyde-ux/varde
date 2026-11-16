@@ -2199,4 +2199,54 @@ mod tests {
         assert_eq!(run_program(&program, &[2]), 102, "arm 2");
         assert_eq!(run_program(&program, &[3]), 999, "the default");
     }
+
+    #[test]
+    fn bit_counts_match_the_specification() {
+        // clz(1) is 31, ctz(0x8000_0000) is 31 and popcnt(0xff) is 8.
+        let insts = vec![
+            konst(1, 10),
+            Inst {
+                op: Op::Num(0x67),
+                src: vec![Reg(10)],
+                dst: vec![Reg(11)],
+                dst_ty: vec![ValType::I32],
+            },
+            konst(0x8000_0000u32 as i32, 12),
+            Inst {
+                op: Op::Num(0x68),
+                src: vec![Reg(12)],
+                dst: vec![Reg(13)],
+                dst_ty: vec![ValType::I32],
+            },
+            konst(0xFF, 15),
+            Inst {
+                op: Op::Num(0x69),
+                src: vec![Reg(15)],
+                dst: vec![Reg(16)],
+                dst_ty: vec![ValType::I32],
+            },
+            num(0x6A, [11, 13], 17), // 31 + 31 = 62
+            num(0x6A, [17, 16], 18), // + 8 = 70
+        ];
+        check_value("bit_counts_match_the_specification", insts, 18, 70);
+    }
+
+    #[test]
+    fn a_zero_counts_the_whole_width() {
+        let insts = vec![
+            Inst {
+                op: Op::Const(Const::I64(0)),
+                src: vec![],
+                dst: vec![Reg(10)],
+                dst_ty: vec![ValType::I64],
+            },
+            Inst {
+                op: Op::Num(0x79),
+                src: vec![Reg(10)],
+                dst: vec![Reg(11)],
+                dst_ty: vec![ValType::I64],
+            },
+        ];
+        check_value("a_zero_counts_the_whole_width", insts, 11, 64);
+    }
 }

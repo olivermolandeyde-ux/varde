@@ -436,3 +436,9 @@ Det som gjenstår på oppgave 8 er moduler med importer: 4 545 saker ligger i mo
 Den native driveren krasjet med stakkoversvømmelse allerede i `address.wast`. Trampolinen hentet måladressen fra `x8` og instansen fra `x9`, men AAPCS64 gir bare `x0`–`x7`: det åttende og niende argumentet havnet i `x7` og på stakken, så `blr` hoppet til søppel. Trampolinen tar nå en kontekstpeker i `x0` (ut-buffer, mål, instans), sju argumenter i `x1`–`x7`, og laster mål og instans fra konteksten.
 
 To småting til kom fram: en modul uten funksjoner gir tom kode, og `mmap` av null byte feiler (én `ret` løser det), og `(memory 0 0)` gir null sider å mappe. Etter det gir ARM64 og x86-64 nøyaktig samme tall: 5 538 returer, 70 feller, null feil.
+
+### clz, ctz og popcnt, og to eldre feil de avdekket
+
+`i32`/`i64`-korpuset ble avvist fordi `clz`, `ctz` og `popcnt` manglet i begge koderne. På x86-64 bruker de `bsr`/`bsf` (med egen håndtering av null, der målet er udefinert) og `popcnt`; emulatoren fikk `0F BC`, `0F BD` og `F3 0F B8`. På ARM64 bruker de `clz` og `rbit`+`clz`, mens `popcnt` er SWAR-sekvensen med masker, siden den ikke krever valgfrie vektorinstruksjoner.
+
+Med opkodene på plass kjører korpuset 6 276 `assert_return` og 90 `assert_trap` mot 5 538 og 70 før. Da dukket to eldre feil opp: variable skift og rotasjoner gir 0 på x86-64 når telleren kommer fra en parameter, og `rem_s(MIN, -1)` feller med kode 4 der svaret skal være 0 på begge arkitekturer. Begge står i `docs/STUBS.md`, og driveren er `#[ignore]`-merket til de er rettet.

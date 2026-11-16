@@ -381,6 +381,36 @@ impl Emu<'_> {
                     self.set(reg, a.wrapping_mul(v), rex.w);
                     return Ok(Step::Next);
                 }
+                0xBC | 0xBD => {
+                    // bsf/bsr leave the destination alone when the source is
+                    // zero and say so through ZF.
+                    let (reg, rm) = self.modrm(&rex);
+                    let v = self.read(rm, rex.w);
+                    if v != 0 {
+                        let n = if second == 0xBC {
+                            v.trailing_zeros() as u64
+                        } else if rex.w {
+                            63 - v.leading_zeros() as u64
+                        } else {
+                            31 - (v as u32).leading_zeros() as u64
+                        };
+                        self.set(reg, n, rex.w);
+                    }
+                    self.set_flags(v, 0, rex.w);
+                    return Ok(Step::Next);
+                }
+                0xB8 if f3 => {
+                    // popcnt
+                    let (reg, rm) = self.modrm(&rex);
+                    let v = self.read(rm, rex.w);
+                    let n = if rex.w {
+                        v.count_ones() as u64
+                    } else {
+                        (v as u32).count_ones() as u64
+                    };
+                    self.set(reg, n, rex.w);
+                    return Ok(Step::Next);
+                }
                 0xB6 | 0xB7 | 0xBE | 0xBF => {
                     let (reg, rm) = self.modrm(&rex);
                     let bytes = if second == 0xB6 || second == 0xBE {

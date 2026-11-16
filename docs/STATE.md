@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** rettet senkingen (`Frame.height` + `block_args`) og ARM64-trampolinen, som hentet mål og instans fra `x8`/`x9` der ABI-en bare har `x0`–`x7`. Spec-driveren kjører nå på begge arkitekturer uten `#[ignore]`: 5 538 `assert_return` og 70 `assert_trap`, null feil, identiske tall
-- **Neste steg:** lenk modulene i en `.wast`-fil i spec-driveren (import av minne, globale og funksjoner fra tidligere modul) slik at de 4 545 overhoppede sakene også kjøres og tallene når tolkens 6 870/157
+- **Sist gjort:** la til `clz`/`ctz`/`popcnt` på begge arkitekturer (x86: `bsr`/`bsf`/`popcnt` med emulatorstøtte; ARM64: `clz`, `rbit`+`clz` og SWAR-popcnt), med to nye emulatortester. Korpuset kjører nå 6 276 `assert_return` og 90 `assert_trap`, og avdekket to eldre feil: variable skift/rotasjoner på x86-64 og `rem_s` ved overløp. Driveren er `#[ignore]`-merket til de er rettet
+- **Neste steg:** rett variable skift/rotasjoner på x86-64 (`shift()` i `x86_64.rs`) og `rem_s(MIN, -1)` (skal gi 0, ikke felle) på begge arkitekturer, fjern `#[ignore]` fra spec-driveren, og ta deretter `f32`-konverteringene (`i32.trunc_f32_s/u`, `reinterpret_f32`) som er det som fortsatt avviser moduler
 - **Blokkert:** ingenting
 
 ## Husk

@@ -44,7 +44,8 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
   - stegbudsjettet i emulatoren er hevet fra 2 til 40 millioner, siden rekursive programmer kjører uoptimalisert kode.
 
 ## V7 – spec-korpuset (oppgave 8, under arbeid)
-- **Moduler med importer hoppes over (4 545 saker).** Korpuset lenker minne, globale og funksjoner fra en tidligere modul i samme `.wast`-fil, mens driveren instansierer én modul om gangen. Derfor gir den 5 538 `assert_return` og 70 `assert_trap` mot tolkens 6 870 og 157. Neste steg er å koble modulene sammen i driveren.
+- **Variable skift og `rem_s` ved overløp (oppdaget av korpuset, ikke rettet):** etter at `clz`/`ctz`/`popcnt` kom på plass kjører korpuset 6 276 `assert_return` og 90 `assert_trap`, men x86-64 gir 31 feil og ARM64 2: `shl`/`shr_s`/`shr_u`/`rotl`/`rotr` med en teller fra en parameter gir 0 på x86-64 (`i32.wast#130` og utover), og `rem_s(MIN, -1)` feller med kode 4 der svaret skal være 0 på begge arkitekturer. Driveren er `#[ignore]`-merket til begge er rettet.
+- **Moduler med importer hoppes over (3 785 saker).** Korpuset lenker minne, globale og funksjoner fra en tidligere modul i samme `.wast`-fil, mens driveren instansierer én modul om gangen. Derfor gir den 5 538 `assert_return` og 70 `assert_trap` mot tolkens 6 870 og 157. Neste steg er å koble modulene sammen i driveren.
 - `memory.grow` i emulatoren er begrenset til 1 024 sider og til modulens egen maks, siden bufferen eier tabellsiden på slutten.
 
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)

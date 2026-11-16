@@ -204,6 +204,18 @@ impl Asm {
         self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5) | rd as u32);
     }
 
+    /// `clz`: the number of leading zero bits, the whole width for zero.
+    fn clz(&mut self, rd: u8, rn: u8, wide: bool) {
+        let base = if wide { 0xDAC0_1000u32 } else { 0x5AC0_1000 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `rbit`: reverses the bits, which turns `clz` into `ctz`.
+    fn rbit(&mut self, rd: u8, rn: u8, wide: bool) {
+        let base = if wide { 0xDAC0_0000u32 } else { 0x5AC0_0000 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
+    }
+
     fn cmp_reg(&mut self, rn: u8, rm: u8, wide: bool) {
         let base = if wide { 0xEB00_001Fu32 } else { 0x6B00_001F };
         self.emit(base | ((rm as u32) << 16) | ((rn as u32) << 5));
@@ -966,6 +978,23 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
             asm.sxtw(SCRATCH2, a);
             ctx.write(asm, dst, SCRATCH2);
         }
+        0x67 | 0x79 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.clz(SCRATCH2, a, wide);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0x68 | 0x7A => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.rbit(SCRATCH2, a, wide);
+            asm.clz(SCRATCH2, SCRATCH2, wide);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0x69 | 0x7B => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH2, a, wide);
+            popcnt_swar(asm, SCRATCH2, SCRATCH3, SCRATCH4, wide);
+            ctx.write(asm, dst, SCRATCH2);
+        }
         _ => return Err(Unsupported::new("this numeric operation")),
     }
     Ok(())
@@ -973,6 +1002,39 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
 
 /// `and`, `or`, `xor` and `add`/`sub` share the "two registers in, one out"
 /// shape: kind 0 = sub, 1 = add, 2 = or, 3 = and, 4 = xor.
+/// `popcnt` from the mask-and-add sequence, which needs no optional
+/// instructions: the value is folded down six times and the byte sum is
+/// scaled out by the last multiply.
+fn popcnt_swar(asm: &mut Asm, x: u8, mask: u8, tmp: u8, wide: bool) {
+    let (m1, m2, m3, m4, shift) = if wide {
+        (
+            0x5555_5555_5555_5555u64,
+            0x3333_3333_3333_3333,
+            0x0F0F_0F0F_0F0F_0F0F,
+            0x0101_0101_0101_0101,
+            56,
+        )
+    } else {
+        (0x5555_5555u64, 0x3333_3333, 0x0F0F_0F0F, 0x0101_0101, 24)
+    };
+    asm.mov_imm(mask, m1, wide);
+    asm.lsr_imm(tmp, x, 1);
+    asm.logic_reg(0, tmp, tmp, mask, wide);
+    asm.add_reg(x, x, tmp, true, wide);
+    asm.mov_imm(mask, m2, wide);
+    asm.lsr_imm(tmp, x, 2);
+    asm.logic_reg(0, x, x, mask, wide);
+    asm.logic_reg(0, tmp, tmp, mask, wide);
+    asm.add_reg(x, x, tmp, false, wide);
+    asm.mov_imm(mask, m3, wide);
+    asm.lsr_imm(tmp, x, 4);
+    asm.add_reg(x, x, tmp, false, wide);
+    asm.logic_reg(0, x, x, mask, wide);
+    asm.mov_imm(mask, m4, wide);
+    asm.mul(x, x, mask, wide);
+    asm.lsr_imm(x, x, shift);
+}
+
 fn logic_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, kind: u32, wide: bool) {
     let a = ctx.read(asm, inst.src[0], SCRATCH2);
     asm.mov_reg(SCRATCH3, a, wide);
