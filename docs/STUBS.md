@@ -43,6 +43,11 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
   - vertskallet fikk argumentene sine i `rsi`, `rdi` og `r8`–`r9`, som er kallør-ødelagte under plattformens ABI, mens registerfordeleren regnet dem som levende over kallet. Det ga feil peker til `rt_release` og dermed både lekkasjer og over-frigjøring. `encode_host_call` lagrer nå `rsi`, `rdi`, `r8`, `r9` og `r10` rundt kallet.
   - stegbudsjettet i emulatoren er hevet fra 2 til 40 millioner, siden rekursive programmer kjører uoptimalisert kode.
 
+## V7 – spec-korpuset (oppgave 8, under arbeid)
+- **`switch.wast`, 7 av 5 615 saker:** `br_table` med flere armer hopper til feil blokk. En minimal IR-test med én arm går grønt (`br_table_carries_the_value_to_the_chosen_block`), så feilen krever flere armer eller en verdi som lever over dispenskjeden. `spec_corpus_on_x86` og `spec_corpus_on_arm` er `#[ignore]`-merket til den er rettet.
+- Driveren hopper over moduler med importer (korpuset deler minne og globale mellom moduler) og `get`-aksjoner, på samme måte som tolken gjør. Det er 4 545 av sakene.
+- `memory.grow` i emulatoren er begrenset til 1 024 sider og til modulens egen maks, siden bufferen eier tabellsiden på slutten.
+
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:
 - flyttall er kodet for `f32` og `f64` på begge arkitekturer (D50, D54) med konverteringene (D53) og `copysign`; på ARM64 er også `ceil`/`floor`/`trunc`/`nearest`, `promote`/`demote`, `select` med flyttall og `extend8_s`/`extend16_s`/`extend32_s` kodet, mens x86-64 mangler alle disse

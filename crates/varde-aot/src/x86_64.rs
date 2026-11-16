@@ -1446,7 +1446,11 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) {
     let r = ctx.read(asm, index, RAX);
     asm.mov_rr(RAX, r, false);
     if offset != 0 {
-        asm.alu_imm32(0, RAX, offset as i32, true);
+        // The offset is an unsigned 32-bit constant. Loading it through a
+        // 32-bit register zero-extends it; a sign-extended immediate would
+        // make `offset + width` wrap and slip past the bounds check below.
+        asm.mov_imm(RDX, offset as i64, false);
+        asm.alu(0x01, RAX, RDX, true);
     }
     asm.mov_rr(RDX, RAX, true);
     asm.alu_imm32(0, RDX, width, true);

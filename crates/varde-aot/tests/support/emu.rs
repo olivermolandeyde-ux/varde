@@ -836,6 +836,42 @@ pub fn run(
     run_with_hosts(code, func, args, instance, memory, &[])
 }
 
+/// Runs one function with a host table the code may call through, and returns
+/// both result registers: `rax` and the bits of `xmm0`.
+pub fn run_bits(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+) -> Result<(u64, u64), String> {
+    run_registers(
+        code,
+        func,
+        args,
+        instance,
+        memory,
+        hosts,
+        memory.len() as u64,
+    )
+}
+
+/// Like `run_bits`, but the caller says how large the linear memory is. The
+/// driver's buffer may be longer than that, because it holds the indirect-call
+/// table and room for `memory.grow`.
+pub fn run_sized(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+    memory_size: u64,
+) -> Result<(u64, u64), String> {
+    run_registers(code, func, args, instance, memory, hosts, memory_size)
+}
+
 /// Runs one function with a host table the code may call through.
 pub fn run_with_hosts(
     code: &Code,
@@ -845,6 +881,28 @@ pub fn run_with_hosts(
     memory: &mut [u8],
     hosts: &[HostFn],
 ) -> Result<u64, String> {
+    run_registers(
+        code,
+        func,
+        args,
+        instance,
+        memory,
+        hosts,
+        memory.len() as u64,
+    )
+    .map(|(r, _)| r)
+}
+
+/// The shared body: runs one function and returns `rax` and `xmm0`.
+fn run_registers(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+    memory_size: u64,
+) -> Result<(u64, u64), String> {
     let mut emu = Emu {
         r: [0; 16],
         stack: vec![0; STACK],
@@ -859,7 +917,7 @@ pub fn run_with_hosts(
     };
     // The runtime keeps the memory base in word 0 and its size in bytes in
     // word 1; every bounds check reads the latter.
-    emu.instance[1] = memory.len() as u64;
+    emu.instance[1] = memory_size;
     emu.r[4] = (STACK - 64) as u64;
     for v in args.iter().rev() {
         emu.push(*v);
@@ -886,9 +944,8 @@ pub fn run_with_hosts(
             if instance[3] != 0 {
                 return Err(format!("trap {}", instance[3]));
             }
-            return Ok(emu.r[0]);
+            return Ok((emu.r[0], emu.xmm[0] as u64));
         }
     }
     Err("the emulator ran out of steps".into())
 }
-

@@ -2085,4 +2085,71 @@ mod tests {
         let err = run(&code, 1, &[], &mut instance, &mut memory).expect_err("must trap");
         assert!(err.contains("trap 6"), "{err}");
     }
+
+    #[test]
+    fn br_table_carries_the_value_to_the_chosen_block() {
+        // br_table (index 0, value 7) targeting block 1; block 2 is the
+        // default and returns 99.
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![
+                    Block {
+                        params: vec![],
+                        param_types: vec![],
+                        insts: vec![konst(7, 10), konst(0, 11)],
+                        term: Terminator::BrTable {
+                            index: Reg(11),
+                            targets: vec![1],
+                            default: 2,
+                            args: vec![Reg(10)],
+                        },
+                    },
+                    Block {
+                        params: vec![Reg(20)],
+                        param_types: vec![ValType::I32],
+                        insts: vec![],
+                        term: Terminator::Return(vec![Reg(20)]),
+                    },
+                    Block {
+                        params: vec![Reg(22)],
+                        param_types: vec![ValType::I32],
+                        insts: vec![konst(99, 21)],
+                        term: Terminator::Return(vec![Reg(21)]),
+                    },
+                ],
+            }],
+        };
+        assert_eq!(run_program(&program, &[]), 7, "the chosen arm carries 7");
+    }
+
+    #[test]
+    fn a_huge_memory_offset_traps_instead_of_wrapping() {
+        // `offset` is unsigned. Adding it as a sign-extended immediate made
+        // `0xffffffff + 4` wrap to 3, which slipped past the bounds check.
+        let insts = vec![
+            address_inst(0, 1),
+            Inst {
+                op: Op::Load(
+                    LoadOp::I32,
+                    MemArg {
+                        align: 2,
+                        offset: 0xFFFF_FFFF,
+                    },
+                ),
+                src: vec![Reg(1)],
+                dst: vec![Reg(2)],
+                dst_ty: vec![ValType::I32],
+            },
+        ];
+        let program = one_block(insts, 2);
+        let mut memory = vec![0u8; 65_536];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+    }
 }
