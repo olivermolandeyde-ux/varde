@@ -149,11 +149,32 @@ extern "C" fn grow(instance: *mut u64, delta: u64) -> u64 {
         let old = *instance.add(1) / PAGE;
         let want = old.saturating_add(delta);
         if want.saturating_mul(PAGE) > RESERVE.with(|r| r.get()) {
+            eprintln!(
+                "  grow refused: old={old} delta={delta} reserve={}",
+                RESERVE.with(|r| r.get()) / PAGE
+            );
             return u64::MAX;
         }
         *instance.add(1) = want * PAGE;
         old
     }
+}
+
+/// Maps readable and writable pages, zeroed by the kernel.
+fn map_memory(bytes: usize) -> *mut u8 {
+    let len = (bytes + 16383) & !16383;
+    let p = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ | PROT_WRITE,
+            MAP_PRIVATE | MAP_ANON,
+            -1,
+            0,
+        )
+    };
+    assert!(p as isize != -1, "mmap failed");
+    p as *mut u8
 }
 
 fn trap_name(code: u8) -> &'static str {
@@ -193,25 +214,22 @@ fn run_aot(wasm: &[u8]) -> Result<String, String> {
         .first()
         .copied()
         .unwrap_or(varde_wasm::Limits { min: 1, max: None });
-    let reserve_pages = limits
-        .max
-        .unwrap_or(limits.min + 64)
-        .max(limits.min + 16)
-        .min(4096);
-    let reserve = reserve_pages as u64 * PAGE;
-    // Zeroed once, then kept at capacity so growing never moves the bytes:
-    // the generated code holds the base address.
-    let mut memory = vec![0u8; reserve as usize];
-    memory.truncate(limits.min as usize * PAGE as usize);
-    RESERVE.with(|r| r.set(reserve));
+    // The kernel hands out zeroed pages on first touch, so a large mapping
+    // costs nothing until the program grows into it, and the base never moves:
+    // the generated code holds it in the instance.
+    let reserve_pages = limits.max.unwrap_or(4096).max(limits.min).min(65_536);
+    let base = map_memory(reserve_pages as usize * PAGE as usize);
+    RESERVE.with(|r| r.set(reserve_pages as u64 * PAGE));
+    let memory =
+        unsafe { std::slice::from_raw_parts_mut(base, limits.min as usize * PAGE as usize) };
 
     let mut layout: Layout = runtime::layout(
         &module,
         &code.entries,
         jit.ptr as u64,
         4,
-        memory.as_mut_ptr() as u64,
-        &mut memory,
+        base as u64,
+        memory,
     )
     .map_err(|e| e.to_string())?;
 
@@ -264,7 +282,6 @@ fn run_aot(wasm: &[u8]) -> Result<String, String> {
 }
 
 #[test]
-#[ignore = "task 7: text_methods and protocols still differ; see docs/STUBS.md"]
 fn every_run_test_matches_the_interpreter() {
     if !cfg!(target_arch = "aarch64") {
         eprintln!("skipping: the driver calls native ARM64 code");

@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige; oppgave 7 har driveren og 38 av 40 programmer like, to gjenstår
-- **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64`, `f32` og `copysign` (D49–D50, D54), vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: koblingen mot `varde-wasm`-instansen. `ceil`/`floor`/`trunc`/`nearest` og resten av `f32`-konverteringene står i `docs/STUBS.md`
-- **Sist gjort:** fant indeksfeilen i `call_indirect`: loweringen poppet argumentene før indeksen, som ligger øverst på stakken. Etter rettelsen er 38 av 40 programmer like tolken. ARM64 fikk i tillegg `ceil`/`floor`/`trunc`/`nearest`, `extend8_s`/`extend16_s`/`extend32_s` (`sxtb`/`sxth`/`sxtw`), `select` med flyttall og `demote`/`promote` (`fcvt`). 71 tester grønne, clippy `-D warnings` grønn
-- **Neste steg:** `protocols.varde` (feller `unreachable`) og tallparsingen i `text_methods.varde`, så de samme flyttallsopkodene på x86-64, så spec-korpuset (oppgave 8)
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden
+- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Først må x86-64 få de fire avrundingsopkodene, `promote`/`demote`, `select` med flyttall og `extend*_s`, og driveren må kunne kjøre x86-koden (i dag hopper testen over på andre arkitekturer)
+- **Sist gjort:** `Return` på ARM64 la resultatene på stakken i rekkefølge og leste dem tilbake fra bunnen, så flerverdi-kall fikk resultatene speilvendt — det var derfor `Int("42")` ga 1 (det var `ok`-flagget). x86 gjorde det riktig. Etter rettelsen er alle 40 kjøretestene like tolken gjennom AOT. Tidligere i runden: indeksfeilen i `call_indirect` (indeksen ligger øverst), `extend*_s`, `select` med flyttall, `demote`/`promote` og `ceil`/`floor`/`trunc`/`nearest` på ARM64. 72 tester grønne
+- **Neste steg:** de samme opkodene på x86-64 og en x86-vei i driveren, så spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk

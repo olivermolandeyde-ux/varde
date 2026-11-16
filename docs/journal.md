@@ -342,3 +342,13 @@ men i wasm ligger indeksen øverst, over argumentene. Rettelsen er å poppe inde
 Deretter forsvant åtte fellekoder. Tre nye hull dukket opp og ble tettet på ARM64: `i32`/`i64.extend8_s`/`extend16_s`/`extend32_s` (`sxtb`/`sxth`/`sxtw`), `select` med flyttall (grein mellom to flyttallregistre), og `f32.demote_f64`/`f64.promote_f32` (`fcvt`). 38 av 40 programmer gir nå samme logg som tolken.
 
 Igjen: `protocols.varde` feller `unreachable`, og `text_methods.varde` gir gale tall fra tallparsingen (linje 8: `1 1` der tolken gir `-17 5`). Begge står i `docs/STUBS.md` med utdataene side om side.
+
+## 2026-11-16 – V7 oppgave 7 ferdig: `Return` speilvendte resultatene
+
+De to siste programmene hang sammen. `text_methods` ga `Int("42") == 1` og `protocols` felta `unreachable` fordi modulen trodde minnet var tomt. Et minimalt program viste at alle tallparsinger ga 1, og at `Int("0")` ga nil.
+
+`rt_parse_int` returnerer `(I64, I32)`: verdien og et ok-flagg. Kalleren fikk ok-flagget som verdi og verdien som flagg — altså speilvendt. I `Terminator::Return` på ARM64 ble resultatene lagt på stakken i rekkefølge (først til høyest adresse) og lest tilbake forfra, som gir siste resultat til `x0`. x86-64 gjorde det riktig med `for i in (0..len).rev()`, så feilen var bare på ARM64 og bare for kall med flere resultat. Rettelsen er `.rev()` i innlesningsløkka, med en kommentar om hvorfor.
+
+`protocols` brukte den samme parsingen til å regne ut hvor mye minne den trengte; med speilvendt resultat ble `ok`-flagget brukt som størrelse, og modulen bad om 24 575 sider og gikk i sin egen `unreachable`-gren. Driveren reserverer nå 256 MiB `mmap` (kernel gir nullsider ved første berøring) i stedet for en `Vec`, så vekst ikke flytter basen.
+
+Alle 40 kjøretestene gir nå samme logg gjennom AOT som i tolken, og testen er ikke lenger `#[ignore]`-merket. Igjen før oppgave 8: de samme opkodene på x86-64 og en x86-vei i driveren.

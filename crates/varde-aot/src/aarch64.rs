@@ -1636,7 +1636,10 @@ fn encode_term(
                 asm.add_imm(SP, SP, 16, true, true);
                 asm.str(SCRATCH2, SP, 0, 8);
             }
-            for (i, v) in args.iter().enumerate() {
+            // The values were pushed first to last, so the last one sits at
+            // the lowest address: read them back in reverse to give the first
+            // result to `x0`.
+            for (i, v) in args.iter().enumerate().rev() {
                 asm.ldr(SCRATCH2, SP, 0, 8);
                 asm.add_imm(SP, SP, 16, false, true);
                 if ctx.is_float(*v) {
