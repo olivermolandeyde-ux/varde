@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden på ARM64; på x86-64 er 35 av 40 grønne gjennom emulatoren
-- **Oppgave:** 7 er ikke helt lukket: fire av de 40 programmene feiler fortsatt på x86-64 (se `docs/STUBS.md`). Etter det: oppgave 8, spec-korpuset med AOT på begge arkitekturer.
-- **Sist gjort:** emulatoren rydder nå SSE-flaggene når `83 /7` setter heltallsflagg, så hopp etter en flyttallssammenligning tar riktig gren; det ga riktig utskrift av flyttall og gjorde 35 av 40 kjøreprogrammer grønne på x86-64. Stegbudsjettet er hevet til 40 millioner, og den nye testen `an_integer_branch_ignores_earlier_float_flags` fanger feilen.
-- **Neste steg:** `let o: String? = nil` + `print("x")` gir `objects still alive after main: -1` på x86, mens samme program med `Int? = 5` eller to `print` er rent: det er én `free` for mye i `rt_release`, og registerbruken avgjør når det slår til. Finn den i IR-en og sammenlign med ARM64. Deretter unntaksveien i `throw_midway` og felle 1 i `fuzz_finds`.
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
+- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer (6 870 `assert_return`, 157 `assert_trap`)
+- **Sist gjort:** fant at vertskallet fikk argumentene i kallør-ødelagte registre (`rsi`, `rdi`, `r8`, `r9`) som registerfordeleren regnet som levende over kallet; det ga feil peker til `rt_release`, med lekkasjer og over-frigjøring som følge. `encode_host_call` lagrer dem nå, og alle 40 kjøreprogrammene går gjennom x86-64-driveren uten `#[ignore]`
+- **Neste steg:** oppgave 8: kjør spec-korpuset med AOT på begge arkitekturer og sammenlign med tolken (6 870 `assert_return`, 157 `assert_trap`). Start med å se hvor mange saker som går gjennom x86-64-driveren i dag, og ta avvikene derfra
 - **Blokkert:** ingenting
 
 ## Husk

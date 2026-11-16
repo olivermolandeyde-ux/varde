@@ -1669,6 +1669,13 @@ fn encode_host_call(
     if inst.src.iter().any(|v| ctx.is_float(*v)) || inst.dst.iter().any(|v| ctx.is_float(*v)) {
         return Err(Unsupported::new("a host call with a float"));
     }
+    // The host is compiled with the platform's ABI, which keeps only the
+    // callee-saved registers. Five of the allocatable ones are caller-saved,
+    // so a value of ours that lives across the call has to be saved here.
+    let saved = [RSI, RDI, R8, R9, 10];
+    for r in saved {
+        asm.push_r(r);
+    }
     // The arguments go through the stack, so filling an argument register
     // cannot destroy a value that another argument still has to read.
     for v in inst.src.iter().rev() {
@@ -1682,6 +1689,9 @@ fn encode_host_call(
     asm.load_mem(R11, R15, HOST_TABLE, true);
     asm.load_mem(R11, R11, 8 * index as i32, true);
     asm.call_reg(R11);
+    for r in saved.iter().rev() {
+        asm.pop_r(*r);
+    }
     if let Some(dst) = inst.dst.first() {
         ctx.write(asm, *dst, RAX);
     }

@@ -1226,7 +1226,6 @@ mod tests {
     /// complete enough for the whole corpus; `docs/STUBS.md` lists what the
     /// failures show.
     #[test]
-    #[ignore = "the remaining x86 bugs are listed in docs/STUBS.md"]
     fn every_run_test_matches_the_interpreter_on_x86() {
         use std::cell::RefCell;
         use varde_wasm::ExternType;

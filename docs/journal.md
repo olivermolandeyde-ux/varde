@@ -402,3 +402,9 @@ Etter dette gir 35 av 40 `tests/run`-programmer samme logg som tolken. Igjen er 
 ### Over-frigjøring av en tom Optional
 
 Den minste saken så langt: `let o: String? = nil` og deretter `print("x")` gir «objects still alive after main: -1» på x86, mens `let o: Int? = 5` med samme `print` er ren, og `let o: Int? = nil` med to `print` også er ren. At det avhenger av hvor mange uttrykk som er i `main`, betyr at det er registerbruken som avgjør om feilen slår til, ikke selve typen. Feilen må ligge i `rt_release`: den skal returnere uten å gjøre noe når pekeren er 0, og ellers se på referansetallet, men på x86 kalles `free` én gang for mye. Neste steg er å dumpe IR-en til `rt_release` for dette programmet og sammenligne hoppene med det ARM64-koderen lager.
+
+### Roten til lekkasjene: vertskallet ødela kallør-ødelagte registre
+
+Den minste saken var `let o: String? = nil` + `print("x")`, som ga `objects still alive after main: -1`. IR-en til `main` slutter med `Call(0)` (vertskallet `log_write`) og deretter to `Call(2)` (`rt_release`). Vertskallet fikk argumentene sine i `rsi`, `rdi`, `r8` og `r9` (`HOST_ARGS`), men disse er kallør-ødelagte under plattformens ABI, mens `INT_MAP` bruker dem som allokerbare registre. Etter `log_write` kunne derfor en levende verdi ha forsvunnet, og `rt_release` fikk feil peker – noen ganger en peker som allerede var frigitt, derav `live` lik -1, og i andre programmer en peker som aldri ble frigitt, derav lekkasjene.
+
+Egenfunksjonene redder seg fordi hver funksjon lagrer de allokerbare registrene den bruker i prologen; verten er Rust-kode og følger bare ABI-en. Rettingen er at `encode_host_call` lagrer `rsi`, `rdi`, `r8`, `r9` og `r10` på stakken før argumentene settes og henter dem tilbake etter kallet. Etter det går alle 40 kjøreprogrammene gjennom x86-64-driveren, og testen er ikke lenger `#[ignore]`-merket.
