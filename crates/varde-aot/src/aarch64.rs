@@ -1266,6 +1266,15 @@ fn encode_float_num(
     match op {
         0x99 => asm.fp1(single, 0x1E20_C000, FSCRATCH, FSCRATCH),
         0x9A => asm.fp1(single, 0x1E21_4000, FSCRATCH, FSCRATCH),
+        // The rounding modes round to integral values without leaving the
+        // float registers: FRINTP is towards +inf, FRINTM towards -inf,
+        // FRINTZ towards zero and FRINTN to nearest with ties to even, which
+        // is exactly what the specification asks for, NaN and infinities
+        // included.
+        0x9B => asm.fp1(single, 0x1E24_C000, FSCRATCH, FSCRATCH),
+        0x9C => asm.fp1(single, 0x1E25_4000, FSCRATCH, FSCRATCH),
+        0x9D => asm.fp1(single, 0x1E25_C000, FSCRATCH, FSCRATCH),
+        0x9E => asm.fp1(single, 0x1E24_4000, FSCRATCH, FSCRATCH),
         0x9F => asm.fp1(single, 0x1E21_C000, FSCRATCH, FSCRATCH),
         _ => {
             ctx.read_float_into(asm, inst.src[1], FSCRATCH2);

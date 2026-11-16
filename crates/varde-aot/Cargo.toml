@@ -14,3 +14,4 @@ varde-wasm = { workspace = true }
 
 [dev-dependencies]
 varde-cli = { path = "../varde-cli" }
+varde-host-mock.workspace = true

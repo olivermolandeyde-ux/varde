@@ -316,3 +316,16 @@
 - Nye tester: `single_precision_floats_run` ((3.5 + 1.0) * 2.0 - 4.0 = 1.0 og 7/3 mot Rust sin avrunding), `single_precision_unary_min_max_and_copysign` (abs, neg, min, max, sqrt og begge `copysign`-bredder) og `single_precision_floats_travel_through_memory` (lagre 2.5 og lese den tilbake). Alle tre kjører både nativt på ARM64 og i x86-64-emulatoren.
 - 75 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 30 emulator, 27 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
 - Hele `just ci` er grønn (exit 0, 59 testbinærer): fmt, clippy for hele arbeidsområdet, `varde fmt --check`, alle tester, `nostd`-byggene, fuzz-røyktest og benchmarkene, og de trege vertstestene. Fuzz: 300 000 input per mål, ingen krasj (51 716 parset, 13 537 kompilert, 286 463 avvist; vapi: 39 024 godtatt). Benchmark: 100 555 linjer parset på 79,45 ms, 100 002 linjer kompilert til WASM på 301,67 ms, 5 000 UI-trykk på 45,60 ms.
+
+## 2026-11-16 – V7 oppgave 7: kjøretidsdriveren
+
+Skrev `crates/varde-aot/tests/run.rs`: for hver `tests/run/*.varde` kompileres kilden med `varde_cli::compile`, modulen dekodes og valideres, `lower` og `aarch64::compile` gir maskinkode, koden mappes med `mmap`/`mprotect` og kalles gjennom den samme trampolinen som `tests/jit.rs` bruker. Driveren eier minnet (reservert med plass til vekst, så basen aldri flytter seg), fyller instansen med `runtime::layout`, installerer `tindr.log_write` i vertskalltabellen og en vekstkrok i ord 7, og leser fellekoden etter kallet. `varde_live` kalles også, så objektlekkasjer telles som i tolken.
+
+Første kjøring: 32 av 40 programmer ga samme logg som tolken. To feil:
+
+1. `arithmetic.varde` panikk i `encode_float_num` fordi `ceil`/`floor`/`trunc`/`nearest` gikk i grenen for binære operasjoner. ARM64 koder dem nå med `frintp`, `frintm`, `frintz` og `frintn` for begge bredder (0x1E24C000, 0x1E254000, 0x1E25C000, 0x1E244000; dobbel med bit 22 satt).
+2. `structural_eq.varde` feiler på `cannot lower: this conversion` – `f32.demote_f64`, som flyttallslitteraler trenger.
+
+De åtte programmene med `call_indirect` (`classes`, `enums`, `closure_list`, `comptime_values`, `many_strings`, `cow_nested`, `throw_midway`, `throw_midway2`) feller med kode 6. Instrumenteringen skrev indeksen til instansord 7 før tabellsjekken og viste 776, 832, 1264 og 2344 – ikke tabellindekser, men verdier som ligner argumenter eller byteantall. Første forsøk skrev til byte 7 i stedet for 56 og ødela minnebasen; det kostet en runde før offsettene (`TRAP_SLOT` 24, `TABLE` 32, `TABLE_LEN` 40) ble lest riktig.
+
+Driveren er committet, men testen er `#[ignore]`-merket til indeksfeilen er funnet: den skal bevise likhet, ikke nesten-likhet. Neste runde skriver ut lavet IR for et minimalt `call_indirect`-program og sammenligner med registerfordelingen. Funnene står i `docs/STUBS.md` og i milepælen.

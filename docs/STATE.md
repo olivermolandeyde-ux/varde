@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 godt i gang
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 har fått driveren og mangler bare sammenligningstesten mot tolken
 - **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64`, `f32` og `copysign` (D49–D50, D54), vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: koblingen mot `varde-wasm`-instansen. `ceil`/`floor`/`trunc`/`nearest` og resten av `f32`-konverteringene står i `docs/STUBS.md`
-- **Sist gjort:** `f32` og `copysign` er kodet på begge arkitekturer (D54) med tre nye tester på hver backend; 75 tester i `varde-aot` grønne, clippy `-D warnings` og `just nostd` grønne. Tidligere i runden: tallkonverteringene (D53) og API-filene bumpet fra kontrakt 0.3 til 0.5, så `all_api_files_parse` er grønn
-- **Neste steg:** driveren i oppgave 7 (kjør en kompilert modul mot `varde-wasm`-instansen), så `ceil`/`floor`/`trunc`/`nearest`, `promote`/`demote` og `f32`-konverteringene, deretter spec-korpuset (oppgave 8). Deloppgavene og statusen står i `docs/milestones/v7.md`
+- **Sist gjort:** kjøretidsdriveren i `crates/varde-aot/tests/run.rs` kjører `tests/run/*.varde` som AOT-kode mot en ekte instans og sammenligner med tolken: 32 av 40 programmer er like. ARM64 fikk `ceil`/`floor`/`trunc`/`nearest` (`frintp`/`frintm`/`frintz`/`frintn`). Testen er `#[ignore]`-merket fordi åtte programmer med `call_indirect` feller med feil tabellindeks (776, 832, 1264, 2344) og `structural_eq` trenger `f32.demote_f64`; alt står i `docs/STUBS.md`. 75 tester i `varde-aot` grønne, clippy `-D warnings` grønn
+- **Neste steg:** skriv ut den lavede IR-en for et minimalt program med `call_indirect` og finn hvorfor indeksen som når tabellsjekken ikke er tabellindeksen; deretter `f32.demote_f64` og `f64.promote_f32`, så `ceil`/`floor`/`trunc`/`nearest` på x86-64, så spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk
