@@ -37,7 +37,12 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 - **V6, korpuset utenfor MVP:** tekstmodulene assemblere av vår egen `tests/support/wat.rs`, men motoren leser bare MVP. Derfor hoppes moduler med import, tabell/element, referansetyper/SIMD, `v128` og blokktyper som er typeindekser (flerverdi-blokker) over; det gjelder 1676 av korpusets saker, hvorav 71 er merket «utenfor MVP» og resten er `module quote` og konstruksjoner assembleren ikke leser (blant annet `assert_exhaustion` og `get`-handlinger). Retting: flerverdi-blokker og tabeller i V7/V8 når Tindr trenger dem.
 
 ## V7 – kjøretid (oppgave 7, under arbeid)
-- **V7, driveren kjører bare ARM64:** `crates/varde-aot/tests/run.rs` hopper over på andre arkitekturer, så `tests/run`-programmene er bare bevist på native ARM64-kode. x86-64-koden er bevist stykkevis i `crates/varde-aot/tests/emu.rs` (34 tester). Før oppgave 8 må driveren også kunne kjøre x86-kode gjennom emulatoren, ellers kan spec-korpuset bare kjøres på én arkitektur om gangen.
+- **V7, spec-korpuset på x86-64:** driveren for x86-64 finnes (`every_run_test_matches_the_interpreter_on_x86` i `crates/varde-aot/tests/emu.rs`: den kompilerer hver `tests/run`-fil for x86-64, legger kalltabellen og vertstabellen i emulatorens minne og kaller `main` og `varde_live`), men emulatoren er ikke komplett nok, så testen er `#[ignore]`-merket. Det den viser i dag:
+  - sammenligninger på strenger gir feil svar (`strings`: `true false false false` der tolken gir `true true false true`), og det samme gjelder `optionals` og `nested_optional` — det peker på flaggene etter 64-bits `cmp`, ikke på koderen, siden ARM64 gir riktig svar på samme IR
+  - `arithmetic` og `review_fixes` logger bare de første linjene før kallet returnerer, altså en felle eller en tidlig retur i flyttallsformateringen
+  - `generic_max`, `text_methods` og `while_let_queue` rapporterer «objects still alive after main: 1», så `varde_live` ser et objekt som ikke er frigitt
+  - `fuzz_finds` feller med kode 1 (minne), og `word_count` skriver ordbokens nøkler i omvendt rekkefølge
+  Neste steg er å ta dem én om gangen med et minimalt program hver, slik `tests/run`-runden gjorde.
 
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)
 Koderen i `crates/varde-aot/src/x86_64.rs` sender ut heltallskode: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, kontrollflyt (`fall`, `br`, `br_if`, `br_table`, `return`, `unreachable`) og kall mellom definerte funksjoner. Dette er *ikke* kodet ennå, og `compile` returnerer `Unsupported` for det:

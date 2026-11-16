@@ -360,3 +360,11 @@ x86-64 fikk de opkodene ARM64 alt hadde: `i32`/`i64.extend8_s`/`extend16_s`/`ext
 Emulatoren lærte `0F 5A` (begge retninger) og `0F 3A` med `roundss`/`roundsd`; avrundingen bruker `f64::round_ties_even`, `floor`, `ceil` og `trunc`. Tre nye tester i `tests/emu.rs` beviser det: `sign_extensions_narrow_the_value`, `demote_and_promote_round_trip`, `select_picks_a_float_by_condition` og `the_rounding_modes_round_to_integral_values` — 34 tester i emulatoren, alle grønne.
 
 Igjen før spec-korpuset: driveren kjører bare native ARM64-kode, så x86 må kjøres gjennom emulatoren for at korpuset skal kunne kjøres på begge arkitekturer.
+
+## 2026-11-16 – x86-driveren, og hvor emulatoren stopper
+
+Skrev `every_run_test_matches_the_interpreter_on_x86` i `tests/emu.rs`: hver `tests/run`-fil kompileres for x86-64, kalltabellen legges i en ekstra side i emulatorens minne (layout peker ellers på en vertspeker), vertskalltabellen og vekstkroken får adresser `HOST_BASE + i`, og `main` og `varde_live` kjøres gjennom `run_with_hosts`. Første forsøk felta fordi `instance[TABLE_BASE]` fortsatt var vertspekeren fra `layout`; etter at den ble pekt på minnesiden, kjørte alle programmene til ende.
+
+Testen er `#[ignore]`-merket: emulatoren er ikke komplett. Den viser tre klasser av feil som alle ligger i emulatoren, ikke i koderen (ARM64 gir riktig svar på samme IR): sammenligninger på strenger og optionals gir feil boolske svar, flyttallsformateringen stopper etter de første linjene i `arithmetic` og `review_fixes`, og `varde_live` ser et levende objekt i tre programmer. I tillegg feller `fuzz_finds` med minnefeil og `word_count` skriver ordbokens nøkler i omvendt rekkefølge.
+
+Neste runde tar dem én om gangen med et minimalt program, slik `tests/run`-runden gjorde.

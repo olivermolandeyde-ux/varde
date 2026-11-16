@@ -1219,6 +1219,182 @@ mod tests {
         check_value("the_rounding_modes_round_to_integral_values", insts, 27, 4);
     }
 
+    /// The run programs, compiled for x86-64 and executed here, must log what
+    /// the interpreter logs. The driver works, but the emulator is not yet
+    /// complete enough for the whole corpus; `docs/STUBS.md` lists what the
+    /// failures show.
+    #[test]
+    #[ignore = "the emulator cannot run every run program yet; see docs/STUBS.md"]
+    fn every_run_test_matches_the_interpreter_on_x86() {
+        use std::cell::RefCell;
+        use varde_wasm::ExternType;
+
+        thread_local! {
+            static LOG: RefCell<String> = const { RefCell::new(String::new()) };
+        }
+
+        // The two host functions a `fn main` program can reach: the log and the
+        // grow hook. Their addresses are `HOST_BASE + index`.
+        #[allow(clippy::ptr_arg)] // `HostFn` hands every host a `&mut Vec<u8>`.
+        fn log_write(instance: &mut [u64], memory: &mut Vec<u8>, args: &[u64]) -> u64 {
+            let size = instance[1] as usize;
+            if args[0] != 1 {
+                instance[3] = 1;
+                return 0;
+            }
+            let (at, len) = (args[1] as u32 as usize, args[2] as u32 as usize);
+            if at.checked_add(len).is_none_or(|end| end > size) {
+                instance[3] = 1;
+                return 0;
+            }
+            match std::str::from_utf8(&memory[at..at + len]) {
+                Ok(text) => LOG.with(|log| {
+                    let mut log = log.borrow_mut();
+                    log.push_str(text);
+                    log.push('\n');
+                }),
+                Err(_) => instance[3] = 1,
+            }
+            0
+        }
+
+        fn grow(instance: &mut [u64], memory: &mut Vec<u8>, args: &[u64]) -> u64 {
+            let old = instance[1] / 65_536;
+            if old + args[0] > 4096 {
+                return u64::MAX;
+            }
+            instance[1] += args[0] * 65_536;
+            memory.resize(memory.len().max(instance[1] as usize), 0);
+            old
+        }
+
+        let hosts: Vec<HostFn> = vec![log_write, grow];
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
+        let mut ran = 0;
+        let mut failures = Vec::new();
+        for entry in std::fs::read_dir(&dir).expect("tests/run exists") {
+            let path = entry.expect("readable entry").path();
+            if path.extension().is_none_or(|e| e != "varde") {
+                continue;
+            }
+            ran += 1;
+            let name = path
+                .file_name()
+                .expect("name")
+                .to_string_lossy()
+                .into_owned();
+            let src = std::fs::read_to_string(&path).expect("readable source");
+            let wasm = match varde_cli::compile(&src) {
+                Ok(wasm) => wasm,
+                Err(errors) => {
+                    failures.push(format!("{name}: compile failed"));
+                    let _ = errors;
+                    continue;
+                }
+            };
+            let expected = varde_host_mock::run(&wasm).map(|o| o.log);
+            let got = run_module(&wasm, &hosts);
+            match (&expected, &got) {
+                (Ok(a), Ok(b)) if a == b => {}
+                (Ok(a), Ok(b)) => {
+                    failures.push(format!("{name}: interpreter {a:?}, x86 {b:?}"));
+                }
+                (_, Err(e)) => failures.push(format!("{name}: {e}")),
+                (Err(e), Ok(_)) => failures.push(format!("{name}: interpreter failed: {e}")),
+            }
+        }
+        assert!(ran >= 40, "found only {ran} run tests");
+        assert!(failures.is_empty(), "{}", failures.join("\n"));
+
+        /// Compiles for x86-64 and runs `main` (and `varde_live`) here.
+        fn run_module(wasm: &[u8], hosts: &[HostFn]) -> Result<String, String> {
+            let module = varde_wasm::decode(wasm).map_err(|e| format!("decode: {e}"))?;
+            varde_wasm::validate(&module).map_err(|e| format!("validate: {e}"))?;
+            let program = varde_aot::lower(&module).map_err(|e| e.to_string())?;
+            let imports = module
+                .imports
+                .iter()
+                .filter(|i| matches!(i.ty, ExternType::Func(_)))
+                .count();
+            let code = compile(&program, imports as u32).map_err(|e| e.to_string())?;
+
+            let limits = module
+                .memories
+                .first()
+                .copied()
+                .unwrap_or(varde_wasm::Limits { min: 1, max: None });
+            let pages = limits.min.max(1) as usize;
+            // One extra page holds the indirect-call table, which the emulator
+            // reads through the same linear memory.
+            let mut memory = vec![0u8; (pages + 1) * 65_536];
+            let table_at = (pages * 65_536) as u64;
+            let mut layout = {
+                let mut view = memory[..pages * 65_536].to_vec();
+                let layout = varde_aot::runtime::layout(&module, &code.entries, 0, 1, 0, &mut view)
+                    .map_err(|e| e.to_string())?;
+                memory[..pages * 65_536].copy_from_slice(&view);
+                layout
+            };
+            let mut host_table: Vec<u64> = Vec::new();
+            for import in &module.imports {
+                if let ExternType::Func(_) = import.ty {
+                    if import.module == "tindr" && import.name == "log_write" {
+                        host_table.push(HOST_BASE);
+                    } else {
+                        return Err(format!(
+                            "import {}.{} is not in the mock",
+                            import.module, import.name
+                        ));
+                    }
+                }
+            }
+            let mut instance = std::mem::take(&mut layout.instance);
+            let table = std::mem::take(&mut layout.table);
+            // The call table lives inside the memory of this emulator.
+            for (i, word) in table.iter().enumerate() {
+                let at = table_at as usize + i * 8;
+                memory[at..at + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            // The layout put a host pointer there; this emulator reads the
+            // table through its own memory instead.
+            if instance[varde_aot::runtime::TABLE_LEN] > 0 {
+                instance[varde_aot::runtime::TABLE_BASE] = table_at;
+            }
+            // The host table is a row of addresses, written into the extra page
+            // right after the call table.
+            let host_at = table_at as usize + table.len() * 8;
+            for (i, _) in host_table.iter().enumerate() {
+                let word = HOST_BASE + i as u64;
+                memory[host_at + i * 8..host_at + i * 8 + 8].copy_from_slice(&word.to_le_bytes());
+            }
+            instance[varde_aot::runtime::HOST_TABLE] = host_at as u64;
+            instance[varde_aot::runtime::GROW] = HOST_BASE + 1;
+
+            let entry = module
+                .exports
+                .iter()
+                .find(|e| e.name == "main" && matches!(e.kind, varde_wasm::ExternKind::Func))
+                .ok_or("no 'main' export")?
+                .index;
+            LOG.with(|log| log.borrow_mut().clear());
+            run_with_hosts(&code, entry, &[], &mut instance, &mut memory, hosts)
+                .map_err(|e| format!("x86: {e}"))?;
+            if let Some(live) = module
+                .exports
+                .iter()
+                .find(|e| e.name == "varde_live" && matches!(e.kind, varde_wasm::ExternKind::Func))
+            {
+                let room =
+                    run_with_hosts(&code, live.index, &[], &mut instance, &mut memory, hosts)
+                        .map_err(|e| format!("x86: {e}"))?;
+                if room as i32 != 0 {
+                    return Err(format!("objects still alive after main: {}", room as i32));
+                }
+            }
+            Ok(LOG.with(|log| log.borrow().clone()))
+        }
+    }
+
     #[test]
     fn sign_extensions_narrow_the_value() {
         // i32.extend8_s(0x1FF) and i32.extend16_s(0x1FFFF) are both -1.
