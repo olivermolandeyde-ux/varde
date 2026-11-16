@@ -38,7 +38,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 
 ## V7 – kjøretid (oppgave 7, under arbeid)
 - **V7, spec-korpuset på x86-64:** driveren for x86-64 finnes (`every_run_test_matches_the_interpreter_on_x86` i `crates/varde-aot/tests/emu.rs`: den kompilerer hver `tests/run`-fil for x86-64, legger kalltabellen og vertstabellen i emulatorens minne og kaller `main` og `varde_live`), men emulatoren er ikke komplett nok, så testen er `#[ignore]`-merket. Det den viser i dag:
-  - sammenligninger på strenger gir feil svar (`strings`: `true false false false` der tolken gir `true true false true`), og det samme gjelder `optionals` og `nested_optional` — det peker på flaggene etter 64-bits `cmp`, ikke på koderen, siden ARM64 gir riktig svar på samme IR
+  - `rt_str_cmp` gir feil svar når strengene er like eller den ene er et prefiks av den andre: `"a" == "a"`, `"ab" == "ab"` og `"abc" == "abc"` er alle `false`, og `"ab" < "abc"` er `false`, mens `"a" < "b"` og `"abc" < "abd"` er riktige. Byte-løkka virker altså, og feilen ligger i det som skjer etter den (lengdesammenligningen og verdien løkka etterlater). Samme klasse feil gir feil boolske svar i `optionals` og `nested_optional`
   - `arithmetic` og `review_fixes` logger bare de første linjene før kallet returnerer, altså en felle eller en tidlig retur i flyttallsformateringen
   - `generic_max`, `text_methods` og `while_let_queue` rapporterer «objects still alive after main: 1», så `varde_live` ser et objekt som ikke er frigitt
   - `fuzz_finds` feller med kode 1 (minne), og `word_count` skriver ordbokens nøkler i omvendt rekkefølge

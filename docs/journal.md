@@ -368,3 +368,9 @@ Skrev `every_run_test_matches_the_interpreter_on_x86` i `tests/emu.rs`: hver `te
 Testen er `#[ignore]`-merket: emulatoren er ikke komplett. Den viser tre klasser av feil som alle ligger i emulatoren, ikke i koderen (ARM64 gir riktig svar på samme IR): sammenligninger på strenger og optionals gir feil boolske svar, flyttallsformateringen stopper etter de første linjene i `arithmetic` og `review_fixes`, og `varde_live` ser et levende objekt i tre programmer. I tillegg feller `fuzz_finds` med minnefeil og `word_count` skriver ordbokens nøkler i omvendt rekkefølge.
 
 Neste runde tar dem én om gangen med et minimalt program, slik `tests/run`-runden gjorde.
+
+## 2026-11-16 – x86: første feil isolert
+
+La inn en midlertidig `VARDE_RUN_ONE`-bryter i x86-driveren (fjernet igjen) og kjørte ett program om gangen. `strings.varde` gir `true false false false` der tolken gir `true true false true`, og et minimalt program viser mønsteret: `"a" == "a"`, `"ab" == "ab"` og `"abc" == "abc"` er `false`, `"ab" < "abc"` er `false`, mens `"a" < "b"` og `"abc" < "abd"` er riktige. `rt_str_cmp` sammenligner byte for byte i en løkke og avgjør resten med lengdene til slutt; byte-løkka virker, så feilen ligger etter den. ARM64 gir riktige svar på samme IR, så det er x86-koderen eller emulatoren, ikke loweringen.
+
+Prøvde også `Bool`-aritmetikk i et testprogram, men språket avviser det (`E1063`), så minimalprogrammet må bruke `if` i stedet for subtraksjon. Neste steg er å dumpe IR-en for `rt_str_cmp` og se hvilken blokk lengdesammenligningen havner i.
