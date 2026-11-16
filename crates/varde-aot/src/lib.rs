@@ -185,6 +185,9 @@ struct Frame {
     branch_types: Vec<ValType>,
     /// Where the block continues when it ends.
     join: BlockId,
+    /// The value stack's height when the block started, so a block whose body
+    /// ended in unreachable code does not eat the enclosing values.
+    height: usize,
     pub results: Vec<ValType>,
     else_block: Option<BlockId>,
     has_else: bool,
@@ -303,6 +306,22 @@ impl<'a> Build<'a> {
             .ok_or(Unsupported::new("an unknown function type"))
     }
 
+    /// The values a block that falls through hands to its join.
+    ///
+    /// A body that ended in unreachable code (a `br`, `br_table`, `return` or
+    /// `unreachable`) never falls through, but the stack still holds the
+    /// enclosing expression's values. Popping results from it would take one of
+    /// those and leave the code after the block reading the wrong value, so the
+    /// stack is put back where the block started and the results are fresh.
+    fn block_args(&mut self, f: &Frame) -> Vec<Reg> {
+        let n = f.results.len();
+        if self.stack.len() >= f.height + n {
+            return self.pop_n(&f.results);
+        }
+        self.stack.truncate(f.height);
+        (0..n).map(|i| self.fresh(f.results[i])).collect()
+    }
+
     /// Where a block ends: a branch to its join, carrying the results.
     fn close_block(&mut self, join: BlockId, args: Vec<Reg>) {
         self.blocks[self.current as usize].term = Terminator::Br { target: join, args };
@@ -330,6 +349,7 @@ impl<'a> Build<'a> {
                     self.frames.push(Frame {
                         kind: Kind::Block,
                         branch: join,
+                        height: self.stack.len(),
                         branch_types: results.clone(),
                         join,
                         results,
@@ -346,6 +366,7 @@ impl<'a> Build<'a> {
                     self.frames.push(Frame {
                         kind: Kind::Loop,
                         branch: header,
+                        height: self.stack.len(),
                         branch_types: Vec::new(),
                         join,
                         results,
@@ -369,6 +390,7 @@ impl<'a> Build<'a> {
                     self.frames.push(Frame {
                         kind: Kind::If,
                         branch: join,
+                        height: self.stack.len(),
                         branch_types: results.clone(),
                         join,
                         results,
@@ -385,7 +407,7 @@ impl<'a> Build<'a> {
                     if f.kind != Kind::If {
                         return Err(Unsupported::new("an else outside an if"));
                     }
-                    let args = self.pop_n(&f.results);
+                    let args = self.block_args(&f);
                     self.blocks[self.current as usize].term = Terminator::Br {
                         target: f.join,
                         args,
@@ -402,7 +424,7 @@ impl<'a> Build<'a> {
                         .frames
                         .pop()
                         .ok_or(Unsupported::new("an end without a block"))?;
-                    let args = self.pop_n(&f.results);
+                    let args = self.block_args(&f);
                     if f.kind == Kind::Func {
                         self.terminate(Terminator::Return(args));
                         continue;
@@ -863,6 +885,7 @@ fn lower_function(
     b.frames.push(Frame {
         kind: Kind::Func,
         branch: entry,
+        height: b.stack.len(),
         branch_types: ty.results.clone(),
         join: entry,
         results: ty.results.clone(),

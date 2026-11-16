@@ -422,3 +422,17 @@ Andre feil var i driveren: den sendte inn modulens opprinnelige minnestørrelse 
 For å finne de sju gjenstående sakene dumpet jeg IR-en til `switch.wast`. `arg` senkes til fem blokker. `B2` (innkomsten for indeks 1) regner `Num(106) [Reg(16), Reg(3)]`, men `Reg(16)` blir aldri definert noe sted i funksjonen, og konstanten 1000 ligger i `Reg(6)` som ingen bruker; `B4` bruker på sin side `100` der den skulle hatt 1000. Udefinerte virtuelle registre leses som 0, så `arg(0)` gir `10 + 0 = 10` i stedet for `10 + 100 + 0 = 110`, som er nøyaktig det korpuset melder.
 
 To IR-tester med henholdsvis én og tre armer går grønt, så `br_table`-kodingen og `pass_args` er riktige. Feilen må ligge i hvordan senkingen holder verdistakken når en blokk med resultat står inne i et foldet uttrykk: en verdi som skulle vært konstanten 1000 forsvinner og erstattes av et register som aldri blir skrevet. Neste steg er å lese blokk-/`End`-håndteringen i `crates/varde-aot/src/lib.rs` med dette som spor.
+
+### Rettingen: hver blokk husker hvor høy verdistaken var
+
+`br_table`-sakene skyldtes at `Instr::End` popet blokkens resultater fra verdistaken selv når kroppen endte i `br_table`. `terminate()` lager en ny, tom blokk uten å røre staken, så etter `br_table` lå de omsluttende uttrykkets verdier (10, 100, 1000) fortsatt der. `End` poppet da 1000 som om den var blokkens resultat og sendte den til sammenslåingsblokken, mens `1000 + …` etter blokken leste 100 i stedet — eller et register som aldri ble skrevet.
+
+`Frame` har nå `height`, stakkhøyden ved blokkstart, og `block_args()` popper bare når `stack.len() >= height + results.len()`. Ellers settes staken tilbake til `height` og resultatene blir ferske registre, som er riktig for en kropp som ikke faller gjennom. Etter det går hele korpuset grønt: 5 538 `assert_return` og 70 `assert_trap`, ingen feil.
+
+Det som gjenstår på oppgave 8 er moduler med importer: 4 545 saker ligger i moduler som låner minne, globale eller funksjoner fra en modul tidligere i samme fil, og driveren instansierer én om gangen. Tolkens tall er 6 870 og 157.
+
+### ARM64-driveren: ABI-en har bare åtte argumentregistre
+
+Den native driveren krasjet med stakkoversvømmelse allerede i `address.wast`. Trampolinen hentet måladressen fra `x8` og instansen fra `x9`, men AAPCS64 gir bare `x0`–`x7`: det åttende og niende argumentet havnet i `x7` og på stakken, så `blr` hoppet til søppel. Trampolinen tar nå en kontekstpeker i `x0` (ut-buffer, mål, instans), sju argumenter i `x1`–`x7`, og laster mål og instans fra konteksten.
+
+To småting til kom fram: en modul uten funksjoner gir tom kode, og `mmap` av null byte feiler (én `ret` løser det), og `(memory 0 0)` gir null sider å mappe. Etter det gir ARM64 og x86-64 nøyaktig samme tall: 5 538 returer, 70 feller, null feil.

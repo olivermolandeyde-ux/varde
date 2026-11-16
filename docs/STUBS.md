@@ -44,8 +44,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
   - stegbudsjettet i emulatoren er hevet fra 2 til 40 millioner, siden rekursive programmer kjører uoptimalisert kode.
 
 ## V7 – spec-korpuset (oppgave 8, under arbeid)
-- **`switch.wast`, 7 av 5 615 saker:** feilen ligger i senkingen, ikke i kodegenereringen. Funksjonen `arg` senkes til fire blokker der `B2` leser `Reg(16)` som ingen blokk definerer, mens konstanten 1000 (`Reg(6)`) blir stående ubrukt; `B4` regner `100 + parameter` der den skulle brukt 1000. Udefinerte virtuelle registre leses som 0, og svaret blir derfor `10 + 0` i stedet for `10 + 100 + 0`. IR-tester med én og tre armer går grønt (`br_table_carries_the_value_to_the_chosen_block`, `br_table_with_three_arms_picks_the_matching_one`), så selve `br_table`-kodingen er riktig: det er verdistakken rundt en blokk med resultat inne i et foldet uttrykk som mister en verdi. `spec_corpus_on_x86` og `spec_corpus_on_arm` er `#[ignore]`-merket til dette er rettet.
-- Driveren hopper over moduler med importer (korpuset deler minne og globale mellom moduler) og `get`-aksjoner, på samme måte som tolken gjør. Det er 4 545 av sakene.
+- **Moduler med importer hoppes over (4 545 saker).** Korpuset lenker minne, globale og funksjoner fra en tidligere modul i samme `.wast`-fil, mens driveren instansierer én modul om gangen. Derfor gir den 5 538 `assert_return` og 70 `assert_trap` mot tolkens 6 870 og 157. Neste steg er å koble modulene sammen i driveren.
 - `memory.grow` i emulatoren er begrenset til 1 024 sider og til modulens egen maks, siden bufferen eier tabellsiden på slutten.
 
 ## V7 – x86-64-backenden (oppgave 3, under arbeid)

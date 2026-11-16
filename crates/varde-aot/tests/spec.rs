@@ -536,15 +536,13 @@ fn run_corpus(backend: Backend) {
 }
 
 #[test]
-#[ignore = "switch.wast: br_table with several arms picks the wrong block (docs/STUBS.md)"]
 fn spec_corpus_on_x86() {
     run_corpus(Backend::X86);
 }
 
 #[test]
-#[ignore = "switch.wast: br_table with several arms picks the wrong block (docs/STUBS.md)"]
 fn spec_corpus_on_arm() {
-    if !cfg!(target_arch = "aarch64") {
+    if std::env::consts::ARCH != "aarch64" {
         eprintln!("skipping: this machine cannot run native ARM64 code");
         return;
     }
