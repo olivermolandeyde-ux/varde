@@ -862,13 +862,15 @@ fn encode_inst(
                 ctx.write_float(asm, inst.dst[0], XMM_A);
                 return Ok(());
             }
+            // `select a b cond` keeps `a` when `cond` is not zero, so `b` is
+            // the value that stays unless the condition holds.
             let wide = ctx.wide(inst.dst[0]);
-            let a = ctx.read(asm, inst.src[0], RAX);
-            asm.mov_rr(R11, a, wide);
             let b = ctx.read(asm, inst.src[1], RAX);
+            asm.mov_rr(R11, b, wide);
+            let a = ctx.read(asm, inst.src[0], RAX);
             let cond = ctx.read(asm, inst.src[2], RCX);
             asm.alu_imm8(7, cond, 0, false);
-            asm.cmovne(R11, b, wide);
+            asm.cmovne(R11, a, wide);
             ctx.write(asm, inst.dst[0], R11);
         }
         Op::GlobalGet(i) => {

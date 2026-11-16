@@ -374,3 +374,13 @@ Neste runde tar dem én om gangen med et minimalt program, slik `tests/run`-rund
 La inn en midlertidig `VARDE_RUN_ONE`-bryter i x86-driveren (fjernet igjen) og kjørte ett program om gangen. `strings.varde` gir `true false false false` der tolken gir `true true false true`, og et minimalt program viser mønsteret: `"a" == "a"`, `"ab" == "ab"` og `"abc" == "abc"` er `false`, `"ab" < "abc"` er `false`, mens `"a" < "b"` og `"abc" < "abd"` er riktige. `rt_str_cmp` sammenligner byte for byte i en løkke og avgjør resten med lengdene til slutt; byte-løkka virker, så feilen ligger etter den. ARM64 gir riktige svar på samme IR, så det er x86-koderen eller emulatoren, ikke loweringen.
 
 Prøvde også `Bool`-aritmetikk i et testprogram, men språket avviser det (`E1063`), så minimalprogrammet må bruke `if` i stedet for subtraksjon. Neste steg er å dumpe IR-en for `rt_str_cmp` og se hvilken blokk lengdesammenligningen havner i.
+
+## 2026-11-16 – x86: `select` valgte feil verdi
+
+Feilsøkingen ga til slutt en konkret feil: `Op::Select` for heltall i `crates/varde-aot/src/x86_64.rs` lastet `a` i `r11`, la `b` i `rax` og gjorde `cmovne r11, b`, altså valgte `b` når vilkåret var sant. Både ARM64 (`csel` med `a` som første operand) og IR-kommentaren (`cond != 0 ? a : b`) sier det motsatte. Følgen var at `rt_bool_to_str` alltid ga `false`, som forklarte de fleste feilene fra forrige runde: `"a" == "a"` ble `false` fordi `rt_str_eq` er riktig, men teksten ble bygget fra en bool som ble snudd.
+
+Rettelsen er å laste `b` først og `cmovne r11, a`, med en ny test `select_picks_an_int_by_condition` som krever 7 for `select(7, 9, 1)` og 9 for `select(7, 9, 0)`. Etter den ble `strings.varde` grønn, og flere av de andre programmene med.
+
+Det som fortsatt feiler på x86-64 er en egen klasse: programmer som itererer over `[String]` henger i emulatoren. `for x in ["a", "b"] { }` bruker opp de to millionene stegene, mens ett element og `[Int]` går bra. Tracing av `rip` hvert hundretusende steg viser at samme funksjonsprolog («er argumentet 0?») kjøres igjen og igjen, så det er rekursjon i referansetellingen som ikke terminerer. Det er neste steg.
+
+Midlertidige hjelpere for feilsøking (`VARDE_RUN_ONE`, dumping av IR og `rip`) er tatt ut igjen; bare miljøvariabelen for å kjøre ett program blir stående, og den slår ikke av kravet om minst 40 programmer når den ikke er satt.

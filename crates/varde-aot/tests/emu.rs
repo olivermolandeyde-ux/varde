@@ -1224,7 +1224,7 @@ mod tests {
     /// complete enough for the whole corpus; `docs/STUBS.md` lists what the
     /// failures show.
     #[test]
-    #[ignore = "the emulator cannot run every run program yet; see docs/STUBS.md"]
+    #[ignore = "the remaining x86 bugs are listed in docs/STUBS.md"]
     fn every_run_test_matches_the_interpreter_on_x86() {
         use std::cell::RefCell;
         use varde_wasm::ExternType;
@@ -1270,6 +1270,10 @@ mod tests {
 
         let hosts: Vec<HostFn> = vec![log_write, grow];
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/run");
+        // Debug aid: `VARDE_RUN_ONE=strings.varde` runs a single program.
+        let only = std::env::var("VARDE_RUN_ONE")
+            .ok()
+            .filter(|v| !v.is_empty());
         let mut ran = 0;
         let mut failures = Vec::new();
         for entry in std::fs::read_dir(&dir).expect("tests/run exists") {
@@ -1283,12 +1287,16 @@ mod tests {
                 .expect("name")
                 .to_string_lossy()
                 .into_owned();
+            if let Some(one) = &only
+                && &name != one
+            {
+                continue;
+            }
             let src = std::fs::read_to_string(&path).expect("readable source");
             let wasm = match varde_cli::compile(&src) {
                 Ok(wasm) => wasm,
                 Err(errors) => {
-                    failures.push(format!("{name}: compile failed"));
-                    let _ = errors;
+                    failures.push(format!("{name}: compile failed: {errors:?}"));
                     continue;
                 }
             };
@@ -1303,7 +1311,9 @@ mod tests {
                 (Err(e), Ok(_)) => failures.push(format!("{name}: interpreter failed: {e}")),
             }
         }
-        assert!(ran >= 40, "found only {ran} run tests");
+        if only.is_none() {
+            assert!(ran >= 40, "found only {ran} run tests");
+        }
         assert!(failures.is_empty(), "{}", failures.join("\n"));
 
         /// Compiles for x86-64 and runs `main` (and `varde_live`) here.
@@ -1317,7 +1327,6 @@ mod tests {
                 .filter(|i| matches!(i.ty, ExternType::Func(_)))
                 .count();
             let code = compile(&program, imports as u32).map_err(|e| e.to_string())?;
-
             let limits = module
                 .memories
                 .first()
@@ -1455,6 +1464,29 @@ mod tests {
             fcmp(0x61, 13, 14, 15),
         ];
         check_value("select_picks_a_float_by_condition", insts, 15, 1);
+    }
+
+    #[test]
+    fn select_picks_an_int_by_condition() {
+        // select(7, 9, 1) is 7 and select(7, 9, 0) is 9; 7 + 9 == 16.
+        let select = |cond, dst| Inst {
+            op: Op::Select,
+            src: vec![Reg(10), Reg(11), Reg(cond)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        };
+        let insts = vec![
+            konst(7, 10),
+            konst(9, 11),
+            konst(1, 12),
+            select(12, 13),
+            konst(0, 14),
+            select(14, 15),
+            konst(16, 16),
+            num(0x6A, [13, 15], 17),
+            num(0x46, [17, 16], 18),
+        ];
+        check_value("select_picks_an_int_by_condition", insts, 18, 1);
     }
 
     #[test]
