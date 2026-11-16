@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige, oppgave 7 har fått driveren og mangler bare sammenligningstesten mot tolken
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–6 ferdige; oppgave 7 har driveren og 38 av 40 programmer like, to gjenstår
 - **Oppgave:** 7 i `docs/milestones/v7.md`: layout, `f64`, `f32` og `copysign` (D49–D50, D54), vertskall (D51), `memory.grow` med vekstkrok (D52) og tallkonverteringene (D53) er kodet. Igjen for å krysse av: koblingen mot `varde-wasm`-instansen. `ceil`/`floor`/`trunc`/`nearest` og resten av `f32`-konverteringene står i `docs/STUBS.md`
-- **Sist gjort:** kjøretidsdriveren i `crates/varde-aot/tests/run.rs` kjører `tests/run/*.varde` som AOT-kode mot en ekte instans og sammenligner med tolken: 32 av 40 programmer er like. ARM64 fikk `ceil`/`floor`/`trunc`/`nearest` (`frintp`/`frintm`/`frintz`/`frintn`). Testen er `#[ignore]`-merket fordi åtte programmer med `call_indirect` feller med feil tabellindeks (776, 832, 1264, 2344) og `structural_eq` trenger `f32.demote_f64`; alt står i `docs/STUBS.md`. 75 tester i `varde-aot` grønne, clippy `-D warnings` grønn
-- **Neste steg:** skriv ut den lavede IR-en for et minimalt program med `call_indirect` og finn hvorfor indeksen som når tabellsjekken ikke er tabellindeksen; deretter `f32.demote_f64` og `f64.promote_f32`, så `ceil`/`floor`/`trunc`/`nearest` på x86-64, så spec-korpuset (oppgave 8)
+- **Sist gjort:** fant indeksfeilen i `call_indirect`: loweringen poppet argumentene før indeksen, som ligger øverst på stakken. Etter rettelsen er 38 av 40 programmer like tolken. ARM64 fikk i tillegg `ceil`/`floor`/`trunc`/`nearest`, `extend8_s`/`extend16_s`/`extend32_s` (`sxtb`/`sxth`/`sxtw`), `select` med flyttall og `demote`/`promote` (`fcvt`). 71 tester grønne, clippy `-D warnings` grønn
+- **Neste steg:** `protocols.varde` (feller `unreachable`) og tallparsingen i `text_methods.varde`, så de samme flyttallsopkodene på x86-64, så spec-korpuset (oppgave 8)
 - **Blokkert:** ingenting
 
 ## Husk

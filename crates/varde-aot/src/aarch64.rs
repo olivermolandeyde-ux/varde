@@ -410,6 +410,24 @@ impl Asm {
         self.emit(0x9340_7C00 | ((rn as u32) << 5) | rd as u32);
     }
 
+    /// `sxtb rd, rn`: sign-extend the low 8 bits, into 32 or 64 bits.
+    fn sxtb(&mut self, rd: u8, rn: u8, wide: bool) {
+        let base = if wide { 0x9340_1C00 } else { 0x1300_1C00 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `sxth rd, rn`: sign-extend the low 16 bits.
+    fn sxth(&mut self, rd: u8, rn: u8, wide: bool) {
+        let base = if wide { 0x9340_3C00 } else { 0x1300_3C00 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `fcvt`: between the two float widths, `to_single` being demotion.
+    fn fcvt(&mut self, to_single: bool, rd: u8, rn: u8) {
+        let base = if to_single { 0x1E62_4000 } else { 0x1E22_C000 };
+        self.emit(base | ((rn as u32) << 5) | rd as u32);
+    }
+
     /// `lsl rd, rn, #shift` (64-bit), from the UBFM form.
     fn lsl_imm(&mut self, rd: u8, rn: u8, shift: u32) {
         let immr = (64 - shift) & 63;
@@ -748,7 +766,20 @@ fn encode_inst(
         Op::Num(op) => encode_num(asm, ctx, inst, *op)?,
         Op::Select => {
             if ctx.is_float(inst.dst[0]) {
-                return Err(Unsupported::new("a float select"));
+                // `select a b cond` keeps `a` when `cond` is not zero. The
+                // float values stay in their own registers, so a branch is
+                // cheaper than moving them through the integer file.
+                let cond = ctx.read(asm, inst.src[2], SCRATCH2);
+                let from_b = asm.label();
+                let done = asm.label();
+                asm.cbz_x(cond, from_b);
+                ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+                asm.b_label(done);
+                asm.place(from_b);
+                ctx.read_float_into(asm, inst.src[1], FSCRATCH);
+                asm.place(done);
+                ctx.write_float(asm, inst.dst[0], FSCRATCH);
+                return Ok(());
             }
             let wide = ctx.wide(inst.dst[0]);
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
@@ -907,6 +938,32 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         0xAD => {
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
             asm.mov_reg(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        // The sign extensions have their own instructions.
+        0xC0 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxtb(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xC1 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxth(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xC2 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxtb(SCRATCH2, a, true);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xC3 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxth(SCRATCH2, a, true);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xC4 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.sxtw(SCRATCH2, a);
             ctx.write(asm, dst, SCRATCH2);
         }
         _ => return Err(Unsupported::new("this numeric operation")),
@@ -1391,6 +1448,17 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
                 0xB9 => asm.scvtf_d_x(FSCRATCH, a),
                 _ => asm.ucvtf_d_x(FSCRATCH, a),
             }
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        // The two width conversions keep the value in the float registers.
+        0xB6 => {
+            ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            asm.fcvt(true, FSCRATCH, FSCRATCH);
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        0xBB => {
+            ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            asm.fcvt(false, FSCRATCH, FSCRATCH);
             ctx.write_float(asm, dst, FSCRATCH);
         }
         // i64.reinterpret_f64 and f64.reinterpret_i64 are bit moves.

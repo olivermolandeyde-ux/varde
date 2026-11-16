@@ -483,8 +483,9 @@ impl<'a> Build<'a> {
                         .get(*ty as usize)
                         .cloned()
                         .ok_or(Unsupported::new("a call_indirect with an unknown type"))?;
-                    let mut args = self.pop_n(&fty.params);
+                    // The index is on top of the stack, above the arguments.
                     let index = self.pop(Some(ValType::I32)).0;
+                    let mut args = self.pop_n(&fty.params);
                     args.push(index);
                     let results = fty.results.clone();
                     let mut dsts = Vec::new();

@@ -264,7 +264,7 @@ fn run_aot(wasm: &[u8]) -> Result<String, String> {
 }
 
 #[test]
-#[ignore = "task 7: 8 of the run programs still differ from the interpreter; see docs/STUBS.md"]
+#[ignore = "task 7: text_methods and protocols still differ; see docs/STUBS.md"]
 fn every_run_test_matches_the_interpreter() {
     if !cfg!(target_arch = "aarch64") {
         eprintln!("skipping: the driver calls native ARM64 code");

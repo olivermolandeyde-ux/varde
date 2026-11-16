@@ -329,3 +329,16 @@ Første kjøring: 32 av 40 programmer ga samme logg som tolken. To feil:
 De åtte programmene med `call_indirect` (`classes`, `enums`, `closure_list`, `comptime_values`, `many_strings`, `cow_nested`, `throw_midway`, `throw_midway2`) feller med kode 6. Instrumenteringen skrev indeksen til instansord 7 før tabellsjekken og viste 776, 832, 1264 og 2344 – ikke tabellindekser, men verdier som ligner argumenter eller byteantall. Første forsøk skrev til byte 7 i stedet for 56 og ødela minnebasen; det kostet en runde før offsettene (`TRAP_SLOT` 24, `TABLE` 32, `TABLE_LEN` 40) ble lest riktig.
 
 Driveren er committet, men testen er `#[ignore]`-merket til indeksfeilen er funnet: den skal bevise likhet, ikke nesten-likhet. Neste runde skriver ut lavet IR for et minimalt `call_indirect`-program og sammenligner med registerfordelingen. Funnene står i `docs/STUBS.md` og i milepælen.
+
+## 2026-11-16 – V7 oppgave 7: indeksfeilen i `call_indirect`
+
+Dumpet lavet IR for `tests/run`-programmene som felte. Mønsteret var tydelig: indeksen som nådde tabellsjekken var delelig med 8 og lå på 776, 832, 1264 — altså en wasm-peker, ikke en tabellindeks. IR-en forklarte det. For `fn(self: i32)` kom `Copy 0 -> 18`, `Copy 1 -> 19`, `CallIndirect src=[19, 18]`: reg 18 er `self` og reg 19 er feltet som skulle vært indeksen. Loweringen gjorde
+
+    let mut args = self.pop_n(&fty.params);
+    let index = self.pop(Some(ValType::I32)).0;
+
+men i wasm ligger indeksen øverst, over argumentene. Rettelsen er å poppe indeksen først; tolken gjorde det riktig hele tiden, og JIT-testene hadde håndbygd IR med indeksen sist, så ingen av dem fanget feilen.
+
+Deretter forsvant åtte fellekoder. Tre nye hull dukket opp og ble tettet på ARM64: `i32`/`i64.extend8_s`/`extend16_s`/`extend32_s` (`sxtb`/`sxth`/`sxtw`), `select` med flyttall (grein mellom to flyttallregistre), og `f32.demote_f64`/`f64.promote_f32` (`fcvt`). 38 av 40 programmer gir nå samme logg som tolken.
+
+Igjen: `protocols.varde` feller `unreachable`, og `text_methods.varde` gir gale tall fra tallparsingen (linje 8: `1 1` der tolken gir `-17 5`). Begge står i `docs/STUBS.md` med utdataene side om side.
