@@ -3,7 +3,7 @@ STATUS: CONTINUE
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden på ARM64; på x86-64 er 35 av 40 grønne gjennom emulatoren
 - **Oppgave:** 7 er ikke helt lukket: fire av de 40 programmene feiler fortsatt på x86-64 (se `docs/STUBS.md`). Etter det: oppgave 8, spec-korpuset med AOT på begge arkitekturer.
 - **Sist gjort:** emulatoren rydder nå SSE-flaggene når `83 /7` setter heltallsflagg, så hopp etter en flyttallssammenligning tar riktig gren; det ga riktig utskrift av flyttall og gjorde 35 av 40 kjøreprogrammer grønne på x86-64. Stegbudsjettet er hevet til 40 millioner, og den nye testen `an_integer_branch_ignores_earlier_float_flags` fanger feilen.
-- **Neste steg:** fire programmer gjenstår: lekkasjen fra `rt_arr_reserve` (`cow_nested`, `shared_capture`, `while_let_queue`), unntaksveien i `throw_midway` og felle 1 i `fuzz_finds`. Ta reserven først: `var a = [1]; a.leggTil(2)` lekker nøyaktig ett objekt, og det er den gamle bufferen som ikke frigis.
+- **Neste steg:** `let o: String? = nil` + `print("x")` gir `objects still alive after main: -1` på x86, mens samme program med `Int? = 5` eller to `print` er rent: det er én `free` for mye i `rt_release`, og registerbruken avgjør når det slår til. Finn den i IR-en og sammenlign med ARM64. Deretter unntaksveien i `throw_midway` og felle 1 i `fuzz_finds`.
 - **Blokkert:** ingenting
 
 ## Husk

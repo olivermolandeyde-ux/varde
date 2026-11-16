@@ -398,3 +398,7 @@ Etter dette gir 35 av 40 `tests/run`-programmer samme logg som tolken. Igjen er 
 ### Lekkasjen etter `leggTil`
 
 `var a = [1]; a.leggTil(2)` gir «objects still alive: 1» på x86, og tallet er det samme om en legger til to, fire eller seks elementer. Da er det ikke den gamle bufferen som blir liggende for hver vekst; enten bommer `live`-globalen med én på den første veksten, eller så frigis ikke arrayen ved slutten av `main`. `let a = [1, 2]` uten vekst er ren, så det er `rt_arr_reserve`-veien som skiller. Videre: instrumenter `freelists` og `live` i emulatoren og se hvilken av de to det er.
+
+### Over-frigjøring av en tom Optional
+
+Den minste saken så langt: `let o: String? = nil` og deretter `print("x")` gir «objects still alive after main: -1» på x86, mens `let o: Int? = 5` med samme `print` er ren, og `let o: Int? = nil` med to `print` også er ren. At det avhenger av hvor mange uttrykk som er i `main`, betyr at det er registerbruken som avgjør om feilen slår til, ikke selve typen. Feilen må ligge i `rt_release`: den skal returnere uten å gjøre noe når pekeren er 0, og ellers se på referansetallet, men på x86 kalles `free` én gang for mye. Neste steg er å dumpe IR-en til `rt_release` for dette programmet og sammenligne hoppene med det ARM64-koderen lager.
