@@ -384,3 +384,13 @@ Rettelsen er å laste `b` først og `cmovne r11, a`, med en ny test `select_pick
 Det som fortsatt feiler på x86-64 er en egen klasse: programmer som itererer over `[String]` henger i emulatoren. `for x in ["a", "b"] { }` bruker opp de to millionene stegene, mens ett element og `[Int]` går bra. Tracing av `rip` hvert hundretusende steg viser at samme funksjonsprolog («er argumentet 0?») kjøres igjen og igjen, så det er rekursjon i referansetellingen som ikke terminerer. Det er neste steg.
 
 Midlertidige hjelpere for feilsøking (`VARDE_RUN_ONE`, dumping av IR og `rip`) er tatt ut igjen; bare miljøvariabelen for å kjøre ett program blir stående, og den slår ikke av kravet om minst 40 programmer når den ikke er satt.
+
+## 2026-11-16 – emulatoren leste flyttallsflagg i hopp etter heltallssammenligning
+
+Etter `select`-fiksen var det tolv programmer igjen, og felles for de fleste var at loggen var tom eller avkortet nettopp der et flyttall skulle skrives. Sporing av `rip` viste at `main` forlot funksjonen via fellepilogen med fellekode 0: hoppet `cmp dword [r15+0x18], 0; je` ble ikke tatt selv om feltet var null.
+
+Årsaken lå i emulatoren, ikke i koderen: `83 /7` (sammenligning med en liten konstant) skrev rett til `self.flags` og ryddet ikke `fcmp`, som holder CF/ZF/PF fra forrige `ucomisd`. `condition()` foretrekker `fcmp` når den er satt, så alle hopp etter en flyttallssammenligning ble avgjort av gamle flyttallsflagg. Rettingen er å gå via `set_flags`, som nuller `fcmp`, og en ny test (`an_integer_branch_ignores_earlier_float_flags`) som feiler uten rettingen.
+
+Samtidig ble stegbudsjettet i emulatoren hevet fra to til førti millioner: `recursion.varde` regner `fib(20)` og `ack(2, 3)` i uoptimalisert kode, og brukte opp de to millionene uten at noe var galt.
+
+Etter dette gir 36 av 40 `tests/run`-programmer samme logg som tolken. Igjen er `cow_nested`, `shared_capture` og `while_let_queue` (lekkasje på 1–2 objekter etter `rt_arr_reserve`), `throw_midway` (logger bare første linje) og `fuzz_finds` (felle 1, minne).

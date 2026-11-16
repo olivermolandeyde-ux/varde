@@ -749,7 +749,7 @@ impl Emu<'_> {
                 };
                 let a = self.read(rm, rex.w);
                 match ext {
-                    7 => self.flags = (a, imm, rex.w),
+                    7 => self.set_flags(a, imm, rex.w),
                     0 | 1 | 4 | 5 => {
                         let b = match ext {
                             0 => 0x01,
@@ -872,7 +872,9 @@ pub fn run_with_hosts(
         .copied()
         .flatten()
         .ok_or("no entry")? as usize;
-    for _ in 0..2_000_000 {
+    // The emulator runs plain, non-optimized code, so a recursive program
+    // needs a large budget before it is worth calling it a runaway.
+    for _ in 0..40_000_000 {
         if emu.exec()? == Step::Done {
             instance.copy_from_slice(&emu.instance);
             // A grow hook can change the memory's length, so only the bytes
@@ -1464,6 +1466,53 @@ mod tests {
             fcmp(0x61, 13, 14, 15),
         ];
         check_value("select_picks_a_float_by_condition", insts, 15, 1);
+    }
+
+    #[test]
+    fn an_integer_branch_ignores_earlier_float_flags() {
+        // `ucomisd` on two equal floats leaves ZF set. The `BrIf` after it
+        // branches on an integer register, and its own compare must decide.
+        let program = Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![ValType::I32],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![
+                    Block {
+                        params: vec![Reg(0)],
+                        param_types: vec![ValType::I32],
+                        insts: vec![
+                            f64c(1.0, 10),
+                            f64c(1.0, 11),
+                            fcmp(0x61, 10, 11, 12), // f64.eq
+                        ],
+                        term: Terminator::BrIf {
+                            cond: Reg(0),
+                            target: 1,
+                            args: vec![],
+                            other: 2,
+                        },
+                    },
+                    Block {
+                        params: vec![],
+                        param_types: vec![],
+                        insts: vec![konst(5, 13)],
+                        term: Terminator::Return(vec![Reg(13)]),
+                    },
+                    Block {
+                        params: vec![],
+                        param_types: vec![],
+                        insts: vec![konst(6, 13)],
+                        term: Terminator::Return(vec![Reg(13)]),
+                    },
+                ],
+            }],
+        };
+        assert_eq!(run_program(&program, &[1]), 5, "a nonzero condition");
+        assert_eq!(run_program(&program, &[0]), 6, "a zero condition");
     }
 
     #[test]

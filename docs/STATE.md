@@ -1,10 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden
-- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. x86-64 har nå samme opkoder som ARM64; igjen er en x86-vei i driveren (i dag hopper `tests/run.rs` over på andre arkitekturer)
-- **Sist gjort:** x86-64 fikk `extend*_s`, `promote`/`demote`, `select` med flyttall og de fire avrundingsopkodene (SSE4.1) med fire nye emulatortester, og emulatoren fikk en hel-modul-driver (`every_run_test_matches_the_interpreter_on_x86`) som kjører `tests/run` på x86-kode — den er `#[ignore]`-merket til emulatoren er komplett. Tidligere i runden: `Return` på ARM64 la resultatene på stakken i rekkefølge og leste dem tilbake fra bunnen, så flerverdi-kall fikk resultatene speilvendt — det var derfor `Int("42")` ga 1 (det var `ok`-flagget). x86 gjorde det riktig. Etter rettelsen er alle 40 kjøretestene like tolken gjennom AOT. Tidligere i runden: indeksfeilen i `call_indirect` (indeksen ligger øverst), `extend*_s`, `select` med flyttall, `demote`/`promote` og `ceil`/`floor`/`trunc`/`nearest` på ARM64. 78 tester grønne
-- **Sist gjort:** fant og rettet at `select` på heltall valgte feil verdi (`cmovne` med `b` der `a` skulle vunnet), så `rt_bool_to_str` skrev `false` for alle boolske uttrykk; `strings.varde` er grønn på x86 og testen `select_picks_an_int_by_condition` fanger feilen.
-- **Neste steg:** x86 henger på `for x in ["a", "b"] { }` (rekursjon i referansetellingen, vist med `rip`-sporing); lag et minimalt program, finn kallet og sammenlign med ARM64. Deretter resten av `docs/STUBS.md`, så spec-korpuset (oppgave 8)
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken gjennom AOT-koden på ARM64; på x86-64 er 36 av 40 grønne gjennom emulatoren
+- **Oppgave:** 7 er ikke helt lukket: fire av de 40 programmene feiler fortsatt på x86-64 (se `docs/STUBS.md`). Etter det: oppgave 8, spec-korpuset med AOT på begge arkitekturer.
+- **Sist gjort:** emulatoren rydder nå SSE-flaggene når `83 /7` setter heltallsflagg, så hopp etter en flyttallssammenligning tar riktig gren; det ga riktig utskrift av flyttall og gjorde 36 av 40 kjøreprogrammer grønne på x86-64. Stegbudsjettet er hevet til 40 millioner, og den nye testen `an_integer_branch_ignores_earlier_float_flags` fanger feilen.
+- **Neste steg:** fire programmer gjenstår: lekkasjen fra `rt_arr_reserve` (`cow_nested`, `shared_capture`, `while_let_queue`), unntaksveien i `throw_midway` og felle 1 i `fuzz_finds`. Ta reserven først: `var a = [1]; a.leggTil(2)` lekker nøyaktig ett objekt, og det er den gamle bufferen som ikke frigis.
 - **Blokkert:** ingenting
 
 ## Husk
