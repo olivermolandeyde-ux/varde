@@ -1095,7 +1095,12 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
         asm.cmp_reg(b, SCRATCH5, wide);
         let not_one = asm.label();
         asm.b_cond_label(NE, not_one);
-        trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        if quotient {
+            trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        } else {
+            // MIN % -1 is 0, and dividing by 1 says so without faulting.
+            asm.mov_imm(b, 1, wide);
+        }
         asm.place(not_one);
         asm.place(not_min);
     }

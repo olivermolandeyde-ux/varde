@@ -1460,7 +1460,12 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
         asm.alu(0x39, b, RCX, wide);
         let not_negative_one = asm.label();
         asm.jcc_label(0x5, not_negative_one);
-        trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        if quotient {
+            trap(asm, TRAP_INT_OVERFLOW, ctx.trap);
+        } else {
+            // MIN % -1 is 0, and dividing by 1 says so without faulting.
+            asm.mov_imm(b, 1, wide);
+        }
         asm.place(not_negative_one);
         asm.place(not_min);
         asm.cdq(wide);
@@ -1473,13 +1478,15 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
 }
 
 fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
-    let a = ctx.read(asm, inst.src[0], RAX);
+    // The count goes first: the shift reads it from `cl`, and moving the value
+    // into `rax` afterwards would overwrite a count that lived there.
     let count = ctx.read(asm, inst.src[1], RCX);
-    if a != RAX {
-        asm.mov_rr(RAX, a, wide);
-    }
     if count != RCX {
         asm.mov_rr(RCX, count, false);
+    }
+    let a = ctx.read(asm, inst.src[0], RAX);
+    if a != RAX {
+        asm.mov_rr(RAX, a, wide);
     }
     asm.shift_cl(ext, RAX, wide);
     ctx.write(asm, inst.dst[0], RAX);

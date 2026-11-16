@@ -442,3 +442,9 @@ To småting til kom fram: en modul uten funksjoner gir tom kode, og `mmap` av nu
 `i32`/`i64`-korpuset ble avvist fordi `clz`, `ctz` og `popcnt` manglet i begge koderne. På x86-64 bruker de `bsr`/`bsf` (med egen håndtering av null, der målet er udefinert) og `popcnt`; emulatoren fikk `0F BC`, `0F BD` og `F3 0F B8`. På ARM64 bruker de `clz` og `rbit`+`clz`, mens `popcnt` er SWAR-sekvensen med masker, siden den ikke krever valgfrie vektorinstruksjoner.
 
 Med opkodene på plass kjører korpuset 6 276 `assert_return` og 90 `assert_trap` mot 5 538 og 70 før. Da dukket to eldre feil opp: variable skift og rotasjoner gir 0 på x86-64 når telleren kommer fra en parameter, og `rem_s(MIN, -1)` feller med kode 4 der svaret skal være 0 på begge arkitekturer. Begge står i `docs/STUBS.md`, og driveren er `#[ignore]`-merket til de er rettet.
+
+### rem_s rettet, skiftene gjenstår
+
+`rem_s(MIN, -1)` skal gi 0, ikke felle. I stedet for å hoppe over divisjonen bytter koden divisor til 1 når tilfellet oppdages, som gir samme svar uten at maskinvaren feiler; det virker på begge arkitekturer og `the_signed_remainder_of_the_smallest_value_is_zero` dekker det.
+
+Skiftene er derimot ikke løst. `shift()` leste verdien inn i `rax` etter at telleren var hentet, og en teller som bodde i `rax` ble dermed overskrevet; den leses nå først, og `a_variable_shift_reads_its_count_first` går grønt med samme form som korpuset. Korpuset feiler likevel på alle skift med en teller fra en parameter, så feilen ligger et annet sted i samme vei — trolig i samspillet med registerfordelingen i den senkede funksjonen. Driveren er `#[ignore]`-merket til den er funnet, og `docs/STUBS.md` har detaljene.

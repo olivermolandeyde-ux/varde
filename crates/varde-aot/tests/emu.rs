@@ -2249,4 +2249,42 @@ mod tests {
         ];
         check_value("a_zero_counts_the_whole_width", insts, 11, 64);
     }
+
+    #[test]
+    fn a_variable_shift_reads_its_count_first() {
+        // The count lives in whichever register the allocator picked, so it
+        // has to survive moving the value into `rax`.
+        let program = Program {
+            functions: vec![function(
+                0,
+                vec![ValType::I32, ValType::I32],
+                vec![ValType::I32],
+                vec![num(0x74, [0, 1], 2)], // i32.shl
+                2,
+            )],
+        };
+        assert_eq!(run_program(&program, &[1, 0]), 1, "a shift by zero");
+        assert_eq!(run_program(&program, &[1, 1]), 2, "a shift by one");
+        assert_eq!(
+            run_program(&program, &[0x8000_0000u64, 1]),
+            0,
+            "the top bit falls out"
+        );
+    }
+
+    #[test]
+    fn the_signed_remainder_of_the_smallest_value_is_zero() {
+        // i32.rem_s(MIN, -1) is 0. The hardware faults on it, so the code has
+        // to answer without dividing.
+        let program = Program {
+            functions: vec![function(
+                0,
+                vec![ValType::I32, ValType::I32],
+                vec![ValType::I32],
+                vec![num(0x6F, [0, 1], 2)], // i32.rem_s
+                2,
+            )],
+        };
+        assert_eq!(run_program(&program, &[i32::MIN as u64, -1i64 as u64]), 0);
+    }
 }
