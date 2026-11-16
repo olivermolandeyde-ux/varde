@@ -448,3 +448,11 @@ Med opkodene på plass kjører korpuset 6 276 `assert_return` og 90 `assert_trap
 `rem_s(MIN, -1)` skal gi 0, ikke felle. I stedet for å hoppe over divisjonen bytter koden divisor til 1 når tilfellet oppdages, som gir samme svar uten at maskinvaren feiler; det virker på begge arkitekturer og `the_signed_remainder_of_the_smallest_value_is_zero` dekker det.
 
 Skiftene er derimot ikke løst. `shift()` leste verdien inn i `rax` etter at telleren var hentet, og en teller som bodde i `rax` ble dermed overskrevet; den leses nå først, og `a_variable_shift_reads_its_count_first` går grønt med samme form som korpuset. Korpuset feiler likevel på alle skift med en teller fra en parameter, så feilen ligger et annet sted i samme vei — trolig i samspillet med registerfordelingen i den senkede funksjonen. Driveren er `#[ignore]`-merket til den er funnet, og `docs/STUBS.md` har detaljene.
+
+### Skiftfeilene satt i emulatoren
+
+Jakten på skiftene endte et annet sted enn antatt. IR-en til korpusets `shl` er identisk med den isolerte testen som gikk grønt, og den genererte koden var riktig (`mov ecx, count` før `shl eax, cl`). Feilen var i emulatoren: `shift()` masket telleren med `0x3F` også når operanden var 32 bit, mens maskinvaren bare ser fem bit; da ble et skift på 1 behandlet som et skift på 33 og ga 0. Samme sted roterte `rol`/`ror` i 64 bit, så `rotl(-1, 1)` ble `0xFFFF_FFFE` i stedet for `-1`. Begge er rettet ved å maskere telleren etter operandbredden og rotere innenfor `u32` når `rex.w` er av.
+
+`rem_s(MIN, -1)` er også rettet: i stedet for å felle bytter koden divisor til 1 når overløpstilfellet oppdages, som gir 0 uten at maskinvaren feiler.
+
+`spec_corpus_on_x86` og `spec_corpus_on_arm` er tilbake uten `#[ignore]`, og begge gir 6 276 `assert_return`, 90 `assert_trap`, 3 785 hoppet over og 0 feil. Det som hoppes over er moduler med importer, `get`-aksjoner og post-MVP-instruksjoner, som tolken også hopper over i dag.

@@ -536,13 +536,11 @@ fn run_corpus(backend: Backend) {
 }
 
 #[test]
-#[ignore = "i32/i64 shifts of a value with a parameter count still return 0 on x86-64 (docs/STUBS.md)"]
 fn spec_corpus_on_x86() {
     run_corpus(Backend::X86);
 }
 
 #[test]
-#[ignore = "i32/i64 shifts of a value with a parameter count still return 0 on x86-64 (docs/STUBS.md)"]
 fn spec_corpus_on_arm() {
     if std::env::consts::ARCH != "aarch64" {
         eprintln!("skipping: this machine cannot run native ARM64 code");

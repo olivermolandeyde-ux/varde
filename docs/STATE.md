@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** rettet `rem_s(MIN, -1)` på begge arkitekturer (deler på 1 i stedet for å felle) og snudde rekkefølgen i `shift()` så telleren leses før verdien. Korpuset er 6 276 `assert_return` og 90 `assert_trap`; ARM64 er grønn, x86-64 feiler fortsatt på 29 skift/rotasjoner med teller fra en parameter. Driveren er `#[ignore]`-merket
-- **Neste steg:** dump IR-en og den genererte koden for `i32.wast`s `shl` (samme form som `a_variable_shift_reads_its_count_first`, som går grønt) og finn hvorfor telleren blir 0 i den senkede varianten; deretter fjern `#[ignore]` og ta `f32`-konverteringene
+- **Sist gjort:** korpuset går grønt på begge arkitekturer — 6 276 `assert_return`, 90 `assert_trap`, 0 feil. Skift- og rotasjonsfeilene satt i emulatoren (telleren ble masket med 6 bit for 32-bits skift, og `rol`/`ror` roterte i 64 bit), og `rem_s(MIN, -1)` deler nå på 1 i stedet for å felle
+- **Neste steg:** `f32`-konverteringene (`i32.trunc_f32_s/u`, `i64.trunc_f32_s/u`, `i32.reinterpret_f32`, `f32.reinterpret_i32`) i begge koderne, ved å lese f32 som f64 med `cvtss2sd` og gjenbruke f64-grensesjekkene; deretter modullenking for de 3 785 overhoppede sakene
 - **Blokkert:** ingenting
 
 ## Husk

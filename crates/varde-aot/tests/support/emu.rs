@@ -227,6 +227,9 @@ impl Emu<'_> {
 
     fn shift(&self, ext: u8, a: u64, n: u32, w: bool) -> Result<u64, String> {
         let m = Self::mask(w);
+        // The hardware masks the count to five bits for a 32-bit operand and
+        // to six for a 64-bit one, and a rotation never leaves the width.
+        let n = n & if w { 63 } else { 31 };
         Ok(match ext {
             4 => a.wrapping_shl(n) & m,
             5 => (a & m) >> n,
@@ -234,8 +237,20 @@ impl Emu<'_> {
                 let v = if w { a as i64 } else { a as u32 as i32 as i64 };
                 (v >> n) as u64 & m
             }
-            0 => a.rotate_left(n) & m,
-            1 => a.rotate_right(n) & m,
+            0 => {
+                if w {
+                    a.rotate_left(n)
+                } else {
+                    (a as u32).rotate_left(n) as u64
+                }
+            }
+            1 => {
+                if w {
+                    a.rotate_right(n)
+                } else {
+                    (a as u32).rotate_right(n) as u64
+                }
+            }
             other => return Err(format!("shift /{other}")),
         })
     }
