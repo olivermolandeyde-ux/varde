@@ -2152,4 +2152,51 @@ mod tests {
         let err = run_memory(&program, &mut memory).expect_err("must trap");
         assert!(err.contains("trap 1"), "{err}");
     }
+
+    /// The shape of `switch.wast`'s `arg`: three arms that each carry a value
+    /// and a default, dispatched on an index that is not the value.
+    fn br_table_three_arms() -> Program {
+        let arm = |value: i32, reg: u32| Block {
+            params: vec![Reg(20)],
+            param_types: vec![ValType::I32],
+            insts: vec![konst(value, reg)],
+            term: Terminator::Return(vec![Reg(reg)]),
+        };
+        Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![ValType::I32],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks: vec![
+                    Block {
+                        params: vec![Reg(0)],
+                        param_types: vec![ValType::I32],
+                        insts: vec![num(0x6A, [0, 0], 10)],
+                        term: Terminator::BrTable {
+                            index: Reg(0),
+                            targets: vec![1, 2, 3],
+                            default: 4,
+                            args: vec![Reg(10)],
+                        },
+                    },
+                    arm(100, 11),
+                    arm(101, 12),
+                    arm(102, 13),
+                    arm(999, 14),
+                ],
+            }],
+        }
+    }
+
+    #[test]
+    fn br_table_with_three_arms_picks_the_matching_one() {
+        let program = br_table_three_arms();
+        assert_eq!(run_program(&program, &[0]), 100, "arm 0");
+        assert_eq!(run_program(&program, &[1]), 101, "arm 1");
+        assert_eq!(run_program(&program, &[2]), 102, "arm 2");
+        assert_eq!(run_program(&program, &[3]), 999, "the default");
+    }
 }

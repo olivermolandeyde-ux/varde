@@ -416,3 +416,9 @@ Oppgave 8 trengte en driver som kjører korpuset gjennom AOT i stedet for tolken
 Første kjøring krasjet i `address.wast`: emulatoren leste utenfor minnet. Årsaken var ekte kodefeil, ikke driverfeil. `address()` la til minneoffsetten med `alu_imm32`, som fortegnsutvider, så `offset = 0xffffffff` ble til `-1`; deretter kunne `offset + bredde` vikle rundt til 3 og passere grensesjekken. En lesing med stor offset slapp altså gjennom på ekte maskinvare også. Offsetten lastes nå i et 32-bits register, som zero-utvider, og `a_huge_memory_offset_traps_instead_of_wrapping` feiler uten rettingen.
 
 Andre feil var i driveren: den sendte inn modulens opprinnelige minnestørrelse ved hvert kall, så `memory.size` så bort fra `memory.grow`. Nå leses instansens egen størrelse. Etter det er det 7 feil igjen i 5 615 saker, alle i `switch.wast`, der `br_table` med flere armer hopper til feil blokk. Driveren er `#[ignore]`-merket til den er rettet.
+
+### `br_table`-feilen er i senkingen, ikke i kodingen
+
+For å finne de sju gjenstående sakene dumpet jeg IR-en til `switch.wast`. `arg` senkes til fem blokker. `B2` (innkomsten for indeks 1) regner `Num(106) [Reg(16), Reg(3)]`, men `Reg(16)` blir aldri definert noe sted i funksjonen, og konstanten 1000 ligger i `Reg(6)` som ingen bruker; `B4` bruker på sin side `100` der den skulle hatt 1000. Udefinerte virtuelle registre leses som 0, så `arg(0)` gir `10 + 0 = 10` i stedet for `10 + 100 + 0 = 110`, som er nøyaktig det korpuset melder.
+
+To IR-tester med henholdsvis én og tre armer går grønt, så `br_table`-kodingen og `pass_args` er riktige. Feilen må ligge i hvordan senkingen holder verdistakken når en blokk med resultat står inne i et foldet uttrykk: en verdi som skulle vært konstanten 1000 forsvinner og erstattes av et register som aldri blir skrevet. Neste steg er å lese blokk-/`End`-håndteringen i `crates/varde-aot/src/lib.rs` med dette som spor.

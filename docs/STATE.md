@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** skrev `crates/varde-aot/tests/spec.rs` (korpuset på x86-64 i emulatoren og ARM64 nativt), flyttet emulatoren til `tests/support/emu.rs`, og rettet to feil korpuset avdekket: minneoffset med toppbiten satt omgikk grensesjekken på x86-64, og driveren mistet `memory.grow`-størrelsen. 5 538 `assert_return` og 70 `assert_trap` går grønt, 7 feil gjenstår i `switch.wast`
-- **Neste steg:** rett `br_table` med flere armer (minimal test finnes med én arm som går grønt), fjern `#[ignore]` fra spec-driveren, og sammenlign tallene med tolkens 6 870/157
+- **Sist gjort:** lokaliserte `br_table`-feilen til senkingen: `switch.wast` sin `arg` leser `Reg(16)` som aldri defineres, mens 1000-konstanten blir ubrukt, så svaret blir `10 + 0` i stedet for `110`. IR-tester med én og tre armer går grønt, så kodingen er riktig
+- **Neste steg:** les blokk-/`End`-håndteringen i `crates/varde-aot/src/lib.rs` (verdistakken rundt en blokk med resultat inne i et foldet uttrykk), rett tapet av verdien, fjern `#[ignore]` fra spec-driveren og sammenlign tallene med tolkens 6 870/157
 - **Blokkert:** ingenting
 
 ## Husk
