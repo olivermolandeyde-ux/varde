@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT er ferdig, merget til `main` og tagget `v7` (V0–V6 er også tagget). Neste milepæl er V8 verktøy
-- **Oppgave:** V8: skriv `docs/milestones/v8.md` (språkserver, `varde pkg` med låsefil, hot reload, `.tindrapp`-pakking og manifest), og start med språkserveren
-- **Sist gjort:** V7 lukket. 2x-målet er nådd på ARM64 med gaten uendret: `hash` 1,20x, `memory` 1,28x og `recursion` 1,94x i den siste `just ci`-kjøringen, og 1,25 / 1,29 / 1,92x over tre kjøringer før det. `just ci` er grønn i sin helhet: alle workspace-tester, spec-korpuset på begge arkitekturer, fuzz, benchmarks og `nostd`-byggene. D58–D61 er skrevet, og rapport og milepæl er oppdatert
-- **Neste steg:** `docs/milestones/v8.md` med 5–15 oppgaver og navngitte akseptansetester, så LSP-en: fullføring, gå-til-definisjon og feilmeldinger fra typesjekkeren
-- **Blokkert:** ingenting. To kjente hull: x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder ARM64), og x86-64 kan ikke times på denne maskinen (D41)
+- **Milepæl:** V8 verktøy er ferdig, merget til `main` og tagget `v8` (V0–V7 er også tagget). Neste milepæl er V9 Varde 1.0
+- **Oppgave:** V9: kompilatoren kompilert til WASM og kjørt på vår egen motor (self-hosting), utviklerdokumentasjon på norsk og engelsk, språkguide og app-mal
+- **Sist gjort:** V8 lukket. `varde lsp` svarer med fullføring, gå-til-definisjon og compilerens egne feil over UTF-16-posisjoner, med egen JSON-kode og ingen nye avhengigheter. `varde pkg` lager `.tindrapp` med manifest fra `uses`-linjene og en deterministisk `varde.lock`. Apper eksporterer `render`, og `App::reload` bytter visningskoden mens heapen og de globale verdiene beholdes (kontrakt 0.6, D62–D64). `just ci` er grønn i sin helhet; benchmark står på 1,25 / 1,28 / 1,92x
+- **Neste steg:** `docs/milestones/v9.md` med 5–15 oppgaver og navngitte akseptansetester, så kartlegge hva i kompilatoren som bruker `std` og hvordan `varde build` kan bygges som WASM og kjøres på `varde-wasm`
+- **Blokkert:** ingenting. Kjente hull: `varde pkg` pakker én fil uten avhengighetsgraf, hot reload krever lik datalayout, x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder ARM64), og x86-64 kan ikke times på denne maskinen (D41)
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
@@ -29,5 +29,8 @@ STATUS: CONTINUE
 - Fuzzdriveren `crates/varde-aot/tests/fuzz.rs` sammenligner AOT mot tolken. Generatoren der er det tette fôret (alle programmer gyldige); bytemutantene er det brede (ca. 7 % gyldige). Sammenligningen godtar ulik NaN-payload, og hopper over moduler med import, `start` eller `memory.grow` (se `docs/STUBS.md`).
 - Ytelse: målekommandoen er `cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture`; gaten ligger i `crates/varde-aot/tests/bench.rs` og skal ikke endres. Mål én endring om gangen og disassembler med `otool -tV` før du tror på et tall. Release-krasj i JIT-testen som også finnes på `0b76d5c` er pre-eksisterende; reproduser med `--release` før du peker på siste commit. Testdriverens kallkontekst (resultatpar, mål, instans, argumentmatrise) må eies i én `Box` som sendes som ekte peker – ellers behandler optimaliseringen den som død, og det krasjer bare i release.
 - Tanken bak AOT-koden på ARM64: argumenter i `x0`–`x5` og `d0`–`d5`, resten på stakken i 16-byte spor, resultater i de samme registrene, alle allokerbare registre callee-saved, rammen lagret med `stp`/`ldp` (D61). Konstanter brettes inn i operanden der ISA-en har et immediate (D60), og konstanttabellen nøkles på antall definisjoner, ikke på register.
+- LSP-en teller kolonner i UTF-16-kodeenheter, ikke byte eller tegn: `æøå` er én, emoji to (D62). Testen `lsp::diagnostics_follow_the_text_and_count_utf16` låser det. Dokumenter synkroniseres fullt (`change: 1`).
+- Pakkeformatet er `VARDEPKG` + formatbyte 1 + u32 liten-ende manifestlengde + JSON + WASM (D63). Håndtall i manifestet: logg 1, appens vindu 2, så `uses` i kilderekkefølge; tjenester starter på 2. `varde.lock` har FNV-1a-64-fingeravtrykk, ikke kryptografi, og ingen avhengighetsgraf ennå.
+- Hot reload krever at data-segmentene slutter på samme offset, likt antall globale verdier og lik minnestørrelse; ellers avviser `App::reload` byttet (D64). Ventende vertsoperasjoner blokkerer også. Apper eksporterer `render`, som tegner på nytt uten å initialisere; `start` gjør begge deler.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
