@@ -671,3 +671,13 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Ventende operasjoner.** `reload_after_a_pending_operation_finishes` viser avslag mens klokken sover og godtakelse etter at svaret er levert. Meldinger kan ikke bære closures (E1020, allerede dekket i `tests/check/err/message_sends_closure.varde`), og ingen vertsimporter tar eller returnerer funksjonsverdier.
 
 **Bevis.** 20 hot reload-tester, alle grønne. Full `just ci` og benchmark står i `docs/reports/v8.4-audit.md`.
+
+## 2026-11-17 – V8.5: siste hot reload-herding
+
+**8-bits telleren.** V8.4 la bildenummeret i callback-tallet med 8 bits. Etter 256 render var bildet likt igjen, og et gammelt nummer kunne treffe den handleren som nå hadde indeksen. Det er ikke en teoretisk risiko: testen `an_old_callback_does_not_come_back_after_256_renders` ville feilet med den kodingen. Bildet er nå en egen i32-parameter: `ui_begin(ui, generation)` og `ui_event(callback, generation, ptr, len)`. Callback-tallet er tilbake til `indeks * 4 + hendelse`, så indeksen ikke deler biter med bildet. Kontrakten er 0.8, og Tindr må lagre bildenummeret sammen med callback-nummeret.
+
+**Globale typer og importer.** V8.4 la inn sammenligningen, men testet den ikke. Nå bygger `reload_shape.rs` moduler med `varde_ir::Module` og `varde_wasmgen::emit` og kjører den ekte `App::reload`. Ti saker: identiske former lykkes; endret global type, rekkefølge og mutabilitet avvises; endret importnavn, importmodul, parametre, resultater og rekkefølge avvises. Etter et avslag kan den gamle formen fortsatt reloades, så den gamle instansen er intakt. Fixturveien er nødvendig fordi Varde-kilden ikke kan gi to apper med samme globalantall og ulike typer.
+
+**Trap i render.** To varianter av samme app; den ene deler på null i `f(0)` i `render`. Reload av den andre trapper. `reload` returnerer feil, den gamle appens tre står på 0, `live()` er uendret, og `press("Øk")` virker og gir 1. Heap og globaler ble kopiert til den nye instansen, ikke tilbake, og `self.instance` byttes først etter at `render` har returnert.
+
+**Bevis.** 22 hot reload-tester og 10 fixturtester. Full `just ci` og benchmark står i `docs/reports/v8.5-audit.md`.

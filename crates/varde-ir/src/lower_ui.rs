@@ -20,7 +20,7 @@ pub(super) enum Target {
 /// The host functions code generation can call: name, parameters,
 /// results (docs/tindr-api.md, api/*.vapi; a test keeps them in step).
 pub const HOST: &[(&str, &[ValType], &[ValType])] = &[
-    ("ui_begin", &[I32], &[]),
+    ("ui_begin", &[I32, I32], &[]),
     ("ui_node", &[I32, I32, I32, I32], &[]),
     ("ui_text", &[I32, I32, I32, I32], &[]),
     ("ui_hint", &[I32, I32, I32, I32], &[]),
@@ -821,15 +821,15 @@ impl<'a> Lowerer<'_, 'a> {
         });
         f.b.i32(0);
         f.b.global_set(dirty);
-        // A new picture: numbers from the old one must not reach its
-        // handlers, whose table indices may now name other functions.
+        // A new picture. The number is 32-bit, so it only wraps after more
+        // than two billion renders; a stale number never becomes valid by
+        // wrapping in practice (V8.5).
         f.b.global_get(generation);
         f.b.i32(1);
         f.b.op(Op::I32Add);
-        f.b.i32(255);
-        f.b.op(Op::I32And);
         f.b.global_set(generation);
         f.b.i32(UI_HANDLE);
+        f.b.global_get(generation);
         self.call_host(&mut f, "ui_begin");
         // A new table of event handlers for this picture.
         f.b.global_get(cbs);
@@ -894,9 +894,8 @@ impl<'a> Lowerer<'_, 'a> {
         self.m.add_func(b.finish("alloc", Some("alloc")));
 
         // ui_event(callback, ptr, len): run the handler, redraw if state changed.
-        let mut b = FuncBuilder::new(&[I32, I32, I32], &[]);
-        let (picture, idx, kind, c, s, task) = (
-            b.local(I32),
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[]);
+        let (idx, kind, c, s, task) = (
             b.local(I32),
             b.local(I32),
             b.local(I32),
@@ -904,14 +903,8 @@ impl<'a> Lowerer<'_, 'a> {
             b.local(I32),
         );
         b.get(0);
-        b.i32(18);
-        b.op(Op::I32ShrU);
-        b.set(picture);
-        b.get(0);
         b.i32(2);
         b.op(Op::I32ShrU);
-        b.i32(0xffff);
-        b.op(Op::I32And);
         b.set(idx);
         b.get(0);
         b.i32(3);
@@ -923,7 +916,7 @@ impl<'a> Lowerer<'_, 'a> {
         b.global_get(cbs);
         b.load(Mem::I32, ARR_LEN);
         b.op(Op::I32LtU);
-        b.get(picture);
+        b.get(1);
         b.global_get(self.generation.expect("inside an app"));
         b.op(Op::I32Eq);
         b.op(Op::I32And);
@@ -960,13 +953,13 @@ impl<'a> Lowerer<'_, 'a> {
             b.op(Op::I32Eq);
             b.if_(|b| {
                 // The new text of a field, copied out of the host's buffer.
-                b.get(2);
+                b.get(3);
                 b.call(self.rt.str_new);
                 b.tee(s);
                 b.i32(STR_BYTES as i32);
                 b.op(Op::I32Add);
-                b.get(1);
                 b.get(2);
+                b.get(3);
                 b.emit(Instr::MemoryCopy);
                 b.get(s);
                 b.get(c);
@@ -985,9 +978,9 @@ impl<'a> Lowerer<'_, 'a> {
             b.call(self.rt.release);
         });
         // Event data came from `alloc`: give it back.
-        b.get(1);
+        b.get(2);
         b.if_(|b| {
-            b.get(1);
+            b.get(2);
             b.i32(HEADER as i32);
             b.op(Op::I32Sub);
             b.call(self.rt.release);
@@ -1156,23 +1149,17 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(a);
         f.b.global_set(cbs);
         let number = f.b.local(I32);
-        // callback = generation << 18 | index << 2 | event (V8.4). The
-        // generation is what keeps an event from an older picture from
-        // reaching a handler that reused the index.
-        f.b.global_get(self.generation.expect("inside an app"));
-        f.b.i32(18);
-        f.b.op(Op::I32Shl);
+        // callback = index * 4 + event. The picture is a separate argument
+        // to the host (V8.5), so the index does not compete with it for
+        // bits: the generation is a full i32.
         f.b.get(a);
         f.b.load(Mem::I32, ARR_LEN);
         f.b.i32(1);
         f.b.op(Op::I32Sub);
-        f.b.i32(0xffff);
-        f.b.op(Op::I32And);
-        f.b.i32(2);
-        f.b.op(Op::I32Shl);
+        f.b.i32(4);
+        f.b.op(Op::I32Mul);
         f.b.i32(event);
         f.b.op(Op::I32Add);
-        f.b.op(Op::I32Or);
         f.b.set(number);
         self.ui_call(
             f,

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
-contract 0.7
+contract 0.8
 module tindr
 
 // Gate: one end of a message channel to a service.

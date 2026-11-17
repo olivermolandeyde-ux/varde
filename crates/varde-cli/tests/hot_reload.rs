@@ -334,20 +334,43 @@ fn reload_refuses_an_unknown_metadata_version() {
 }
 
 #[test]
-fn a_stale_callback_does_not_run_after_a_reload() {
+fn an_old_callback_does_not_come_back_after_256_renders() {
     let mut app = App::load(&compile(&teller("Trykk: ")), true, &[]).expect("loads");
     app.start().expect("starts");
-    let old = app
+    let (old, old_picture) = app
         .nodes()
         .iter()
         .find(|n| n.kind == 4)
-        .expect("a button")
-        .on[0]
-        .1;
+        .map(|n| (n.on[0].1, n.generation))
+        .expect("a button");
+    // The V8.4 counter was 8 bits: after 256 renders it repeated, and the
+    // old number became valid again. The 32-bit picture must not.
+    for _ in 0..256 {
+        app.press("Øk").expect("press");
+    }
+    assert!(app.tree().contains("Trykk: 256"), "{}", app.tree());
+    app.event_raw_in(old_picture, old, 0, 0)
+        .expect("is ignored");
+    assert!(app.tree().contains("Trykk: 256"), "{}", app.tree());
+    app.press("Øk").expect("press");
+    assert!(app.tree().contains("Trykk: 257"), "{}", app.tree());
+}
+
+#[test]
+fn a_stale_callback_does_not_run_after_a_reload() {
+    let mut app = App::load(&compile(&teller("Trykk: ")), true, &[]).expect("loads");
+    app.start().expect("starts");
+    let (old, old_picture) = app
+        .nodes()
+        .iter()
+        .find(|n| n.kind == 4)
+        .map(|n| (n.on[0].1, n.generation))
+        .expect("a button");
     app.reload(&compile(&teller("Trykk: "))).expect("reloads");
     // The host still has the number from the picture before the reload.
     // It must not reach a handler in the new module.
-    app.event_raw(old, 0, 0).expect("is ignored");
+    app.event_raw_in(old_picture, old, 0, 0)
+        .expect("is ignored");
     assert!(app.tree().contains("Trykk: 0"), "{}", app.tree());
     app.press("Øk").expect("press");
     assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
@@ -357,18 +380,18 @@ fn a_stale_callback_does_not_run_after_a_reload() {
 fn a_stale_callback_does_not_run_after_a_redraw() {
     let mut app = App::load(&compile(&teller("Trykk: ")), true, &[]).expect("loads");
     app.start().expect("starts");
-    let old = app
+    let (old, old_picture) = app
         .nodes()
         .iter()
         .find(|n| n.kind == 4)
-        .expect("a button")
-        .on[0]
-        .1;
+        .map(|n| (n.on[0].1, n.generation))
+        .expect("a button");
     app.press("Øk").expect("press");
     assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
     // An event queued before the redraw must not fire the new picture's
     // handler, even when the index still exists.
-    app.event_raw(old, 0, 0).expect("is ignored");
+    app.event_raw_in(old_picture, old, 0, 0)
+        .expect("is ignored");
     assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
 }
 
@@ -425,6 +448,30 @@ fn reload_after_a_pending_operation_finishes() {
     // With no operation outstanding, the same code may be swapped in.
     app.reload(&wasm).expect("reloads");
     assert!(app.tree().contains("Tekst \"ferdig\""), "{}", app.tree());
+}
+
+/// The same app, except that `f` divides by the state when it is zero.
+/// `start` draws `0` fine; `render` after a reload traps.
+fn trap_app(divide: bool) -> String {
+    let body = if divide { "1 / x" } else { "0" };
+    format!(
+        "app Test {{\n    @tilstand var z = 0\n    vis {{\n        Kolonne {{\n            Tekst(\"\\(f(z))\")\n            Knapp(\"Øk\") {{ z += 1 }}\n        }}\n    }}\n}}\n\nfn f(x: Int) -> Int {{\n    if x > 0 {{ x }} else {{ {body} }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_render_that_traps_leaves_the_old_app_untouched() {
+    let mut app = App::load(&compile(&trap_app(false)), true, &[]).expect("loads");
+    app.start().expect("starts");
+    assert!(app.tree().contains("Tekst \"0\""), "{}", app.tree());
+    let live = app.live();
+    let error = app.reload(&compile(&trap_app(true))).expect_err("refuses");
+    assert!(error.contains("trap"), "{error}");
+    // Nothing was committed: the old tree, state and callbacks are live.
+    assert!(app.tree().contains("Tekst \"0\""), "{}", app.tree());
+    assert_eq!(app.live(), live);
+    app.press("Øk").expect("press after a failed reload");
+    assert!(app.tree().contains("Tekst \"1\""), "{}", app.tree());
 }
 
 #[test]
