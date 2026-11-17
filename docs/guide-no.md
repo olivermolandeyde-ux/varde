@@ -263,3 +263,10 @@ const BYGGET_MED = comptime "Varde " + "1.0"
 
 `docs/guide-en.md` er den engelske utgaven. `docs/spec.md` har grammatikken og
 de normative reglene; `docs/developing-no.md` forklarer kompilatoren.
+
+## Kompilatorstatus
+
+Kompilatoren til Varde 1.0 er skrevet i Rust. V9 kompilerer den til
+WebAssembly og kjører den på Vardes egen motor. En kompilator skrevet i Varde
+som kompilerer seg selv er planlagt i V10 og er **ikke** implementert; se
+`docs/analysis/v10-selfhost.md`.

@@ -263,3 +263,9 @@ const BYGGET_MED = comptime "Varde " + "1.0"
 `docs/guide-no.md` is the Norwegian edition of this guide. `docs/spec.md` has
 the grammar and the normative rules; `docs/developing-en.md` explains the
 compiler itself.
+
+## Compiler status
+
+Varde 1.0's compiler is written in Rust. V9 compiles it to WebAssembly and runs
+it on Varde's own engine. A compiler written in Varde that compiles itself is
+planned in V10 and is **not** implemented; see `docs/analysis/v10-selfhost.md`.

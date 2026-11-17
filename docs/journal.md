@@ -691,3 +691,11 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Dokumentasjon og mal.** `docs/developing-no.md`/`-en.md`, `docs/guide-no.md`/`-en.md`, `templates/app/` med Teller-appen. Malen bygges og pakkes. `just selfhost` er inn i `just ci`.
 
 **Selvhosting – presisering.** Kompilatoren er Rust, så V9 er ikke en bootstrap av en Varde-skrevet kompilator. D72 sier at V9 mener kompilatoren på egen motor, og rapporten og STUBS fører den gjenstående muligheten. Full `just ci` grønn; se `docs/reports/v9.md`.
+
+## 2026-11-17 – V10.0 analyse: full selvhosting
+
+**Funn.** All kompilatorlogikk er Rust: syntax 5 355, types 5 582, ir 14 699, wasmgen 429 og driver 2 137 linjer – til sammen 28 202. Varde-koden er standardbiblioteket (316 linjer) og eksemplene; ingen kompilatorlogikk. V9-ABI-en er en Rust-`cdylib`; Varde kan ikke eksportere en tilsvarende funksjon. `File.skriv` tar tekst, men en WASM-modul er vilkårlige bytes. Flerfilspakker og pakkegrafen mangler, og ordbøker er lineære.
+
+**Plan.** V10 er delt i V10.1–V10.8: byte-I/O og `kompilator`-ABI, lexer, parser, typesjekk, kjerne-backend, fullt språk, selvkompilering og herding. Bootstrap er stage0 (Rust) → stage1 → stage2 → stage3, med `stage2 == stage3` som bevis. Rust beholdes for motor, AOT, mock-vert, CLI og harness; kompilatorlogikken skal være Varde.
+
+**Status.** Bare analysen er levert. Ingen kompilatorlogikk er flyttet, V9-taggen er urørt, og V10 er ikke i nærheten av å bli erklært ferdig. Se `docs/analysis/v10-selfhost.md`, `docs/milestones/v10.md` og `docs/reports/v10-analysis.md`.

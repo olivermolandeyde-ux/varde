@@ -107,3 +107,13 @@ være ren.
 Én gren per milepæl, små commits, tagg `vN` når `just ci` er grønn og
 `docs/reports/vN.md` gir hver oppgave minst 4. Oppdater `docs/STATE.md` og
 `docs/journal.md` før runden avsluttes.
+
+## V10-status: full selvhosting er ikke implementert
+
+V10 er delt i V10.1–V10.8 (se `docs/analysis/v10-selfhost.md`). Bare V10.0,
+analysen, finnes. Kompilatoren er fortsatt Rust; det finnes ingen Varde-lexer,
+-parser, -typesjekk eller -kodegenerator ennå. V10.1 legger til byte-I/O
+(`File.lesBytes`/`skrivBytes`, `String.fraBytes`), en `kompilator`-enhet som
+genererer V9-minne-ABI-en, flerfilspakker og et bootstrap-harness-skjelett.
+`just bootstrap` finnes ikke og skal ikke påstås før stage2 og stage3 er
+byte-identiske.

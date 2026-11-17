@@ -113,3 +113,13 @@ fuzzing must stay clean.
 One branch per milestone, small commits, tag `vN` after `just ci` is green and
 `docs/reports/vN.md` grades every task at least 4. Update `docs/STATE.md` and
 `docs/journal.md` before ending a round.
+
+## V10 status: full self-hosting is not implemented
+
+V10 is split into V10.1–V10.8 (see `docs/analysis/v10-selfhost.md`). Only
+V10.0, the analysis, exists. The compiler is still Rust; there is no Varde
+lexer, parser, type checker or code generator yet. V10.1 will add byte file
+I/O (`File.lesBytes`/`skrivBytes`, `String.fraBytes`), a `kompilator` unit
+that emits the V9 memory ABI, multi-file packages and a bootstrap harness
+skeleton. `just bootstrap` does not exist and must not be claimed until
+stage2 and stage3 are byte-identical.

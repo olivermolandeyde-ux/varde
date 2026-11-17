@@ -90,6 +90,15 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 - **Kun kompilatorkjernen er en WASM-modul.** `crates/varde-selfhost` eksporterer `varde_compile` og bufferne, ikke `--unit`, `pkg`, `fmt` eller `lsp`. Tindr får kilde inn og modul ut; resten er vertsverktøy.
 - **4 MiB kildegrense** i inputbufferen. Større filer avvises med status 2. Grensen er valgt for å holde modulminnet lite; den kan heves hvis Tindr trenger det.
 - **`random_get` er en WASI-import** som Rusts `HashMap` kaller. Testverten gir deterministiske bytes; en vert som ikke implementerer den, får en felle. Ingen annen WASI-funksjon kalles i denne løypa.
-- **Ingen full bootstrap.** Kompilatoren er Rust og kompilerer ikke sin egen kilde. V9 beviser at den kjører på `varde-wasm` og bygger Varde-korpuset byte-identisk; en Varde-skrevet kompilator som kompilerer seg selv er ikke laget (D72).
+- **Ingen full bootstrap.** Kompilatoren er Rust og kompilerer ikke sin egen kilde. V9 beviser at den kjører på `varde-wasm` og bygger Varde-korpuset byte-identisk. V10-planen (D73–D75, `docs/analysis/v10-selfhost.md`) beskriver hvordan en Varde-skrevet kompilator skal bygges og bevises; ingenting av den er implementert ennå.
 - **Pakkeavhengigheter mangler fortsatt.** D65-modellen er ikke implementert; `varde pkg` pakker én fil uten avhengighetsgraf.
 - **Diagnostikk fra modulen er engelsk.** Norsk velges i CLI-en med `--lang no`/`VARDE_LANG=no`; modulens ABI har ingen språkparameter.
+
+## V10 – full selvhosting (analyse, ikke implementert)
+
+- **Kompilatorlogikken er fortsatt Rust.** Lexer, parser, typesjekk, IR og kodegenerering er ca. 28 200 linjer Rust. V10.1–V10.8 i `docs/milestones/v10.md` flytter den gradvis; ingen del er flyttet ennå.
+- **Varde mangler byte-I/O.** `File.skriv` tar `String`, mens en WASM-modul er vilkårlige bytes. `File.lesBytes`/`File.skrivBytes`/`String.fraBytes` er planlagt i V10.1 og finnes ikke.
+- **Varde mangler kompilator-ABI.** `main`, `app` og `tjeneste` er de eneste enhetene; en `kompilator`-enhet med V9-minne-ABI er planlagt i V10.1.
+- **Flerfilspakker mangler.** `import` fra en annen pakke kompileres ikke, og pakkegrafen fra D65 er ikke implementert. Kompilatoren må bygges som en pakke med flere filer.
+- **Symboltabeller er lineære.** Ordbøker er lister av par og sortering er O(n²); en deterministisk, effektiv tabell er en forutsetning for V10.4–V10.7.
+- **Bootstrap finnes ikke.** `just bootstrap`, stage1/2/3 og fixed point `stage2 == stage3` er planlagt i V10.7–V10.8. Ingen self-hosting skal erklæres før det er bevist.
