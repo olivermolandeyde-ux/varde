@@ -657,3 +657,17 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **FNV-1a.** Beholdt. Risikoen er omtrent 2⁻⁶⁴ for en tilfeldig kollisjon i begge felt, og en målrettet kollisjon krever stor regnekraft uten å krysse noen sikkerhetsgrense. Det er dokumentert som en endringsdetektor, ikke en identitet.
 
 **Bevis.** Fem nye tester i `hot_reload.rs` og seks parserprøver. To av dem feiler på taggen `v8.2` (funksjonsverdi godtas, `vis`-closure merkes transient), som er ført i `docs/reports/v8.2-audit.md` sammen med CI-tallene.
+
+## 2026-11-17 – V8.4: hot reload-escape og runtime-integritet
+
+**Render.** `render` frigjør callback-arrayen, allokerer en ny, fyller den og kaller `ui_commit`; `start` kaller `render`, `resume` og `ui_event` bare når `dirty` er satt. Verten lagrer callback-nummeret i treet, ikke closuren. Det var altså ingen gammel funksjon som kunne kalles etter reload — men et gammelt nummer kunne treffe en **annen** handler som hadde fått samme indeks. `a_stale_callback_does_not_run_after_a_reload` ville økt telleren uten rettelsen.
+
+**Løsningen.** En `generation`-global økes i hver `render`, og nummeret er `generation << 18 | indeks << 2 | hendelse`; `ui_event` krever gjeldende generasjon. Bilde-nummeret er en kontraktsendring, så kontrakten er 0.7 og `docs/FOR-TINDR.md` har linjen. En test for vanlig omtegning viser at også hendelser fra forrige bilde ignoreres, ikke bare etter reload.
+
+**Globale typer og importer.** `reload` sammenlignet bare antallet globale verdier, mens `set_globals` kopierer `Value` etter posisjon. En modul med samme antall og andre typer ville fått feil tolkning. Nå sammenlignes typene, og importsignaturene, før heapen kopieres. Dette er ikke testet ende-til-ende, fordi Varde-kilden ikke kan produsere tilfellet; det står i rapporten.
+
+**Indirekte kall.** En closure som kaller en funksjonsverdi, bruker `call_indirect`, og målet er en egen tabellplass med eget fingeravtrykk. Testen `reload_refuses_a_function_reached_through_an_indirect_call` endrer funksjonen bak funksjonsverdien uten å endre closuren, og reload avvises. `reload_refuses_swapped_function_values` dekker byttet av to mål.
+
+**Ventende operasjoner.** `reload_after_a_pending_operation_finishes` viser avslag mens klokken sover og godtakelse etter at svaret er levert. Meldinger kan ikke bære closures (E1020, allerede dekket i `tests/check/err/message_sends_closure.varde`), og ingen vertsimporter tar eller returnerer funksjonsverdier.
+
+**Bevis.** 20 hot reload-tester, alle grønne. Full `just ci` og benchmark står i `docs/reports/v8.4-audit.md`.

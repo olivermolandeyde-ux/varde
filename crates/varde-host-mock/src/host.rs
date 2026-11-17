@@ -822,6 +822,18 @@ impl App {
         if new.globals().len() != self.instance.globals().len() {
             return Err("the new module has a different number of globals; restart the app".into());
         }
+        // The values are copied by position, so the types must match too:
+        // an i32 callback table index in an i64 slot would not be a value
+        // the new code can use (V8.4).
+        if new.global_types() != self.instance.global_types() {
+            return Err("the new module has different globals; restart the app".into());
+        }
+        // A preserved closure calls host functions by import index. If the
+        // new module binds another host interface, its old calls would
+        // reach something else (V8.4).
+        if new.import_keys() != self.instance.import_keys() {
+            return Err("the new module imports another host interface; restart the app".into());
+        }
         if new.memory().len() != self.instance.memory().len() {
             return Err("the new module has a different memory size; restart the app".into());
         }

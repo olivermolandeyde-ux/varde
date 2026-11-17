@@ -123,6 +123,7 @@ pub fn lower_unit(
         err,
         proto_texts: Vec::new(),
         handler_count: 0,
+        generation: None,
     };
     let target = l.pick_target(unit)?;
     let main_fn = match target {
@@ -229,6 +230,10 @@ struct Lowerer<'c, 'a> {
     /// closures created directly as a handler are transient; a closure
     /// that merely appears in a `vis` block may be stored by a call.
     handler_count: usize,
+    /// The picture number, bumped by every `render` (V8.4). Callback
+    /// numbers carry it, so an event queued in an older picture is ignored
+    /// instead of reaching another handler that took its table index.
+    generation: Option<crate::ir::GlobalId>,
 }
 
 /// Where a thrown error goes from here.
