@@ -789,8 +789,10 @@ impl<'a> Lowerer<'_, 'a> {
         let app = self.m.add_global(int("app"));
         let dirty = self.m.add_global(int("dirty"));
         let cbs = self.m.add_global(int("callbacks"));
+        let generation = self.m.add_global(int("generation"));
         self.dirty = Some(dirty);
         self.cbs = Some(cbs);
+        self.generation = Some(generation);
         let views: Vec<&'a Block> = self
             .env
             .ty_info(decl)
@@ -819,6 +821,14 @@ impl<'a> Lowerer<'_, 'a> {
         });
         f.b.i32(0);
         f.b.global_set(dirty);
+        // A new picture: numbers from the old one must not reach its
+        // handlers, whose table indices may now name other functions.
+        f.b.global_get(generation);
+        f.b.i32(1);
+        f.b.op(Op::I32Add);
+        f.b.i32(255);
+        f.b.op(Op::I32And);
+        f.b.global_set(generation);
         f.b.i32(UI_HANDLE);
         self.call_host(&mut f, "ui_begin");
         // A new table of event handlers for this picture.
@@ -885,7 +895,8 @@ impl<'a> Lowerer<'_, 'a> {
 
         // ui_event(callback, ptr, len): run the handler, redraw if state changed.
         let mut b = FuncBuilder::new(&[I32, I32, I32], &[]);
-        let (idx, kind, c, s, task) = (
+        let (picture, idx, kind, c, s, task) = (
+            b.local(I32),
             b.local(I32),
             b.local(I32),
             b.local(I32),
@@ -893,18 +904,29 @@ impl<'a> Lowerer<'_, 'a> {
             b.local(I32),
         );
         b.get(0);
+        b.i32(18);
+        b.op(Op::I32ShrU);
+        b.set(picture);
+        b.get(0);
         b.i32(2);
         b.op(Op::I32ShrU);
+        b.i32(0xffff);
+        b.op(Op::I32And);
         b.set(idx);
         b.get(0);
         b.i32(3);
         b.op(Op::I32And);
         b.set(kind);
-        // Unknown handler (a stale event): ignore.
+        // A stale event (older picture, or an index that is not there):
+        // ignore, never run a handler the host did not mean.
         b.get(idx);
         b.global_get(cbs);
         b.load(Mem::I32, ARR_LEN);
         b.op(Op::I32LtU);
+        b.get(picture);
+        b.global_get(self.generation.expect("inside an app"));
+        b.op(Op::I32Eq);
+        b.op(Op::I32And);
         b.if_(|b| {
             b.global_get(cbs);
             b.get(idx);
@@ -1134,15 +1156,23 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(a);
         f.b.global_set(cbs);
         let number = f.b.local(I32);
-        // callback = index * 4 + event
+        // callback = generation << 18 | index << 2 | event (V8.4). The
+        // generation is what keeps an event from an older picture from
+        // reaching a handler that reused the index.
+        f.b.global_get(self.generation.expect("inside an app"));
+        f.b.i32(18);
+        f.b.op(Op::I32Shl);
         f.b.get(a);
         f.b.load(Mem::I32, ARR_LEN);
         f.b.i32(1);
         f.b.op(Op::I32Sub);
-        f.b.i32(4);
-        f.b.op(Op::I32Mul);
+        f.b.i32(0xffff);
+        f.b.op(Op::I32And);
+        f.b.i32(2);
+        f.b.op(Op::I32Shl);
         f.b.i32(event);
         f.b.op(Op::I32Add);
+        f.b.op(Op::I32Or);
         f.b.set(number);
         self.ui_call(
             f,

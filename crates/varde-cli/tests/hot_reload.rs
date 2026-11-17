@@ -334,6 +334,100 @@ fn reload_refuses_an_unknown_metadata_version() {
 }
 
 #[test]
+fn a_stale_callback_does_not_run_after_a_reload() {
+    let mut app = App::load(&compile(&teller("Trykk: ")), true, &[]).expect("loads");
+    app.start().expect("starts");
+    let old = app
+        .nodes()
+        .iter()
+        .find(|n| n.kind == 4)
+        .expect("a button")
+        .on[0]
+        .1;
+    app.reload(&compile(&teller("Trykk: "))).expect("reloads");
+    // The host still has the number from the picture before the reload.
+    // It must not reach a handler in the new module.
+    app.event_raw(old, 0, 0).expect("is ignored");
+    assert!(app.tree().contains("Trykk: 0"), "{}", app.tree());
+    app.press("Øk").expect("press");
+    assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
+}
+
+#[test]
+fn a_stale_callback_does_not_run_after_a_redraw() {
+    let mut app = App::load(&compile(&teller("Trykk: ")), true, &[]).expect("loads");
+    app.start().expect("starts");
+    let old = app
+        .nodes()
+        .iter()
+        .find(|n| n.kind == 4)
+        .expect("a button")
+        .on[0]
+        .1;
+    app.press("Øk").expect("press");
+    assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
+    // An event queued before the redraw must not fire the new picture's
+    // handler, even when the index still exists.
+    app.event_raw(old, 0, 0).expect("is ignored");
+    assert!(app.tree().contains("Trykk: 1"), "{}", app.tree());
+}
+
+/// A closure in state that calls a function value in state: the call is
+/// indirect, and the target's body changes while the closure's does not.
+fn indirekte(factor: i32) -> String {
+    format!(
+        "fn gange(x: Int) -> Int {{ x * {factor} }}\n\nfn lag() -> (Int) -> Int {{\n    let h: (Int) -> Int = gange\n    return {{ (x: Int) -> Int in h(x) + 0 }}\n}}\n\napp Test {{\n    @tilstand var f = lag()\n    @tilstand var antall = 3\n    vis {{\n        Kolonne {{\n            Tekst(\"\\(f(antall))\")\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reload_refuses_a_function_reached_through_an_indirect_call() {
+    let mut app = App::load(&compile(&indirekte(2)), true, &[]).expect("loads");
+    app.start().expect("starts");
+    assert!(app.tree().contains("Tekst \"6\""), "{}", app.tree());
+    let error = app.reload(&compile(&indirekte(3))).expect_err("refuses");
+    assert!(error.contains("closure"), "{error}");
+    assert!(app.tree().contains("Tekst \"6\""), "{}", app.tree());
+}
+
+/// Two function values whose slots keep their positions but trade targets.
+fn to_verdier(swapped: bool) -> String {
+    let (first, second) = if swapped {
+        ("pluss", "gange")
+    } else {
+        ("gange", "pluss")
+    };
+    format!(
+        "fn gange(x: Int) -> Int {{ x * 2 }}\nfn pluss(x: Int) -> Int {{ x + 100 }}\n\napp Test {{\n    @tilstand var f: (Int) -> Int = {first}\n    @tilstand var g: (Int) -> Int = {second}\n    @tilstand var antall = 3\n    vis {{\n        Kolonne {{\n            Tekst(\"\\(f(antall))\")\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reload_refuses_swapped_function_values() {
+    let mut app = App::load(&compile(&to_verdier(false)), true, &[]).expect("loads");
+    app.start().expect("starts");
+    assert!(app.tree().contains("Tekst \"6\""), "{}", app.tree());
+    let error = app
+        .reload(&compile(&to_verdier(true)))
+        .expect_err("refuses");
+    assert!(error.contains("closure"), "{error}");
+}
+
+#[test]
+fn reload_after_a_pending_operation_finishes() {
+    let src = "app Vente {\n    uses klokke: Clock\n    @tilstand var tekst = \"start\"\n    vis {\n        Kolonne {\n            Tekst(tekst)\n            Knapp(\"Vent\") { await vent() }\n        }\n    }\n    async fn vent() {\n        await klokke.vent(millisekunder: 100)\n        tekst = \"ferdig\"\n    }\n}\n";
+    let wasm = compile(src);
+    let mut app = App::load(&wasm, true, &[Handle::Clock]).expect("loads");
+    app.start().expect("starts");
+    app.press("Vent").expect("press");
+    assert!(app.reload(&wasm).is_err(), "a pending operation blocks");
+    app.advance(100).expect("finishes the sleep");
+    // With no operation outstanding, the same code may be swapped in.
+    app.reload(&wasm).expect("reloads");
+    assert!(app.tree().contains("Tekst \"ferdig\""), "{}", app.tree());
+}
+
+#[test]
 fn reload_refuses_while_an_operation_is_pending() {
     let src = "app Vente {\n    uses klokke: Clock\n    @tilstand var tekst = \"start\"\n    vis {\n        Kolonne {\n            Tekst(tekst)\n            Knapp(\"Vent\") { await vent() }\n        }\n    }\n    async fn vent() {\n        await klokke.vent(millisekunder: 100)\n        tekst = \"ferdig\"\n    }\n}\n";
     let wasm = compile(src);

@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Kontrakten mellom Varde og Tindr
 
-**Versjon 0.6.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`). Endringene fra 0.3 er hodet på AOT-instansen (nederst i dokumentet): vertskalltabellen (0.4), vekstkroken (0.5) og `render`-eksporten for hot reload (0.6). Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
+**Versjon 0.7.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`). Endringene fra 0.3 er hodet på AOT-instansen (nederst i dokumentet): vertskalltabellen (0.4), vekstkroken (0.5), `render`-eksporten for hot reload (0.6) og callback-nummer som er bundet til bildet som lagde dem (0.7). Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
 
 Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og testes i `vapi::all_api_files_parse`. Denne teksten forklarer dem.
 
@@ -23,7 +23,7 @@ Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og 
 | `render` | `() -> ()` | Apper: tegner hele treet på nytt fra tilstanden appen har nå, uten å initialisere den. Kalles etter hot reload (0.6). |
 | `resume` | `(op: i32, status: i32, value: i64)` | Svar på et asynkront kall (se under). |
 | `alloc` | `(len: i32) -> i32` | Verten ber om plass i modulens minne for data den skal levere. |
-| `ui_event` | `(callback: i32, ptr: i32, len: i32)` | Brukeren gjorde noe i UI-et. |
+| `ui_event` | `(callback: i32, ptr: i32, len: i32)` | Brukeren gjorde noe i UI-et. `callback` er ugjennomsiktig og bare gyldig i bildet som ga det (0.7). |
 | `gate_message` | `(gate: i32, request: i32, ptr: i32, len: i32)` | En melding kom til en tjeneste. |
 
 ## Tre slags vertsfunksjoner
@@ -109,7 +109,9 @@ En app eksporterer `render` i tillegg til `start`. `render` beskriver hele treet
 3. Kopier minnet fra data-slutten og utover, og alle globale verdier, fra den gamle instansen til den nye.
 4. Kall `render` på den nye instansen.
 
-Ventende vertsoperasjoner må være ferdige før byttet; lukningene deres tilhører den gamle koden. Det samme gjelder en app som er midt i en hendelse. `App::reload` i `crates/varde-host-mock/src/host.rs` gjør nøyaktig dette og avviser alt annet med en feil i stedet for å miste tilstand. Testene `hot_reload::changed_view_keeps_the_count`, `hot_reload::reload_refuses_a_module_with_another_layout` og `hot_reload::reload_refuses_while_an_operation_is_pending` beviser begge sider.
+Ventende vertsoperasjoner må være ferdige før byttet; lukningene deres tilhører den gamle koden. Det samme gjelder en app som er midt i en hendelse. `App::reload` i `crates/varde-host-mock/src/host.rs` gjør nøyaktig dette og avviser alt annet med en feil i stedet for å miste tilstand.
+
+**Callback-numre (0.7).** Et callback-nummer fra `ui_on` hører til bildet som ble tegnet av `render` eller `start`. Etter en ny `render` (vanlig omtegning eller hot reload) er nummeret utløpt: `ui_event` ignorerer det i stedet for å la det treffe en annen handler som har fått samme tabellindeks. Tindr bør uansett forkaste hendelser som venter på et bilde som er borte; nummeret er ugjennomsiktig og skal ikke tolkes eller lagres på tvers av bilder. Denne garantien ble lagt til i V8.4 sammen med sammenligning av globale typer og importsignaturer ved reload. Testene `hot_reload::changed_view_keeps_the_count`, `hot_reload::reload_refuses_a_module_with_another_layout` og `hot_reload::reload_refuses_while_an_operation_is_pending` beviser begge sider.
 
 ## Interne kall i generert kode (ikke en kontraktsendring)
 Fra V7 går argumenter mellom Varde-funksjoner i `x0`–`x5` og `d0`–`d5` på ARM64, med den sjuende og senere av hver klasse på stakken, og resultatene kommer i de samme registrene (D61). Dette er usynlig for Tindr: vertskall-ABI-en (`x0` = instans, verdiene i `x1`–`x5`) og instanslayouten er uendret, så dette er usynlig for Tindr. Kontrakten står på **0.6** på grunn av `render` (se over); `docs/FOR-TINDR.md` har linjen for den. x86-64 bruker fortsatt stakken for egne kall til porten er gjort.

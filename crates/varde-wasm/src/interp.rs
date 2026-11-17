@@ -503,6 +503,37 @@ impl<'m> Instance<'m> {
         &self.globals
     }
 
+    /// The declared type of every global, in index order (V8.4): a reload
+    /// may only copy values into globals with the same types.
+    pub fn global_types(&self) -> Vec<(ValType, bool)> {
+        self.module
+            .globals
+            .iter()
+            .map(|g| (g.ty.ty, g.ty.mutable))
+            .collect()
+    }
+
+    /// The imported functions, by module, name, parameters and results
+    /// (V8.4): a reload must not rebind a preserved closure's host calls.
+    pub fn import_keys(&self) -> Vec<(String, String, Vec<ValType>, Vec<ValType>)> {
+        self.module
+            .imports
+            .iter()
+            .filter_map(|i| match i.ty {
+                crate::decode::ExternType::Func(t) => {
+                    let ty = self.module.types.get(t as usize)?;
+                    Some((
+                        String::from(i.module),
+                        String::from(i.name),
+                        ty.params.clone(),
+                        ty.results.clone(),
+                    ))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// The end of the module's data segments: heap objects start here.
     pub fn data_end(&self) -> usize {
         self.data_end
