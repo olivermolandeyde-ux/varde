@@ -34,33 +34,70 @@ thread_local! {
     static GROW_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(4096) };
 }
 
-/// The most arguments one call can carry. The platform ABI passes eight values
-/// in registers, and one of them is the context pointer.
-const MAX_ARGS: usize = 7;
+/// The most arguments one call can carry: six of each class in registers and
+/// eight more on the stack (D61). The driver lays them out in that order, so
+/// the trampoline can find each class where the convention puts it.
+const REG_ARGS: usize = 6;
+const FLOAT_ARGS: usize = 6;
+const STACK_ARGS: usize = 8;
+const MAX_ARGS: usize = 2 * REG_ARGS + STACK_ARGS;
+/// The call context: the out pair, the target, the instance, then the argument
+/// array. It is one heap allocation passed as a real pointer, because the
+/// generated code is opaque to the optimiser and anything smuggled through an
+/// integer can be treated as dead before the call has read it.
+const OUT_INT: usize = 0;
+const OUT_FLOAT: usize = 1;
+const TARGET: usize = 2;
+const INSTANCE_WORD: usize = 3;
+const ARGS_AT: usize = 4;
+const CALL_WORDS: usize = ARGS_AT + MAX_ARGS;
 
-/// Stages up to seven arguments in the caller's frame, takes the out buffer,
-/// the target and the instance from the context in `x0`, and stores `x0` and
-/// `d0` into the out buffer so both an integer and a float result can be read.
-const TRAMPOLINE: [u32; 23] = [
+/// Calls the target named in the context: the out buffer, the target, the
+/// instance and the argument array, in that order. The array is laid out the way
+/// the convention passes arguments (D61): six integers, six floats and then the
+/// stack arguments, which are copied into the outgoing slots the callee reads.
+/// `x0` and `d0` go into the out buffer so both result classes can be read.
+const TRAMPOLINE: &[u32] = &[
     0xA9BE_7BFD, // stp x29, x30, [sp, #-32]!
     0x9100_03FD, // mov x29, sp
     0xF900_0BF3, // str x19, [sp, #16]
-    0xAA00_03F3, // mov x19, x0        (context)
-    0xD101_C3FF, // sub sp, sp, #0x70
-    0xF900_03E1, // str x1, [sp]
-    0xF900_0BE2, // str x2, [sp, #16]
-    0xF900_13E3, // str x3, [sp, #32]
-    0xF900_1BE4, // str x4, [sp, #48]
-    0xF900_23E5, // str x5, [sp, #64]
-    0xF900_2BE6, // str x6, [sp, #80]
-    0xF900_33E7, // str x7, [sp, #96]
-    0xF940_0664, // ldr x4, [x19, #8]   (target)
-    0xF940_0A69, // ldr x9, [x19, #16]  (instance)
+    0xAA00_03F3, // mov x19, x0          (context)
+    0xF940_0A6A, // ldr x10, [x19, #16]   (target)
+    0xF940_0E69, // ldr x9, [x19, #24]    (instance)
     0xAA09_03FC, // mov x28, x9
-    0xF940_0273, // ldr x19, [x19]      (out buffer)
-    0xD63F_0080, // blr x4
-    0xF900_0260, // str x0, [x19]
-    0xFD00_0660, // str d0, [x19, #8]
+    0x9100_826B, // add x11, x19, #32     (argument array)
+    0xD102_03FF, // sub sp, sp, #0x80     (eight stack slots)
+    0xF940_316C, // ldr x12, [x11, #96]
+    0xF900_03EC, // str x12, [sp]
+    0xF940_356C, // ldr x12, [x11, #104]
+    0xF900_0BEC, // str x12, [sp, #16]
+    0xF940_396C, // ldr x12, [x11, #112]
+    0xF900_13EC, // str x12, [sp, #32]
+    0xF940_3D6C, // ldr x12, [x11, #120]
+    0xF900_1BEC, // str x12, [sp, #48]
+    0xF940_416C, // ldr x12, [x11, #128]
+    0xF900_23EC, // str x12, [sp, #64]
+    0xF940_456C, // ldr x12, [x11, #136]
+    0xF900_2BEC, // str x12, [sp, #80]
+    0xF940_496C, // ldr x12, [x11, #144]
+    0xF900_33EC, // str x12, [sp, #96]
+    0xF940_4D6C, // ldr x12, [x11, #152]
+    0xF900_3BEC, // str x12, [sp, #112]
+    0xF940_0160, // ldr x0, [x11]
+    0xF940_0561, // ldr x1, [x11, #8]
+    0xF940_0962, // ldr x2, [x11, #16]
+    0xF940_0D63, // ldr x3, [x11, #24]
+    0xF940_1164, // ldr x4, [x11, #32]
+    0xF940_1565, // ldr x5, [x11, #40]
+    0xFD40_1960, // ldr d0, [x11, #48]
+    0xFD40_1D61, // ldr d1, [x11, #56]
+    0xFD40_2162, // ldr d2, [x11, #64]
+    0xFD40_2563, // ldr d3, [x11, #72]
+    0xFD40_2964, // ldr d4, [x11, #80]
+    0xFD40_2D65, // ldr d5, [x11, #88]
+    0xD63F_0140, // blr x10
+    0xF900_0260, // str x0, [x19]         (the integer result)
+    0xFD00_0660, // str d0, [x19, #8]     (the float result)
     0x9100_03BF, // mov sp, x29
     0xF940_0BF3, // ldr x19, [sp, #16]
     0xA8C2_7BFD, // ldp x29, x30, [sp], #32
@@ -101,35 +138,18 @@ impl Jit {
         }
     }
 
+    /// The run-time address of a word offset in the generated code.
     fn address_of(&self, word: u32) -> u64 {
         self.ptr as u64 + word as u64 * 4
     }
 
-    /// Calls the function at `word` and returns `x0` and the bits of `d0`.
-    fn call_at(&self, tramp: &Jit, word: u32, args: &[u64], instance: *mut u64) -> (u64, u64) {
-        type F = extern "C" fn(u64, u64, u64, u64, u64, u64, u64, u64) -> u64;
+    /// Calls the function the context names and returns `x0` and the bits of
+    /// `d0`, which the trampoline leaves in the first two words.
+    fn call_at(&self, tramp: &Jit, ctx: &mut [u64]) -> (u64, u64) {
+        type F = extern "C" fn(*mut u64) -> u64;
         let f: F = unsafe { std::mem::transmute(tramp.ptr) };
-        let mut a = [0u64; MAX_ARGS];
-        for (i, v) in args.iter().take(MAX_ARGS).enumerate() {
-            a[i] = *v;
-        }
-        let mut out = [0u64; 2];
-        let context = [
-            out.as_mut_ptr() as u64,
-            self.address_of(word),
-            instance as u64,
-        ];
-        f(
-            context.as_ptr() as u64,
-            a[0],
-            a[1],
-            a[2],
-            a[3],
-            a[4],
-            a[5],
-            a[6],
-        );
-        (out[0], out[1])
+        f(ctx.as_mut_ptr());
+        (ctx[OUT_INT], ctx[OUT_FLOAT])
     }
 }
 
@@ -148,6 +168,8 @@ pub struct Native {
     jit: Jit,
     tramp: Jit,
     layout: varde_aot::runtime::Layout,
+    /// The call context the trampoline reads and writes (see `ARGS_AT`).
+    call: Box<[u64; CALL_WORDS]>,
 }
 
 impl Native {
@@ -217,6 +239,7 @@ impl Native {
             jit,
             tramp,
             layout,
+            call: Box::new([0u64; CALL_WORDS]),
         })
     }
 
@@ -236,15 +259,41 @@ impl Native {
                 args.len()
             ));
         }
+        // The argument array holds the first six integers, the first six floats
+        // and then the stack arguments, in the order the convention uses (D61).
+        self.call.fill(0);
+        let (mut ints, mut floats, mut stack) = (0usize, 0usize, 0usize);
+        let fun = self.module.funcs[index as usize] as usize;
+        for (bits, ty) in args.iter().zip(&self.module.types[fun].params) {
+            match ty {
+                varde_wasm::ValType::F32 | varde_wasm::ValType::F64 if floats < FLOAT_ARGS => {
+                    self.call[ARGS_AT + REG_ARGS + floats] = *bits;
+                    floats += 1;
+                }
+                varde_wasm::ValType::F32 | varde_wasm::ValType::F64 if stack < STACK_ARGS => {
+                    self.call[ARGS_AT + 2 * REG_ARGS + stack] = *bits;
+                    stack += 1;
+                }
+                _ if ints < REG_ARGS => {
+                    self.call[ARGS_AT + ints] = *bits;
+                    ints += 1;
+                }
+                _ => {
+                    if stack < STACK_ARGS {
+                        self.call[ARGS_AT + 2 * REG_ARGS + stack] = *bits;
+                        stack += 1;
+                    }
+                }
+            }
+        }
         self.layout.instance[3] = 0;
-        let (x0, d0) = self
-            .jit
-            .call_at(&self.tramp, word, args, self.layout.instance.as_mut_ptr());
+        self.call[TARGET] = self.jit.address_of(word);
+        self.call[INSTANCE_WORD] = self.layout.instance.as_mut_ptr() as u64;
+        let (x0, d0) = self.jit.call_at(&self.tramp, &mut self.call[..]);
         let trap = self.layout.trap();
         if trap != 0 {
             return Err(format!("trap {trap}"));
         }
-        let fun = self.module.funcs[index as usize] as usize;
         let mut out = Vec::new();
         for ty in &self.module.types[fun].results {
             out.push(match ty {

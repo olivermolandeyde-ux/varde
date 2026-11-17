@@ -2,8 +2,9 @@
 //! ARM64 code generation (V7 task 5, D43–D44).
 //!
 //! Same IR, same allocation and the same calling convention as x86-64:
-//! arguments on the stack in 16-byte slots, results in `x0`..`x5`, every
-//! allocatable register callee-saved, and the instance pointer in `x28`
+//! arguments in `x0`..`x5` and `d0`..`d5` with the seventh and later on the
+//! stack in 16-byte slots, results in the same registers, every allocatable
+//! register callee-saved, and the instance pointer in `x28` (D61)
 //! (`[x28]` = memory base, `[x28+8]` = size in bytes, globals from `[x28+16]`).
 //!
 //! Two differences from x86-64 are worth knowing. The instruction cache has to
@@ -55,6 +56,13 @@ const FSCRATCH: u8 = 31;
 const FSCRATCH2: u8 = 30;
 
 const RESULT_REGS: [u8; 6] = [0, 1, 2, 3, 4, 5];
+/// Where a call passes its integer arguments, and where the first six float
+/// arguments go (D61). They are the result registers: an argument is dead once
+/// the call has read it, and the callee writes its results at the end, so one
+/// set of registers serves both directions. None of them is allocatable, so
+/// filling one can never destroy a value another argument still has to read.
+const ARG_REGS: [u8; 6] = RESULT_REGS;
+const ARG_FREGS: [u8; 6] = FRESULT;
 /// Byte offset of the first global in the instance. The words before it are
 /// shared with the runtime and with x86-64: 0 the memory base, 1 the size in
 /// bytes, 2 the lowest stack address the code may use (0 disables the check),
@@ -224,6 +232,41 @@ impl Asm {
     fn cmp_zero(&mut self, rn: u8, wide: bool) {
         let base = if wide { 0xF100_001Fu32 } else { 0x7100_001F };
         self.emit(base | ((rn as u32) << 5));
+    }
+
+    /// `stp rt, rt2, [rn, #offset]`: two registers in one instruction.
+    fn stp(&mut self, rt: u8, rt2: u8, rn: u8, offset: u32) {
+        self.emit(
+            0xA900_0000
+                | ((offset / 8) << 15)
+                | ((rt2 as u32) << 10)
+                | ((rn as u32) << 5)
+                | rt as u32,
+        );
+    }
+
+    fn ldp(&mut self, rt: u8, rt2: u8, rn: u8, offset: u32) {
+        self.emit(
+            0xA940_0000
+                | ((offset / 8) << 15)
+                | ((rt2 as u32) << 10)
+                | ((rn as u32) << 5)
+                | rt as u32,
+        );
+    }
+
+    /// `add`/`sub rd, rn, rm, lsl #shift`, which turns a multiply by 2^k + 1
+    /// into a single instruction.
+    fn add_reg_shift(&mut self, rd: u8, rn: u8, rm: u8, shift: u32, sub: bool, wide: bool) {
+        let base = match (sub, wide) {
+            (false, true) => 0x8B00_0000u32,
+            (true, true) => 0xCB00_0000,
+            (false, false) => 0x0B00_0000,
+            _ => 0x4B00_0000,
+        };
+        self.emit(
+            base | ((rm as u32) << 16) | ((shift & 0x3F) << 10) | ((rn as u32) << 5) | rd as u32,
+        );
     }
 
     /// `cmp rn, #imm`, the immediate form of the same subtraction.
@@ -755,12 +798,24 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     if total > 0 {
         asm.add_imm_big(SP, SP, total as u32, true);
     }
-    for (i, s) in saved.iter().enumerate() {
+    let mut i = 0;
+    while i < saved.len() {
+        let s = saved[i];
+        // Integer registers are sorted first, so neighbours pair up; a pair is
+        // one store instead of two.
+        if !s.float
+            && let Some(next) = saved.get(i + 1).filter(|n| !n.float)
+        {
+            asm.stp(s.reg, next.reg, SP, (8 * i) as u32);
+            i += 2;
+            continue;
+        }
         if s.float {
             asm.str_d(s.reg, SP, (8 * i) as u32);
         } else {
             asm.str(s.reg, SP, (8 * i) as u32, 8);
         }
+        i += 1;
     }
     // `sp` must stay above the limit the runtime installed; runaway recursion
     // traps instead of walking into the guard page.
@@ -771,15 +826,27 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     asm.b_cond_label(HI, fits);
     trap(asm, TRAP_STACK, trap_label);
     asm.place(fits);
-    for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
-        let at = (16 + 16 * i) as u32;
+    let (mut ints, mut floats, mut slot) = (0usize, 0usize, 0usize);
+    for p in &fun.blocks[fun.entry as usize].params {
         if ctx.is_float(*p) {
-            asm.ldr(SCRATCH2, FP, at, 8);
-            asm.fmov_d_x(FSCRATCH, SCRATCH2);
-            ctx.write_float(asm, *p, FSCRATCH);
+            if floats < ARG_FREGS.len() {
+                ctx.write_float(asm, *p, ARG_FREGS[floats]);
+                floats += 1;
+            } else {
+                let at = (16 + 16 * slot) as u32;
+                asm.ldr(SCRATCH2, FP, at, 8);
+                asm.fmov_d_x(FSCRATCH, SCRATCH2);
+                ctx.write_float(asm, *p, FSCRATCH);
+                slot += 1;
+            }
+        } else if ints < ARG_REGS.len() {
+            ctx.write(asm, *p, ARG_REGS[ints]);
+            ints += 1;
         } else {
+            let at = (16 + 16 * slot) as u32;
             asm.ldr(SCRATCH2, FP, at, if ctx.wide(*p) { 8 } else { 4 });
             ctx.write(asm, *p, SCRATCH2);
+            slot += 1;
         }
     }
 
@@ -1012,6 +1079,7 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
                     asm.lsl_imm_w(out, a, shift);
                 }
             }
+            Fold::MulAdd(shift) => asm.add_reg_shift(out, a, a, shift, false, wide),
         }
         ctx.write(asm, dst, out);
         return Ok(());
@@ -1185,6 +1253,8 @@ enum Fold {
     /// `and`, `orr` or `eor`, with the bitmask encoding.
     Logic(u32, (u32, u32, u32)),
     Lsl(u32),
+    /// A multiply by 2^k + 1, which is `a + (a << k)`.
+    MulAdd(u32),
 }
 
 /// The constant in a binary operation's second operand, if it has one.
@@ -1215,10 +1285,21 @@ fn fold(op: u8, v: i64, wide: bool) -> Option<Fold> {
         0x71 | 0x83 => bitmask(v, wide).map(|imm| Fold::Logic(0, imm)),
         0x72 | 0x84 => bitmask(v, wide).map(|imm| Fold::Logic(1, imm)),
         0x73 | 0x85 => bitmask(v, wide).map(|imm| Fold::Logic(2, imm)),
-        // A multiply by a power of two is a shift.
+        // A multiply by a power of two is a shift, and one by 2^k + 1 is an add
+        // of the value to its own shifted self.
         0x6C | 0x7E => {
             let u = if wide { v as u64 } else { v as u32 as u64 };
-            (u.is_power_of_two() && (wide || u <= 1 << 31)).then(|| Fold::Lsl(u.trailing_zeros()))
+            let limit = if wide { 1u64 << 63 } else { 1 << 31 };
+            if u.is_power_of_two() {
+                return Some(Fold::Lsl(u.trailing_zeros()));
+            }
+            let rest = u.wrapping_sub(1);
+            let fits = if wide {
+                rest.is_power_of_two()
+            } else {
+                rest.is_power_of_two() && u <= limit
+            };
+            fits.then(|| Fold::MulAdd(rest.trailing_zeros()))
         }
         _ => None,
     }
@@ -1584,21 +1665,11 @@ fn encode_call(
     if inst.src.len() > 6 || inst.dst.len() > 6 {
         return Err(Unsupported::new("a call with more than six values"));
     }
-    for v in inst.src.iter().rev() {
-        let reg = if ctx.is_float(*v) {
-            ctx.read_float_into(asm, *v, FSCRATCH);
-            asm.fmov_x_d(SCRATCH2, FSCRATCH);
-            SCRATCH2
-        } else {
-            ctx.read(asm, *v, SCRATCH2)
-        };
-        asm.add_imm(SP, SP, 16, true, true);
-        asm.str(reg, SP, 0, 8);
-    }
+    let stack = place_args(asm, ctx, &inst.src);
     let at = asm.bl();
     asm.calls.push((at, index));
-    if !inst.src.is_empty() {
-        asm.add_imm(SP, SP, 16 * inst.src.len() as u32, false, true);
+    if stack > 0 {
+        asm.add_imm(SP, SP, 16 * stack as u32, false, true);
     }
     // A callee that trapped returns normally with the trap code set; leaving
     // here keeps the caller from reading results that were never produced.
@@ -1928,6 +1999,56 @@ fn trunc_sat(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, n: u32) {
     ctx.write(asm, inst.dst[0], SCRATCH2);
 }
 
+/// Moves arguments into the registers the convention passes them in and puts
+/// the seventh and later of each class on the stack, in 16-byte slots above the
+/// frame. Returns how many slots the caller releases after the call (D61).
+fn place_args(asm: &mut Asm, ctx: &Ctx, args: &[Reg]) -> usize {
+    let mut stack = 0;
+    let (mut ints, mut floats) = (0usize, 0usize);
+    for v in args {
+        if ctx.is_float(*v) {
+            if floats < ARG_FREGS.len() {
+                floats += 1;
+            } else {
+                stack += 1;
+            }
+        } else if ints < ARG_REGS.len() {
+            ints += 1;
+        } else {
+            stack += 1;
+        }
+    }
+    if stack > 0 {
+        asm.add_imm(SP, SP, 16 * stack as u32, true, true);
+    }
+    let (mut ints, mut floats, mut slot) = (0usize, 0usize, 0usize);
+    for v in args {
+        if ctx.is_float(*v) {
+            if floats < ARG_FREGS.len() {
+                ctx.read_float_into(asm, *v, ARG_FREGS[floats]);
+                floats += 1;
+            } else {
+                ctx.read_float_into(asm, *v, FSCRATCH);
+                asm.fmov_x_d(SCRATCH2, FSCRATCH);
+                asm.str(SCRATCH2, SP, 16 * slot as u32, 8);
+                slot += 1;
+            }
+        } else {
+            let r = ctx.read(asm, *v, SCRATCH2);
+            if ints < ARG_REGS.len() {
+                if r != ARG_REGS[ints] {
+                    asm.mov_reg(ARG_REGS[ints], r, true);
+                }
+                ints += 1;
+            } else {
+                asm.str(r, SP, 16 * slot as u32, 8);
+                slot += 1;
+            }
+        }
+    }
+    stack
+}
+
 fn trap(asm: &mut Asm, code: u8, target: u32) {
     asm.mov_imm(SCRATCH, code as u64, false);
     asm.str(SCRATCH, INSTANCE, TRAP_SLOT, 4);
@@ -1959,11 +2080,7 @@ fn encode_call_indirect(
         ));
     }
     let (args, index) = inst.src.split_at(inst.src.len() - 1);
-    for v in args.iter().rev() {
-        let reg = ctx.read(asm, *v, SCRATCH2);
-        asm.add_imm(SP, SP, 16, true, true);
-        asm.str(reg, SP, 0, 8);
-    }
+    let stack = place_args(asm, ctx, args);
     let i = ctx.read(asm, index[0], SCRATCH);
     asm.mov_reg(SCRATCH, i, false);
     // The index picks a 16-byte entry; both the index and the signature are
@@ -1987,8 +2104,8 @@ fn encode_call_indirect(
     asm.ldr(SCRATCH5, SCRATCH3, 8, 8);
     asm.blr(SCRATCH5);
     trap_check(asm, ctx.trap);
-    if !args.is_empty() {
-        asm.add_imm(SP, SP, 16 * args.len() as u32, false, true);
+    if stack > 0 {
+        asm.add_imm(SP, SP, 16 * stack as u32, false, true);
     }
     for (i, dst) in inst.dst.iter().enumerate() {
         ctx.write(asm, *dst, RESULT_REGS[i]);
@@ -2004,12 +2121,22 @@ fn epilogue(asm: &mut Asm, ctx: &Ctx) {
     if ctx.total > 0 {
         asm.add_imm(SP, FP, ctx.total as u32, true, true); // sub sp, x29, #total
     }
-    for (i, s) in ctx.saved.iter().enumerate() {
+    let mut i = 0;
+    while i < ctx.saved.len() {
+        let s = ctx.saved[i];
+        if !s.float
+            && let Some(next) = ctx.saved.get(i + 1).filter(|n| !n.float)
+        {
+            asm.ldp(s.reg, next.reg, SP, (8 * i) as u32);
+            i += 2;
+            continue;
+        }
         if s.float {
             asm.ldr_d(s.reg, SP, (8 * i) as u32);
         } else {
             asm.ldr(s.reg, SP, (8 * i) as u32, 8);
         }
+        i += 1;
     }
     asm.emit(0x9100_03BF); // mov sp, x29
     asm.emit(0xA8C1_7BFD); // ldp x29, x30, [sp], #16

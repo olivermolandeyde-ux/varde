@@ -27,33 +27,42 @@ const PROT_EXEC: i32 = 4;
 const MAP_PRIVATE: i32 = 2;
 const MAP_ANON: i32 = 0x1000;
 
-/// The trampoline, one word per instruction:
+/// The trampoline, one word per instruction. The platform hands it the four
+/// arguments in `x0`..`x3`, the target in `x4` and the instance in `x5`, which
+/// are already the registers the convention passes arguments in (D61), so it
+/// only has to keep the link register:
 ///
 /// ```text
-/// sub sp, sp, #96
-/// str x30, [sp, #80]   ; `blr` overwrites x30
-/// str x0, [sp, #0]     ; arguments, one 16-byte slot each
-/// str x1, [sp, #16]
-/// str x2, [sp, #32]
-/// str x3, [sp, #48]
+/// sub sp, sp, #16
+/// str x30, [sp]        ; `blr` overwrites x30
 /// mov x28, x5          ; the instance pointer
 /// blr x4
-/// ldr x30, [sp, #80]
-/// add sp, sp, #96
+/// ldr x30, [sp]
+/// add sp, sp, #16
 /// ret
 /// ```
-pub const TRAMPOLINE: [u32; 11] = [
-    0xD101_83FF,
-    0xF900_2BFE,
-    0xF900_03E0,
-    0xF900_0BE1,
-    0xF900_13E2,
-    0xF900_1BE3,
+pub const TRAMPOLINE: [u32; 7] = [
+    0xD100_43FF,
+    0xF900_03FE,
     0xAA05_03FC,
     0xD63F_0080,
-    0xF940_2BFE,
-    0x9101_83FF,
+    0xF940_03FE,
+    0x9100_43FF,
     0xD65F_03C0,
+];
+
+/// The trampoline for a call whose argument is an `f64`: the platform hands the
+/// bits over in `x0`, and `fmov d0, x0` puts them where the convention passes
+/// the first float argument (D61).
+pub const TRAMPOLINE_FLOAT: [u32; 8] = [
+    0xD100_43FF, // sub sp, sp, #16
+    0xF900_03FE, // str x30, [sp]
+    0x9E67_0000, // fmov d0, x0
+    0xAA05_03FC, // mov x28, x5
+    0xD63F_0080, // blr x4
+    0xF940_03FE, // ldr x30, [sp]
+    0x9100_43FF, // add sp, sp, #16
+    0xD65F_03C0, // ret
 ];
 
 pub struct Jit {
@@ -102,8 +111,8 @@ impl Jit {
         self.call(&[], std::ptr::null_mut())
     }
 
-    /// Calls a function with up to four arguments through the trampoline.
-    /// `instance` is the word array the generated code reads through `x28`.
+    /// Calls a function with up to four integer arguments through the
+    /// trampoline. `instance` is the word array the code reads through `x28`.
     pub fn call(&self, args: &[u64], instance: *mut u64) -> u64 {
         self.call_from(self.ptr as u64, args, instance)
     }
@@ -112,6 +121,14 @@ impl Jit {
     /// anywhere instead of at address 0.
     pub fn call_at(&self, word: u32, args: &[u64], instance: *mut u64) -> u64 {
         self.call_from(self.address_of(word), args, instance)
+    }
+
+    /// Calls a function whose first argument is an `f64`, given its bits.
+    pub fn call_f64(&self, word: u32, bits: u64, instance: *mut u64) -> u64 {
+        let tramp = Jit::new(&TRAMPOLINE_FLOAT);
+        let f: extern "C" fn(u64, u64, u64, u64, u64, u64) -> u64 =
+            unsafe { std::mem::transmute(tramp.ptr) };
+        f(bits, 0, 0, 0, self.address_of(word), instance as u64)
     }
 
     fn call_from(&self, target: u64, args: &[u64], instance: *mut u64) -> u64 {
@@ -155,13 +172,10 @@ mod tests {
     #[cfg(target_arch = "aarch64")]
     #[test]
     fn passes_arguments_through_the_trampoline() {
-        // add x0, x19, x20; ret -- proves x19/x20 arrive from the stack slots
-        // the trampoline writes? No: x0..x3 are registers. Instead:
-        // ldp x9, x10, [sp, #0] ; add x0, x9, x10 ; ret
+        // add x0, x0, x1; ret -- the trampoline hands the arguments over in the
+        // registers the convention passes them in (D61), not on the stack.
         let code = [
-            0xF940_03F9, // ldr x25, [sp]
-            0xF940_0BEA, // ldr x10, [sp, #16]
-            0x8B0A_0320, // add x0, x25, x10
+            0x8B01_0000, // add x0, x0, x1
             0xD65F_03C0, // ret
         ];
         let jit = Jit::new(&code);
@@ -1418,8 +1432,19 @@ mod arm64 {
             }],
         };
         let program = Program { functions: vec![f] };
-        assert_eq!(call(&program, &[1.5f64.to_bits()]), 1);
-        assert_eq!(call(&program, &[2.5f64.to_bits()]), 0);
+        assert_eq!(call_flat(&program, 1.5f64.to_bits()), 1);
+        assert_eq!(call_flat(&program, 2.5f64.to_bits()), 0);
+    }
+
+    /// The entry takes one `f64`, which arrives in `d0` (D61).
+    fn call_flat(program: &Program, bits: u64) -> u64 {
+        let code = compile(program, 0).expect("encodes");
+        let jit = Jit::new(&code.words);
+        let mut memory = vec![0u8; 4096];
+        let mut instance = [0u64; 64];
+        instance[0] = memory.as_mut_ptr() as u64;
+        instance[1] = memory.len() as u64;
+        jit.call_f64(0, bits, instance.as_mut_ptr())
     }
 
     fn uleb(mut v: u32) -> Vec<u8> {
