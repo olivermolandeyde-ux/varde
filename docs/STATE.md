@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** kodet `i32.wrap_i64`, `i64.extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene i begge backends, og godtok trap-kode 4 for «invalid conversion to integer». Korpuset når nå tolketallene — 6 870 `assert_return`, 157 `assert_trap` — men ni asserts avviker, så driveren er `#[ignore]`-merket
-- **Neste steg:** rett `f32.convert_i64_s/u` med `cvtsi2ss` (legg `F3 0F 2A` i emulatoren) og flytt den nedre grensen for `i32.trunc_f64_s` til −2^31−1 på begge backends; da skal alle ni avvikene i `conversions.wast` borte og `#[ignore]` kunne fjernes
+- **Sist gjort:** forsøkte å fjerne de ni konverteringsavvikene. Grensen for `i32.trunc_f64_s` og i64-til-enkel-konverteringene ble endret i begge backends, men fem avvik stod igjen uansett variant, også når ARM-testen ble kjørt alene. Koden er tilbakeført til `dfe2d51`
+- **Neste steg:** skriv ut hvordan driveren parser forventningsverdiene i `conversions.wast#85` og `#450–453` før flere endringer i backendene — de samme fem feilene på begge arkitekturer tyder på noe felles i korpuskjøringen, ikke i kodegenereringen
 - **Blokkert:** ingenting
 
 ## Husk
