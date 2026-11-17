@@ -96,7 +96,7 @@ fn lock_is_deterministic_and_follows_the_source() {
         "{}",
         first.lock
     );
-    assert!(first.lock.contains("contract = \"0.7\""), "{}", first.lock);
+    assert!(first.lock.contains("contract = \"0.8\""), "{}", first.lock);
     let changed = APP.replace("\"Trykk\"", "\"Trykk igjen\"");
     let other = package(&changed, "examples/Teller.varde");
     assert_ne!(first.lock, other.lock);

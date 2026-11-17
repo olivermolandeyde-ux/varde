@@ -57,6 +57,8 @@ pub struct Node {
     pub props: Vec<(i32, i32)>,
     /// (event, callback)
     pub on: Vec<(i32, i32)>,
+    /// The picture this node belongs to (V8.5).
+    pub generation: i32,
 }
 
 const KINDS: [&str; 7] = [
@@ -79,6 +81,8 @@ struct State {
     next: Vec<Node>,
     tree: Vec<Node>,
     drawing: bool,
+    /// The picture from the latest `ui_begin` (V8.5).
+    picture: i32,
     /// Milliseconds the test has moved the clock to.
     now: i64,
     /// Operations the app started and the host has not answered yet.
@@ -319,6 +323,7 @@ fn dispatch(ctx: &mut Ctx, name: &str, args: &[Value]) -> R<Vec<Value>> {
         "ui_begin" => {
             let h = arg_i32(args, 0)?;
             check(ctx.state, h, &Handle::Ui)?;
+            ctx.state.picture = arg_i32(args, 1)?;
             ctx.state.next.clear();
             ctx.state.drawing = true;
             Ok(none())
@@ -340,10 +345,12 @@ fn dispatch(ctx: &mut Ctx, name: &str, args: &[Value]) -> R<Vec<Value>> {
             if parent != 0 && !s.next.iter().any(|n| n.id == parent) {
                 return Err(format!("node {id} has an unknown parent {parent}"));
             }
+            let picture = s.picture;
             s.next.push(Node {
                 id,
                 parent,
                 kind,
+                generation: picture,
                 ..Node::default()
             });
             Ok(none())
@@ -942,13 +949,18 @@ impl App {
         out
     }
 
-    fn fire(&mut self, event: i32, callback: i32, data: Option<&str>) -> R<()> {
+    fn fire(&mut self, event: i32, callback: i32, picture: i32, data: Option<&str>) -> R<()> {
         let _ = event;
         match data {
             None => self
                 .invoke(
                     "ui_event",
-                    &[Value::i32(callback), Value::i32(0), Value::i32(0)],
+                    &[
+                        Value::i32(callback),
+                        Value::i32(picture),
+                        Value::i32(0),
+                        Value::i32(0),
+                    ],
                 )
                 .map(|_| ()),
             Some(text) => {
@@ -965,6 +977,7 @@ impl App {
                     "ui_event",
                     &[
                         Value::i32(callback),
+                        Value::i32(picture),
                         Value::i32(ptr),
                         Value::i32(text.len() as i32),
                     ],
@@ -974,58 +987,75 @@ impl App {
         }
     }
 
-    /// Calls `ui_event` with any numbers at all (for tests that attack the module).
+    /// Calls `ui_event` with any numbers at all, in the current picture
+    /// (for tests that attack the module).
     pub fn event_raw(&mut self, callback: i32, ptr: i32, len: i32) -> R<()> {
+        let picture = self.state.picture;
+        self.event_raw_in(picture, callback, ptr, len)
+    }
+
+    /// Calls `ui_event` with an explicit picture number (V8.5), for a host
+    /// that kept an event from an older picture.
+    pub fn event_raw_in(&mut self, picture: i32, callback: i32, ptr: i32, len: i32) -> R<()> {
         self.invoke(
             "ui_event",
-            &[Value::i32(callback), Value::i32(ptr), Value::i32(len)],
+            &[
+                Value::i32(callback),
+                Value::i32(picture),
+                Value::i32(ptr),
+                Value::i32(len),
+            ],
         )
         .map(|_| ())
     }
 
-    /// The callback a node (found by `find`) registered for `event`.
-    fn handler(&self, event: i32, what: &str, find: &dyn Fn(&Node) -> bool) -> R<i32> {
+    /// The callback a node (found by `find`) registered for `event`, with
+    /// the picture it belongs to.
+    fn handler(&self, event: i32, what: &str, find: &dyn Fn(&Node) -> bool) -> R<(i32, i32)> {
         let node = self
             .nodes()
             .iter()
             .find(|n| find(n))
             .ok_or_else(|| format!("no {what} on screen:\n{}", self.tree()))?;
-        node.on
+        let callback = node
+            .on
             .iter()
             .find(|(e, _)| *e == event)
             .map(|(_, c)| *c)
-            .ok_or_else(|| format!("{what} has no handler for event {event}"))
+            .ok_or_else(|| format!("{what} has no handler for event {event}"))?;
+        Ok((callback, node.generation))
     }
 
     /// Presses the button with this title.
     pub fn press(&mut self, title: &str) -> R<()> {
-        let cb = self.handler(1, &format!("button {title:?}"), &|n| {
+        let (cb, picture) = self.handler(1, &format!("button {title:?}"), &|n| {
             n.kind == 4 && n.text == title
         })?;
-        self.fire(1, cb, None)
+        self.fire(1, cb, picture, None)
     }
 
     /// Types into the text field with this placeholder (or, without one,
     /// the first field); the app sees the whole new text.
     pub fn type_text(&mut self, hint: &str, text: &str) -> R<()> {
-        let cb = self.handler(2, &format!("text field {hint:?}"), &|n| {
+        let (cb, picture) = self.handler(2, &format!("text field {hint:?}"), &|n| {
             n.kind == 5 && (hint.is_empty() || n.hint == hint)
         })?;
-        self.fire(2, cb, Some(text))
+        self.fire(2, cb, picture, Some(text))
     }
 
     /// Toggles the checkbox that is the `index`-th one on screen.
     pub fn toggle(&mut self, index: usize) -> R<()> {
         let boxes: Vec<&Node> = self.nodes().iter().filter(|n| n.kind == 6).collect();
-        let cb = boxes
+        let node = boxes
             .get(index)
-            .ok_or_else(|| format!("no checkbox {index} on screen"))?
+            .ok_or_else(|| format!("no checkbox {index} on screen"))?;
+        let cb = node
             .on
             .iter()
             .find(|(e, _)| *e == 1)
             .map(|(_, c)| *c)
             .ok_or("checkbox has no handler")?;
-        self.fire(1, cb, None)
+        self.fire(1, cb, node.generation, None)
     }
 
     /// Moves the clock to `ms` milliseconds since 1970 (what `Clock.nå` gives).
