@@ -6,6 +6,7 @@
 //! it pops and pushes; the only runtime failures are the ones the
 //! specification calls traps.
 
+use alloc::boxed::Box;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
@@ -325,6 +326,9 @@ struct Frame {
 /// A loaded module, ready to run.
 pub struct Instance<'m> {
     module: Module<'m>,
+    /// The bytes this instance was decoded from; empty when it was built
+    /// from an already decoded module.
+    bytes: &'m [u8],
     /// Type index of every function, imports first.
     func_types: Vec<u32>,
     imported: usize,
@@ -341,6 +345,34 @@ pub struct Instance<'m> {
     pos: (u32, usize),
     /// The end of the module's data segments: heap objects start here.
     data_end: usize,
+    /// The module bytes, when this instance owns them (`from_owned`).
+    /// Declared last so it is dropped after every view into it.
+    owned: Option<Box<[u8]>>,
+}
+
+impl Instance<'static> {
+    /// Loads a module whose bytes the instance owns.
+    ///
+    /// A host that keeps an instance alive (the mock host, Tindr's loader)
+    /// needs the module bytes to outlive the call that read them. Owning
+    /// them here is the alternative to leaking a copy: the boxed block is
+    /// freed with the instance, and moving the instance does not move the
+    /// heap block that the decoded module borrows.
+    pub fn from_owned(wasm: Vec<u8>, fuel: u64) -> Result<Self, LoadError> {
+        let owned: Box<[u8]> = wasm.into_boxed_slice();
+        // SAFETY: `owned` is moved into the instance returned below. The
+        // allocation behind a `Box<[u8]>` keeps its address when the box is
+        // moved, and nothing can replace, shrink or mutate it: the field is
+        // private and has no setter, and the instance exposes only shared
+        // access. The field is declared last, so it is dropped after every
+        // other field, including the module view that borrows it. The
+        // extended lifetime therefore ends before the bytes are freed.
+        let bytes: &'static [u8] =
+            unsafe { core::slice::from_raw_parts(owned.as_ptr(), owned.len()) };
+        let module = decode(bytes).map_err(LoadError::Decode)?;
+        validate(&module).map_err(LoadError::Invalid)?;
+        Self::from_module_and_bytes(module, bytes, Some(owned), fuel)
+    }
 }
 
 impl<'m> Instance<'m> {
@@ -348,11 +380,20 @@ impl<'m> Instance<'m> {
     pub fn load(wasm: &'m [u8], fuel: u64) -> Result<Self, LoadError> {
         let module = decode(wasm).map_err(LoadError::Decode)?;
         validate(&module).map_err(LoadError::Invalid)?;
-        Self::from_module(module, fuel)
+        Self::from_module_and_bytes(module, wasm, None, fuel)
     }
 
     /// Instantiates a module that has already been decoded and validated.
     pub fn from_module(module: Module<'m>, fuel: u64) -> Result<Self, LoadError> {
+        Self::from_module_and_bytes(module, &[], None, fuel)
+    }
+
+    fn from_module_and_bytes(
+        module: Module<'m>,
+        bytes: &'m [u8],
+        owned: Option<Box<[u8]>>,
+        fuel: u64,
+    ) -> Result<Self, LoadError> {
         let mut func_types = Vec::new();
         for imp in &module.imports {
             match imp.ty {
@@ -397,6 +438,7 @@ impl<'m> Instance<'m> {
         let start = module.start;
         Ok(Self {
             module,
+            bytes,
             func_types,
             imported,
             bodies,
@@ -410,7 +452,28 @@ impl<'m> Instance<'m> {
             frames: Vec::new(),
             pos: (0, 0),
             data_end,
+            owned,
         })
+    }
+
+    /// The bytes this instance was decoded from (empty for `from_module`).
+    pub fn module_bytes(&self) -> &[u8] {
+        self.bytes
+    }
+
+    /// Whether this instance keeps its module bytes alive (`from_owned`).
+    pub fn owns_bytes(&self) -> bool {
+        self.owned.is_some()
+    }
+
+    /// The number of functions in the index space, imports included.
+    pub fn func_count(&self) -> usize {
+        self.func_types.len()
+    }
+
+    /// The length of the module's function table.
+    pub fn table_len(&self) -> usize {
+        self.table.len()
     }
 
     pub fn memory(&self) -> &Memory {

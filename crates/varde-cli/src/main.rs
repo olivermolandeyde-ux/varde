@@ -9,7 +9,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [-o <out.wasm>]
        varde [--lang en|no] run <file.varde>
        varde [--lang en|no] check <file.varde>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
-       varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>]
+       varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] lsp
 
 VARDE_LANG=no gives Norwegian messages.";
@@ -42,6 +42,13 @@ fn main() -> ExitCode {
         args.drain(at..at + 2);
     }
     let unit = unit.as_deref();
+    // `--check` verifies an existing lock instead of writing a package. It
+    // belongs to `pkg`; `fmt --check` keeps its own meaning.
+    let check_only =
+        args.first().is_some_and(|a| a == "pkg") && args.iter().any(|a| a == "--check");
+    if check_only {
+        args.retain(|a| a != "--check");
+    }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
         ["build", file] => build(file, &Path::new(file).with_extension("wasm"), lang, unit),
@@ -49,6 +56,7 @@ fn main() -> ExitCode {
         ["run", file] => run(file, lang, unit),
         ["check", files @ ..] if !files.is_empty() => check(files, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
+        ["pkg", file] if check_only => pkg_check(file, lang, unit),
         ["pkg", file] => pkg(
             file,
             &Path::new(file).with_extension("tindrapp"),
@@ -126,6 +134,26 @@ fn pkg(file: &str, out: &Path, lang: Lang, unit: Option<&str>) -> Result<(), Str
         .unwrap_or_else(|| Path::new("."))
         .join("varde.lock");
     std::fs::write(&lock, &package.lock).map_err(|e| format!("{}: {e}", lock.display()))
+}
+
+/// Verifies that `varde.lock` still describes this source and its module.
+fn pkg_check(file: &str, lang: Lang, unit: Option<&str>) -> Result<(), String> {
+    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let wasm = varde_cli::compile_unit(&src, unit).map_err(|errors| {
+        errors
+            .iter()
+            .map(|d| d.report(file, &src, lang))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let package = varde_cli::pkg::assemble(&src, file, &wasm, unit)?;
+    let lock = Path::new(file)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("varde.lock");
+    let existing =
+        std::fs::read_to_string(&lock).map_err(|e| format!("{}: {e}", lock.display()))?;
+    varde_cli::pkg::check_lock(&existing, &package)
 }
 
 fn fmt(args: &[&str], lang: Lang) -> Result<(), String> {
