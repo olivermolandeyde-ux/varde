@@ -35,5 +35,10 @@ bench:
 slow:
     {{t}} 600 cargo test --release -q -p varde-cli --test host_examples -- --ignored
 
-# everything + fuzz smoke test + benchmarks + slow tests
-ci: test fuzz bench slow
+# Build the compiler for WASI and run it on our own engine (V9).
+selfhost:
+    cargo build -q -p varde-selfhost --release --target wasm32-wasip1
+    VARDE_SELFHOST_WASM=$PWD/target/wasm32-wasip1/release/varde_selfhost.wasm {{t}} 600 cargo test -q --release -p varde-cli --test selfhost -- --ignored --nocapture
+
+# everything + fuzz smoke test + benchmarks + slow tests + self-hosting
+ci: test fuzz bench slow selfhost

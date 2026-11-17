@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: Apache-2.0
+// V9 app template: the Teller app from the language goals.
+import tindr.fil
+
+app Teller {
+    uses logg: Log
+
+    @tilstand var antall = 0
+
+    vis {
+        Kolonne(avstand: .m) {
+            Tekst("Trykk: \(antall)")
+            Knapp("Øk") {
+                antall += 1
+                logg.skriv("antall er nå \(antall)")
+            }
+        }
+    }
+}
