@@ -184,6 +184,155 @@ fn a_closure_keeps_working_across_many_reloads() {
     assert!(app.tree().contains("F: 16"), "{}", app.tree());
 }
 
+/// Reads an unsigned LEB128 at the start of `b`.
+fn uleb(b: &[u8]) -> (u32, usize) {
+    let (mut value, mut shift, mut at) = (0u32, 0u32, 0usize);
+    loop {
+        let byte = b[at];
+        value |= u32::from(byte & 0x7f) << shift;
+        at += 1;
+        if byte & 0x80 == 0 {
+            return (value, at);
+        }
+        shift += 7;
+    }
+}
+
+/// The payload of the custom section `want`, without its name.
+fn custom<'a>(wasm: &'a [u8], want: &str) -> &'a [u8] {
+    let mut at = 8; // magic and version
+    while at < wasm.len() {
+        let id = wasm[at];
+        let (len, n) = uleb(&wasm[at + 1..]);
+        let start = at + 1 + n;
+        let end = start + len as usize;
+        if id == 0 {
+            let (name_len, n) = uleb(&wasm[start..]);
+            let name_start = start + n;
+            let name_end = name_start + name_len as usize;
+            if &wasm[name_start..name_end] == want.as_bytes() {
+                return &wasm[name_end..end];
+            }
+        }
+        at = end;
+    }
+    panic!("no custom section {want}");
+}
+
+fn closure_flags(wasm: &[u8]) -> Vec<u64> {
+    let bytes = custom(wasm, varde_rt::CLOSURE_SECTION);
+    assert_eq!(
+        u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes")),
+        varde_rt::CLOSURE_TABLE_VERSION
+    );
+    bytes[4..]
+        .as_chunks::<24>()
+        .0
+        .iter()
+        .map(|c| u64::from_le_bytes(c[16..24].try_into().expect("8 bytes")))
+        .collect()
+}
+
+#[test]
+fn an_app_without_closures_reloads() {
+    let src = "app Enkel {\n    @tilstand var antall = 0\n    vis {\n        Kolonne {\n            Tekst(\"Hei\")\n            Knapp(\"Øk\") { antall += 1 }\n        }\n    }\n}\n";
+    let mut app = App::load(&compile(src), true, &[]).expect("loads");
+    app.start().expect("starts");
+    app.press("Øk").expect("press");
+    app.reload(&compile(src)).expect("reloads");
+    assert!(app.tree().contains("Hei"), "{}", app.tree());
+}
+
+/// A named function kept in state: its thunk sits in the table, and the
+/// thunk's body does not change when the function it calls does.
+fn gange(factor: i32) -> String {
+    format!(
+        "fn gange(x: Int) -> Int {{ x * {factor} }}\n\napp Test {{\n    @tilstand var f: (Int) -> Int = gange\n    @tilstand var antall = 3\n    vis {{\n        Kolonne {{\n            Tekst(\"\\(f(antall))\")\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn reload_refuses_a_changed_state_function_value() {
+    let mut app = App::load(&compile(&gange(2)), true, &[]).expect("loads");
+    app.start().expect("starts");
+    assert!(app.tree().contains("Tekst \"6\""), "{}", app.tree());
+    // The table slot holds a thunk that calls `gange`; changing the body
+    // behind it must not be accepted while the app holds the value.
+    let error = app.reload(&compile(&gange(3))).expect_err("refuses");
+    assert!(error.contains("closure"), "{error}");
+    assert!(app.tree().contains("Tekst \"6\""), "{}", app.tree());
+}
+
+/// A closure that appears in a `vis` block but is stored by a call. It is
+/// not an event handler, because no `render` recreates it.
+fn vis_escape(factor: i32) -> String {
+    format!(
+        "app Test {{\n    @tilstand var f = {{ (x: Int) -> Int in x * 2 }}\n    fn lagre(c: (Int) -> Int) -> String {{\n        f = c\n        \"satt\"\n    }}\n    vis {{\n        Kolonne {{\n            Tekst(lagre({{ (x: Int) -> Int in x * {factor} }}))\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_closure_created_in_a_view_outside_a_handler_is_not_transient() {
+    let wasm = compile(&vis_escape(5));
+    // No event handler exists in this app, so no slot may be transient.
+    assert!(
+        closure_flags(&wasm).iter().all(|f| *f == 0),
+        "{:?}",
+        closure_flags(&wasm)
+    );
+    let mut app = App::load(&wasm, true, &[]).expect("loads");
+    app.start().expect("starts");
+    let error = app.reload(&compile(&vis_escape(6))).expect_err("refuses");
+    assert!(error.contains("closure"), "{error}");
+    assert!(app.tree().contains("satt"), "{}", app.tree());
+}
+
+#[test]
+fn closure_metadata_is_deterministic() {
+    let a = compile(&med_lukning("F: ", ""));
+    let b = compile(&med_lukning("F: ", ""));
+    assert_eq!(
+        custom(&a, varde_rt::CLOSURE_SECTION),
+        custom(&b, varde_rt::CLOSURE_SECTION)
+    );
+    // Whitespace and comments do not reach the IR, so they cannot reach
+    // the fingerprint either.
+    let spaced = med_lukning("F: ", "").replace("\n", "\n\n    ");
+    let c = compile(&spaced);
+    assert_eq!(
+        custom(&a, varde_rt::CLOSURE_SECTION),
+        custom(&c, varde_rt::CLOSURE_SECTION)
+    );
+}
+
+#[test]
+fn reload_refuses_an_unknown_metadata_version() {
+    let good = compile(&med_lukning("F: ", ""));
+    let mut app = App::load(&good, true, &[]).expect("loads");
+    app.start().expect("starts");
+    // Rewrite the version in place, as a module from another compiler
+    // could have it.
+    let mut bad = good.clone();
+    let mut at = 8;
+    while at < bad.len() {
+        let id = bad[at];
+        let (len, n) = uleb(&bad[at + 1..]);
+        let start = at + 1 + n;
+        let end = start + len as usize;
+        if id == 0 {
+            let (name_len, n) = uleb(&bad[start..]);
+            let name_end = start + n + name_len as usize;
+            if &bad[start + n..name_end] == varde_rt::CLOSURE_SECTION.as_bytes() {
+                bad[name_end] = 99;
+                break;
+            }
+        }
+        at = end;
+    }
+    let error = app.reload(&bad).expect_err("refuses");
+    assert!(error.contains("version"), "{error}");
+}
+
 #[test]
 fn reload_refuses_while_an_operation_is_pending() {
     let src = "app Vente {\n    uses klokke: Clock\n    @tilstand var tekst = \"start\"\n    vis {\n        Kolonne {\n            Tekst(tekst)\n            Knapp(\"Vent\") { await vent() }\n        }\n    }\n    async fn vent() {\n        await klokke.vent(millisekunder: 100)\n        tekst = \"ferdig\"\n    }\n}\n";

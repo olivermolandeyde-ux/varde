@@ -20,6 +20,9 @@ pub const RENDER: &str = "render";
 /// Name of the custom section with one 24-byte entry per function table
 /// slot (V8.2): captured layout, code fingerprint and transient flag.
 pub const CLOSURE_SECTION: &str = "varde.closures";
+/// Version of the closure-table payload (V8.2, D68). A host refuses a
+/// table it does not know instead of guessing at its bytes.
+pub const CLOSURE_TABLE_VERSION: u32 = 1;
 /// Exported linear memory.
 pub const MEMORY: &str = "memory";
 

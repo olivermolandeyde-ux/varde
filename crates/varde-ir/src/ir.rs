@@ -172,12 +172,248 @@ pub struct Func {
 }
 
 impl Func {
-    /// A fingerprint of the function's instructions, for the hot reload
-    /// check (V8.2). It is not a cryptographic hash: it only has to change
-    /// when the code changes, and to be the same for the same IR.
+    /// A fingerprint of the function's signature, locals and instructions.
+    /// It is built by a canonical walk over the IR, not by `Debug` (D68):
+    /// the same IR always gives the same bytes, and a difference in a
+    /// parameter, a local type or an immediate always reaches two different
+    /// inputs. It is not a cryptographic hash; see D68 for the risk.
     pub fn fingerprint(&self) -> u64 {
-        fingerprint_bytes(format!("{:?}", self.body).as_bytes())
+        let mut h = Fingerprint::new();
+        h.head(self);
+        h.instrs(&self.body);
+        h.0
     }
+}
+
+/// A canonical byte encoding into FNV-1a 64. Lengths are part of the input,
+/// so no two trees of instructions can encode to the same bytes by
+/// concatenation.
+pub struct Fingerprint(u64);
+
+impl Default for Fingerprint {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Fingerprint {
+    pub fn new() -> Self {
+        Fingerprint(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn byte(&mut self, b: u8) {
+        self.0 ^= u64::from(b);
+        self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+
+    fn u32(&mut self, v: u32) {
+        for b in v.to_le_bytes() {
+            self.byte(b);
+        }
+    }
+
+    fn u64(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.byte(b);
+        }
+    }
+
+    fn i64(&mut self, v: i64) {
+        self.u64(v as u64);
+    }
+
+    fn f64(&mut self, v: f64) {
+        // Bits, not text: NaN payloads and -0.0 are part of the meaning.
+        self.u64(v.to_bits());
+    }
+
+    fn valtype(&mut self, t: ValType) {
+        self.byte(match t {
+            ValType::I32 => 1,
+            ValType::I64 => 2,
+            ValType::F64 => 3,
+        });
+    }
+
+    fn mem(&mut self, m: Mem) {
+        self.byte(match m {
+            Mem::I32 => 1,
+            Mem::I64 => 2,
+            Mem::F64 => 3,
+            Mem::I32U8 => 4,
+            Mem::I32Store8 => 5,
+        });
+    }
+
+    fn blocktype(&mut self, b: BlockType) {
+        match b {
+            BlockType::Empty => self.byte(0),
+            BlockType::Value(t) => {
+                self.byte(1);
+                self.valtype(t);
+            }
+        }
+    }
+
+    /// Signature and locals of a function (everything but the body).
+    fn head(&mut self, f: &Func) {
+        self.byte(0x10);
+        self.u64(f.params.len() as u64);
+        for t in &f.params {
+            self.valtype(*t);
+        }
+        self.u64(f.results.len() as u64);
+        for t in &f.results {
+            self.valtype(*t);
+        }
+        self.u64(f.locals.len() as u64);
+        for t in &f.locals {
+            self.valtype(*t);
+        }
+        self.instrs(&f.body);
+    }
+
+    fn instrs(&mut self, body: &[Instr]) {
+        self.u64(body.len() as u64);
+        for i in body {
+            self.instr(i, &mut Vec::new());
+        }
+    }
+
+    /// One instruction. `Call` records its target in `calls`, so a module
+    /// fingerprint can walk the callees without recursing here.
+    fn instr(&mut self, i: &Instr, calls: &mut Vec<FuncId>) {
+        match i {
+            Instr::Unreachable => self.byte(0),
+            Instr::Nop => self.byte(1),
+            Instr::Block(bt, body) => {
+                self.byte(2);
+                self.blocktype(*bt);
+                self.instrs(body);
+            }
+            Instr::Loop(bt, body) => {
+                self.byte(3);
+                self.blocktype(*bt);
+                self.instrs(body);
+            }
+            Instr::If(bt, then, els) => {
+                self.byte(4);
+                self.blocktype(*bt);
+                self.instrs(then);
+                self.instrs(els);
+            }
+            Instr::Br(n) => {
+                self.byte(5);
+                self.u32(*n);
+            }
+            Instr::BrIf(n) => {
+                self.byte(6);
+                self.u32(*n);
+            }
+            Instr::Return => self.byte(7),
+            Instr::Call(f) => {
+                self.byte(8);
+                self.u32(f.0);
+                calls.push(*f);
+            }
+            Instr::CallImport(n) => {
+                self.byte(9);
+                self.u32(*n);
+            }
+            Instr::CallIndirect { params, results } => {
+                self.byte(10);
+                self.u64(params.len() as u64);
+                for t in params {
+                    self.valtype(*t);
+                }
+                self.u64(results.len() as u64);
+                for t in results {
+                    self.valtype(*t);
+                }
+            }
+            Instr::Drop => self.byte(11),
+            Instr::Select => self.byte(12),
+            Instr::LocalGet(n) => {
+                self.byte(13);
+                self.u32(*n);
+            }
+            Instr::LocalSet(n) => {
+                self.byte(14);
+                self.u32(*n);
+            }
+            Instr::LocalTee(n) => {
+                self.byte(15);
+                self.u32(*n);
+            }
+            Instr::GlobalGet(g) => {
+                self.byte(16);
+                self.u32(g.0);
+            }
+            Instr::GlobalSet(g) => {
+                self.byte(17);
+                self.u32(g.0);
+            }
+            Instr::Load(m, offset) => {
+                self.byte(18);
+                self.mem(*m);
+                self.u32(*offset);
+            }
+            Instr::Store(m, offset) => {
+                self.byte(19);
+                self.mem(*m);
+                self.u32(*offset);
+            }
+            Instr::MemorySize => self.byte(20),
+            Instr::MemoryGrow => self.byte(21),
+            Instr::MemoryCopy => self.byte(22),
+            Instr::I32Const(v) => {
+                self.byte(23);
+                self.u32(*v as u32);
+            }
+            Instr::I64Const(v) => {
+                self.byte(24);
+                self.i64(*v);
+            }
+            Instr::F64Const(v) => {
+                self.byte(25);
+                self.f64(*v);
+            }
+            Instr::Op(op) => {
+                self.byte(26);
+                self.u32(*op as u32);
+            }
+        }
+    }
+}
+
+/// What a closure needs to be safe across a reload: the shape of its
+/// captured environment and its calling convention (D67). The slots that
+/// hold pointers are part of it, because a wrong layout would make the
+/// generated code read the wrong offsets.
+pub fn closure_layout(
+    params: &[ValType],
+    results: &[ValType],
+    captures: usize,
+    ptr_slots: &[u32],
+    is_async: bool,
+) -> u64 {
+    let mut h = Fingerprint::new();
+    h.byte(0x20);
+    h.u64(params.len() as u64);
+    for t in params {
+        h.valtype(*t);
+    }
+    h.u64(results.len() as u64);
+    for t in results {
+        h.valtype(*t);
+    }
+    h.u64(captures as u64);
+    h.u64(ptr_slots.len() as u64);
+    for at in ptr_slots {
+        h.u32(*at);
+    }
+    h.byte(u8::from(is_async));
+    h.0 | 1
 }
 
 /// What the runtime check needs to know about one closure table slot.
@@ -190,6 +426,21 @@ pub struct ClosureEntry {
     /// A handler built inside a `vis` block: it is recreated by every
     /// `render`, so a reload may change it without migrating state.
     pub transient: bool,
+}
+
+/// Direct call targets anywhere in a function body.
+fn collect_calls(body: &[Instr], out: &mut Vec<FuncId>) {
+    for i in body {
+        match i {
+            Instr::Block(_, b) | Instr::Loop(_, b) => collect_calls(b, out),
+            Instr::If(_, then, els) => {
+                collect_calls(then, out);
+                collect_calls(els, out);
+            }
+            Instr::Call(f) => out.push(*f),
+            _ => {}
+        }
+    }
 }
 
 /// FNV-1a 64 over bytes; cheap and deterministic.
@@ -290,12 +541,55 @@ impl Module {
         }
     }
 
+    /// Fills in the fingerprint of every table slot, after lowering and
+    /// optimisation (V8.2, D68). Every slot is covered, not only the ones
+    /// that hold a closure: a function value's thunk and a drop function
+    /// can also be kept by an app (in `HEADER` or `DROP`), and a preserved
+    /// index must never reach different code. The fingerprint follows
+    /// direct calls, so a thunk that calls a changed function changes too.
+    pub fn seal_table(&mut self) {
+        while self.closures.len() < self.table.len() {
+            self.closures.push(ClosureEntry::default());
+        }
+        self.closures.truncate(self.table.len());
+        for slot in 0..self.table.len() {
+            if self.closures[slot].layout == 0 && self.closures[slot].code == 0 {
+                self.closures[slot].layout = 1;
+            }
+            self.closures[slot].code = self.code_fingerprint(self.table[slot]) | 1;
+        }
+    }
+
+    /// A fingerprint of the code reachable from `root` along direct calls.
+    /// Indirect calls are not followed: a table slot's target is checked on
+    /// its own, and the callers are checked too.
+    pub fn code_fingerprint(&self, root: FuncId) -> u64 {
+        fn walk(m: &Module, id: FuncId, seen: &mut Vec<FuncId>, h: &mut Fingerprint) {
+            let f = m.func(id);
+            h.byte(0x30);
+            h.head(f);
+            let mut calls = Vec::new();
+            collect_calls(&f.body, &mut calls);
+            for c in calls {
+                if !seen.contains(&c) {
+                    seen.push(c);
+                    walk(m, c, seen, h);
+                }
+            }
+        }
+        let mut h = Fingerprint::new();
+        let mut seen = vec![root];
+        walk(self, root, &mut seen, &mut h);
+        h.0
+    }
+
     /// The closure table as the payload of the `varde.closures` custom
-    /// section (V8.2): one 24-byte entry per table slot. It cannot live in
-    /// linear memory, because the allocator's heap base is fixed before the
-    /// table is known and would overwrite it.
+    /// section (V8.2): a version, then one 24-byte entry per table slot. It
+    /// cannot live in linear memory, because the allocator's heap base is
+    /// fixed before the table is known and would overwrite it.
     pub fn closure_table_bytes(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(self.table.len() * 24);
+        let mut bytes = Vec::with_capacity(4 + self.table.len() * 24);
+        bytes.extend_from_slice(&varde_rt::CLOSURE_TABLE_VERSION.to_le_bytes());
         for slot in 0..self.table.len() {
             let entry = self.closures.get(slot).copied().unwrap_or_default();
             let (layout, code) = if entry.layout == 0 && entry.code == 0 {
