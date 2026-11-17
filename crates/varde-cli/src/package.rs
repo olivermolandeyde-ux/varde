@@ -123,8 +123,7 @@ pub fn load(root: &Path) -> Result<PackageSource, String> {
     let mut source = String::new();
     let mut parts = Vec::new();
     let mut files = Vec::new();
-    for (name, (path, text)) in &modules {
-        let _ = name;
+    for (path, text) in modules.values() {
         let start = source.len();
         let stripped = strip_imports(text);
         source.push_str(&stripped);

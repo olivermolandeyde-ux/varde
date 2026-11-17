@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 // rule: item
-// error: expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service
+// error: expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator
 // at: 1:1
 main() {}

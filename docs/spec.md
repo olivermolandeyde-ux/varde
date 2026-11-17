@@ -617,7 +617,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0104 | this modifier is written twice | denne modifikatoren står to ganger |
 | E0105 | comparison and range operators cannot be chained; use '&&' or parentheses | sammenlignings- og områdeoperatorer kan ikke kjedes; bruk '&&' eller parenteser |
 | E0106 | expected a line break or ';' before this | forventet linjeskift eller ';' før dette |
-| E0107 | expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service | forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent eller tjeneste |
+| E0107 | expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator | forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent, tjeneste eller kompilator |
 | E0108 | expected an expression | forventet et uttrykk |
 | E0109 | expected a statement or '}' | forventet en setning eller '}' |
 | E0110 | expected a type | forventet en type |

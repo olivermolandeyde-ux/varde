@@ -51,6 +51,26 @@ fn discovery_order_and_output_are_deterministic() {
 }
 
 #[test]
+fn package_prefixed_imports_are_accepted() {
+    let base = package(&[]);
+    let root = base.join("pkt");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::write(
+        root.join("main.varde"),
+        "import pkt.tekst\nfn main() {\n    print(hilsen())\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("tekst.varde"),
+        "fn hilsen() -> String {\n    \"prefiks\"\n}\n",
+    )
+    .unwrap();
+    let wasm = varde_cli::package::compile(&root, None).expect("package-prefixed import builds");
+    assert_eq!(varde_host_mock::run(&wasm).unwrap().log, "prefiks\n");
+    std::fs::remove_dir_all(base).unwrap();
+}
+
+#[test]
 fn missing_imports_are_reported() {
     let root = package(&[("main.varde", "import finnes\nfn main() {}\n")]);
     let errors = errors(&root);

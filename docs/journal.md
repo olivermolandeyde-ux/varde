@@ -723,3 +723,11 @@ Testene i `compiler_unit.rs` bruker en identitetsfunksjon som ABI-fixture. De be
 `varde_cli::package` oppdager `.varde`-filer rekursivt, sorterer dem og leser dem som UTF-8. Hver fil parses for importer; samme-pakke-importer må peke på en eksisterende modul, og grafen sjekkes for sykler før kompilering. Filene slås sammen i modulnavn-rekkefølge, så resultatet er uavhengig av filsystemets enumerasjonsrekkefølge. Importlinjer fjernes linjevis for å bevare linjenumre.
 
 Første versjon er bevisst enkel: samme-pakke-moduler deler navnerom, aliaser brukes ikke, og importer fra andre pakker avvises med en tydelig feil. Seks tester dekker tverrfil-bruk, determinisme, manglende import, syklus, duplikat og ekstern import. `varde build <mappe>` bruker den nye stien.
+
+## 2026-11-17 – V10.1: bootstrap-skjelett og status
+
+`varde_cli::bootstrap` har Stage0–Stage3, deterministiske artefaktnavn og et harness som bruker den eksisterende Rust-kompilatoren (stage0) til å bygge `stage1.wasm` fra en `kompilator`-enhet. `run` avviser stage1–stage3 eksplisitt fordi kompilatorlogikken ikke finnes. `verify_identical` sammenligner to filer, men påstår ikke at kjeden er kjørt. Fire tester dekker stage0-bygg, avvisning, manglende kilde og byte-sammenligning.
+
+V10.1-infrastrukturen er dermed levert, men V10.1 er ikke formelt ferdig: analysens akseptanse krever at en Varde-kompilator bygger «hello», og det krever lexer/parser/backend (V10.2–V10.6). Ingen slik logikk er skrevet, og V10.2 er ikke startet.
+
+`cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` og `just check` er alle grønne etter oppryddingen. `just ci` er ikke kjørt fordi milepælen ikke er ferdig.

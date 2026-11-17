@@ -105,7 +105,10 @@ impl<'a> Lowerer<'_, 'a> {
                 .find(|(n, _, _)| n == name)
                 .map(|(_, d, k)| Target::Unit(*d, *k))
                 .ok_or_else(|| {
-                    Diagnostic::new(nowhere, format!("no app or service named '{name}'"))
+                    Diagnostic::new(
+                        nowhere,
+                        format!("no app, service or compiler named '{name}'"),
+                    )
                 });
         }
         match (main, units.as_slice()) {

@@ -63,12 +63,12 @@ Varde kan ikke eksportere en vilkårlig funksjon. `main`, `app` og `tjeneste` er
 ### 5.3 Flere filer og moduler
 Kompilatoren blir for stor for én fil. `import` fra en annen pakke kompileres ikke (STUBS), og pakkeavhengighetsgrafen fra D65 mangler. Selv samme-pakke-moduler er ikke implementert i kompilatoren.
 
-**Løsning (V10.1):** minst flere filer i én pakke med `import pakke.modul`, navneoppslag på tvers av filer og deterministisk rekkefølge. Full pakkegraf kan utsettes, men kompilatoren skal bygges som en pakke.
+**Status (V10.1, fundament):** `varde_cli::package` finner `.varde`-filer, sjekker samme-pakke-importene og sykler, og kompilerer filene sammen med deterministisk rekkefølge. Tverrfil-navneoppslag virker fordi samme-pakke-moduler deler navnerom; prefiksimport (`import pakke.modul`) godtas når `pakke` er rotmappen. Full D65-pakkegraf, importaliaser og navnerom per modul er ikke implementert, og kompilatoren er ennå ikke bygget som en pakke.
 
 ### 5.4 Deterministisk og effektiv symbolhåndtering
 Ordbøker er lister av par med lineært oppslag, og `sortert()` er innsettingssortering (STUBS). En typesjekker med titusener av symboler blir kvadratisk. Kodegenerering må være deterministisk: ingen iterasjon over en hashrekkefølge.
 
-**Løsning (V10.1/V10.4):** sorterte symboltabeller eller en ny hashmap i standardbiblioteket, med en dokumentert rekkefølge. Determinisme testes ved å kompilere samme kilde flere ganger og kreve byte-identisk resultat.
+**Status (V10.1):** `Env` i `varde-types` bruker `BTreeMap` for `globals`, `members` og `known`, med tester for 2 000 symboler, skyggelegging og duplikater. Dette fjerner hashrekkefølgen fra den Rust-baserte typesjekken, men Varde-ordbøker er fortsatt lineære. Den Varde-skrevne typesjekken i V10.4 må velge en deterministisk tabell; ytelse er ikke målt.
 
 ### 5.5 Rekursjon, stakk og minne
 Parser og typesjekk er rekursive. `varde-wasm` har en rammegrense, og mock-verten har historisk hatt problemer med dyp rekursjon. Kompilatoren må enten holde seg under grensen eller bruke eksplisitte stakker.
@@ -145,4 +145,4 @@ Hver milepæl får egen `docs/milestones/v10.N.md`, rapport og karakterer. V10.1
 - V10.0 (denne analysen) er levert.
 - Ingen kompilatorlogikk er flyttet til Varde ennå.
 - V9-taggen og V9-artefaktene er urørt.
-- Neste steg er V10.1: byte-I/O, `kompilator`-ABI, flerfilspakker og bootstrap-harness-skjelett, med tester før V10.2 starter.
+- V10.1-infrastrukturen er levert: byte-I/O, `kompilator`-ABI, flerfilspakke-fundament, deterministisk `Env` og bootstrap-harness-skjelett, med tester. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt, fordi kompilatorlogikken først kommer i V10.2–V10.6. V10.1 er derfor ikke formelt ferdig, og V10.2 er ikke startet.

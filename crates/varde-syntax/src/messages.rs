@@ -111,8 +111,8 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
     ),
     (
         "E0107",
-        "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service",
-        "forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent eller tjeneste",
+        "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator",
+        "forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent, tjeneste eller kompilator",
     ),
     ("E0108", "expected an expression", "forventet et uttrykk"),
     (
