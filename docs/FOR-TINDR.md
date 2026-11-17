@@ -14,3 +14,24 @@
 | 0.7 | `v8.4` | Callback-nummeret fra `ui_on` er nå bundet til bildet som lagde det: etter en ny `render` ignorerer `ui_event` gamle numre i stedet for å la dem treffe en annen handler. Nummeret er ugjennomsiktig; Tindr skal forkaste hendelser som hører til et bilde som er borte, og aldri tolke eller lagre nummeret på tvers av bilder. Ved hot reload sammenlignes nå også globale typer og importsignaturer, ikke bare antallet. Ingen endring i eksportenes signaturer. |
 | 0.6 | `v8` | Apper eksporterer nå `render`: den tegner hele UI-treet på nytt fra tilstanden uten å initialisere den. Bruk den til hot reload: last den nye modulen, krev likt data-slutt, likt antall globale verdier og lik minnestørrelse, kopier minnet fra data-slutten og utover og alle globale verdier fra den gamle instansen, og kall `render`. Ventende vertsoperasjoner må være ferdige først. Ellers: start appen på nytt. Detaljer i `docs/tindr-api.md`, avsnittet «Hot reload». |
 | 0.5 | `v7` | `memory.grow` går nå gjennom en vekstkrok i instansord 7: `extern "C" fn(instans: *mut u64, delta: u64) -> u64`. Kroken eier allokeringen, må oppdatere ord 0 (base) og ord 1 (størrelse i byte) og returnere gammel størrelse i sider. Er ord 7 null, gir `memory.grow` -1. Globalene starter på ord 8 (byte 64). Enkleste Tindr-løsning: reserver adresseområdet når modulen lastes, og la kroken bare justere ord 1. |
+
+## Kompilatormodulen (V9, ABI 1)
+
+V9 legger til `target/wasm32-wasip1/release/varde_selfhost.wasm`: kompilatoren
+bygget som WebAssembly for Tindr. Det er ikke en ny kontraktsversjon (kontrakten
+er fortsatt 0.8), men et eget modul-ABI. Tindr må:
+
+1. laste modulen på `varde-wasm` (den bruker bare MVP-instruksjoner og
+   `wasi_snapshot_preview1.random_get`; gi den deterministiske bytes eller en
+   feil).
+2. skrive UTF-8-kilde i bufferen fra `varde_input_ptr`, høyst
+   `varde_input_capacity` (4 MiB) bytes.
+3. kalle `varde_compile(len)`: 0 = modul klar, 1 = kildefeil, 2 = ugyldig
+   inndata.
+4. lese `varde_result_ptr`/`varde_result_len` (WASM) eller
+   `varde_error_ptr`/`varde_error_len` (UTF-8-diagnostikk, engelsk) før neste
+   kall, siden bufferne brukes om igjen.
+
+Modulen har ingen fil-, nett-, klokke- eller UI-tilgang. Den kompilerer hele
+filer; `--unit`, `pkg`, `fmt` og `lsp` ligger fortsatt i CLI-en på verten.
+`just selfhost` kjører beviset på vår egen motor.

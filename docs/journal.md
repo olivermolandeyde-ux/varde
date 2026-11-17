@@ -681,3 +681,13 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Trap i render.** To varianter av samme app; den ene deler på null i `f(0)` i `render`. Reload av den andre trapper. `reload` returnerer feil, den gamle appens tre står på 0, `live()` er uendret, og `press("Øk")` virker og gir 1. Heap og globaler ble kopiert til den nye instansen, ikke tilbake, og `self.instance` byttes først etter at `render` har returnert.
 
 **Bevis.** 22 hot reload-tester og 10 fixturtester. Full `just ci` og benchmark står i `docs/reports/v8.5-audit.md`.
+
+## 2026-11-17 – V9 Varde 1.0
+
+**Kompilatoren som WASM.** `crates/varde-selfhost` er en `cdylib` for `wasm32-wasip1` med et minne-ABI: verten skriver kilde i `varde_input_ptr`, kaller `varde_compile(len)` og leser modul eller diagnostikk. Ingen filsystemtilgang, 4 MiB grense, status 0/1/2. Målet er låst i `rust-toolchain.toml`.
+
+**På egen motor.** `crates/varde-cli/tests/selfhost.rs` laster modulen med `Instance::from_owned` og kaller eksportene gjennom `varde-wasm`. Den eneste WASI-importen som kalles, er `random_get` (Rusts `HashMap`-frø), og testverten gir deterministiske bytes. Alle 15 hovedeksempler gir byte-identisk modul med den native kompilatoren og kjører med riktig `.expected` og 0 levende objekter. Tre tester grønne på 1,73 s.
+
+**Dokumentasjon og mal.** `docs/developing-no.md`/`-en.md`, `docs/guide-no.md`/`-en.md`, `templates/app/` med Teller-appen. Malen bygges og pakkes. `just selfhost` er inn i `just ci`.
+
+**Selvhosting – presisering.** Kompilatoren er Rust, så V9 er ikke en bootstrap av en Varde-skrevet kompilator. D72 sier at V9 mener kompilatoren på egen motor, og rapporten og STUBS fører den gjenstående muligheten. Full `just ci` grønn; se `docs/reports/v9.md`.

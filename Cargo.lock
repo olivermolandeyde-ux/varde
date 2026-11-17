@@ -20,6 +20,7 @@ dependencies = [
  "varde-rt",
  "varde-syntax",
  "varde-types",
+ "varde-wasm",
  "varde-wasmgen",
 ]
 
@@ -43,6 +44,14 @@ dependencies = [
 [[package]]
 name = "varde-rt"
 version = "0.0.0"
+
+[[package]]
+name = "varde-selfhost"
+version = "0.0.0"
+dependencies = [
+ "varde-cli",
+ "varde-syntax",
+]
 
 [[package]]
 name = "varde-syntax"

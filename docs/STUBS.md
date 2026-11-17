@@ -84,3 +84,12 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 - **Språkserveren synkroniserer fullt.** `change: 1` sender hele teksten ved hver endring. Hover, `prepareRename`/`rename` og medlemsfullføring etter `.` er på plass, men bare for én åpen fil: omdøping gir endringer i dokumentet den ble bedt om, ikke i andre filer. Medlemsfullføring krever en enkel typeannotasjon (`let p: Punkt`), ikke inferens, og `self.` er ikke dekket. Semantiske tokens og kodehandlinger mangler.
 - **Fullføring viser hele filens deklarasjoner i skop**, ikke bare dem som er synlige gjennom moduler. Importerte navn vises som modulnavn, ikke som medlemmer. Etter en `.` vises bare medlemmer av mottakerens deklarerte type.
 - **x86-64-kallkonvensjonen** er fortsatt stakkbasert (D61 gjelder ARM64). Planen for å bytte den står i D66; ingen kode er endret, og benchmarkgaten er urørt.
+
+## V9 – selvhosting
+
+- **Kun kompilatorkjernen er en WASM-modul.** `crates/varde-selfhost` eksporterer `varde_compile` og bufferne, ikke `--unit`, `pkg`, `fmt` eller `lsp`. Tindr får kilde inn og modul ut; resten er vertsverktøy.
+- **4 MiB kildegrense** i inputbufferen. Større filer avvises med status 2. Grensen er valgt for å holde modulminnet lite; den kan heves hvis Tindr trenger det.
+- **`random_get` er en WASI-import** som Rusts `HashMap` kaller. Testverten gir deterministiske bytes; en vert som ikke implementerer den, får en felle. Ingen annen WASI-funksjon kalles i denne løypa.
+- **Ingen full bootstrap.** Kompilatoren er Rust og kompilerer ikke sin egen kilde. V9 beviser at den kjører på `varde-wasm` og bygger Varde-korpuset byte-identisk; en Varde-skrevet kompilator som kompilerer seg selv er ikke laget (D72).
+- **Pakkeavhengigheter mangler fortsatt.** D65-modellen er ikke implementert; `varde pkg` pakker én fil uten avhengighetsgraf.
+- **Diagnostikk fra modulen er engelsk.** Norsk velges i CLI-en med `--lang no`/`VARDE_LANG=no`; modulens ABI har ingen språkparameter.

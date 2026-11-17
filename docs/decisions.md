@@ -293,6 +293,18 @@ Valg: **B + D**. Hver tabellplass får et fingeravtrykk av fangstoppsettet (`lay
 Følge: en endret closure-kropp i tilstand gir avslag og krever omstart, mens tekstendringer, layoutendringer utenfor closures, endrede hendelsesbehandlere og alle reloads uten closures virker. Fingeravtrykket er bundet til kompilatorversjonen, som er greit fordi sammenligningen skjer mellom to moduler fra samme kjørende kompilator. `transient` bygger på at `vis` ikke kan endre tilstand; en closure som lagres indirekte gjennom et funksjonskall er ikke dekket (se `docs/STUBS.md`).
 Første forsøk la tabellen i et data-segment. Det ble forkastet: heapstarten fastsettes under loweringen, før tabellen finnes, så tabellen havnet inne i heapen og ble overskrevet av første `alloc`. En custom section er build-metadata og kan ikke overskrives.
 
+## D72 – Selvhosting i V9 betyr kompilatoren på vår egen motor
+Roadmapen sier «kompilatoren kompilert til WASM og kjørt på din egen motor (self-hosting)», og akseptansetesten sier at «kompilatoren bygger seg selv via sin egen motor». Kompilatoren er skrevet i Rust, så en bokstavelig bootstrap (en Varde-skrevet kompilator som kompilerer sin egen kilde) ville krevd at hele kompilatoren ble skrevet på nytt i Varde. Det er ikke gjort, og det er ikke en forutsetning for at Varde 1.0 kan brukes i Tindr.
+
+Valget: V9 kaller det selvhosting når `varde` er bygget til `wasm32-wasip1`, lastet og kjørt av `varde-wasm`, og bygger Varde-programmer der – inkludert hele eksempelkorpuset, byte-identisk med den native kompilatoren. `just selfhost` er beviset. Rapporten sier eksplisitt at dette ikke er en full bootstrap, og `docs/STUBS.md` fører den gjenstående muligheten. En fremtidig Varde-skrevet kompilator kan bruke samme ABI og samme test; da blir bootstrap et eget prosjekt, ikke en skjult forutsetning i 1.0.
+
+## D71 – Kompilatoren som WASM bruker et minne-ABI, ikke filsystem
+To veier ble vurdert: (a) bygg `varde`-CLI-en for WASI og la den lese og skrive filer gjennom en WASI-vert, eller (b) bygg kompilatorkjernen som en modul med et lite minne-ABI. (a) krever en full WASI-implementasjon (preopens, `path_open`, `fd_read`, `fd_write`, stat, seek) i Tindr og gir kompilatoren en filsystemmodell Tindr ikke har. (b) gir Tindr nøyaktig det den trenger: kildebytes inn, modulbytes eller diagnostikk ut, uten rettigheter.
+
+Valgt: (b). `crates/varde-selfhost` er en `cdylib` for `wasm32-wasip1` som eksporterer `varde_input_ptr`, `varde_input_capacity`, `varde_compile`, `varde_result_ptr`, `varde_result_len`, `varde_error_ptr` og `varde_error_len`. Status er 0/1/2 (OK, kildefeil, ugyldig inndata). Grensen er 4 MiB kilde, som er nok for eksemplene og de fleste apper, og som Tindr kan sjekke før den kopierer. Modulen har ingen fil-, nett- eller klokketilgang; den eneste importen som faktisk kalles, er `random_get` til Rusts `HashMap`-frø, og testverten gjør den deterministisk.
+
+Målet `wasm32-wasip1` er låst i `rust-toolchain.toml`, fordi bygget ellers ikke er reproduserbart på en fersk maskin. Selve Rust-kompilatoren bygges fortsatt med cargo; det er ikke en del av ABI-et.
+
 ## D70 – Bildenummeret er en egen 32-bit parameter
 D69 la bildenummeret i callback-tallet med 8 bits, fordi `ui_event` bare hadde `callback` å gå på. Det ga en påvisbar wraparound: etter 256 bilder ble et gammelt nummer gyldig igjen. V8.5 flytter bildet ut av tallet:
 - `ui_begin(ui, generation)` gir verten bildet, og `ui_event(callback, generation, ptr, len)` gir det tilbake. Callback-tallet er `indeks * 4 + hendelse`; indeksen har hele i32-rommet (praktisk grense er minnet), og bildet er en egen i32.
