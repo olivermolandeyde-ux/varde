@@ -302,3 +302,124 @@ fn diagnostics_follow_the_text_and_count_utf16() {
         Some(28)
     );
 }
+
+fn rename_at(line: i64, character: i64, new_name: &str) -> Json {
+    let Json::Obj(mut fields) = at(line, character) else {
+        unreachable!("at builds an object")
+    };
+    fields.push(("newName".into(), Json::from(new_name)));
+    Json::Obj(fields)
+}
+
+#[test]
+fn hover_explains_a_function() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(PROGRAM),
+        request(2, "textDocument/hover", at(0, 4)),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let value = response(&replies, 2)
+        .get("contents")
+        .and_then(|contents| contents.get("value"))
+        .and_then(Json::str)
+        .expect("hover markdown");
+    assert!(value.contains("fn hils(navn: String) -> String"), "{value}");
+    let start = response(&replies, 2)
+        .get("range")
+        .and_then(|range| range.get("start"))
+        .and_then(|start| start.get("line"))
+        .and_then(Json::int);
+    assert_eq!(start, Some(0));
+}
+
+#[test]
+fn rename_rewrites_every_use() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(PROGRAM),
+        request(2, "textDocument/rename", rename_at(0, 4, "hei")),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let edits = response(&replies, 2)
+        .get("changes")
+        .and_then(|changes| changes.get(URI))
+        .and_then(Json::arr)
+        .expect("edits for the open document");
+    // The declaration and the call, not the parameter or the string.
+    assert_eq!(edits.len(), 2, "{edits:?}");
+    for edit in edits {
+        assert_eq!(
+            edit.get("newText").and_then(Json::str),
+            Some("hei"),
+            "{edit:?}"
+        );
+    }
+}
+
+#[test]
+fn rename_refuses_an_ambiguous_name() {
+    let two = "fn a() {\n    let x = 1\n}\n\nfn b() {\n    let x = 2\n}\n";
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(two),
+        request(2, "textDocument/rename", rename_at(1, 9, "y")),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let error = replies
+        .iter()
+        .find(|message| message.get("id").and_then(Json::int) == Some(2))
+        .and_then(|message| message.get("error"))
+        .expect("an error, not a half rename");
+    assert!(
+        error
+            .get("message")
+            .and_then(Json::str)
+            .unwrap_or_default()
+            .contains("another declaration"),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn member_completion_uses_the_declared_type() {
+    let src = "struct Punkt {\n    var x: Int\n    var y: Int\n}\n\nfn main() {\n    let p: Punkt = Punkt(x: 1, y: 2)\n    p.\n}\n";
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(src),
+        request(2, "textDocument/completion", at(7, 6)),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let labels: Vec<String> = response(&replies, 2)
+        .get("items")
+        .and_then(Json::arr)
+        .expect("items")
+        .iter()
+        .map(|item| item.get("label").and_then(Json::str).unwrap().to_string())
+        .collect();
+    assert!(labels.contains(&"x".to_string()), "{labels:?}");
+    assert!(labels.contains(&"y".to_string()), "{labels:?}");
+    // After a `.` only the members, not keywords or unrelated names.
+    assert!(!labels.contains(&"return".to_string()), "{labels:?}");
+    assert!(!labels.contains(&"Punkt".to_string()), "{labels:?}");
+}

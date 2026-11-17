@@ -49,6 +49,46 @@ fn reload_refuses_a_module_with_another_layout() {
     assert!(error.contains("render"), "{error}");
 }
 
+/// An app that keeps a closure in its state and calls it from the view.
+/// `prefix` must keep its byte length between edits, so the static data
+/// (and therefore the heap) lines up.
+fn med_lukning(prefix: &str, extra: &str) -> String {
+    format!(
+        "app Test {{\n    @tilstand var f = {{ (x: Int) -> Int in x * 2 }}\n    @tilstand var antall = 3\n    vis {{\n        Kolonne {{\n            Tekst(\"{prefix}\\(f(antall))\")\n            Knapp(\"Øk\") {{ antall += 1 }}\n            {extra}\n        }}\n    }}\n}}\n"
+    )
+}
+
+#[test]
+fn a_closure_in_state_survives_a_view_edit() {
+    let mut app = App::load(&compile(&med_lukning("F: ", "")), true, &[]).expect("loads");
+    app.start().expect("starts");
+    assert!(app.tree().contains("Tekst \"F: 6\""), "{}", app.tree());
+    app.press("Øk").expect("press");
+    // The closure lives in the heap, not in the view: reload must keep it,
+    // and its table index must still name the same function.
+    app.reload(&compile(&med_lukning("G: ", "")))
+        .expect("reloads");
+    assert!(app.tree().contains("Tekst \"G: 8\""), "{}", app.tree());
+    app.press("Øk").expect("press after reload");
+    assert!(app.tree().contains("Tekst \"G: 10\""), "{}", app.tree());
+}
+
+#[test]
+fn reload_refuses_a_changed_closure_table() {
+    let mut app = App::load(&compile(&med_lukning("F: ", "")), true, &[]).expect("loads");
+    app.start().expect("starts");
+    // A second button reuses the same label, so the static data is the same
+    // size, but its event closure adds a function and a table slot.
+    let extra = "Knapp(\"Øk\") { antall += 2 }";
+    let error = app
+        .reload(&compile(&med_lukning("F: ", extra)))
+        .expect_err("refuses");
+    assert!(error.contains("closure table"), "{error}");
+    // A refused reload leaves the app exactly as it was.
+    app.press("Øk").expect("press");
+    assert!(app.tree().contains("Tekst \"F: 8\""), "{}", app.tree());
+}
+
 #[test]
 fn reload_refuses_while_an_operation_is_pending() {
     let src = "app Vente {\n    uses klokke: Clock\n    @tilstand var tekst = \"start\"\n    vis {\n        Kolonne {\n            Tekst(tekst)\n            Knapp(\"Vent\") { await vent() }\n        }\n    }\n    async fn vent() {\n        await klokke.vent(millisekunder: 100)\n        tekst = \"ferdig\"\n    }\n}\n";

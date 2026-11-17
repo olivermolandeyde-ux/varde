@@ -718,10 +718,8 @@ impl App {
             next += 1;
         }
         state.next_handle = next;
-        // The engine borrows the module bytes, so the mock keeps them for
-        // as long as the instance lives (test-only; see docs/STUBS.md).
-        let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
-        let instance = Instance::load(bytes, crate::FUEL).map_err(|e| match e {
+        // The engine borrows the module bytes, so the instance owns a copy.
+        let instance = Instance::from_owned(wasm.to_vec(), crate::FUEL).map_err(|e| match e {
             LoadError::Decode(e) => format!("invalid module: {e:?}"),
             LoadError::Invalid(e) => format!("invalid module: {e}"),
             LoadError::Trap(t) => format!("trap: {t}"),
@@ -758,8 +756,7 @@ impl App {
         if !self.state.pending.is_empty() {
             return Err("reload while a host operation is pending".into());
         }
-        let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
-        let mut new = Instance::load(bytes, crate::FUEL).map_err(|e| match e {
+        let mut new = Instance::from_owned(wasm.to_vec(), crate::FUEL).map_err(|e| match e {
             LoadError::Decode(e) => format!("invalid module: {e:?}"),
             LoadError::Invalid(e) => format!("invalid module: {e}"),
             LoadError::Trap(t) => format!("trap: {t}"),
@@ -775,6 +772,14 @@ impl App {
         }
         if new.memory().len() != self.instance.memory().len() {
             return Err("the new module has a different memory size; restart the app".into());
+        }
+        // A closure value is a heap block whose header is a table index, so
+        // preserved state stays valid only while the index space keeps its
+        // shape. `render` rebuilds the event handlers afterwards.
+        if new.func_count() != self.instance.func_count()
+            || new.table_len() != self.instance.table_len()
+        {
+            return Err("the new module changes the closure table; restart the app".into());
         }
         let start = self.instance.data_end();
         let len = self.instance.memory().len();

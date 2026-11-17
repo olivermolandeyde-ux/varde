@@ -64,6 +64,26 @@ fn tindrapp_holds_manifest_and_module() {
     let mut cut = package.bytes.clone();
     cut.truncate(20);
     assert!(varde_cli::pkg::unpack(&cut).is_err());
+    // The container is only valid with a module at the end.
+    let empty =
+        varde_cli::pkg::assemble(APP, "Teller.varde", b"not wasm", None).expect("a package");
+    let error = varde_cli::pkg::unpack(&empty.bytes).expect_err("rejects");
+    assert!(error.contains("WebAssembly"), "{error}");
+}
+
+#[test]
+fn check_lock_accepts_an_unchanged_source() {
+    let package = package(APP, "examples/Teller.varde");
+    varde_cli::pkg::check_lock(&package.lock, &package).expect("matches");
+}
+
+#[test]
+fn check_lock_detects_a_changed_source() {
+    let locked = package(APP, "examples/Teller.varde");
+    let changed = APP.replace("\"Trykk\"", "\"Trykk igjen\"");
+    let fresh = package(&changed, "examples/Teller.varde");
+    let error = varde_cli::pkg::check_lock(&locked.lock, &fresh).expect_err("stale");
+    assert!(error.contains("out of date"), "{error}");
 }
 
 #[test]
@@ -112,6 +132,32 @@ fn the_cli_writes_package_and_lock() {
     assert_eq!(&module[..8], b"\0asm\x01\0\0\0");
     let lock = std::fs::read_to_string(dir.join("varde.lock")).unwrap();
     assert!(lock.contains("source = \"Teller.varde\""), "{lock}");
+    // `--check` passes on the source that wrote the lock and fails after it
+    // changes, without writing a package.
+    let run = Command::new(VARDE)
+        .arg("pkg")
+        .arg(&source)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    std::fs::write(&source, APP.replace("\"Trykk\"", "\"Trykk igjen\"")).unwrap();
+    let run = Command::new(VARDE)
+        .arg("pkg")
+        .arg(&source)
+        .arg("--check")
+        .output()
+        .unwrap();
+    assert!(!run.status.success(), "a stale lock must fail");
+    assert!(
+        String::from_utf8_lossy(&run.stderr).contains("out of date"),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
     assert!(
         varde_host_mock::run(&module).is_err(),
         "an app is not a `main` program"

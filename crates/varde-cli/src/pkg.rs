@@ -153,7 +153,26 @@ pub fn unpack(bytes: &[u8]) -> Result<(String, Vec<u8>), String> {
     let manifest = bytes.get(start..end).ok_or("the manifest is cut short")?;
     let manifest = String::from_utf8(manifest.to_vec())
         .map_err(|_| "the manifest is not UTF-8".to_string())?;
-    Ok((manifest, bytes[end..].to_vec()))
+    let module = bytes[end..].to_vec();
+    // A package holds one module; a container without one is broken even if
+    // its header and manifest look right.
+    if !module.starts_with(b"\0asm") {
+        return Err("the package holds no WebAssembly module".into());
+    }
+    Ok((manifest, module))
+}
+
+/// Checks an existing `varde.lock` against a freshly built package.
+///
+/// The lock text is deterministic and contains a fingerprint of the source,
+/// the manifest and the module, so an exact comparison says everything the
+/// fingerprints would, without parsing them again.
+pub fn check_lock(lock: &str, fresh: &Package) -> Result<(), String> {
+    if lock.trim_end() == fresh.lock.trim_end() {
+        Ok(())
+    } else {
+        Err("varde.lock is out of date; run `varde pkg` again".into())
+    }
 }
 
 /// FNV-1a 64. A cheap fingerprint, not a cryptographic hash.

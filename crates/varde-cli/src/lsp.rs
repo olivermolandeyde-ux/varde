@@ -126,6 +126,15 @@ impl Server {
                 id.unwrap_or(Json::Null),
                 self.definition(params),
             )],
+            "textDocument/hover" => vec![ok_response(id.unwrap_or(Json::Null), self.hover(params))],
+            "textDocument/prepareRename" => vec![match self.prepare_rename(params) {
+                Ok(result) => ok_response(id.unwrap_or(Json::Null), result),
+                Err(message) => error_response(id.unwrap_or(Json::Null), -32602, &message),
+            }],
+            "textDocument/rename" => vec![match self.rename(params) {
+                Ok(result) => ok_response(id.unwrap_or(Json::Null), result),
+                Err(message) => error_response(id.unwrap_or(Json::Null), -32602, &message),
+            }],
             _ => match id {
                 Some(id) => vec![error_response(
                     id,
@@ -243,21 +252,27 @@ impl Server {
         };
         let prefix = word_prefix(src, offset);
         let (file, _) = varde_syntax::parse_all(src);
-        let declarations = collect_file(&file, src.len());
-        let mut items: Vec<(String, u8)> = KEYWORDS
-            .iter()
-            .map(|word| ((*word).to_string(), 14))
-            .collect();
-        for declaration in &declarations {
-            if !contains(declaration.scope, offset) {
-                continue;
+        let declarations = collect_file(&file, src);
+        let mut items = match members_after_dot(src, offset, &declarations) {
+            Some(members) => members,
+            None => {
+                let mut items: Vec<(String, u8)> = KEYWORDS
+                    .iter()
+                    .map(|word| ((*word).to_string(), 14))
+                    .collect();
+                for declaration in &declarations {
+                    if !contains(declaration.scope, offset) {
+                        continue;
+                    }
+                    // A local is only visible after its declaration.
+                    if declaration.kind == DeclKind::Variable && declaration.span.start > offset {
+                        continue;
+                    }
+                    items.push((declaration.name.clone(), declaration.kind.completion_kind()));
+                }
+                items
             }
-            // A local is only visible after its declaration.
-            if declaration.kind == DeclKind::Variable && declaration.span.start > offset {
-                continue;
-            }
-            items.push((declaration.name.clone(), declaration.kind.completion_kind()));
-        }
+        };
         items.retain(|(name, _)| name.starts_with(&prefix) && name != &prefix);
         items.sort();
         items.dedup_by(|a, b| a.0 == b.0);
@@ -288,44 +303,116 @@ impl Server {
             return Json::Null;
         };
         let (file, _) = varde_syntax::parse_all(src);
-        let declarations = collect_file(&file, src.len());
-        let mut best: Option<&Declaration> = None;
-        for declaration in declarations
-            .iter()
-            .filter(|d| d.name == word && d.scope.start <= at.start && at.start <= d.scope.end)
-        {
-            let key = (
-                declaration.scope.end - declaration.scope.start,
-                if declaration.span.start <= at.start {
-                    declaration.span.start
-                } else {
-                    0
-                },
-            );
-            let better = match best {
-                None => true,
-                Some(best) => {
-                    let best_key = (
-                        best.scope.end - best.scope.start,
-                        if best.span.start <= at.start {
-                            best.span.start
-                        } else {
-                            0
-                        },
-                    );
-                    key.0 < best_key.0 || (key.0 == best_key.0 && key.1 > best_key.1)
-                }
-            };
-            if better {
-                best = Some(declaration);
-            }
-        }
-        match best {
+        let declarations = collect_file(&file, src);
+        match resolve_at(&declarations, at.start, &word) {
             Some(declaration) => Json::Obj(vec![
                 ("uri".into(), Json::from(uri)),
                 ("range".into(), range_json(src, declaration.span)),
             ]),
             None => Json::Null,
+        }
+    }
+
+    /// Describes the declaration under the cursor as `varde` code.
+    fn hover(&self, params: Option<&Json>) -> Json {
+        let Some((_, src, offset)) = self.document_and_offset(params) else {
+            return Json::Null;
+        };
+        let Some((word, at)) = word_at(src, offset) else {
+            return Json::Null;
+        };
+        let (file, _) = varde_syntax::parse_all(src);
+        let declarations = collect_file(&file, src);
+        let Some(declaration) = resolve_at(&declarations, at.start, &word) else {
+            return Json::Null;
+        };
+        Json::Obj(vec![
+            (
+                "contents".into(),
+                Json::Obj(vec![
+                    ("kind".into(), Json::from("markdown")),
+                    (
+                        "value".into(),
+                        Json::from(format!("```varde\n{}\n```", hover_line(declaration, src))),
+                    ),
+                ]),
+            ),
+            ("range".into(), range_json(src, declaration.span)),
+        ])
+    }
+
+    /// The range a rename would replace, or an error when the name does not
+    /// name one declaration.
+    fn prepare_rename(&self, params: Option<&Json>) -> Result<Json, String> {
+        let (word, at, src, _declarations) = self.rename_target(params)?;
+        Ok(Json::Obj(vec![
+            ("range".into(), range_json(&src, at)),
+            ("placeholder".into(), Json::from(word)),
+        ]))
+    }
+
+    /// Renames every use of the declaration under the cursor. A name that
+    /// also resolves to another declaration is refused rather than half
+    /// renamed, which keeps shadowing honest.
+    fn rename(&self, params: Option<&Json>) -> Result<Json, String> {
+        let (uri, _src, _) = self
+            .document_and_offset(params)
+            .ok_or("no document at this position")?;
+        let new_name = params
+            .and_then(|p| p.get("newName"))
+            .and_then(Json::str)
+            .ok_or("rename needs a newName")?;
+        let mut chars = new_name.chars();
+        let valid = chars.next().is_some_and(|c| c.is_alphabetic() || c == '_')
+            && new_name.chars().all(is_word);
+        if !valid {
+            return Err(format!("'{new_name}' is not a name"));
+        }
+        let (word, at, src, declarations) = self.rename_target(params)?;
+        let target = resolve_at(&declarations, at.start, &word).ok_or("nothing to rename")?;
+        let mut edits = Vec::new();
+        for (name, span) in words(&src) {
+            if name != word {
+                continue;
+            }
+            match resolve_at(&declarations, span.start, &name) {
+                Some(declaration) if declaration.span.start == target.span.start => {
+                    edits.push(Json::Obj(vec![
+                        ("range".into(), range_json(&src, span)),
+                        ("newText".into(), Json::from(new_name)),
+                    ]));
+                }
+                _ => {
+                    return Err(format!(
+                        "cannot rename '{word}': the name is also used for another declaration"
+                    ));
+                }
+            }
+        }
+        Ok(Json::Obj(vec![(
+            "changes".into(),
+            Json::Obj(vec![(uri.to_string(), Json::Arr(edits))]),
+        )]))
+    }
+
+    fn rename_target<'a>(
+        &'a self,
+        params: Option<&'a Json>,
+    ) -> Result<(String, Span, String, Vec<Declaration>), String> {
+        let (src, offset) = match self.document_and_offset(params) {
+            Some((_, src, offset)) => (src, offset),
+            None => return Err("no document at this position".into()),
+        };
+        let (word, at) = word_at(src, offset).ok_or("there is no name here")?;
+        let (file, _) = varde_syntax::parse_all(src);
+        let declarations = collect_file(&file, src);
+        match resolve_at(&declarations, at.start, &word) {
+            Some(declaration) if declaration.name == word => {
+                Ok((word, at, src.to_string(), declarations))
+            }
+            _ => Err(format!(
+                "cannot rename '{word}': it does not name a declaration"
+            )),
         }
     }
 
@@ -435,6 +522,11 @@ fn capabilities() -> Json {
                     ]),
                 ),
                 ("definitionProvider".into(), Json::Bool(true)),
+                ("hoverProvider".into(), Json::Bool(true)),
+                (
+                    "renameProvider".into(),
+                    Json::Obj(vec![("prepareProvider".into(), Json::Bool(true))]),
+                ),
             ]),
         ),
         (
@@ -549,6 +641,137 @@ fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_'
 }
 
+/// The declaration the name at `at` resolves to: the innermost scope, then
+/// the latest declaration before the use.
+fn resolve_at<'a>(
+    declarations: &'a [Declaration],
+    at: usize,
+    name: &str,
+) -> Option<&'a Declaration> {
+    let mut best: Option<&Declaration> = None;
+    for declaration in declarations
+        .iter()
+        .filter(|d| d.name == name && d.scope.start <= at && at <= d.scope.end)
+    {
+        let key = (
+            declaration.scope.end - declaration.scope.start,
+            if declaration.span.start <= at {
+                declaration.span.start
+            } else {
+                0
+            },
+        );
+        let better = match best {
+            None => true,
+            Some(current) => {
+                let current_key = (
+                    current.scope.end - current.scope.start,
+                    if current.span.start <= at {
+                        current.span.start
+                    } else {
+                        0
+                    },
+                );
+                key.0 < current_key.0 || (key.0 == current_key.0 && key.1 > current_key.1)
+            }
+        };
+        if better {
+            best = Some(declaration);
+        }
+    }
+    best
+}
+
+/// Every name in the document, in order.
+fn words(src: &str) -> Vec<(String, Span)> {
+    let mut out = Vec::new();
+    let mut start: Option<usize> = None;
+    for (i, c) in src.char_indices() {
+        if is_word(c) {
+            start.get_or_insert(i);
+        } else if let Some(s) = start.take() {
+            out.push((src[s..i].to_string(), Span { start: s, end: i }));
+        }
+    }
+    if let Some(s) = start {
+        out.push((
+            src[s..].to_string(),
+            Span {
+                start: s,
+                end: src.len(),
+            },
+        ));
+    }
+    out
+}
+
+/// The type written after a declaration (`let p: Punkt`), if it is a plain
+/// name. A missing annotation means no member completion.
+fn declared_type_name(src: &str, declaration: &Declaration) -> Option<String> {
+    let after = src.get(declaration.span.end..)?;
+    let after = after.split(['\n', '=', ',', ')']).next()?;
+    let ty = after.trim_start().strip_prefix(':')?.trim_start();
+    let name: String = ty.chars().take_while(|c| is_word(*c)).collect();
+    (!name.is_empty()).then_some(name)
+}
+
+fn hover_line(declaration: &Declaration, src: &str) -> String {
+    if !declaration.detail.is_empty() {
+        return declaration.detail.clone();
+    }
+    let kind = match declaration.kind {
+        DeclKind::Function => "fn",
+        DeclKind::Variable => "var",
+        DeclKind::Field => "field",
+        DeclKind::Type => "type",
+        DeclKind::Class => "class",
+        DeclKind::Enum => "enum",
+        DeclKind::Case => "case",
+        DeclKind::Constant => "const",
+        DeclKind::Module => "module",
+    };
+    match declared_type_name(src, declaration) {
+        Some(ty) => format!("{kind} {}: {ty}", declaration.name),
+        None => format!("{kind} {}", declaration.name),
+    }
+}
+
+/// Members of the receiver before a `.`, when the receiver's declared type
+/// is known. `None` means ordinary completion.
+fn members_after_dot(
+    src: &str,
+    offset: usize,
+    declarations: &[Declaration],
+) -> Option<Vec<(String, u8)>> {
+    let typed = word_prefix(src, offset);
+    let dot = offset.checked_sub(typed.len())?;
+    if dot == 0 || !src.get(..dot)?.ends_with('.') {
+        return None;
+    }
+    let receiver_end = dot - 1;
+    let receiver = word_prefix(src, receiver_end);
+    if receiver.is_empty() {
+        return None;
+    }
+    let start = receiver_end - receiver.len();
+    let declaration = resolve_at(declarations, start, &receiver)?;
+    let ty = declared_type_name(src, declaration)?;
+    let container = declarations
+        .iter()
+        .find(|d| {
+            d.name == ty && matches!(d.kind, DeclKind::Type | DeclKind::Class | DeclKind::Enum)
+        })?
+        .container?;
+    let mut members: Vec<(String, u8)> = declarations
+        .iter()
+        .filter(|d| d.container == Some(container) && d.name != ty && d.kind != DeclKind::Variable)
+        .map(|d| (d.name.clone(), d.kind.completion_kind()))
+        .collect();
+    members.sort();
+    members.dedup_by(|a, b| a.0 == b.0);
+    Some(members)
+}
+
 /// The word under the cursor, if any.
 fn word_at(src: &str, offset: usize) -> Option<(String, Span)> {
     let mut offset = offset.min(src.len());
@@ -627,6 +850,10 @@ struct Declaration {
     /// The region where the name is visible.
     scope: Span,
     kind: DeclKind,
+    /// The item this declaration is a member of (fields, methods, cases).
+    container: Option<Span>,
+    /// A one-line signature from the source, for hover.
+    detail: String,
 }
 
 fn push(out: &mut Vec<Declaration>, name: &str, span: Span, scope: Span, kind: DeclKind) {
@@ -636,11 +863,36 @@ fn push(out: &mut Vec<Declaration>, name: &str, span: Span, scope: Span, kind: D
             span,
             scope,
             kind,
+            container: None,
+            detail: String::new(),
         });
     }
 }
 
-fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
+/// Marks the newly pushed declarations as members of `owner`.
+fn mark_container(out: &mut [Declaration], owner: Span) {
+    for declaration in out.iter_mut() {
+        declaration.container = Some(owner);
+    }
+}
+
+/// The source text between two byte offsets, trimmed.
+fn slice_text(src: &str, start: usize, end: usize) -> &str {
+    let start = start.min(src.len());
+    let end = end.max(start).min(src.len());
+    src.get(start..end).unwrap_or("").trim()
+}
+
+/// The signature of a function as written, for hover.
+fn signature(f: &FnDecl, src: &str) -> String {
+    match &f.body {
+        Some(body) => format!("fn {}", slice_text(src, f.name.span.start, body.span.start)),
+        None => format!("fn {}", f.name.name),
+    }
+}
+
+fn collect_file(file: &File, src: &str) -> Vec<Declaration> {
+    let len = src.len();
     let all = Span { start: 0, end: len };
     let mut out = Vec::new();
     for import in &file.imports {
@@ -652,6 +904,9 @@ fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
         match &item.kind {
             ItemKind::Fn(f) => {
                 push(&mut out, &f.name.name, f.name.span, all, DeclKind::Function);
+                if let Some(declaration) = out.last_mut() {
+                    declaration.detail = signature(f, src);
+                }
                 fn_parts(f, all, &mut out);
             }
             ItemKind::Type(t) => {
@@ -661,7 +916,11 @@ fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
                     TypeKind::Enum => DeclKind::Enum,
                 };
                 push(&mut out, &t.name.name, t.name.span, all, kind);
+                if let Some(declaration) = out.last_mut() {
+                    declaration.container = Some(item.span);
+                }
                 for case in &t.cases {
+                    let before = out.len();
                     push(
                         &mut out,
                         &case.name.name,
@@ -674,8 +933,9 @@ fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
                             push(&mut out, &name.name, name.span, item.span, DeclKind::Field);
                         }
                     }
+                    mark_container(&mut out[before..], item.span);
                 }
-                members(&t.members, item.span, &mut out);
+                members(&t.members, item.span, &mut out, src);
             }
             ItemKind::Protocol(p) => {
                 push(&mut out, &p.name.name, p.name.span, all, DeclKind::Type);
@@ -698,7 +958,7 @@ fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
                     }
                 }
             }
-            ItemKind::Extend(e) => members(&e.members, item.span, &mut out),
+            ItemKind::Extend(e) => members(&e.members, item.span, &mut out, src),
             ItemKind::Const(c) => {
                 push(&mut out, &c.name.name, c.name.span, all, DeclKind::Constant);
                 walk_expr(&c.value, all, &mut out);
@@ -723,7 +983,7 @@ fn collect_file(file: &File, len: usize) -> Vec<Declaration> {
                         walk_expr(default, item.span, &mut out);
                     }
                 }
-                members(&unit.members, item.span, &mut out);
+                members(&unit.members, item.span, &mut out, src);
             }
         }
     }
@@ -749,8 +1009,9 @@ fn fn_parts(f: &FnDecl, owner: Span, out: &mut Vec<Declaration>) {
     }
 }
 
-fn members(members: &[Member], owner: Span, out: &mut Vec<Declaration>) {
+fn members(members: &[Member], owner: Span, out: &mut Vec<Declaration>, src: &str) {
     for member in members {
+        let before = out.len();
         match &member.kind {
             MemberKind::Field(field) => {
                 push(
@@ -766,6 +1027,9 @@ fn members(members: &[Member], owner: Span, out: &mut Vec<Declaration>) {
             }
             MemberKind::Fn(f) => {
                 push(out, &f.name.name, f.name.span, owner, DeclKind::Function);
+                if let Some(declaration) = out.last_mut() {
+                    declaration.detail = signature(f, src);
+                }
                 fn_parts(f, owner, out);
             }
             MemberKind::Const(c) => {
@@ -778,9 +1042,22 @@ fn members(members: &[Member], owner: Span, out: &mut Vec<Declaration>) {
             MemberKind::View(block) => walk_block(block, out),
             MemberKind::Message(f) => {
                 push(out, &f.name.name, f.name.span, owner, DeclKind::Function);
+                if let Some(declaration) = out.last_mut() {
+                    declaration.detail = signature(f, src);
+                }
                 fn_parts(f, owner, out);
             }
             MemberKind::Restart(expr) => walk_expr(expr, owner, out),
+        }
+        // Direct members carry the item they belong to; locals and
+        // parameters pushed inside a method do not count as members.
+        for declaration in &mut out[before..] {
+            if matches!(
+                declaration.kind,
+                DeclKind::Field | DeclKind::Function | DeclKind::Constant | DeclKind::Case
+            ) {
+                declaration.container = Some(owner);
+            }
         }
     }
 }
