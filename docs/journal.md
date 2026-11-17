@@ -470,3 +470,19 @@ Jakten på skiftene endte et annet sted enn antatt. IR-en til korpusets `shl` er
 Opkodefordelingen kostet to forsøk: `single` er `n % 4 < 2` og typen er `(n / 4) * 2 + n % 2`, ikke `n % 2` og `n / 2`. Testen fanget begge.
 
 `conversions.wast` er likevel fortsatt overhoppet, og grunnen er en annen enn antatt: modulen bruker også `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3), som ingen av koderne har. Det står i `docs/STUBS.md` og er neste steg.
+
+### Resten av konverteringene, og `conversions.wast` kommer med
+
+`i32.wrap_i64` (0xA7), `i64.extend_i32_s/u` (0xAC/0xAD), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3) er kodet i begge backends. Enkeltpresisjonskonverteringene går via dobbel og smalnes til slutt, som runder nøyaktig én gang. x86-64 bruker `movsx`/`movsxd` og skift for `extend_i32_s`; ARM64 bruker `sxtb`, `sxth` og `sxtw`.
+
+Opkodetabellen min var feil to ganger underveis: `i32.wrap_i64` er 0xA7, ikke 0xAC, og `0xAC/0xAD` er `extend_i32_s/u` — `0xAE/0xAF` er `trunc_f32`. Clippy fanget overlappet i match-armene, som er grunnen til at det ble synlig.
+
+Fila gir nå 526 `assert_return` og 67 `assert_trap`, som er nøyaktig tolketallene. De 41 feilene som gjenstod, var driverens trap-tekstmatching: kode 4 dekker både «integer overflow» og «invalid conversion to integer», og bare den første var godtatt.
+
+### Konverteringene er komplette, men ni asserts avviker
+
+Etter at `wrap_i64`, `extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene kom inn, lower `conversions.wast` og gir 526 `assert_return` og 67 `assert_trap` — tolketallene. Hele korpuset er nå 6 870 `assert_return` og 157 `assert_trap`, også det identisk med tolken.
+
+Ni asserts svarer likevel feil, og de faller i to grupper. `f32.convert_i64_s/u` går via dobbel og smalner til slutt, som avrunder to ganger og bommer med én enkeltpresisjons-ulp for store verdier; riktig løsning er `cvtsi2ss` (`F3 0F 2A`) med halveringsknepet gjort i enkel presisjon, og emulatoren må kunne instruksjonen før testen kan bevise det. `i32.trunc_f64_s` feller dessuten for verdier i det åpne intervallet mellom −2^31−1 og −2^31, der spesifikasjonen sier at trunkeringen gir −2^31; grensen skal være −2^31−1, ikke −2^31, på begge backends.
+
+Driveren er derfor `#[ignore]`-merket igjen, med begge gruppene og de eksakte assertion-numrene i `docs/STUBS.md`.

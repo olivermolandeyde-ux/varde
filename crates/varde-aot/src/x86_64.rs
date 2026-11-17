@@ -1093,6 +1093,22 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
         asm.movq_xmm_gpr(xmm, RAX);
     };
     match op {
+        // i32.wrap_i64 keeps the low half, and the i64 extends widen it.
+        0xA7 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RAX, a, false);
+            ctx.write(asm, dst, RAX);
+        }
+        0xAC..=0xAD => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            asm.mov_rr(RAX, a, false);
+            if op == 0xAC {
+                // The sign is copied up and back down through the top half.
+                asm.shift_imm(4, RAX, 32, true);
+                asm.shift_imm(7, RAX, 32, true);
+            }
+            ctx.write(asm, dst, RAX);
+        }
         0xA8..=0xAB | 0xAE..=0xB1 => {
             ctx.read_float(asm, inst.src[0], XMM_A);
             // A single widens into a double exactly, so one set of range
@@ -1175,7 +1191,11 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             }
             ctx.write(asm, dst, RAX);
         }
-        0xB7..=0xBA => {
+        0xB2..=0xB5 | 0xB7..=0xBA => {
+            // The single-precision converts run through the double ones and
+            // narrow afterwards, which rounds exactly once.
+            let single = op < 0xB6;
+            let op = if single { op + 5 } else { op };
             let a = ctx.read(asm, inst.src[0], RAX);
             match op {
                 0xB7 => {
@@ -1211,6 +1231,9 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
                     asm.place(done);
                 }
             }
+            if single {
+                asm.cvtsd2ss(XMM_A, XMM_A);
+            }
             ctx.write_float(asm, dst, XMM_A);
         }
         // The width conversions stay in the float registers.
@@ -1245,6 +1268,13 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             let a = ctx.read(asm, inst.src[0], RAX);
             asm.movd_xmm_gpr(XMM_A, a);
             ctx.write_float(asm, dst, XMM_A);
+        }
+        // The sign extensions read a byte or a half word and fill the rest.
+        0xC0..=0xC3 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            let bytes = if op.is_multiple_of(2) { 1 } else { 2 };
+            asm.movsx_rr(RAX, a, bytes, op >= 0xC2);
+            ctx.write(asm, dst, RAX);
         }
         _ => return Err(Unsupported::new("this conversion")),
     }

@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** kodet `trunc_sat` (0xFC 0–7) i begge backends — ARM64 med `fcvtzs`/`fcvtzu`, x86-64 med NaN-sjekk og klemming mot grensene — og dekket alle åtte opkodene med `saturating_truncation_clamps_instead_of_trapping`. Fant samtidig at `conversions.wast` også mangler `wrap_i64`, `extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene
-- **Neste steg:** `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og `i32/i64.extend8_s`/`extend16_s` (0xC0–0xC3) i begge koderne, så `conversions.wast` (593 asserts) kommer med; deretter modullenking for resten av de overhoppede sakene
+- **Sist gjort:** kodet `i32.wrap_i64`, `i64.extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene i begge backends, og godtok trap-kode 4 for «invalid conversion to integer». Korpuset når nå tolketallene — 6 870 `assert_return`, 157 `assert_trap` — men ni asserts avviker, så driveren er `#[ignore]`-merket
+- **Neste steg:** rett `f32.convert_i64_s/u` med `cvtsi2ss` (legg `F3 0F 2A` i emulatoren) og flytt den nedre grensen for `i32.trunc_f64_s` til −2^31−1 på begge backends; da skal alle ni avvikene i `conversions.wast` borte og `#[ignore]` kunne fjernes
 - **Blokkert:** ingenting
 
 ## Husk

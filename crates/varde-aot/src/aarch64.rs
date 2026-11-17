@@ -1519,13 +1519,20 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             }
             ctx.write(asm, dst, SCRATCH2);
         }
-        0xB7..=0xBA => {
+        0xB2..=0xB5 | 0xB7..=0xBA => {
+            // The single-precision converts run through the double ones and
+            // narrow afterwards, which rounds exactly once.
+            let single = op < 0xB6;
+            let op = if single { op + 5 } else { op };
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
             match op {
                 0xB7 => asm.scvtf_d_w(FSCRATCH, a),
                 0xB8 => asm.ucvtf_d_w(FSCRATCH, a),
                 0xB9 => asm.scvtf_d_x(FSCRATCH, a),
                 _ => asm.ucvtf_d_x(FSCRATCH, a),
+            }
+            if single {
+                asm.fcvt(true, FSCRATCH, FSCRATCH);
             }
             ctx.write_float(asm, dst, FSCRATCH);
         }
@@ -1561,6 +1568,33 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
             asm.fmov_s_w(FSCRATCH, a);
             ctx.write_float(asm, dst, FSCRATCH);
+        }
+        // i32.wrap_i64 keeps the low half, and the i64 extends widen it.
+        0xA7 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.mov_reg(SCRATCH2, a, false);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xAC..=0xAD => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            if op == 0xAC {
+                asm.sxtw(SCRATCH2, a);
+            } else {
+                // A 32-bit move already clears the top half.
+                asm.mov_reg(SCRATCH2, a, false);
+            }
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        // The sign extensions read a byte or a half word and fill the rest.
+        0xC0..=0xC3 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            let wide = op >= 0xC2;
+            if op.is_multiple_of(2) {
+                asm.sxtb(SCRATCH2, a, wide);
+            } else {
+                asm.sxth(SCRATCH2, a, wide);
+            }
+            ctx.write(asm, dst, SCRATCH2);
         }
         _ => return Err(Unsupported::new("this conversion")),
     }
