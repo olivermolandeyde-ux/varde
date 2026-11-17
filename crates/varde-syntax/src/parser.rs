@@ -144,6 +144,7 @@ enum Body {
     App,
     Component,
     Service,
+    Compiler,
 }
 
 struct Parser<'a> {
@@ -368,7 +369,15 @@ impl Parser<'_> {
         ];
         self.at_fn()
             || WORDS.iter().any(|w| self.at(w))
-            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+            || self.at_unit(&[
+                "app",
+                "component",
+                "komponent",
+                "service",
+                "tjeneste",
+                "kompilator",
+                "compiler",
+            ])
     }
 
     /// Requires the end of a statement or declaration. In a block
@@ -451,7 +460,15 @@ impl Parser<'_> {
             "struct", "class", "enum", "protocol", "extend", "import", "pub", "@",
         ];
         WORDS.iter().any(|w| self.at(w))
-            || self.at_unit(&["app", "component", "komponent", "service", "tjeneste"])
+            || self.at_unit(&[
+                "app",
+                "component",
+                "komponent",
+                "service",
+                "tjeneste",
+                "kompilator",
+                "compiler",
+            ])
     }
 
     /// `var a Int`: a type name right after the name means a missing `:`.
@@ -714,6 +731,8 @@ impl Parser<'_> {
             ItemKind::Component(self.unit(Body::Component)?)
         } else if self.at_unit(&["service", "tjeneste"]) {
             ItemKind::Service(self.unit(Body::Service)?)
+        } else if self.at_unit(&["kompilator", "compiler"]) {
+            ItemKind::Compiler(self.unit(Body::Compiler)?)
         } else {
             let token = self.peek().clone();
             if let TokenKind::Ident(word) = &token.kind
@@ -722,7 +741,7 @@ impl Parser<'_> {
                 return Err(hint);
             }
             return self.error(
-                "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component or service",
+                "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator",
             );
         };
         Ok(Item {

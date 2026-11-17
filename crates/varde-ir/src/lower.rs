@@ -20,6 +20,8 @@ use varde_types::{Checked, USER, self_type};
 
 #[path = "lower_async.rs"]
 mod asyn;
+#[path = "lower_compiler.rs"]
+mod compiler;
 #[path = "lower_service.rs"]
 mod service;
 #[path = "lower_ui.rs"]
@@ -130,6 +132,10 @@ pub fn lower_unit(
         ui::Target::Main(main) => Some(l.instance(main, HashMap::new())),
         ui::Target::Unit(decl, Kind::App) => {
             l.app_entry(decl)?;
+            None
+        }
+        ui::Target::Unit(decl, Kind::Compiler) => {
+            l.compiler_entry(decl)?;
             None
         }
         ui::Target::Unit(decl, _) => {

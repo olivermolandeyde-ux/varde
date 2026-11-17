@@ -349,7 +349,7 @@ fn sendable(env: &mut Env, f: &crate::env::FnInfo, span: Span) {
                     continue;
                 };
                 match info.kind {
-                    Kind::Class | Kind::Protocol | Kind::App => bad.push(t),
+                    Kind::Class | Kind::Protocol | Kind::App | Kind::Compiler => bad.push(t),
                     Kind::Handle | Kind::Service => {}
                     Kind::Struct | Kind::Enum | Kind::Component => {
                         let subst: HashMap<DeclId, TyId> = info
@@ -472,7 +472,7 @@ fn entries(env: &mut Env, user: &File) {
         .items
         .iter()
         .filter(|i| match &i.kind {
-            varde_syntax::ItemKind::App(_) => true,
+            varde_syntax::ItemKind::App(_) | varde_syntax::ItemKind::Compiler(_) => true,
             varde_syntax::ItemKind::Fn(f) => f.name.name == "main",
             _ => false,
         })

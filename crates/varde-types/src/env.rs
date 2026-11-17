@@ -3,7 +3,7 @@
 //! parameter in the standard library and the user's file, with resolved
 //! signatures. Bodies are checked afterwards (`body.rs`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use varde_syntax::{
     Attr, Block, ConstDecl, Diagnostic, Expr, ExprKind, File, FnDecl, GenericParam, Ident,
@@ -27,6 +27,7 @@ pub enum Kind {
     App,
     Component,
     Service,
+    Compiler,
 }
 
 #[derive(Debug, Clone)]
@@ -54,7 +55,7 @@ pub struct TypeInfo<'a> {
     pub fields: Vec<FieldInfo<'a>>,
     pub cases: Vec<CaseInfo>,
     /// Methods, static functions, message handlers and constants by name.
-    pub members: HashMap<String, DeclId>,
+    pub members: BTreeMap<String, DeclId>,
     pub conforms: Vec<TyId>,
     /// `uses name: Type` lines of an app or service.
     pub uses: Vec<(String, TyId, Span)>,
@@ -149,7 +150,7 @@ pub struct Env<'a> {
     pub decls: Vec<Decl<'a>>,
     /// Top-level names: types, functions and constants. Library names may
     /// have several spellings (English and Norwegian, D13).
-    pub globals: HashMap<String, DeclId>,
+    pub globals: BTreeMap<String, DeclId>,
     /// Names of modules imported by the user's file (`ui`, `tid`, ...).
     pub modules: Vec<String>,
     /// Imported modules that do not exist; names through them are not
@@ -158,7 +159,7 @@ pub struct Env<'a> {
     pub errors: Vec<Located>,
     pub file: FileId,
     /// Library declarations the checker needs by name.
-    pub known: HashMap<&'static str, DeclId>,
+    pub known: BTreeMap<&'static str, DeclId>,
     /// Calls and references resolved for code generation.
     pub resolved: HashMap<(FileId, usize, usize), Res>,
 }
@@ -187,12 +188,12 @@ impl<'a> Env<'a> {
         Env {
             types: Types::new(),
             decls: Vec::new(),
-            globals: HashMap::new(),
+            globals: BTreeMap::new(),
             modules: Vec::new(),
             missing_modules: Vec::new(),
             errors: Vec::new(),
             file: STD,
-            known: HashMap::new(),
+            known: BTreeMap::new(),
             resolved: HashMap::new(),
         }
     }
@@ -380,11 +381,15 @@ impl<'a> Env<'a> {
                     pending.push(Pending::Protocol(id, p));
                 }
                 ItemKind::Extend(e) => pending.push(Pending::Extend(e)),
-                ItemKind::App(u) | ItemKind::Component(u) | ItemKind::Service(u) => {
+                ItemKind::App(u)
+                | ItemKind::Component(u)
+                | ItemKind::Service(u)
+                | ItemKind::Compiler(u) => {
                     let kind = match &item.kind {
                         ItemKind::App(_) => Kind::App,
                         ItemKind::Component(_) => Kind::Component,
-                        _ => Kind::Service,
+                        ItemKind::Service(_) => Kind::Service,
+                        _ => Kind::Compiler,
                     };
                     let id = self.declare_type(&u.name, kind, &u.generics, item.span);
                     pending.push(Pending::Type {
@@ -423,7 +428,7 @@ impl<'a> Env<'a> {
             generics: generic_ids,
             fields: Vec::new(),
             cases: Vec::new(),
-            members: HashMap::new(),
+            members: BTreeMap::new(),
             conforms: Vec::new(),
             uses: Vec::new(),
             views: Vec::new(),
@@ -511,7 +516,7 @@ impl<'a> Env<'a> {
                         .iter()
                         .map(|t| self.resolve_type(t, &scope))
                         .collect();
-                    let mut members = HashMap::new();
+                    let mut members = BTreeMap::new();
                     for (f, attrs) in p.fns.iter().zip(&p.fn_attrs) {
                         let builtin = f.body.is_none() || self.std_attr(attrs, "builtin");
                         let fid = self.declare_fn(f, Some(id), builtin, false, f.name.span);
@@ -649,7 +654,7 @@ impl<'a> Env<'a> {
         scope: &[DeclId],
         fields: &mut Vec<FieldInfo<'a>>,
     ) {
-        let mut table = HashMap::new();
+        let mut table = BTreeMap::new();
         let mut uses = Vec::new();
         let mut views = Vec::new();
         let mut restart = None;
@@ -706,6 +711,14 @@ impl<'a> Env<'a> {
                     let message = matches!(m.kind, MemberKind::Message(_));
                     let id = self.declare_fn(f, Some(owner), builtin, message, f.name.span);
                     self.resolve_fn(id, f, scope);
+                    // A compiler unit is stateless: its functions are the ABI
+                    // surface, so they never take an implicit `self`.
+                    let compiler = self
+                        .ty_info(owner)
+                        .is_some_and(|t| t.kind == Kind::Compiler);
+                    if compiler && let Decl::Fn(info) = &mut self.decls[id.0 as usize] {
+                        info.is_static = true;
+                    }
                     if self.std_attr(&m.attrs, "property")
                         && let Decl::Fn(info) = &mut self.decls[id.0 as usize]
                     {
@@ -752,7 +765,7 @@ impl<'a> Env<'a> {
 
     fn name_member(
         &mut self,
-        table: &mut HashMap<String, DeclId>,
+        table: &mut BTreeMap<String, DeclId>,
         fields: &[FieldInfo<'a>],
         name: &Ident,
         aliases: &[String],
@@ -777,7 +790,12 @@ impl<'a> Env<'a> {
         let closed = self
             .decl_of(target)
             .and_then(|(d, _)| self.ty_info(d))
-            .is_some_and(|t| matches!(t.kind, Kind::Service | Kind::App | Kind::Handle));
+            .is_some_and(|t| {
+                matches!(
+                    t.kind,
+                    Kind::Service | Kind::App | Kind::Handle | Kind::Compiler
+                )
+            });
         let found = if closed { None } else { self.decl_of(target) };
         let Some((id, _)) = found else {
             self.error(

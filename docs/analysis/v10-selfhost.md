@@ -58,7 +58,7 @@ Kontrakten har `file_read`/`file_write` med peker og lengde (`api/files.vapi`), 
 ### 5.2 Kompilator-ABI i språket
 Varde kan ikke eksportere en vilkårlig funksjon. `main`, `app` og `tjeneste` er de eneste enhetene, og eksportene genereres av laveringen. En Varde-kompilator må kunne kalles av bootstrap-harnesset og av Tindr på samme måte som V9-modulen.
 
-**Løsning (V10.1):** en ny enhet `kompilator Navn { fn kompilere(kilde: String) -> [UInt8] ... }` som genererer samme minne-ABI som V9 (`varde_input_ptr`, `varde_compile`, resultat/feil). Enheten er additiv; Rust-kompilatoren lærer å bygge den, og Varde-kompilatoren må senere bygge den for seg selv. Feil kan returneres som `Result<[UInt8], [Diagnostikk]>` eller via en eksplisitt `Diagnostikk`-type; valget tas i V10.1.
+**Status (V10.1, ABI):** enheten `kompilator Navn { fn kompilere(kilde: String) -> [UInt8] ... }` er additiv og genererer V9-navnene (`varde_input_ptr`, `varde_input_capacity`, `varde_compile`, resultat/feil). Funksjonene er stateless. ABI-en er testet med en identitetsfunksjon, ugyldig UTF-8 og for stor input; den er en transport, ikke en kompilator. Diagnostikk fra selve kompilatoren er ikke definert ennå.
 
 ### 5.3 Flere filer og moduler
 Kompilatoren blir for stor for én fil. `import` fra en annen pakke kompileres ikke (STUBS), og pakkeavhengighetsgrafen fra D65 mangler. Selv samme-pakke-moduler er ikke implementert i kompilatoren.

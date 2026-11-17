@@ -963,7 +963,10 @@ fn collect_file(file: &File, src: &str) -> Vec<Declaration> {
                 push(&mut out, &c.name.name, c.name.span, all, DeclKind::Constant);
                 walk_expr(&c.value, all, &mut out);
             }
-            ItemKind::App(unit) | ItemKind::Component(unit) | ItemKind::Service(unit) => {
+            ItemKind::App(unit)
+            | ItemKind::Component(unit)
+            | ItemKind::Service(unit)
+            | ItemKind::Compiler(unit) => {
                 push(
                     &mut out,
                     &unit.name.name,

@@ -711,3 +711,9 @@ Dette er første byggestein i V10.1, ikke full V10.1: `File.lesBytes`, `String.f
 `File.lesBytes(forskyvning:antall:)` leser rå bytes via `file_read` inn i en midlertidig strengblokk. Når `await` fullfører, kopierer `rt_bytes_unpack` de faktisk leste bytene til en `[UInt8]`, slik at arrayet ikke deler buffer med oppgaven. `String.fraBytes` pakker arrayet med `rt_bytes_pack` og validerer UTF-8 med `rt_utf8_valid`, som avviser overlong former, surrogater og verdier over U+10FFFF; ugyldige bytes gir nil.
 
 Fire tester i `crates/varde-cli/tests/byte_io.rs` dekker NUL/ugyldig UTF-8, gyldig `æ`, avvist `C3 28` og tom fil. Sammen med de to `skrivBytes`-testene er byte-rundturen ende-til-ende bevist gjennom kompilering, `App::load`, UI-trykk, `settle()` og mock-vertens filsystem. Resten av V10.1 gjenstår; dette er ikke selvhosting.
+
+## 2026-11-17 – V10.1: kompilator-enhet og V9-ABI
+
+`kompilator` er en ny additiv enhet. Funksjonene er stateless; `fn kompilere(kilde: String) -> [UInt8]` blir til V9-eksportene `varde_input_ptr`, `varde_input_capacity`, `varde_compile`, `varde_result_ptr/len` og `varde_error_ptr/len`. Kilden kopieres til en String, valideres som UTF-8, sendes til den Varde-skrevne funksjonen, og resultatet pakkes til en rå byteblokk. For stor eller ikke-UTF-8 kilde gir status 2 og en diagnostikk i feilbufferen.
+
+Testene i `compiler_unit.rs` bruker en identitetsfunksjon som ABI-fixture. De beviser eierskap, bufferpekere, lengder, UTF-8-avvisning og manglende `kompilere`-funksjon, men de er ikke en kompilator og oppfyller ikke «hello»-kriteriet. Symboltabellen gikk fra HashMap til BTreeMap for deterministisk iterasjon, med test for 2 000 symboler, skyggelegging og duplikater.

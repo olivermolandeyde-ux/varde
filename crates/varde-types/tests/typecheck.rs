@@ -38,6 +38,23 @@ fn small_programs() {
 }
 
 #[test]
+fn large_symbol_sets_and_shadowing_stay_deterministic() {
+    let mut src = String::new();
+    for i in 0..2_000 {
+        src.push_str(&format!("fn f{i}() -> Int {{ {i} }}\n"));
+    }
+    src.push_str(
+        "fn main() {\n    let x = 1\n    {\n        let x = 2\n        print(\"\\(x)\")\n    }\n}\n",
+    );
+    assert_eq!(errors(&src), Vec::<String>::new());
+    assert_eq!(errors(&src), Vec::<String>::new());
+    assert_eq!(
+        errors("fn f() {}\nfn f() {}\n"),
+        ["'f' is declared more than once"]
+    );
+}
+
+#[test]
 fn every_type_error_is_in_the_catalogue() {
     // A sample of programs that each produce several kinds of errors.
     let programs = [

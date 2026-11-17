@@ -47,6 +47,8 @@ pub enum ItemKind {
     App(UnitDecl),
     Component(UnitDecl),
     Service(UnitDecl),
+    /// A compiler unit with the V9 memory ABI (V10.1).
+    Compiler(UnitDecl),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

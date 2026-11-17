@@ -81,7 +81,7 @@ impl<'a> Lowerer<'_, 'a> {
         let units: Vec<(String, DeclId, Kind)> = user
             .iter()
             .filter_map(|(_, d)| match self.env.decl(*d) {
-                Decl::Type(t) if matches!(t.kind, Kind::App | Kind::Service) => {
+                Decl::Type(t) if matches!(t.kind, Kind::App | Kind::Service | Kind::Compiler) => {
                     Some((t.name.clone(), *d, t.kind))
                 }
                 _ => None,
