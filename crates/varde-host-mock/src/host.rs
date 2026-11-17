@@ -684,18 +684,52 @@ fn dispatch(ctx: &mut Ctx, name: &str, args: &[Value]) -> R<Vec<Value>> {
 /// entry per function table slot, from the `varde.closures` custom section
 /// (V8.2).
 fn closure_entries(instance: &Instance<'static>) -> R<Vec<(u64, u64, u64)>> {
-    let bytes = instance
-        .custom_section(varde_rt::CLOSURE_SECTION)
-        .ok_or("the module has no closure table; rebuild it with this compiler")?;
-    if !bytes.len().is_multiple_of(24) {
+    let slots = instance.table_len();
+    let Some(bytes) = instance.custom_section(varde_rt::CLOSURE_SECTION) else {
+        // A table-less module has nothing to preserve; anything else must
+        // carry its metadata.
+        if slots == 0 {
+            return Ok(Vec::new());
+        }
+        return Err("the module has no closure table; rebuild it with this compiler".into());
+    };
+    parse_closure_table(bytes, slots)
+}
+
+/// Reads one entry per table slot. Every inconsistency is an error: a
+/// malformed table must never make a slot go unchecked (D68).
+fn parse_closure_table(bytes: &[u8], slots: usize) -> R<Vec<(u64, u64, u64)>> {
+    if bytes.len() < 4 {
         return Err("the closure table is cut short".into());
     }
-    let (chunks, _) = bytes.as_chunks::<24>();
+    let version = u32::from_le_bytes(bytes[0..4].try_into().expect("4 bytes"));
+    if version != varde_rt::CLOSURE_TABLE_VERSION {
+        return Err(format!(
+            "the closure table has version {version}, not {}; rebuild the module",
+            varde_rt::CLOSURE_TABLE_VERSION
+        ));
+    }
+    let data = &bytes[4..];
+    if !data.len().is_multiple_of(24) {
+        return Err("the closure table is cut short".into());
+    }
+    if data.len() / 24 != slots {
+        return Err(format!(
+            "the closure table has {} entries for {slots} table slots",
+            data.len() / 24
+        ));
+    }
+    let (chunks, _) = data.as_chunks::<24>();
     let mut entries = Vec::with_capacity(chunks.len());
     for chunk in chunks {
         let layout = u64::from_le_bytes(chunk[0..8].try_into().expect("8 bytes"));
         let code = u64::from_le_bytes(chunk[8..16].try_into().expect("8 bytes"));
         let transient = u64::from_le_bytes(chunk[16..24].try_into().expect("8 bytes"));
+        if transient > 1 {
+            return Err(format!(
+                "the closure table has an invalid transient flag {transient}"
+            ));
+        }
         entries.push((layout, code, transient));
     }
     Ok(entries)
@@ -806,8 +840,11 @@ impl App {
         let old_closures = closure_entries(&self.instance)?;
         let new_closures = closure_entries(&new)?;
         for (old, new) in old_closures.iter().zip(&new_closures) {
-            let is_closure = old.0 != 0 || old.1 != 0;
-            if is_closure && old.2 == 0 && old != new {
+            // Every slot carries a fingerprint after V8.2: a preserved
+            // index can live in a closure's `HEADER` or in any block's
+            // `DROP`, so dropping the slot checks would be unsound.
+            let is_slot = old.0 != 0 || old.1 != 0;
+            if is_slot && old.2 == 0 && old != new {
                 return Err(
                     "the new module changes a closure the app may hold; restart the app".into(),
                 );
@@ -1348,5 +1385,64 @@ impl World {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod metadata_tests {
+    use super::parse_closure_table;
+
+    fn table(version: u32, entries: &[(u64, u64, u64)]) -> Vec<u8> {
+        let mut bytes = version.to_le_bytes().to_vec();
+        for (layout, code, transient) in entries {
+            bytes.extend_from_slice(&layout.to_le_bytes());
+            bytes.extend_from_slice(&code.to_le_bytes());
+            bytes.extend_from_slice(&transient.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[test]
+    fn accepts_a_complete_table() {
+        let bytes = table(varde_rt::CLOSURE_TABLE_VERSION, &[(1, 2, 0), (3, 4, 1)]);
+        assert_eq!(
+            parse_closure_table(&bytes, 2).expect("parses"),
+            vec![(1, 2, 0), (3, 4, 1)]
+        );
+    }
+
+    #[test]
+    fn refuses_another_version() {
+        let bytes = table(99, &[(1, 2, 0)]);
+        let error = parse_closure_table(&bytes, 1).expect_err("refuses");
+        assert!(error.contains("version"), "{error}");
+    }
+
+    #[test]
+    fn refuses_a_cut_table() {
+        let mut bytes = table(varde_rt::CLOSURE_TABLE_VERSION, &[(1, 2, 0)]);
+        bytes.pop();
+        assert!(parse_closure_table(&bytes, 1).is_err());
+        assert!(parse_closure_table(&bytes[..3], 1).is_err());
+    }
+
+    #[test]
+    fn refuses_a_table_with_fewer_entries_than_slots() {
+        let bytes = table(varde_rt::CLOSURE_TABLE_VERSION, &[(1, 2, 0)]);
+        let error = parse_closure_table(&bytes, 2).expect_err("refuses");
+        assert!(error.contains("entries"), "{error}");
+    }
+
+    #[test]
+    fn refuses_an_invalid_transient_flag() {
+        let bytes = table(varde_rt::CLOSURE_TABLE_VERSION, &[(1, 2, 7)]);
+        let error = parse_closure_table(&bytes, 1).expect_err("refuses");
+        assert!(error.contains("transient"), "{error}");
+    }
+
+    #[test]
+    fn accepts_no_slots_and_no_entries() {
+        let bytes = table(varde_rt::CLOSURE_TABLE_VERSION, &[]);
+        assert!(parse_closure_table(&bytes, 0).expect("parses").is_empty());
     }
 }

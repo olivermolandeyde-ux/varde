@@ -641,3 +641,19 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Fellen på veien.** Første forsøk la tabellen i et data-segment og eksporterte adressen. Det så riktig ut, men allokatoren får heapstarten fastsatt under loweringen, før tabellen finnes. Tabellen havnet dermed inne i heapen, og første `alloc` overskrev den. Testen `changed_view_keeps_the_count` avslørte det: gammel modul leste en heap-blokk der tabellen skulle ligge. Custom section løser det uten å røre minnelayouten.
 
 **Bevis.** Ti tester i `crates/varde-cli/tests/hot_reload.rs`: tekstendring beholder tilstand, closure i tilstand virker etter redigert visning, fem reloads på rad, endret closure-kropp avvises, byttede closures avvises, fjernet closure avvises, ny closure avvises, annet dataoppsett avvises, ventende arbeid avvises, og endret hendelsesbehandler er lov og virker. `just check` og hele `just ci` kjøres etter dokumentasjonen; resultatet står i rapporten.
+
+## 2026-11-17 – V8.3: audit av closure-identitet
+
+**Metoden.** Jeg leste V8.2-koden på nytt med spørsmålet «hvilken verdi kan overleve reload, og hvilken tabellindeks holder den?». Deretter skrev jeg prøver mot taggen `v8.2` i et eget worktree, slik at funnene er målt og ikke bare resonnert.
+
+**Funn 1: funksjonsverdier og drop-funksjoner.** Bare closure-literaler ble merket. En funksjonsverdi er en thunk i tabellen, og alle heap-blokker lagrer en drop-indeks i `DROP`. En bevart `DROP` kunne dermed peke på en annen drop-funksjon etter en omrokkering med samme tabellengde — feil frigjøring, ikke bare feil tall. `seal_table` gir nå hver plass et fingeravtrykk etter optimaliseringen, og følger direkte kall, så en thunk som kaller en endret funksjon også endres.
+
+**Funn 2: transient var for bredt.** `transient = f.view.is_some()` gjaldt enhver closure i en `vis`-blokk. Typesjekken forbyr tilordning i `vis`, men ikke kall: `Tekst(lagre({ ... }))` kompilerer, og `lagre` kan lagre closuren i `@tilstand`. Da overlevde den reloaden uten kontroll. Nå er det `event_closure` som markerer, og kroppen til en handler nuller telleren, så en closure laget inne i handleren og lagret i tilstand er kontrollert.
+
+**Funn 3: `Debug` som serialisering.** `format!("{:?}", body)` er ikke stabilt på tvers av kompilatorversjoner, tar ikke med locals eller signatur, og allokerer. En kanonisk koder skriver nå signatur, resultater, locals og hver instruksjon med tag og lengder; `f64` hashes som bits. Første ordinære kjøring av den nye kontrollen avviste en endret hendelsesbehandler, fordi async-closurerens step-funksjon også ligger i tabellen og ble sealtet som ikke-transient. Den får nå samme flagg som closuren, siden den bare nås fra oppgaver laget av den plassen.
+
+**Funn 4: metadata uten versjon.** `zip` lot en avkuttet tabell stå ukontrollert. Payloaden har nå versjon 1, og verten krever nøyaktig én oppføring per tabellplass og transient 0/1.
+
+**FNV-1a.** Beholdt. Risikoen er omtrent 2⁻⁶⁴ for en tilfeldig kollisjon i begge felt, og en målrettet kollisjon krever stor regnekraft uten å krysse noen sikkerhetsgrense. Det er dokumentert som en endringsdetektor, ikke en identitet.
+
+**Bevis.** Fem nye tester i `hot_reload.rs` og seks parserprøver. To av dem feiler på taggen `v8.2` (funksjonsverdi godtas, `vis`-closure merkes transient), som er ført i `docs/reports/v8.2-audit.md` sammen med CI-tallene.

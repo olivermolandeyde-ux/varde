@@ -1168,7 +1168,9 @@ impl<'a> Lowerer<'_, 'a> {
             blocking: false,
             throws: false,
         });
-        match (given, trailing) {
+        // Mark exactly the closures evaluated for this handler (D68).
+        self.handler_count += 1;
+        let done = match (given, trailing) {
             (Some(a), _) => {
                 let t = self.expr(f, &a.value);
                 self.coerce(f, t, fn_ty, a.value.span);
@@ -1179,7 +1181,9 @@ impl<'a> Lowerer<'_, 'a> {
                 true
             }
             (None, None) => false,
-        }
+        };
+        self.handler_count -= 1;
+        done
     }
 
     /// Children in a trailing view block, under node `id`.

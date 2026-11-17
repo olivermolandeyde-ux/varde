@@ -122,6 +122,7 @@ pub fn lower_unit(
         conform_fns: HashMap::new(),
         err,
         proto_texts: Vec::new(),
+        handler_count: 0,
     };
     let target = l.pick_target(unit)?;
     let main_fn = match target {
@@ -166,6 +167,9 @@ pub fn lower_unit(
         };
         crate::opt::optimize(&mut l.m, checked);
     }
+    // After optimisation, so the fingerprints describe the code that is
+    // emitted, and every table slot is covered (D68).
+    l.m.seal_table();
     Ok(l.m)
 }
 
@@ -221,6 +225,10 @@ struct Lowerer<'c, 'a> {
     err: crate::ir::GlobalId,
     /// Text functions of protocol values, rebuilt with the dispatchers.
     proto_texts: Vec<(TyId, bool, FuncId)>,
+    /// How many event handlers are being lowered right now (D68). Only
+    /// closures created directly as a handler are transient; a closure
+    /// that merely appears in a `vis` block may be stored by a call.
+    handler_count: usize,
 }
 
 /// Where a thrown error goes from here.
@@ -5793,23 +5801,38 @@ impl<'a> Lowerer<'_, 'a> {
                 release_on_exit: vec![env_param],
             });
         }
+        // A closure inside a handler body is a state closure (D68): the
+        // handler may store it, and then it outlives the picture.
+        let outer_handlers = std::mem::replace(&mut self.handler_count, 0);
         let value = self.block_value(&mut g, &c.body, Some(ft.ret));
+        self.handler_count = outer_handlers;
         if value != Types::NEVER {
             let repr = self.repr(ft.ret);
             self.return_from(&mut g, repr);
         }
         // What a preserved closure needs to be safe across a reload: the
-        // environment it reads and the code it runs. A handler built inside
-        // a `vis` block is transient, because `render` recreates it.
-        let layout = crate::ir::fingerprint_bytes(
-            format!("{params:?}|{results:?}|{n}|{ptr_slots:?}|{is_async}").as_bytes(),
-        );
-        let transient = f.view.is_some();
+        // environment it reads and the code it runs. Only a closure that is
+        // an event handler is transient: `render` rebuilds the handler
+        // table, so no old handler can survive. A closure that appears in a
+        // `vis` block but is stored by a call is not transient.
+        let layout = crate::ir::closure_layout(&params, &results, n, &ptr_slots, is_async);
+        let transient = self.handler_count > 0;
         let (id, code) = if is_async {
             let (step, slots) = asyn::to_frame(g.b.finish("closure_step", None));
             let code = step.fingerprint();
             let step_id = self.m.add_func(step);
-            let body_index = self.m.table_index(step_id) as i32;
+            let body_index = self.m.table_index(step_id);
+            // A task body is only reachable from tasks made by this slot,
+            // so it follows the closure's transient flag (D68).
+            self.m.mark_closure(
+                body_index,
+                crate::ir::ClosureEntry {
+                    layout: 1,
+                    code: self.m.code_fingerprint(step_id) | 1,
+                    transient,
+                },
+            );
+            let body_index = body_index as i32;
             // What callers call: the arguments and the block, giving the task.
             let retain = vec![params.len() - 1];
             let start = self.async_start("closure", &params, slots, body_index, &retain);
