@@ -680,6 +680,27 @@ fn dispatch(ctx: &mut Ctx, name: &str, args: &[Value]) -> R<Vec<Value>> {
     }
 }
 
+/// Reads the closure table of a module: one `(layout, code, transient)`
+/// entry per function table slot, from the `varde.closures` custom section
+/// (V8.2).
+fn closure_entries(instance: &Instance<'static>) -> R<Vec<(u64, u64, u64)>> {
+    let bytes = instance
+        .custom_section(varde_rt::CLOSURE_SECTION)
+        .ok_or("the module has no closure table; rebuild it with this compiler")?;
+    if !bytes.len().is_multiple_of(24) {
+        return Err("the closure table is cut short".into());
+    }
+    let (chunks, _) = bytes.as_chunks::<24>();
+    let mut entries = Vec::with_capacity(chunks.len());
+    for chunk in chunks {
+        let layout = u64::from_le_bytes(chunk[0..8].try_into().expect("8 bytes"));
+        let code = u64::from_le_bytes(chunk[8..16].try_into().expect("8 bytes"));
+        let transient = u64::from_le_bytes(chunk[16..24].try_into().expect("8 bytes"));
+        entries.push((layout, code, transient));
+    }
+    Ok(entries)
+}
+
 impl App {
     /// Instantiates a module whose handles are `log`, then `Ui` (for apps)
     /// and the given ones, numbered as docs/tindr-api.md says.
@@ -764,9 +785,6 @@ impl App {
         if new.export_func(varde_rt::RENDER).is_none() {
             return Err("the new module has no 'render' export; only apps can be reloaded".into());
         }
-        if new.data_end() != self.instance.data_end() {
-            return Err("the new module stores different static data; restart the app".into());
-        }
         if new.globals().len() != self.instance.globals().len() {
             return Err("the new module has a different number of globals; restart the app".into());
         }
@@ -780,6 +798,25 @@ impl App {
             || new.table_len() != self.instance.table_len()
         {
             return Err("the new module changes the closure table; restart the app".into());
+        }
+        // A table slot can keep its position and still hold another
+        // function. Compare what the slot holds: the captured layout and a
+        // fingerprint of the code. Handlers built in a view are transient
+        // (render recreates them), so only state closures are compared.
+        let old_closures = closure_entries(&self.instance)?;
+        let new_closures = closure_entries(&new)?;
+        for (old, new) in old_closures.iter().zip(&new_closures) {
+            let is_closure = old.0 != 0 || old.1 != 0;
+            if is_closure && old.2 == 0 && old != new {
+                return Err(
+                    "the new module changes a closure the app may hold; restart the app".into(),
+                );
+            }
+        }
+        // Checked after the closure table, so a changed function set is
+        // reported as such rather than as moved static data.
+        if new.data_end() != self.instance.data_end() {
+            return Err("the new module stores different static data; restart the app".into());
         }
         let start = self.instance.data_end();
         let len = self.instance.memory().len();

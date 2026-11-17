@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V8 og V8-herdingen er ferdige og tagget `v8.1` (V0–V7 er også tagget). Neste milepæl er V9 Varde 1.0
+- **Milepæl:** V8, V8.1 og V8.2 er ferdige og tagget `v8.2` (V0–V7 er også tagget). Neste milepæl er V9 Varde 1.0
 - **Oppgave:** V9: kompilatoren kompilert til WASM og kjørt på vår egen motor (self-hosting), utviklerdokumentasjon på norsk og engelsk, språkguide og app-mal
-- **Sist gjort:** V8-herdingen. `Instance::from_owned` eier modulbyttene, så `Box::leak` er borte fra mock-verten og 50 reloads ikke lenger vokser heapen (`ownership::repeated_reloads_do_not_grow_the_heap`). Reload avviser nå også en endret closure-tabell, og `render` bygger callback-tabellen på nytt, så en closure i `@tilstand` er testet trygg når tabellen har samme form. `varde pkg --check` kontrollerer låsefilen, `unpack` krever en WASM-modul, og språkserveren har hover, omdøping med skopkontroll og medlemsfullføring etter `.`. D65–D66 er skrevet
+- **Sist gjort:** V8.2 closure-identitet. Hver tabellplass har `layout`, `code` og `transient` i custom-seksjonen `varde.closures`; reload sammenligner hver plass som var en ikke-transient closure og avviser bytte, fjerning, tilføying og endret kropp (D67). Transiente hendelsesbehandlere får endres fordi `render` lager dem på nytt. Ti hot reload-tester er grønne, også fem reloads på rad. V8.1 hadde allerede fjernet `Box::leak`, lagt til `varde pkg --check`, hover/omdøping/medlemsfullføring og D65–D66
 - **Neste steg:** `docs/milestones/v9.md` med 5–15 oppgaver og navngitte akseptansetester, så kartlegge hva i kompilatoren som bruker `std` og hvordan `varde build` kan bygges som WASM og kjøres på `varde-wasm`
-- **Blokkert:** ingenting. Kjente hull: `varde pkg` pakker én fil uten avhengighetsgraf, reload krever lik datalayout og lik closure-tabell (stabil closure-ID mangler), språkserveren ser bare én fil om gangen, x86-64-backenden bruker fortsatt stakken for egne kall (D66) og kan ikke times på denne maskinen (D41)
+- **Blokkert:** ingenting. Kjente hull: `varde pkg` pakker én fil uten avhengighetsgraf, en endret tilstands-closure ved reload krever omstart, `transient` dekker ikke closures som lagres indirekte fra en `vis`-blokk, språkserveren ser bare én fil om gangen, x86-64-backenden bruker fortsatt stakken for egne kall (D66) og kan ikke times på denne maskinen (D41)
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.

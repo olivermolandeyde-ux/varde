@@ -17,6 +17,9 @@ pub const ENTRY: &str = "main";
 /// Exported by every app: draws the view tree again from the current state.
 /// The host calls it after a hot reload (V8, D64).
 pub const RENDER: &str = "render";
+/// Name of the custom section with one 24-byte entry per function table
+/// slot (V8.2): captured layout, code fingerprint and transient flag.
+pub const CLOSURE_SECTION: &str = "varde.closures";
 /// Exported linear memory.
 pub const MEMORY: &str = "memory";
 

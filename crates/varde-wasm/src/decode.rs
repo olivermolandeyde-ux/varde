@@ -87,6 +87,13 @@ pub struct Data<'a> {
     pub bytes: &'a [u8],
 }
 
+/// A custom section, kept by name so a host can read build metadata.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Custom<'a> {
+    pub name: &'a str,
+    pub data: &'a [u8],
+}
+
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Module<'a> {
     pub version: u32,
@@ -102,6 +109,8 @@ pub struct Module<'a> {
     pub elems: Vec<Elem>,
     pub codes: Vec<Body>,
     pub data: Vec<Data<'a>>,
+    /// Custom sections, in the order they appear (V8.2).
+    pub custom: Vec<Custom<'a>>,
 }
 
 /// Decodes one module. Names and data segments borrow `wasm`.
@@ -130,8 +139,12 @@ pub fn decode(wasm: &[u8]) -> Result<Module<'_>, Error> {
         let body = r.bytes(size)?;
         let mut s = Reader::with_base(body, start);
         if id == 0 {
-            // A custom section: a name and then anything. Nothing to keep.
-            s.name()?;
+            // A custom section: a name and then anything. Keep it, so the
+            // host can read the closure table (V8.2).
+            let name = s.name()?;
+            let used = s.offset() - start;
+            let data = &body[used..];
+            m.custom.push(Custom { name, data });
             continue;
         }
         if id > 12 {

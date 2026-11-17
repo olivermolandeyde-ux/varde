@@ -126,6 +126,15 @@ pub fn emit(module: &Module) -> Vec<u8> {
     }
     section(&mut out, 10, &sec);
 
+    // The closure table travels in a custom section, never in memory: it
+    // is build metadata for the hot reload check (V8.2).
+    if !module.closures.is_empty() {
+        let mut sec = Vec::new();
+        name(&mut sec, "varde.closures");
+        sec.extend_from_slice(&module.closure_table_bytes());
+        section(&mut out, 0, &sec);
+    }
+
     if !module.data.is_empty() {
         let mut sec = vec![1, 0x00, 0x41];
         sleb(&mut sec, varde_ir::ir::DATA_BASE as i64);
