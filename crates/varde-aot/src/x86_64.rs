@@ -23,8 +23,8 @@
 //! Float values live in the frame and are moved through two scratch SSE
 //! registers, so no SSE register has to be saved around a call (D50). An
 //! imported function is called through the host table in instance word 6
-//! (D51). `f32`, `clz`/`ctz`/`popcnt` and the float conversions are not
-//! encoded yet; they are listed in `docs/STUBS.md`.
+//! (D51). Only the host-call argument limits in `docs/STUBS.md` are still
+//! open: every opcode the specification corpus uses is encoded.
 
 use alloc::vec;
 use alloc::vec::Vec;
@@ -499,6 +499,15 @@ impl Asm {
     /// `cvtsi2sd xmm, r/m` with a 32- or 64-bit source.
     fn cvtsi2sd(&mut self, xmm: u8, gpr: u8, w: bool) {
         self.emit(0xF2);
+        self.rex(w, xmm, gpr);
+        self.emit(0x0F);
+        self.emit(0x2A);
+        self.modrm_rr(xmm, gpr);
+    }
+
+    /// `cvtsi2ss xmm, r/m` with a 32- or 64-bit source.
+    fn cvtsi2ss(&mut self, xmm: u8, gpr: u8, w: bool) {
+        self.emit(0xF3);
         self.rex(w, xmm, gpr);
         self.emit(0x0F);
         self.emit(0x2A);
@@ -1134,11 +1143,13 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             asm.ucomisd(XMM_A, XMM_A);
             refused(asm, 0xB); // JNP: the pair is ordered
             match op {
-                // i32.trunc_f64_s: [-2^31, 2^31)
+                // i32.trunc_f64_s: (-2^31 - 1, 2^31). The lower limit is
+                // exclusive, so the open interval below -2^31 still truncates
+                // to -2^31.
                 0xAA => {
-                    bound(asm, XMM_B, 0xC1E0_0000_0000_0000);
+                    bound(asm, XMM_B, 0xC1E0_0000_0020_0000);
                     asm.ucomisd(XMM_A, XMM_B);
-                    refused(asm, 0xD); // JAE: not below -2^31
+                    refused(asm, 0x7); // JA: the value is above the limit
                     bound(asm, XMM_B, 0x41E0_0000_0000_0000);
                     asm.ucomisd(XMM_B, XMM_A);
                     refused(asm, 0x7); // JA: below 2^31
@@ -1191,11 +1202,53 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             }
             ctx.write(asm, dst, RAX);
         }
-        0xB2..=0xB5 | 0xB7..=0xBA => {
-            // The single-precision converts run through the double ones and
-            // narrow afterwards, which rounds exactly once.
-            let single = op < 0xB6;
-            let op = if single { op + 5 } else { op };
+        // f32.convert_i32_s/u and f32.convert_i64_s/u convert straight to a
+        // single: through a double the value would be rounded twice and land
+        // an ulp off above 2^53.
+        0xB2..=0xB5 => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            match op {
+                0xB2 => {
+                    asm.mov_rr(RAX, a, false);
+                    asm.cvtsi2ss(XMM_A, RAX, false);
+                }
+                0xB3 => {
+                    // A 32-bit unsigned value fits a signed 64-bit one.
+                    asm.mov_rr(RAX, a, false);
+                    asm.cvtsi2ss(XMM_A, RAX, true);
+                }
+                0xB4 => {
+                    asm.mov_rr(RAX, a, true);
+                    asm.cvtsi2ss(XMM_A, RAX, true);
+                }
+                _ => {
+                    // The top half of the range converts halved, with the bit
+                    // the division drops folded in as a sticky bit, and is
+                    // doubled afterwards: the single rounding stays exact.
+                    asm.mov_rr(RAX, a, true);
+                    let simple = asm.label();
+                    let done = asm.label();
+                    asm.alu_imm8(7, RAX, 0, true);
+                    asm.jcc_label(0x9, simple); // JNS: not negative
+                    asm.mov_rr(RCX, RAX, true);
+                    asm.shift_imm(5, RCX, 1, true); // shr, not shl
+                    asm.mov_rr(RDX, RAX, true);
+                    asm.alu_imm32(4, RDX, 1, true);
+                    asm.alu(0x09, RCX, RDX, true);
+                    asm.cvtsi2ss(XMM_A, RCX, true);
+                    asm.mov_imm(RDX, 0x4000_0000, false); // 2.0f
+                    asm.movd_xmm_gpr(XMM_B, RDX);
+                    asm.ss(0x59, XMM_A, XMM_B);
+                    asm.jmp_label(done);
+                    asm.place(simple);
+                    asm.cvtsi2ss(XMM_A, RAX, true);
+                    asm.place(done);
+                }
+            }
+            ctx.write_float(asm, dst, XMM_A);
+        }
+        0xB7..=0xBA => {
+            // f64.convert_i32_s/u and f64.convert_i64_s/u.
             let a = ctx.read(asm, inst.src[0], RAX);
             match op {
                 0xB7 => {
@@ -1230,9 +1283,6 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
                     asm.cvtsi2sd(XMM_A, RAX, true);
                     asm.place(done);
                 }
-            }
-            if single {
-                asm.cvtsd2ss(XMM_A, XMM_A);
             }
             ctx.write_float(asm, dst, XMM_A);
         }

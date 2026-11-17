@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
-- **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** forsøkte å fjerne de ni konverteringsavvikene. Grensen for `i32.trunc_f64_s` og i64-til-enkel-konverteringene ble endret i begge backends, men fem avvik stod igjen uansett variant, også når ARM-testen ble kjørt alene. Koden er tilbakeført til `dfe2d51`
-- **Neste steg:** skriv ut hvordan driveren parser forventningsverdiene i `conversions.wast#85` og `#450–453` før flere endringer i backendene — de samme fem feilene på begge arkitekturer tyder på noe felles i korpuskjøringen, ikke i kodegenereringen
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–8 ferdige: alle 40 kjøretestene er like tolken, og hele spec-korpuset er grønt på begge arkitekturer med samme tall som tolken
+- **Oppgave:** 9 i `docs/milestones/v7.md`: fuzz av kodegenereringen — vilkårlige validerte moduler gir kjørbar kode, og AOT og tolk gir samme svar
+- **Sist gjort:** de ni avvikene var ekte kodefeil, ikke driverfeil. `f32.convert_i64_s/u` avrundet to ganger gjennom `f64` og konverteres nå rett til enkel presisjon i begge backends; nedre grense for `i32.trunc_f64_s` er −2³¹−1, eksklusiv (D55). `spec_corpus_on_x86` og `spec_corpus_on_arm` er ikke lenger `#[ignore]`-merket: 6 870 `assert_return`, 157 `assert_trap`, 0 feil
+- **Neste steg:** oppgave 9: bygg videre på `fuzz_mutants_never_crash_the_generated_code` i `crates/varde-aot/tests/emu.rs`, som i dag bare sjekker at kodene ikke krasjer, og sammenlign AOT mot `varde-wasm`-tolken for hver mutant som validerer
 - **Blokkert:** ingenting
 
 ## Husk
@@ -23,7 +23,8 @@ STATUS: CONTINUE
 - I x86-64-koderen: hoppet etter `br`, `br_if` og hver `br_table`-arm må komme etter parameterkopiene, ellers faller kontrollen gjennom til neste blokk i rekkefølgen. `cmp` skal ikke skrive tilbake – den setter bare flagg.
 - Registerfordelingen: teller man alle bruk som «oppover eksponerte», blir alt levende tilbake til inngangsblokken og alt spilles. `rax`, `rcx`, `rdx`, `r11` er skrap, `r15` er instans, `rbp` er ramme – ni allokerbare heltallsregistre.
 - Emulatoren i `tests/emu.rs` skiller minne fra ramme på basisregisteret: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne. Den setter selv ord 1 i instansen til minnets størrelse; glemmer du det, felter hver grensesjekk. Den bruker base 0 som standard – grensesjekken må derfor også testes med en base som ikke er null, ellers skjules feil av typen «absolutt adresse sammenlignet med størrelsen».
-- Hele Varde-programmer kan ennå ikke kodes: flyttall og `call_indirect` mangler (se `docs/STUBS.md`). Koderen testes derfor på håndbygd IR.
-- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), `f64` kodes på begge arkitekturer (D49, D50) og importerte funksjoner kalles gjennom vertskalltabellen (D51). de fire avrundingsopkodene og `f32`-konverteringene mangler fortsatt, så hele Varde-korpuset kan ennå ikke kodes.
+- Hele Varde-korpuset kan nå kodes. Det som gjenstår er grenser for vertskall (flyttall, flere resultater, mer enn seks argumenter) og ytelse, ikke manglende opkoder (se `docs/STUBS.md`).
+- `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), begge flyttallbreddene kodes på begge arkitekturer (D49, D50, D54), importerte funksjoner kalles gjennom vertskalltabellen (D51), og alle konverteringene er komplette (D53, D55).
+- AOT-driveren for korpuset er `crates/varde-aot/tests/spec.rs`: 6 870 `assert_return`, 157 `assert_trap`, 3 122 hoppet over, 0 feil på begge arkitekturer. Den kjøres av `cargo test --workspace` (ca. 23 s for x86-64-emulatoren). Hoppene er asserts uten en modul backenden bygde, `table`-felt, `module quote` og post-MVP-instruksjoner.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

@@ -375,6 +375,24 @@ impl Asm {
         self.emit(0x9E63_0000 | ((rn as u32) << 5) | rd as u32);
     }
 
+    /// `scvtf`/`ucvtf` into a single: the 64-bit forms round directly to
+    /// single precision instead of rounding to a double first.
+    fn scvtf_s_w(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E22_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn ucvtf_s_w(&mut self, rd: u8, rn: u8) {
+        self.emit(0x1E23_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn scvtf_s_x(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E22_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
+    fn ucvtf_s_x(&mut self, rd: u8, rn: u8) {
+        self.emit(0x9E23_0000 | ((rn as u32) << 5) | rd as u32);
+    }
+
     fn fcvtzs_w_d(&mut self, rd: u8, rn: u8) {
         self.emit(0x1E78_0000 | ((rn as u32) << 5) | rd as u32);
     }
@@ -1476,11 +1494,13 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             asm.fcmp_d(FSCRATCH, FSCRATCH);
             refused(asm, 7); // VC: the pair is ordered
             match op {
-                // i32.trunc_f64_s: [-2^31, 2^31)
+                // i32.trunc_f64_s: (-2^31 - 1, 2^31). The lower limit is
+                // exclusive, so the open interval below -2^31 still truncates
+                // to -2^31.
                 0xAA => {
-                    bound(asm, 0xC1E0_0000_0000_0000);
+                    bound(asm, 0xC1E0_0000_0020_0000);
                     asm.fcmp_d(FSCRATCH2, FSCRATCH);
-                    refused(asm, LE); // -2^31 is not above the value
+                    refused(asm, 11); // LT: the limit is below the value
                     bound(asm, 0x41E0_0000_0000_0000);
                     asm.fcmp_d(FSCRATCH, FSCRATCH2);
                     refused(asm, 11); // LT: the value is below 2^31
@@ -1519,20 +1539,26 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
             }
             ctx.write(asm, dst, SCRATCH2);
         }
-        0xB2..=0xB5 | 0xB7..=0xBA => {
-            // The single-precision converts run through the double ones and
-            // narrow afterwards, which rounds exactly once.
-            let single = op < 0xB6;
-            let op = if single { op + 5 } else { op };
+        // The single-precision converts go straight to a single: through a
+        // double the value would be rounded twice and land an ulp off above
+        // 2^53.
+        0xB2..=0xB5 => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            match op {
+                0xB2 => asm.scvtf_s_w(FSCRATCH, a),
+                0xB3 => asm.ucvtf_s_w(FSCRATCH, a),
+                0xB4 => asm.scvtf_s_x(FSCRATCH, a),
+                _ => asm.ucvtf_s_x(FSCRATCH, a),
+            }
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        0xB7..=0xBA => {
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
             match op {
                 0xB7 => asm.scvtf_d_w(FSCRATCH, a),
                 0xB8 => asm.ucvtf_d_w(FSCRATCH, a),
                 0xB9 => asm.scvtf_d_x(FSCRATCH, a),
                 _ => asm.ucvtf_d_x(FSCRATCH, a),
-            }
-            if single {
-                asm.fcvt(true, FSCRATCH, FSCRATCH);
             }
             ctx.write_float(asm, dst, FSCRATCH);
         }

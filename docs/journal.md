@@ -500,3 +500,26 @@ De ni avvikene i forrige runde ble redusert til fem, men ikke til null. Grensen 
 Resultatet var stabilt fem feil, og de samme fem dukket opp uansett hvilken av de to testene som ble kjørt alene: #85 (`i32.trunc_f64_s(-2147483649.0)` feller ikke) og #450–453 (`f32.convert_i64_u` én ulp for lavt). At begge backends svarer likt peker på noe felles — driverens forventningsverdier eller en delt forutsetning i korpuskjøringen — og ikke på kodegenereringen. En tidligere kjøring viste 0 feil for ARM64, men den lot seg ikke reprodusere, så den telles ikke som bevis.
 
 Etter tre tilnærminger er koden derfor tilbakeført til `dfe2d51`, som er grønn, og de ni avvikene står fortsatt i `docs/STUBS.md`. Neste runde bør begynne med å skrive ut den forventede verdien slik driveren parser den, før noe mer endres i backendene.
+
+## 2026-11-17 – V7: hele spec-korpuset grønt på begge arkitekturer
+
+### Utskriften: driveren hadde rett, det var ni feil
+
+En midlertidig test skrev ut hver assert slik driveren leser den. Forventningene var riktige: `#82` er `i32.trunc_f64_s(-2147483648.9)` som skal gi −2³¹, og de åtte andre er `f32.convert_i64_s/u` av verdier rundt 2⁵³. Det var altså ikke fem felles feil i korpuskjøringen, men ni ekte feil i kodegenereringen – og assertion-nummeret fra forrige runde (`#85`) var feil; det er `#82`. Lærdom: skriv ut det testen faktisk sammenligner før du mistenker testen.
+
+### Dobbeltavrunding i `f32.convert_i64_s/u`
+
+Verdiene ligger nøyaktig på en `f32`-midt etter at de er avrundet til `f64`. `0x8000008000000001` er 2⁶³ + 2³⁹ + 1; i `f64` blir det 2⁶³ + 2³⁹, som er halvveis mellom 2⁶³ og neste `f32`-nabo, og den andre avrundingen velger den jevne – altså 2⁶³ i stedet for 0x1.000002p+63.
+
+Begge backends konverterer nå rett til enkel presisjon: `cvtsi2ss` på x86-64, `scvtf`/`ucvtf` med `S`-register på ARM64 (D55). På x86-64 mangler den usignerte 64-bits varianten en egen instruksjon; den halverer med `(x >> 1) | (x & 1)`, konverterer fortegnslikt og dobler med `mulss`, så den droppete biten blir en sticky-bit.
+
+### Grensen under −2³¹
+
+`i32.trunc_f64_s` felte for `-2147483648.9` fordi nedre grense var −2³¹. Grensen er nå −2³¹−1 og eksklusiv, siden det åpne intervallet mellom dem fortsatt trunkerer til −2³¹. Konstanten ble først skrevet `0xC1E0_0000_2000_0000`, som er −2147483904 fordi mantissen `0x20_0000` havnet på feil plass; den nye trap-testen feilet umiddelbart på nettopp det tilfellet, og riktig verdi er `0xC1E0_0000_0020_0000`.
+
+### Bevis
+
+- `spec_corpus_on_x86` og `spec_corpus_on_arm` er ikke lenger `#[ignore]`-merket: 99 moduler gir 6 870 `assert_return` og 157 `assert_trap` med 0 feil på begge – samme tall som tolken. 3 122 former hoppes over (se `docs/STUBS.md`).
+- `emu::single_precision_converts_round_once` og `jit::single_precision_converts_round_once` prøver `f32.convert_i64_s/u` på tolv verdier rundt fortegnsgrensen og 2⁵³ mot Rust sitt eget `as f32`, pluss spesifikasjonens svar for `0x8000008000000001`.
+- `trunc_i32_s_below_the_minimum` på begge arkitekturer og `(0xAA, -2147483649.0)` i trap-testen dekker begge sider av den nye grensen.
+- `just check` grønn, også med korpuskjøringen aktiv (den er nå en del av `cargo test --workspace`).

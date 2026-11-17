@@ -530,21 +530,22 @@ fn run_corpus(backend: Backend) {
             .collect::<Vec<_>>()
             .join("\n")
     );
-    assert!(
-        all.returned >= 4000,
-        "the corpus ran too few return assertions: {}",
-        all.returned
-    );
+    // A run of one file (`VARDE_SPEC_ONE`) does not reach the whole corpus.
+    if only.is_none() {
+        assert!(
+            all.returned >= 4000,
+            "the corpus ran too few return assertions: {}",
+            all.returned
+        );
+    }
 }
 
 #[test]
-#[ignore = "9 assertions still differ: f32.convert_i64_s/u double-rounds and i32.trunc_f64_s rejects the open interval below -2^31 (docs/STUBS.md)"]
 fn spec_corpus_on_x86() {
     run_corpus(Backend::X86);
 }
 
 #[test]
-#[ignore = "9 assertions still differ: f32.convert_i64_s/u double-rounds and i32.trunc_f64_s rejects the open interval below -2^31 (docs/STUBS.md)"]
 fn spec_corpus_on_arm() {
     if std::env::consts::ARCH != "aarch64" {
         eprintln!("skipping: this machine cannot run native ARM64 code");

@@ -150,6 +150,11 @@ mod tests {
                 "trunc_i32_s",
                 int_case(0xAA, f64c(-3.9, 100), konst(-3, 102), false),
             ),
+            // The open interval below the minimum still truncates to it.
+            (
+                "trunc_i32_s_below_the_minimum",
+                int_case(0xAA, f64c(-2147483648.9, 100), konst(i32::MIN, 102), false),
+            ),
             (
                 "trunc_i32_u",
                 int_case(0xAB, f64c(4.9, 100), konst(4, 102), false),
@@ -221,9 +226,10 @@ mod tests {
 
     #[test]
     fn an_out_of_range_truncation_traps() {
-        let cases: [(u8, f64, ValType); 6] = [
+        let cases: [(u8, f64, ValType); 7] = [
             (0xAA, f64::NAN, ValType::I32),
             (0xAA, 2147483648.0, ValType::I32),
+            (0xAA, -2147483649.0, ValType::I32),
             (0xAB, -1.0, ValType::I32),
             (0xAB, 4294967296.0, ValType::I32),
             (0xB0, 9223372036854775808.0, ValType::I64),
@@ -2286,6 +2292,75 @@ mod tests {
             )],
         };
         assert_eq!(run_program(&program, &[i32::MIN as u64, -1i64 as u64]), 0);
+    }
+
+    /// Builds `i64 -> f32` out of `src` and reads the bits of the result.
+    fn convert_single_bits(op: u8, src: i64) -> u64 {
+        let insts = vec![
+            Inst {
+                op: Op::Const(Const::I64(src)),
+                src: Vec::new(),
+                dst: vec![Reg(100)],
+                dst_ty: vec![ValType::I64],
+            },
+            Inst {
+                op: Op::Num(op),
+                src: vec![Reg(100)],
+                dst: vec![Reg(101)],
+                dst_ty: vec![ValType::F32],
+            },
+            Inst {
+                op: Op::Num(0xBC),
+                src: vec![Reg(101)],
+                dst: vec![Reg(102)],
+                dst_ty: vec![ValType::I32],
+            },
+        ];
+        let program = Program {
+            functions: vec![function(0, vec![], vec![ValType::I32], insts, 102)],
+        };
+        run_program(&program, &[]) & 0xFFFF_FFFF
+    }
+
+    #[test]
+    fn single_precision_converts_round_once() {
+        // These sit on an f32 tie once halved (or just beside it), so a trip
+        // through a double would round twice and land an ulp off.
+        let unsigned = [
+            0x0020_0000_2000_0001i64,
+            0x7FFF_FFBF_FFFF_FFFFu64 as i64,
+            0x8000_0080_0000_0001u64 as i64,
+            0xFFFF_FE80_0000_0001u64 as i64,
+            -1,
+            i64::MIN,
+        ];
+        for src in unsigned {
+            assert_eq!(
+                convert_single_bits(0xB5, src),
+                (src as u64 as f32).to_bits() as u64,
+                "f32.convert_i64_u({src:#x})"
+            );
+        }
+        // The specification's own answer for the tie above 2^63.
+        assert_eq!(
+            convert_single_bits(0xB5, 0x8000_0080_0000_0001u64 as i64),
+            0x5F00_0001
+        );
+        let signed = [
+            i64::MIN,
+            i64::MAX,
+            -9007199254740993,
+            9007199254740993,
+            -1,
+            16777217,
+        ];
+        for src in signed {
+            assert_eq!(
+                convert_single_bits(0xB4, src),
+                (src as f32).to_bits() as u64,
+                "f32.convert_i64_s({src})"
+            );
+        }
     }
 
     #[test]
