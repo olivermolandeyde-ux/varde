@@ -3,6 +3,7 @@
 
 pub mod json;
 pub mod lsp;
+pub mod package;
 pub mod pkg;
 
 use varde_syntax::{Diagnostic, Span};

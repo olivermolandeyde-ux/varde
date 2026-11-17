@@ -88,7 +88,11 @@ fn compile_file(file: &str, lang: Lang, unit: Option<&str>) -> Result<Vec<u8>, S
 }
 
 fn build(file: &str, out: &Path, lang: Lang, unit: Option<&str>) -> Result<(), String> {
-    let wasm = compile_file(file, lang, unit)?;
+    let wasm = if Path::new(file).is_dir() {
+        varde_cli::package::compile(Path::new(file), unit).map_err(|errors| errors.join("\n"))?
+    } else {
+        compile_file(file, lang, unit)?
+    };
     std::fs::write(out, wasm).map_err(|e| format!("{}: {e}", out.display()))
 }
 

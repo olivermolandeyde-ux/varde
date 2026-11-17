@@ -717,3 +717,9 @@ Fire tester i `crates/varde-cli/tests/byte_io.rs` dekker NUL/ugyldig UTF-8, gyld
 `kompilator` er en ny additiv enhet. Funksjonene er stateless; `fn kompilere(kilde: String) -> [UInt8]` blir til V9-eksportene `varde_input_ptr`, `varde_input_capacity`, `varde_compile`, `varde_result_ptr/len` og `varde_error_ptr/len`. Kilden kopieres til en String, valideres som UTF-8, sendes til den Varde-skrevne funksjonen, og resultatet pakkes til en rå byteblokk. For stor eller ikke-UTF-8 kilde gir status 2 og en diagnostikk i feilbufferen.
 
 Testene i `compiler_unit.rs` bruker en identitetsfunksjon som ABI-fixture. De beviser eierskap, bufferpekere, lengder, UTF-8-avvisning og manglende `kompilere`-funksjon, men de er ikke en kompilator og oppfyller ikke «hello»-kriteriet. Symboltabellen gikk fra HashMap til BTreeMap for deterministisk iterasjon, med test for 2 000 symboler, skyggelegging og duplikater.
+
+## 2026-11-17 – V10.1: flerfilspakker
+
+`varde_cli::package` oppdager `.varde`-filer rekursivt, sorterer dem og leser dem som UTF-8. Hver fil parses for importer; samme-pakke-importer må peke på en eksisterende modul, og grafen sjekkes for sykler før kompilering. Filene slås sammen i modulnavn-rekkefølge, så resultatet er uavhengig av filsystemets enumerasjonsrekkefølge. Importlinjer fjernes linjevis for å bevare linjenumre.
+
+Første versjon er bevisst enkel: samme-pakke-moduler deler navnerom, aliaser brukes ikke, og importer fra andre pakker avvises med en tydelig feil. Seks tester dekker tverrfil-bruk, determinisme, manglende import, syklus, duplikat og ekstern import. `varde build <mappe>` bruker den nye stien.
