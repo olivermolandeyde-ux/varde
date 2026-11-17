@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–9 ferdige; oppgave 10 er målt, men målet om 2x er ikke nådd
-- **Oppgave:** 10b i `docs/milestones/v7.md`: optimaliser kodegenereringen til AOT er innen 2x av Rust. (a) er gjort, (c) registerargumenter gjenstår
-- **Sist gjort:** 10b(a): lokalverdier holdes i samme virtuelle register innenfor en blokk og skrives tilbake ved blokkgrenser (D58), konstanter skrives rett i målregisteret, og trapsjekken etter et kall er to instruksjoner. `hash` 2,66 → 2,25x, `memory` 2,66 → 2,35x. Rekursjonsbaselinen var ugyldig: `otool -tV` viser at LLVM skrev om både naiv `fib` og deltre-summen til en løkke med ett rekursivt kall per iterasjon. Med en kjerne som ikke kan skrives om (høyre barn avhenger av venstre resultat) er rekursjonen 7,80x, ikke 4,13x (D59)
-- **Neste steg:** 10b(c): registerargumenter for kall med få argumenter, som fjerner dytting, innlasting og stakkopprydding per kall (ny kallkonvensjon på begge arkitekturer, i driverne og i `docs/tindr-api.md`), deretter slankere prolog. Mål på nytt
-- **Blokkert:** V7 kan ikke tagges før `bench::aot_against_rust` er grønn. Testen står og skal ikke svekkes. Rekursjonen er 7,80x med likt kalletre; et kall koster omtrent 20 instruksjoner mot Rusts sju
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–11 er ferdige, og 2x-målet er nådd: tre kjøringer gir `hash` 1,25x, `memory` 1,29x og `recursion` 1,92x
+- **Oppgave:** V7 er ferdig på ARM64. Før tagg: porter kallkonvensjonen (D61) til x86-64, kjør `just ci`, merge til `main` og tagg `v7`
+- **Sist gjort:** 10b(c): argumenter går i `x0`–`x5` og `d0`–`d5` med den sjuende og senere av hver klasse på stakken, resultater i de samme registrene, parede `stp`/`ldp` for rammen og `add rd, rn, rn, lsl #k` for 2^k+1 (D61). I tillegg: direkte målregister, immediate-bretting og utelatte konstanter (D60). `bench::aot_against_rust` er grønn og uendret. To feil ble funnet av ARM64-suiten: konstanttabellen måtte nøkles på antall definisjoner (`tree.varde` rekurserte i hjel), og testdriveren måtte eie argumentmatrisen på heapen (krasjet bare i release)
+- **Neste steg:** gi x86-64 samme kallkonvensjon som ARM64 (samme registre eller tilsvarende, oppdater `crates/varde-aot/src/x86_64.rs`, emulatoren og `docs/tindr-api.md`), så `just ci`, `docs/reports/v7.md` er skrevet, merge til `main` og tagg `v7`
+- **Blokkert:** ingenting. x86-64 kan fortsatt ikke times her (D41), så 2x gjelder ARM64 nativt
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.

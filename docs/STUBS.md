@@ -66,6 +66,6 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 ## V7 – x86-64-backenden (oppgave 3, ferdig)
 Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flyttall i begge bredder (D50, D54), alle konverteringene (D53, D55), `copysign`, `ceil`/`floor`/`trunc`/`nearest`, `clz`/`ctz`/`popcnt`, `select` med flyttall, fortegnsutvidelsene, `call_indirect` (D47) og `memory.grow` gjennom vekstkroken (D52). Det som gjenstår er grenser, ikke hull:
 - **Vertsflyttall:** en vertsfunksjon kan ikke gi flyttall og ikke mer enn ett resultat (D51). Det holder for `api/*.vapi` i dag, men må utvides hvis kontrakten får en funksjon som returnerer flere verdier
-- **Mange argumenter:** flere enn seks argumenter eller seks resultater i ett kall avvises av kallkonvensjonen (D43)
+- **Mange argumenter:** flere enn seks resultater i ett kall avvises. På ARM64 går den sjuende og senere argumentet av hver klasse på stakken (D61), mens x86-64 fortsatt legger alle argumentene der – porten til samme kallkonvensjon gjenstår
 - **Vekst:** `memory.grow` krever at verten installerer en vekstkrok i instansord 7 (D52). Uten den får modulen -1, så en modul som vokser minnet trenger en vert som støtter det
 - **Ytelse, ikke riktighet:** flyttall går via rammen med to skrapregistre (D50); hver operasjon koster to `movsd` ekstra. En allokator med SSE-registre er optimalisering for senere

@@ -569,3 +569,29 @@ Så til rekursjonen, og her var den forrige rapporten for snill. `otool -tV` på
 | recursion | 223 µs | 28,5 µs | 7,80 |
 
 Målet på 2x er ikke nådd. Rekursjonen betaler omtrent 20 instruksjoner per kall: argumenter på stakken (to per argument), `bl`, trapsjekk, opprydding av stakken, stakkgrensesjekk i prologen, innlasting av parametrene fra stakken og lagring/gjenoppretting av kaltebevarede registre. Rust betaler sju. Neste tiltak er registerargumenter (10b(c)), som fjerner dyttingen, innlastingen og oppryddingen på én gang, og deretter en slankere prolog. `bench::aot_against_rust` står som gate og feiler til det er gjort.
+
+## 2026-11-17 – V7 10b: instruksjonsvalg og registerargumenter – målet er nådd
+
+Etter D58 var `hash` 2,25x og `memory` 2,35x, og disassemblingen viste at løkkene brukte mesteparten av instruksjonene på å flytte verdier gjennom skrapregistre og på å materialisere hver konstant. Tre tiltak, hvert for seg målt (D60): operasjoner skriver rett i målregisteret, en konstant i andre operand blir et immediate (12-bit for `add`/`sub`/`cmp`, bitmask for de logiske, `lsl` for toerpotenser og skiftet add for 2^k+1), og en konstant hvis eneste bruk ble brettet, sendes ikke ut. Etter det: `hash` 1,25x, `memory` 1,28x, `recursion` 3,51x.
+
+Feilen som nesten slapp gjennom, var i konstanttabellen: den var nøklet på register og ikke på antall definisjoner. En lokal starter som `i32.const 0` og skrives senere om gjennom `Copy`, så `cmp` mot lokalen sammenlignet med null. `tree.varde` rekurserte til vertsstacken tok slutt, og `run`-suiten (som kjører ARM64 nativt) fant det. Etter rettelsen er alle kjøreprogrammene grønne igjen.
+
+Så kallkonvensjonen (D61). Argumenter går nå i `x0`–`x5` og `d0`–`d5`, den sjuende og senere av hver klasse på stakken, resultater i de samme registrene, og prologen lagrer heltallsregistrene i par med `stp`. Rekursjonen gikk fra 3,51x til 2,05x, altså rett over grensen.
+
+To ting gjenstod, og begge ble funnet ved måling, ikke ved å lese koden:
+- En multiplikasjon med 3 kostet `movz` + `mul`. `add rd, rn, rn, lsl #k` gjør 2^k+1 i én instruksjon. Rekursjonen gikk til 2,01x.
+- Prøvde så `cmp sp, x12` i stakkgrensesjekken for å spare `mov x13, sp`. Det er feil: `subs` med `Rn=31` må kodes med det feltet satt, ellers sammenlignes `x0`. Alle ARM64-testene feilet, og rettelsen var å gå tilbake til `mov` + `cmp`. Mikrooptimaliseringen er ikke med videre.
+
+En egen feil kostet en runde: testdriveren la argumentmatrisen på sin egen stack og sendte adressen som et heltall i kontekstmatrisen. I release behandlet optimaliseringen matrisen som død før den genererte koden leste den (SIGSEGV med adresse 0x68), mens debug var grønn. Driveren eier nå hele kallet – resultatpar, mål, instans og argumenter – i én `Box`, og pekeren sendes som en ekte peker.
+
+Målt tre ganger på rad, ARM64 nativt (`just bench`, release):
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 224 µs | 179 µs | 1,25 |
+| memory | 674 µs | 524 µs | 1,29 |
+| recursion | 55,6 µs | 29,0 µs | 1,92 |
+
+Alle tre kjøringene ga samme verste forhold, 1,92x. Gaten `bench::aot_against_rust` er grønn uten å være endret, og `just check` er grønn med hele spec-korpuset og fuzz aktivt.
+
+Igjen før V7 kan tagges: x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder bare ARM64), og `just ci` skal kjøres i sin helhet.

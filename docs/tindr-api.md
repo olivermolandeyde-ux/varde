@@ -99,3 +99,6 @@ En vertsfunksjon kalles direkte med instansen som første argument: `extern "C" 
 
 ### Vekst (0.5)
 `memory.grow` kaller vekstkroken i ord 7 med instansen og antall sider: `extern "C" fn(instans: *mut u64, delta: u64) -> u64`. Kroken eier allokeringen, så den må utvide minnet, skrive ny base i ord 0 og ny størrelse i ord 1, og returnere den gamle størrelsen i sider. Er ord 7 null, gir `memory.grow` -1. Tindr kan reservere adresseområdet når modulen lastes og la kroken bare justere ord 1, slik testene i `crates/varde-aot` gjør.
+
+## Interne kall i generert kode (ikke en kontraktsendring)
+Fra V7 går argumenter mellom Varde-funksjoner i `x0`–`x5` og `d0`–`d5` på ARM64, med den sjuende og senere av hver klasse på stakken, og resultatene kommer i de samme registrene (D61). Dette er usynlig for Tindr: vertskall-ABI-en (`x0` = instans, verdiene i `x1`–`x5`) og instanslayouten er uendret, så kontrakten står fortsatt på **0.5** og `docs/FOR-TINDR.md` trenger ingen ny linje. x86-64 bruker fortsatt stakken for egne kall til porten er gjort.
