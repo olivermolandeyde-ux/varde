@@ -100,6 +100,8 @@ struct Tidspunkt {
 @handle class File {
     /// Reads up to `antall` bytes from `forskyvning`.
     @builtin async fn lesDel(forskyvning: Int, antall: Int) throws -> String {}
+    /// Reads raw bytes, including bytes that are not valid UTF-8.
+    @builtin @alias("readBytes") async fn lesBytes(forskyvning: Int, antall: Int) throws -> [UInt8] {}
     @alias("readAll") async fn lesAlt() throws -> String {
         let n = try await størrelse()
         return try await lesDel(forskyvning: 0, antall: n)

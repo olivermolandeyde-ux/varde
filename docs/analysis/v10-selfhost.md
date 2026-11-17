@@ -53,7 +53,7 @@ Rust beholdes bevisst for: `varde-wasm` (motor), `varde-aot` (native backends), 
 ### 5.1 Binær I/O fra Varde
 Kontrakten har `file_read`/`file_write` med peker og lengde (`api/files.vapi`), men Varde-tilgangen er tekstbasert: `File.skriv(tekst: String)` og `File.lesAlt() -> String`. En WASM-modul inneholder vilkårlige bytes, også ugyldig UTF-8, så en Varde-kompilator kan ikke skrive resultatet med dagens API. `String.bytes() -> [UInt8]` finnes, men det motsatte mangler.
 
-**Status (V10.1, delvis):** `File.skrivBytes([UInt8])` er implementert i `std/tindr.varde`, `lower_ui.rs` og `rt.rs` (`rt_bytes_pack`) og testet ende-til-ende med `0, 255, 1, 128, 65` og tom liste. `File.lesBytes`, `Dir.opprettBytes` og `String.fraBytes` gjenstår. Kontraktens `file_read`/`file_write` er allerede bytebaserte, så kontraktsversjonen er fortsatt 0.8.
+**Status (V10.1, komplett):** `File.skrivBytes([UInt8])`, `File.lesBytes(forskyvning:antall:)` og `String.fraBytes` er implementert i `std/`, `lower_ui.rs`, `lower.rs` og `rt.rs` (`rt_bytes_pack`, `rt_bytes_unpack`, `rt_utf8_valid`). Testene i `byte_files.rs` og `byte_io.rs` dekker byte-for-byte-rundtur, NUL, ugyldig UTF-8, gyldig `æ` og tom fil. `Dir.opprettBytes` er ikke nødvendig for bootstrap og gjenstår som mulig utvidelse. Kontraktens `file_read`/`file_write` er bytebaserte, så kontraktsversjonen er fortsatt 0.8.
 
 ### 5.2 Kompilator-ABI i språket
 Varde kan ikke eksportere en vilkårlig funksjon. `main`, `app` og `tjeneste` er de eneste enhetene, og eksportene genereres av laveringen. En Varde-kompilator må kunne kalles av bootstrap-harnesset og av Tindr på samme måte som V9-modulen.

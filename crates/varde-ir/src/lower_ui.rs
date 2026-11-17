@@ -406,6 +406,41 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(h);
                 f.b.call(self.rt.release);
             }
+            ("File", "lesBytes") => {
+                // Read into a temporary string block; await turns it into an
+                // array once the host has said how many bytes it wrote.
+                let (n, off, h) = (f.b.local(I64), f.b.local(I64), f.b.local(I32));
+                f.b.set(n);
+                f.b.set(off);
+                f.b.set(h);
+                let n32 = f.b.local(I32);
+                f.b.get(n);
+                f.b.i64(0);
+                f.b.op(Op::I64LtS);
+                f.b.get(n);
+                f.b.i64(0x7fff_ffff);
+                f.b.op(Op::I64GtS);
+                f.b.op(Op::I32Or);
+                f.b.if_(|b| b.trap());
+                f.b.get(n);
+                f.b.op(Op::I32WrapI64);
+                f.b.set(n32);
+                let buf = f.b.local(I32);
+                f.b.get(n32);
+                f.b.call(self.rt.str_new);
+                f.b.set(buf);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(buf);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(n32);
+                f.b.get(off);
+                self.call_host(f, "file_read");
+                self.host_task_with(f, Some(buf));
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
             ("File", "lesDel") | ("Response", "lesDel") => {
                 // Reads up to `antall` bytes into a new string.
                 let file = owner == "File";

@@ -705,3 +705,9 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 `File.skrivBytes([UInt8])` er lagt til i `std/tindr.varde`, med en `host_builtin`-gren i `lower_ui.rs` og runtime-hjelperen `rt_bytes_pack` i `rt.rs`. Hjelperen pakker 8-byte-listeelementene til en sammenhengende buffer som `file_write` kan skrive, og oppgaven eier bufferen til verten svarer. To tester i `crates/varde-cli/tests/byte_files.rs` skriver `0, 255, 1, 128, 65` og en tom liste og leser filen tilbake byte for byte.
 
 Dette er første byggestein i V10.1, ikke full V10.1: `File.lesBytes`, `String.fraBytes`, `kompilator`-enheten, flerfilspakker, symboltabellen og bootstrap-harnesset gjenstår. Ingen self-hosting er erklært.
+
+## 2026-11-17 – V10.1: binær I/O komplett
+
+`File.lesBytes(forskyvning:antall:)` leser rå bytes via `file_read` inn i en midlertidig strengblokk. Når `await` fullfører, kopierer `rt_bytes_unpack` de faktisk leste bytene til en `[UInt8]`, slik at arrayet ikke deler buffer med oppgaven. `String.fraBytes` pakker arrayet med `rt_bytes_pack` og validerer UTF-8 med `rt_utf8_valid`, som avviser overlong former, surrogater og verdier over U+10FFFF; ugyldige bytes gir nil.
+
+Fire tester i `crates/varde-cli/tests/byte_io.rs` dekker NUL/ugyldig UTF-8, gyldig `æ`, avvist `C3 28` og tom fil. Sammen med de to `skrivBytes`-testene er byte-rundturen ende-til-ende bevist gjennom kompilering, `App::load`, UI-trykk, `settle()` og mock-vertens filsystem. Resten av V10.1 gjenstår; dette er ikke selvhosting.

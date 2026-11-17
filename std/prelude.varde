@@ -49,6 +49,8 @@ protocol Sequence<Element> {}
     @builtin @property @alias("count") fn antall() -> Int {}
     @builtin @property @alias("isEmpty") fn erTom() -> Bool {}
     @builtin @property fn bytes() -> [UInt8] {}
+    /// Decodes UTF-8 bytes; nil when the bytes are not valid UTF-8.
+    @builtin @alias("fromBytes") static fn fraBytes(biter: [UInt8]) -> String? {}
     @builtin @alias("uppercased") fn store() -> String {}
     @builtin @alias("lowercased") fn små() -> String {}
     @builtin @alias("contains") fn inneholder(del: String) -> Bool {}

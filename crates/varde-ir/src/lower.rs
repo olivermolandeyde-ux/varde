@@ -6839,6 +6839,27 @@ impl<'a> Lowerer<'_, 'a> {
                     b.call(bytes);
                 });
             }
+            ("String", "fraBytes") => {
+                let a = f.b.local(ValType::I32);
+                f.b.set(a);
+                let s = f.b.local(ValType::I32);
+                f.b.get(a);
+                f.b.call(self.rt.bytes_pack);
+                f.b.set(s);
+                f.b.get(s);
+                f.b.call(self.rt.utf8_valid);
+                f.b.if_else(
+                    BlockType::Value(ValType::I32),
+                    |b| b.get(s),
+                    |b| {
+                        b.get(s);
+                        b.call(self.rt.release);
+                        b.i32(0);
+                    },
+                );
+                f.b.get(a);
+                f.b.call(self.rt.release);
+            }
             ("String", "store" | "små") => {
                 let case = self.rt.str_case;
                 let upper = i32::from(name == "store");

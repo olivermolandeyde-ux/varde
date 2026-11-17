@@ -53,6 +53,10 @@ pub struct Rt {
     pub arr_ptr_drop: FuncId,
     /// Packs an array of bytes into one contiguous string block.
     pub bytes_pack: FuncId,
+    /// Copies bytes from a string block into an array of UInt8.
+    pub bytes_unpack: FuncId,
+    /// Whether a string block's bytes are valid UTF-8.
+    pub utf8_valid: FuncId,
     pub str_sub: FuncId,
     pub str_starts: FuncId,
     pub str_find: FuncId,
@@ -154,6 +158,8 @@ impl Rt {
             arr_reserve: placeholder(m, "rt_arr_reserve"),
             arr_ptr_drop: placeholder(m, "rt_arr_ptr_drop"),
             bytes_pack: placeholder(m, "rt_bytes_pack"),
+            bytes_unpack: placeholder(m, "rt_bytes_unpack"),
+            utf8_valid: placeholder(m, "rt_utf8_valid"),
             str_sub: placeholder(m, "rt_str_sub"),
             str_starts: placeholder(m, "rt_str_starts"),
             str_find: placeholder(m, "rt_str_find"),
@@ -210,6 +216,8 @@ impl Rt {
         Self::put(m, self.arr_reserve, self.arr_reserve_fn());
         Self::put(m, self.arr_ptr_drop, self.arr_ptr_drop_fn());
         Self::put(m, self.bytes_pack, self.bytes_pack_fn());
+        Self::put(m, self.bytes_unpack, self.bytes_unpack_fn());
+        Self::put(m, self.utf8_valid, self.utf8_valid_fn());
         Self::put(m, self.str_sub, self.str_sub_fn());
         Self::put(m, self.str_starts, self.str_starts_fn());
         Self::put(m, self.str_find, self.str_find_fn());
@@ -1034,6 +1042,255 @@ impl Rt {
         });
         b.get(out);
         b.finish("rt_bytes_pack", None)
+    }
+
+    /// `bytes_unpack(buf, n) -> [UInt8]`: copies the first `n` raw bytes
+    /// of a borrowed string block into a new array.
+    fn bytes_unpack_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let buf = 0;
+        let n = 1;
+        let a = b.local(I32);
+        let i = b.local(I32);
+        b.get(n);
+        b.i32(-1);
+        b.call(self.arr_alloc);
+        b.tee(a);
+        b.get(n);
+        b.store(Mem::I32, ARR_LEN);
+        Self::range(&mut b, i, n, |b, _| {
+            b.get(a);
+            b.get(i);
+            b.i32(8);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            b.get(buf);
+            b.get(i);
+            b.op(Op::I32Add);
+            b.load(Mem::I32U8, STR_BYTES);
+            b.op(Op::I64ExtendI32U);
+            b.store(Mem::I64, ARR_ELEMS);
+        });
+        b.get(a);
+        b.finish("rt_bytes_unpack", None)
+    }
+
+    /// `utf8_valid(buf) -> i32`: 1 for valid UTF-8, 0 otherwise. It rejects
+    /// overlong forms, surrogates and code points above U+10FFFF.
+    fn utf8_valid_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let (i, len, b0, need, lo, hi, tmp) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        b.get(0);
+        b.load(Mem::I32, STR_LEN);
+        b.set(len);
+        b.i32(0);
+        b.set(i);
+        b.block(BlockType::Empty, |b, done| {
+            b.loop_(BlockType::Empty, |b, again| {
+                b.get(i);
+                b.get(len);
+                b.op(Op::I32GeU);
+                b.br_if(done);
+                b.get(0);
+                b.get(i);
+                b.op(Op::I32Add);
+                b.load(Mem::I32U8, STR_BYTES);
+                b.set(b0);
+                // ASCII.
+                b.get(b0);
+                b.i32(0x80);
+                b.op(Op::I32LtU);
+                b.if_(|b| {
+                    b.get(i);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(i);
+                    b.br(again);
+                });
+                // Continuation bytes and overlong two-byte forms.
+                b.get(b0);
+                b.i32(0xC2);
+                b.op(Op::I32LtU);
+                b.if_(|b| {
+                    b.i32(0);
+                    b.emit(Instr::Return);
+                });
+                // Two-byte form.
+                b.get(b0);
+                b.i32(0xE0);
+                b.op(Op::I32LtU);
+                b.if_else(
+                    BlockType::Empty,
+                    |b| {
+                        b.i32(1);
+                        b.set(need);
+                        b.i32(0x80);
+                        b.set(lo);
+                        b.i32(0xBF);
+                        b.set(hi);
+                    },
+                    |b| {
+                        // Three-byte form, with the E0/ED edges.
+                        b.get(b0);
+                        b.i32(0xF0);
+                        b.op(Op::I32LtU);
+                        b.if_else(
+                            BlockType::Empty,
+                            |b| {
+                                b.i32(2);
+                                b.set(need);
+                                b.i32(0x80);
+                                b.set(lo);
+                                b.i32(0xBF);
+                                b.set(hi);
+                                b.get(b0);
+                                b.i32(0xE0);
+                                b.op(Op::I32Eq);
+                                b.if_(|b| {
+                                    b.i32(0xA0);
+                                    b.set(lo);
+                                });
+                                b.get(b0);
+                                b.i32(0xED);
+                                b.op(Op::I32Eq);
+                                b.if_(|b| {
+                                    b.i32(0x9F);
+                                    b.set(hi);
+                                });
+                            },
+                            |b| {
+                                // Four-byte form, with the F0/F4 edges.
+                                b.get(b0);
+                                b.i32(0xF5);
+                                b.op(Op::I32LtU);
+                                b.if_else(
+                                    BlockType::Empty,
+                                    |b| {
+                                        b.i32(3);
+                                        b.set(need);
+                                        b.i32(0x80);
+                                        b.set(lo);
+                                        b.i32(0xBF);
+                                        b.set(hi);
+                                        b.get(b0);
+                                        b.i32(0xF0);
+                                        b.op(Op::I32Eq);
+                                        b.if_(|b| {
+                                            b.i32(0x90);
+                                            b.set(lo);
+                                        });
+                                        b.get(b0);
+                                        b.i32(0xF4);
+                                        b.op(Op::I32Eq);
+                                        b.if_(|b| {
+                                            b.i32(0x8F);
+                                            b.set(hi);
+                                        });
+                                    },
+                                    |b| {
+                                        b.i32(0);
+                                        b.emit(Instr::Return);
+                                    },
+                                );
+                            },
+                        );
+                    },
+                );
+                // Enough bytes left for the whole sequence?
+                b.get(i);
+                b.get(need);
+                b.op(Op::I32Add);
+                b.get(len);
+                b.op(Op::I32GeU);
+                b.if_(|b| {
+                    b.i32(0);
+                    b.emit(Instr::Return);
+                });
+                // First continuation byte has a tighter range.
+                b.get(0);
+                b.get(i);
+                b.op(Op::I32Add);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.load(Mem::I32U8, STR_BYTES);
+                b.set(tmp);
+                b.get(tmp);
+                b.get(lo);
+                b.op(Op::I32LtU);
+                b.get(tmp);
+                b.get(hi);
+                b.op(Op::I32GtU);
+                b.op(Op::I32Or);
+                b.if_(|b| {
+                    b.i32(0);
+                    b.emit(Instr::Return);
+                });
+                // The remaining continuation bytes.
+                b.get(need);
+                b.i32(2);
+                b.op(Op::I32GeU);
+                b.if_(|b| {
+                    b.get(0);
+                    b.get(i);
+                    b.op(Op::I32Add);
+                    b.i32(2);
+                    b.op(Op::I32Add);
+                    b.load(Mem::I32U8, STR_BYTES);
+                    b.set(tmp);
+                    b.get(tmp);
+                    b.i32(0x80);
+                    b.op(Op::I32LtU);
+                    b.get(tmp);
+                    b.i32(0xBF);
+                    b.op(Op::I32GtU);
+                    b.op(Op::I32Or);
+                    b.if_(|b| {
+                        b.i32(0);
+                        b.emit(Instr::Return);
+                    });
+                });
+                b.get(need);
+                b.i32(3);
+                b.op(Op::I32Eq);
+                b.if_(|b| {
+                    b.get(0);
+                    b.get(i);
+                    b.op(Op::I32Add);
+                    b.i32(3);
+                    b.op(Op::I32Add);
+                    b.load(Mem::I32U8, STR_BYTES);
+                    b.set(tmp);
+                    b.get(tmp);
+                    b.i32(0x80);
+                    b.op(Op::I32LtU);
+                    b.get(tmp);
+                    b.i32(0xBF);
+                    b.op(Op::I32GtU);
+                    b.op(Op::I32Or);
+                    b.if_(|b| {
+                        b.i32(0);
+                        b.emit(Instr::Return);
+                    });
+                });
+                b.get(i);
+                b.get(need);
+                b.op(Op::I32Add);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+                b.br(again);
+            });
+        });
+        b.i32(1);
+        b.finish("rt_utf8_valid", None)
     }
 
     fn arr_ptr_drop_fn(&self) -> Func {

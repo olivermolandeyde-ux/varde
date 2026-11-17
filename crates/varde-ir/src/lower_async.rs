@@ -873,9 +873,12 @@ impl<'a> Lowerer<'_, 'a> {
         let is_handle = matches!(self.env.types.get(ty), Ty::Named(d, _)
             if self.env.ty_info(*d).is_some_and(|i| i.kind == Kind::Handle));
         let is_text = self.prim(ty) == Some(Prim::String);
+        // A host read of [UInt8] leaves raw bytes in the task's frame.
+        let is_bytes =
+            matches!(self.env.types.get(ty), Ty::Array(e) if self.prim(*e) == Some(Prim::UInt8));
         let mut host_branch: Vec<Instr> = Vec::new();
         if repr != Repr::Void {
-            if is_handle || is_text {
+            if is_handle || is_text || is_bytes {
                 f.b.get(tl);
                 f.b.load(Mem::I32, T_FLAGS);
                 f.b.i32(HOST_OP);
@@ -886,7 +889,7 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.load(Mem::I64, T_RESULT);
                     f.b.op(Op::I32WrapI64);
                     self.new_handle(f, ty);
-                } else {
+                } else if is_text {
                     // The bytes read are in the buffer; its length is now known.
                     let buf = f.b.local(I32);
                     f.b.get(tl);
@@ -898,6 +901,21 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.load(Mem::I32, T_RESULT);
                     f.b.store(Mem::I32, varde_rt::layout::STR_LEN);
                     f.b.get(buf);
+                } else {
+                    // Raw bytes: copy them into an array while the task still
+                    // owns the frame. The task frees the frame afterwards.
+                    let buf = f.b.local(I32);
+                    f.b.get(tl);
+                    f.b.load(Mem::I32, T_FRAME);
+                    f.b.set(buf);
+                    let n = f.b.local(I32);
+                    f.b.get(tl);
+                    f.b.load(Mem::I64, T_RESULT);
+                    f.b.op(Op::I32WrapI64);
+                    f.b.set(n);
+                    f.b.get(buf);
+                    f.b.get(n);
+                    f.b.call(self.rt.bytes_unpack);
                 }
                 host_branch = f.b.close();
                 f.b.open();
@@ -915,7 +933,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(p);
                 f.b.call(self.rt.retain);
             }
-            if is_handle || is_text {
+            if is_handle || is_text || is_bytes {
                 let els = f.b.close();
                 f.b.emit(Instr::If(BlockType::Value(I32), host_branch, els));
             }
