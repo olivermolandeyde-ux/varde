@@ -631,3 +631,13 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Språkserveren.** Hover viser signaturen fra kilden (`fn hils(navn: String) -> String`) eller typen til en variabel. `prepareRename` og `rename` gir endringer for alle bruk i dokumentet, men bare når hvert treff løser til samme deklarasjon; ellers avvises omdøpingen. Fullføring etter `.` viser medlemmene til mottakerens deklarerte type når annotasjonen er et enkelt navn. Fire nye tester går gjennom en ekte `varde lsp`-prosess, med UTF-16-posisjoner som før.
 
 **x86-64.** Ingen kodeendring. D66 skriver ned kostnaden og en måleplan; benchmarkgaten er urørt.
+
+## 2026-11-17 – V8.2: closure-identitet
+
+**Problemet.** En closure er en heap-blokk med tabellindeksen i `HEADER`, og tabellen er en posisjon, ikke en identitet. V8.1 krevde likt funksjonsantall og lik tabellengde, men to funksjoner med samme signatur kunne bytte plass uten at noen av delene endret seg. Da kalte en bevart closure feil funksjon, og med ulikt fangstoppsett kunne den lese feil offset. Analysen av A–D står i D67 og `docs/milestones/v8.2.md`.
+
+**Løsningen.** Hver tabellplass får et fingeravtrykk av fangstoppsettet (`layout`) og koden (`code`), pluss `transient` for closures bygget i en `vis`-blokk. Metadata ligger i custom-seksjonen `varde.closures`, 24 byte per plass. Dekoderen tar nå vare på custom sections (spesifikasjonen tillater dem hvor som helst), og `Instance::custom_section` gir verten payloaden. `App::reload` krever lik tabellengde og likt fingeravtrykk for hver plass som var en ikke-transient closure; transiente behandlere hoppes over fordi `render` lager nye.
+
+**Fellen på veien.** Første forsøk la tabellen i et data-segment og eksporterte adressen. Det så riktig ut, men allokatoren får heapstarten fastsatt under loweringen, før tabellen finnes. Tabellen havnet dermed inne i heapen, og første `alloc` overskrev den. Testen `changed_view_keeps_the_count` avslørte det: gammel modul leste en heap-blokk der tabellen skulle ligge. Custom section løser det uten å røre minnelayouten.
+
+**Bevis.** Ti tester i `crates/varde-cli/tests/hot_reload.rs`: tekstendring beholder tilstand, closure i tilstand virker etter redigert visning, fem reloads på rad, endret closure-kropp avvises, byttede closures avvises, fjernet closure avvises, ny closure avvises, annet dataoppsett avvises, ventende arbeid avvises, og endret hendelsesbehandler er lov og virker. `just check` og hele `just ci` kjøres etter dokumentasjonen; resultatet står i rapporten.

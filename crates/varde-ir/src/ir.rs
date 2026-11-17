@@ -171,6 +171,37 @@ pub struct Func {
     pub export: Option<String>,
 }
 
+impl Func {
+    /// A fingerprint of the function's instructions, for the hot reload
+    /// check (V8.2). It is not a cryptographic hash: it only has to change
+    /// when the code changes, and to be the same for the same IR.
+    pub fn fingerprint(&self) -> u64 {
+        fingerprint_bytes(format!("{:?}", self.body).as_bytes())
+    }
+}
+
+/// What the runtime check needs to know about one closure table slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ClosureEntry {
+    /// Fingerprint of the captured environment and calling convention.
+    pub layout: u64,
+    /// Fingerprint of the function's instructions.
+    pub code: u64,
+    /// A handler built inside a `vis` block: it is recreated by every
+    /// `render`, so a reload may change it without migrating state.
+    pub transient: bool,
+}
+
+/// FNV-1a 64 over bytes; cheap and deterministic.
+pub fn fingerprint_bytes(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Import {
     pub module: String,
@@ -196,6 +227,9 @@ pub struct Module {
     /// Functions reachable by `CallIndirect`; the table index is the
     /// position here.
     pub table: Vec<FuncId>,
+    /// What each table slot holds, for the closure check (V8.2). Parallel
+    /// to `table`; a default entry means "not a closure".
+    pub closures: Vec<ClosureEntry>,
     /// Bytes placed in memory at `DATA_BASE` (string literals and such).
     pub data: Vec<u8>,
     /// Pages of memory at start (64 KiB each).
@@ -243,8 +277,36 @@ impl Module {
             Some(i) => i as u32,
             None => {
                 self.table.push(f);
+                self.closures.push(ClosureEntry::default());
                 self.table.len() as u32 - 1
             }
         }
+    }
+
+    /// Records that a table slot holds a closure with this layout and code.
+    pub fn mark_closure(&mut self, slot: u32, entry: ClosureEntry) {
+        if let Some(at) = self.closures.get_mut(slot as usize) {
+            *at = entry;
+        }
+    }
+
+    /// The closure table as the payload of the `varde.closures` custom
+    /// section (V8.2): one 24-byte entry per table slot. It cannot live in
+    /// linear memory, because the allocator's heap base is fixed before the
+    /// table is known and would overwrite it.
+    pub fn closure_table_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.table.len() * 24);
+        for slot in 0..self.table.len() {
+            let entry = self.closures.get(slot).copied().unwrap_or_default();
+            let (layout, code) = if entry.layout == 0 && entry.code == 0 {
+                (0, 0)
+            } else {
+                (entry.layout | 1, entry.code | 1)
+            };
+            bytes.extend_from_slice(&layout.to_le_bytes());
+            bytes.extend_from_slice(&code.to_le_bytes());
+            bytes.extend_from_slice(&u64::from(entry.transient).to_le_bytes());
+        }
+        bytes
     }
 }

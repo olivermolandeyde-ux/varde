@@ -63,3 +63,5 @@ Alle seks oppgavene er ferdige, `just ci` er grønn, og arbeidet er merget til `
 - [x] 6. Rapport, STATE, journal, `just ci`, merge og tagg `v8.1`
 
 Bevis: `crates/varde-wasm/tests/owned.rs`, `crates/varde-cli/tests/ownership.rs`, de to nye testene i `hot_reload.rs`, to nye i `pkg.rs` og fire nye i `lsp.rs`. Rapporten er `docs/reports/v8-hardening.md`.
+
+Etterfølger: `docs/milestones/v8.2.md` løste den siste closure-begrensningen med et fingeravtrykk per tabellplass i en custom section (D67). Taggen `v8.2` merker den runden; denne milepælen er uendret.

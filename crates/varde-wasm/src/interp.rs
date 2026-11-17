@@ -508,6 +508,15 @@ impl<'m> Instance<'m> {
         self.data_end
     }
 
+    /// A custom section's payload, by name (the V8.2 closure table).
+    pub fn custom_section(&self, name: &str) -> Option<&[u8]> {
+        self.module
+            .custom
+            .iter()
+            .find(|section| section.name == name)
+            .map(|section| section.data)
+    }
+
     /// Replaces every global; returns false when the counts differ.
     pub fn set_globals(&mut self, values: &[Value]) -> bool {
         if values.len() != self.globals.len() {

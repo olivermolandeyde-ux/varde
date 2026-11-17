@@ -5798,18 +5798,37 @@ impl<'a> Lowerer<'_, 'a> {
             let repr = self.repr(ft.ret);
             self.return_from(&mut g, repr);
         }
-        let id = if is_async {
+        // What a preserved closure needs to be safe across a reload: the
+        // environment it reads and the code it runs. A handler built inside
+        // a `vis` block is transient, because `render` recreates it.
+        let layout = crate::ir::fingerprint_bytes(
+            format!("{params:?}|{results:?}|{n}|{ptr_slots:?}|{is_async}").as_bytes(),
+        );
+        let transient = f.view.is_some();
+        let (id, code) = if is_async {
             let (step, slots) = asyn::to_frame(g.b.finish("closure_step", None));
+            let code = step.fingerprint();
             let step_id = self.m.add_func(step);
             let body_index = self.m.table_index(step_id) as i32;
             // What callers call: the arguments and the block, giving the task.
             let retain = vec![params.len() - 1];
             let start = self.async_start("closure", &params, slots, body_index, &retain);
-            self.m.add_func(start)
+            (self.m.add_func(start), code)
         } else {
-            self.m.add_func(g.b.finish("closure", None))
+            let func = g.b.finish("closure", None);
+            let code = func.fingerprint();
+            (self.m.add_func(func), code)
         };
-        let index = self.m.table_index(id) as i32;
+        let slot = self.m.table_index(id);
+        self.m.mark_closure(
+            slot,
+            crate::ir::ClosureEntry {
+                layout,
+                code,
+                transient,
+            },
+        );
+        let index = slot as i32;
         // Build the value.
         f.b.i32(SLOT as i32 * (n as i32 + 1));
         f.b.i32(drop);
