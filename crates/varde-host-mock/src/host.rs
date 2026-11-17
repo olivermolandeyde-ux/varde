@@ -748,6 +748,53 @@ impl App {
         self.call0("start")
     }
 
+    /// Replaces the app's code while keeping its state (V8, D64).
+    ///
+    /// The new module must store the same static data, have the same number
+    /// of globals and the same memory size, so that its heap lines up with
+    /// the old one byte for byte. Pending host operations block a reload:
+    /// their closures belong to the old code.
+    pub fn reload(&mut self, wasm: &[u8]) -> R<()> {
+        if !self.state.pending.is_empty() {
+            return Err("reload while a host operation is pending".into());
+        }
+        let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
+        let mut new = Instance::load(bytes, crate::FUEL).map_err(|e| match e {
+            LoadError::Decode(e) => format!("invalid module: {e:?}"),
+            LoadError::Invalid(e) => format!("invalid module: {e}"),
+            LoadError::Trap(t) => format!("trap: {t}"),
+        })?;
+        if new.export_func(varde_rt::RENDER).is_none() {
+            return Err("the new module has no 'render' export; only apps can be reloaded".into());
+        }
+        if new.data_end() != self.instance.data_end() {
+            return Err("the new module stores different static data; restart the app".into());
+        }
+        if new.globals().len() != self.instance.globals().len() {
+            return Err("the new module has a different number of globals; restart the app".into());
+        }
+        if new.memory().len() != self.instance.memory().len() {
+            return Err("the new module has a different memory size; restart the app".into());
+        }
+        let start = self.instance.data_end();
+        let len = self.instance.memory().len();
+        let heap = self
+            .instance
+            .memory()
+            .read(start, len - start)
+            .map_err(|e| format!("{e}"))?
+            .to_vec();
+        let globals = self.instance.globals().to_vec();
+        new.memory_mut()
+            .write(start, &heap)
+            .map_err(|e| format!("{e}"))?;
+        new.set_globals(&globals);
+        new.invoke(&mut self.state, varde_rt::RENDER, &[])
+            .map_err(|t| format!("trap: {t}"))?;
+        self.instance = new;
+        Ok(())
+    }
+
     /// Everything the app logged (with `print` or a `Log` handle).
     pub fn log(&self) -> &str {
         &self.state.log

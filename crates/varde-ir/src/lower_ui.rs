@@ -844,7 +844,11 @@ impl<'a> Lowerer<'_, 'a> {
         f.view = None;
         f.b.i32(UI_HANDLE);
         self.call_host(&mut f, "ui_commit");
-        *self.m.func_mut(render) = f.b.finish("render", None);
+        // The host calls `render` after a hot reload: it draws again from the
+        // state that survived, without running the app's initialisation.
+        let mut built = f.b.finish("render", None);
+        built.export = Some(varde_rt::RENDER.to_string());
+        *self.m.func_mut(render) = built;
 
         // start(): make the app, draw the first picture.
         let mut f = Self::scratch(&[], &[]);

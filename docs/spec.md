@@ -423,7 +423,7 @@ komponent Rad(tittel: String, verdi: Int) {
 
 **Children and events.** `Innhold` is the standard-library type of a view block: a closure whose body follows the rules of `vis`. A component whose last parameter has the type `Innhold` takes a trailing view block (`Kolonne { ... }`). A component whose last parameter is a function type takes a trailing event closure (`Knapp("Øk") { ... }`).
 
-**Rendering.** The view tree is sent to the host through the UI part of the contract. The host owns layout, drawing and input; it sends events back, the app runs the closure, state changes, and the affected part of the tree is sent again. State lives outside the view code, which is what makes hot reload possible without losing it (V8).
+**Rendering.** The view tree is sent to the host through the UI part of the contract. The host owns layout, drawing and input; it sends events back, the app runs the closure, state changes, and the affected part of the tree is sent again. State lives outside the view code, which is what makes hot reload possible without losing it. Every app exports `render`, which draws the whole tree again from the current state without initialising it; the host calls it after loading new code (V8).
 
 ## 10. Services
 
@@ -479,7 +479,13 @@ fn intern() -> Int { 42 }
 
 **Entry points.** A package that is a program has exactly one entry: either `fn main()` (tools and tests; it runs and the program ends) or one `app` (it starts and then reacts to events). A package may also declare any number of services; each is started by Tindr when someone who `uses` it first sends a message. A package with none of these is a library.
 
-Declarations are visible inside their package by default. `pub` makes them visible to other packages. Imports may not form cycles between packages (cycles between modules of one package are fine). Dependencies and their exact versions are fixed in `varde.lock` (V8).
+Declarations are visible inside their package by default. `pub` makes them visible to other packages. Imports may not form cycles between packages (cycles between modules of one package are fine).
+
+**The lock file.** `varde pkg` writes `varde.lock` next to the source. It records the host-contract version, the source file name and three FNV-1a 64 fingerprints: of the source, of the manifest and of the module. The fingerprints are a cheap way to see whether an input changed; they are not cryptographic. Exact dependency versions are not resolved yet, because a package with imports from another package is not compiled until later; the field is reserved for that (see `docs/STUBS.md`).
+
+**The package.** A `.tindrapp` starts with `VARDEPKG` (eight ASCII bytes), then one format byte (`1`), then the manifest length as a 32-bit little-endian number, then the manifest as UTF-8 JSON, then the WebAssembly module. A reader must reject an unknown magic, an unknown format and a length that runs past the end.
+
+**The manifest.** `format` is `1`; `contract` is the host-contract version; `name` and `kind` (`app` or `service`) name the unit; `window` says whether handle 2 is the UI; `log` is always true; `uses` lists the `uses` lines in source order with `name`, `type` and the `handle` number the host must give them (3, 4, … for an app, 2, 3, … for a service); `restart` is the source text of a service's restart policy or `null`; `module` is the file name Tindr should give the module inside the package.
 
 ## 12. Error handling
 
@@ -791,7 +797,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 ## 15. Compilation model
 
 - One package compiles to one WebAssembly module (`.wasm`). An app package is a `.tindrapp`: the module plus a manifest generated from the `uses` lines.
-- The module imports host functions from the module `tindr` and exports `memory` and its entry points. The exact ABI is `docs/tindr-api.md`.
+- The module imports host functions from the module `tindr` and exports `memory` and its entry points. Apps also export `render` (D64). The exact ABI is `docs/tindr-api.md`.
 - Tindr validates the module and translates it to machine code ahead of time (`varde-aot`). Memory access is bounds-checked and the stack is limited, so a module cannot reach outside its sandbox whatever the compiler did.
 - Compilation is designed to be fast: one pass per stage, no global inference (signatures are explicit), generics by monomorphisation, and files of a package can be parsed in parallel.
 

@@ -339,6 +339,8 @@ pub struct Instance<'m> {
     frames: Vec<Frame>,
     /// Where the last instruction ran, for error messages and debugging.
     pos: (u32, usize),
+    /// The end of the module's data segments: heap objects start here.
+    data_end: usize,
 }
 
 impl<'m> Instance<'m> {
@@ -383,10 +385,12 @@ impl<'m> Instance<'m> {
             }
         }
 
+        let mut data_end = 0;
         for data in &module.data {
             let base = const_eval(&data.offset, &globals)?;
             let base = base.as_i32().ok_or(Trap::TypeMismatch)? as u32 as usize;
             memory.write(base, data.bytes)?;
+            data_end = data_end.max(base + data.bytes.len());
         }
 
         let bodies = module.codes.iter().map(compile).collect();
@@ -405,6 +409,7 @@ impl<'m> Instance<'m> {
             ctrl: Vec::new(),
             frames: Vec::new(),
             pos: (0, 0),
+            data_end,
         })
     }
 
@@ -433,6 +438,20 @@ impl<'m> Instance<'m> {
 
     pub fn globals(&self) -> &[Value] {
         &self.globals
+    }
+
+    /// The end of the module's data segments: heap objects start here.
+    pub fn data_end(&self) -> usize {
+        self.data_end
+    }
+
+    /// Replaces every global; returns false when the counts differ.
+    pub fn set_globals(&mut self, values: &[Value]) -> bool {
+        if values.len() != self.globals.len() {
+            return false;
+        }
+        self.globals.clone_from_slice(values);
+        true
     }
 
     pub fn set_fuel(&mut self, fuel: u64) {

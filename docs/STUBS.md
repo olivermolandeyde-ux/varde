@@ -18,7 +18,7 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `Float32` skrives med f64-utvidelsen (0.100000001490116), ikke kortest mulige (D24 sier ikke noe annet) | `varde-ir/src/rt.rs` | V5 |
 | `==` på tupler avvises av typesjekken (tupler er ikke `Equatable`) | `varde-types` | V5 |
 | `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
-| `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke | `varde-types` | V8 (pakker) |
+| `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke. `varde pkg` pakker derfor én fil, og `varde.lock` har ingen avhengighetsgraf | `varde-types` | V9 (pakker) |
 | `Camera`, `Microphone`, `VideoStream` og `AudioStream` har typer og står i kontrakten (`api/media.vapi`), men ingen metode er koblet til | `std/`, `varde-ir` | V6 (media) |
 | Generiske protokoller (`Sequence<Element>`) sjekkes ikke for krav; `for` virker bare over lister, ordbøker, strenger og områder | `varde-types` | V5 |
 | `comptime` sjekkes for renhet bare for `print` og `spawn`; selve kjøringen ved kompilering finnes ikke | `varde-types` | V4 |
@@ -69,3 +69,11 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 - **Mange argumenter:** flere enn seks resultater i ett kall avvises. På ARM64 går den sjuende og senere argumentet av hver klasse på stakken (D61), mens x86-64 fortsatt legger alle argumentene der – porten til samme kallkonvensjon gjenstår
 - **Vekst:** `memory.grow` krever at verten installerer en vekstkrok i instansord 7 (D52). Uten den får modulen -1, så en modul som vokser minnet trenger en vert som støtter det
 - **Ytelse, ikke riktighet:** flyttall går via rammen med to skrapregistre (D50); hver operasjon koster to `movsd` ekstra. En allokator med SSE-registre er optimalisering for senere
+
+## V8 – verktøy
+- **`varde pkg` pakker én fil.** `import` fra en annen pakke kompileres ikke ennå, så manifestet beskriver én enhet og `varde.lock` har ingen avhengighetsgraf. Neste steg er å løse opp `import`-stiene, kompilere hver pakke for seg og skrive modulene og avhengighetene inn i låsefilen.
+- **Hot reload krever lik datalayout.** `App::reload` avviser en modul der data-segmentene slutter på et annet offset, der antallet globale verdier er ulikt, eller der minnet har en annen størrelse. En lengre tekststreng flytter heapen og gir dermed avslag; appen må startes på nytt. Å migrere tilstanden til en ny layout er ikke gjort.
+- **Gamle closures etter reload.** Heapen beholdes, og en closure-blokk kan inneholde en funksjonsindeks eller en tabellindeks fra den gamle modulen. Etter at `render` har registrert nye hendelser, er de synlige lukningene nye, men tilstand som selv er en closure er ikke migrert. Dette er ikke testet; det står som en kjent grense i rapporten.
+- **Språkserveren synkroniserer fullt og er ikke typebevisst.** `change: 1` sender hele teksten ved hver endring. Fullføring kjenner skop, men ikke typer, så medlemmer etter `.` filtreres ikke; gå-til-definisjon på et felt gjennom en verdi går til feltdeklarasjonen bare når navnet er entydig i filen. Om døping, hover, semantiske tokens og kodehandlinger mangler.
+- **Fullføring viser hele filens deklarasjoner i skop**, ikke bare dem som er synlige gjennom moduler. Importerte navn vises som modulnavn, ikke som medlemmer.
+- **x86-64-kallkonvensjonen** er fortsatt stakkbasert (D61 gjelder ARM64), som før V8.

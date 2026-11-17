@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Varde runtime support shared by the compiler, the host mock and Tindr.
 //!
-//! V0 holds only the ABI constants of contract 0.5 (see `docs/tindr-api.md`).
+//! Holds the ABI constants of contract 0.6 (see `docs/tindr-api.md`).
 #![no_std]
 
 /// Version of the host contract this crate describes.
-pub const CONTRACT_VERSION: &str = "0.5";
+pub const CONTRACT_VERSION: &str = "0.6";
 /// Import module name of every Tindr host function.
 pub const HOST_MODULE: &str = "tindr";
 /// `log_write(handle: i32, ptr: i32, len: i32)`: write one UTF-8 line to a log.
@@ -14,6 +14,9 @@ pub const LOG_WRITE: &str = "log_write";
 pub const LOG_HANDLE: i32 = 1;
 /// Exported entry function, `() -> ()`.
 pub const ENTRY: &str = "main";
+/// Exported by every app: draws the view tree again from the current state.
+/// The host calls it after a hot reload (V8, D64).
+pub const RENDER: &str = "render";
 /// Exported linear memory.
 pub const MEMORY: &str = "memory";
 

@@ -15,8 +15,6 @@ varde-types.workspace = true
 varde-ir.workspace = true
 varde-wasmgen.workspace = true
 varde-host-mock.workspace = true
-
-[dev-dependencies]
 varde-rt.workspace = true
 
 [[bin]]

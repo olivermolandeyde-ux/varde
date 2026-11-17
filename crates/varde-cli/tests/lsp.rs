@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: Apache-2.0
+//! V8: completion, definition and diagnostics through a real `varde lsp`.
+
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use varde_cli::json::Json;
+
+const VARDE: &str = env!("CARGO_BIN_EXE_varde");
+const URI: &str = "file:///tmp/varde-lsp-test.varde";
+
+fn frame(message: String) -> String {
+    format!("Content-Length: {}\r\n\r\n{}", message.len(), message)
+}
+
+fn request(id: i64, method: &str, params: Json) -> String {
+    Json::Obj(vec![
+        ("jsonrpc".into(), Json::from("2.0")),
+        ("id".into(), Json::from(id)),
+        ("method".into(), Json::from(method)),
+        ("params".into(), params),
+    ])
+    .write()
+}
+
+fn notification(method: &str, params: Json) -> String {
+    Json::Obj(vec![
+        ("jsonrpc".into(), Json::from("2.0")),
+        ("method".into(), Json::from(method)),
+        ("params".into(), params),
+    ])
+    .write()
+}
+
+fn open(text: &str) -> String {
+    notification(
+        "textDocument/didOpen",
+        Json::Obj(vec![(
+            "textDocument".into(),
+            Json::Obj(vec![
+                ("uri".into(), Json::from(URI)),
+                ("languageId".into(), Json::from("varde")),
+                ("version".into(), Json::from(1i64)),
+                ("text".into(), Json::from(text)),
+            ]),
+        )]),
+    )
+}
+
+fn change(text: &str, version: i64) -> String {
+    notification(
+        "textDocument/didChange",
+        Json::Obj(vec![
+            (
+                "textDocument".into(),
+                Json::Obj(vec![
+                    ("uri".into(), Json::from(URI)),
+                    ("version".into(), Json::from(version)),
+                ]),
+            ),
+            (
+                "contentChanges".into(),
+                Json::Arr(vec![Json::Obj(vec![("text".into(), Json::from(text))])]),
+            ),
+        ]),
+    )
+}
+
+fn at(line: i64, character: i64) -> Json {
+    Json::Obj(vec![
+        (
+            "textDocument".into(),
+            Json::Obj(vec![("uri".into(), Json::from(URI))]),
+        ),
+        (
+            "position".into(),
+            Json::Obj(vec![
+                ("line".into(), Json::from(line)),
+                ("character".into(), Json::from(character)),
+            ]),
+        ),
+    ])
+}
+
+fn run(messages: Vec<String>) -> Vec<Json> {
+    let mut child = Command::new(VARDE)
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("starts varde lsp");
+    {
+        let mut stdin = child.stdin.take().expect("stdin");
+        for message in messages {
+            stdin
+                .write_all(frame(message).as_bytes())
+                .expect("writes a message");
+        }
+    }
+    let output = child.wait_with_output().expect("the server exits");
+    assert!(
+        output.status.success(),
+        "server failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    frames(&output.stdout)
+}
+
+fn frames(bytes: &[u8]) -> Vec<Json> {
+    let mut messages = Vec::new();
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let end = rest
+            .windows(4)
+            .position(|window| window == b"\r\n\r\n")
+            .expect("a complete header");
+        let header = std::str::from_utf8(&rest[..end]).expect("UTF-8 header");
+        let length: usize = header
+            .lines()
+            .find_map(|line| line.strip_prefix("Content-Length:"))
+            .expect("Content-Length")
+            .trim()
+            .parse()
+            .expect("a number");
+        let start = end + 4;
+        let body = &rest[start..start + length];
+        messages.push(Json::parse(std::str::from_utf8(body).unwrap()).expect("valid JSON"));
+        rest = &rest[start + length..];
+    }
+    messages
+}
+
+fn response(messages: &[Json], id: i64) -> &Json {
+    messages
+        .iter()
+        .find(|message| message.get("id").and_then(Json::int) == Some(id))
+        .and_then(|message| message.get("result"))
+        .unwrap_or_else(|| panic!("no result for request {id}"))
+}
+
+fn shutdown() -> Vec<String> {
+    vec![
+        request(99, "shutdown", Json::Obj(Vec::new())),
+        notification("exit", Json::Obj(Vec::new())),
+    ]
+}
+
+const PROGRAM: &str = "fn hils(navn: String) -> String {\n    \"Hei, \\(navn)\"\n}\n\nfn main() {\n    hils(\"x\")\n}\n";
+
+#[test]
+fn initialize_offers_completion_and_definition() {
+    let mut messages = vec![request(
+        1,
+        "initialize",
+        Json::Obj(vec![("processId".into(), Json::Null)]),
+    )];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let capabilities = response(&replies, 1)
+        .get("capabilities")
+        .expect("capabilities");
+    assert_eq!(
+        capabilities
+            .get("definitionProvider")
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert!(capabilities.get("completionProvider").is_some());
+    assert_eq!(
+        capabilities
+            .get("textDocumentSync")
+            .and_then(|sync| sync.get("change"))
+            .and_then(Json::int),
+        Some(1)
+    );
+}
+
+#[test]
+fn completion_answers_from_the_file() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(PROGRAM),
+        request(2, "textDocument/completion", at(5, 6)),
+        // An empty prefix near the bottom of the file offers keywords too.
+        request(3, "textDocument/completion", at(4, 0)),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let labels = |id: i64| -> Vec<String> {
+        response(&replies, id)
+            .get("items")
+            .and_then(Json::arr)
+            .expect("items")
+            .iter()
+            .map(|item| item.get("label").and_then(Json::str).unwrap().to_string())
+            .collect()
+    };
+    let from_the_file = labels(2);
+    assert!(
+        from_the_file.contains(&"hils".to_string()),
+        "{from_the_file:?}"
+    );
+    assert!(!from_the_file.iter().any(|label| label == "let"));
+    let all = labels(3);
+    assert!(all.contains(&"return".to_string()), "{all:?}");
+    assert!(all.contains(&"hils".to_string()), "{all:?}");
+}
+
+#[test]
+fn definition_finds_the_declaration() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(PROGRAM),
+        // Inside the call to `hils`.
+        request(2, "textDocument/definition", at(5, 6)),
+        // Inside the use of the parameter `navn` in the interpolation.
+        request(3, "textDocument/definition", at(1, 13)),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let start = |id: i64| -> (i64, i64) {
+        let range = response(&replies, id).get("range").expect("a range");
+        let start = range.get("start").expect("a start");
+        (
+            start.get("line").and_then(Json::int).unwrap(),
+            start.get("character").and_then(Json::int).unwrap(),
+        )
+    };
+    assert_eq!(start(2), (0, 3));
+    assert_eq!(
+        response(&replies, 2).get("uri").and_then(Json::str),
+        Some(URI)
+    );
+    assert_eq!(start(3), (0, 8));
+}
+
+#[test]
+fn diagnostics_follow_the_text_and_count_utf16() {
+    let emoji = "fn main() { let x = \"😀\"; skriv(x) }";
+    let accented = "fn main() { let blåbær = 1; skriv(blåbær) }";
+    let fixed = "fn main() { let x = \"😀\"; print(x) }";
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(emoji),
+        change(fixed, 2),
+        change(accented, 3),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let notifications: Vec<&Json> = replies
+        .iter()
+        .filter(|message| {
+            message.get("method").and_then(Json::str) == Some("textDocument/publishDiagnostics")
+        })
+        .collect();
+    assert_eq!(notifications.len(), 3, "one publish per change");
+    let diagnostics = |index: usize| -> Vec<&Json> {
+        notifications[index]
+            .get("params")
+            .and_then(|params| params.get("diagnostics"))
+            .and_then(Json::arr)
+            .expect("diagnostics")
+            .iter()
+            .collect()
+    };
+    let first = diagnostics(0);
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].get("code").and_then(Json::str), Some("E1042"));
+    assert_eq!(
+        first[0]
+            .get("range")
+            .and_then(|range| range.get("start"))
+            .and_then(|start| start.get("character"))
+            .and_then(Json::int),
+        // `fn main() { let x = "😀"; ` is 26 UTF-16 units.
+        Some(26)
+    );
+    assert!(diagnostics(1).is_empty(), "the fixed text has no errors");
+    let third = diagnostics(2);
+    assert_eq!(third.len(), 1);
+    assert_eq!(third[0].get("code").and_then(Json::str), Some("E1042"));
+    assert_eq!(
+        third[0]
+            .get("range")
+            .and_then(|range| range.get("start"))
+            .and_then(|start| start.get("character"))
+            .and_then(Json::int),
+        // `fn main() { let blåbær = 1; ` is 28 UTF-16 units.
+        Some(28)
+    );
+}

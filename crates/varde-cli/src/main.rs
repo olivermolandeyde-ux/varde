@@ -9,6 +9,8 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [-o <out.wasm>]
        varde [--lang en|no] run <file.varde>
        varde [--lang en|no] check <file.varde>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
+       varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>]
+       varde [--lang en|no] lsp
 
 VARDE_LANG=no gives Norwegian messages.";
 
@@ -47,6 +49,14 @@ fn main() -> ExitCode {
         ["run", file] => run(file, lang, unit),
         ["check", files @ ..] if !files.is_empty() => check(files, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
+        ["pkg", file] => pkg(
+            file,
+            &Path::new(file).with_extension("tindrapp"),
+            lang,
+            unit,
+        ),
+        ["pkg", file, "-o", out] => pkg(file, Path::new(out), lang, unit),
+        ["lsp"] => varde_cli::lsp::serve_stdio(lang),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -97,6 +107,25 @@ fn check(files: &[&str], lang: Lang) -> Result<(), String> {
     } else {
         Err(reports)
     }
+}
+
+/// Builds a `.tindrapp` and writes `varde.lock` next to the source.
+fn pkg(file: &str, out: &Path, lang: Lang, unit: Option<&str>) -> Result<(), String> {
+    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let wasm = varde_cli::compile_unit(&src, unit).map_err(|errors| {
+        errors
+            .iter()
+            .map(|d| d.report(file, &src, lang))
+            .collect::<Vec<_>>()
+            .join("\n")
+    })?;
+    let package = varde_cli::pkg::assemble(&src, file, &wasm, unit)?;
+    std::fs::write(out, &package.bytes).map_err(|e| format!("{}: {e}", out.display()))?;
+    let lock = Path::new(file)
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("varde.lock");
+    std::fs::write(&lock, &package.lock).map_err(|e| format!("{}: {e}", lock.display()))
 }
 
 fn fmt(args: &[&str], lang: Lang) -> Result<(), String> {
