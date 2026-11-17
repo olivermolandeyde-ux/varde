@@ -835,7 +835,7 @@ fn encode_inst(
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
         Op::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
-        Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
+        Op::TruncSat(n) => trunc_sat(asm, ctx, inst, *n),
         Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
         Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
         Op::MemorySize => {
@@ -1565,6 +1565,26 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
         _ => return Err(Unsupported::new("this conversion")),
     }
     Ok(())
+}
+
+/// A saturating truncation. `fcvtzs` and `fcvtzu` answer zero for a NaN and
+/// clamp at the ends of the destination, which is the whole specification.
+fn trunc_sat(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, n: u32) {
+    // 0 and 1 are the signed and unsigned i32 forms, 2 and 3 the i64 ones.
+    let kind = (n / 4) * 2 + n % 2;
+    // The first two opcodes of each group read a single, the last two a double.
+    let single = n % 4 < 2;
+    ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+    if single {
+        asm.fcvt(false, FSCRATCH, FSCRATCH);
+    }
+    match kind {
+        0 => asm.fcvtzs_w_d(SCRATCH2, FSCRATCH),
+        1 => asm.fcvtzu_w_d(SCRATCH2, FSCRATCH),
+        2 => asm.fcvtzs_x_d(SCRATCH2, FSCRATCH),
+        _ => asm.fcvtzu_x_d(SCRATCH2, FSCRATCH),
+    }
+    ctx.write(asm, inst.dst[0], SCRATCH2);
 }
 
 fn trap(asm: &mut Asm, code: u8, target: u32) {

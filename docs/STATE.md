@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** la inn de seks f32-konverteringene i begge koderne ved å utvide enkeltpresisjonen eksakt til dobbel og gjenbruke f64-grensesjekkene. Korpuset er nå 6 344 `assert_return`, 90 `assert_trap`, 3 716 hoppet over, 0 feil på begge arkitekturer
-- **Neste steg:** modullenking for de 3 716 overhoppede sakene (importer av minne, globale og funksjoner mellom moduler) og `get`-aksjoner; deretter `f32`-sammenligningene og resten av milepælens oppgaver
+- **Sist gjort:** kodet `trunc_sat` (0xFC 0–7) i begge backends — ARM64 med `fcvtzs`/`fcvtzu`, x86-64 med NaN-sjekk og klemming mot grensene — og dekket alle åtte opkodene med `saturating_truncation_clamps_instead_of_trapping`. Fant samtidig at `conversions.wast` også mangler `wrap_i64`, `extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene
+- **Neste steg:** `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og `i32/i64.extend8_s`/`extend16_s` (0xC0–0xC3) i begge koderne, så `conversions.wast` (593 asserts) kommer med; deretter modullenking for resten av de overhoppede sakene
 - **Blokkert:** ingenting
 
 ## Husk

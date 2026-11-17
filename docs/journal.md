@@ -462,3 +462,11 @@ Jakten på skiftene endte et annet sted enn antatt. IR-en til korpusets `shl` er
 `i32.trunc_f32_s/u`, `i64.trunc_f32_s/u`, `i32.reinterpret_f32` og `f32.reinterpret_i32` manglet i begge koderne. Fordi en f32 utvides eksakt til en f64, leses enkeltpresisjonen inn og utvides (`cvtss2sd` på x86-64, `fcvt` til dobbel på ARM64) før den går gjennom de samme grensesjekkene og den samme konverteringen som f64-variantene; bare opkoden normaliseres først. Reinterpret er bitflytting i den lave halvdelen (`movd` på x86-64, `fmov Wd, Sn` / `fmov Sd, Wn` på ARM64).
 
 `f32.wast` gir nå 2 500 `assert_return` og 0 feil på begge arkitekturer. Hele korpuset er 6 344 `assert_return`, 90 `assert_trap`, 3 716 hoppet over og 0 feil, mot 6 276/90/3 785 før.
+
+### Mettende trunkering, og hva som egentlig holder `conversions.wast` tilbake
+
+`Op::TruncSat` fantes i IR-en, men begge koderne avviste den. ARM64 gjør hele jobben nativt: `fcvtzs`/`fcvtzu` svarer 0 for NaN og klemmer ved endene av målbredden, akkurat som spesifikasjonen. x86-64 har ingen slik instruksjon, så `trunc_sat` sjekker NaN med en uordnet `ucomisd` (gir 0), sammenligner mot grensene i dobbel presisjon og klemmer til `INT_MAX`/`INT_MIN`/`UINT_MAX`/0 før den konverterer; den øvre halvdelen av `u64` går via fratrekk av 2^63 og xor av fortegnsbiten, slik f64-varianten allerede gjorde. `saturating_truncation_clamps_instead_of_trapping` prøver alle åtte opkodene med 2,5, NaN, +uendelig og -uendelig.
+
+Opkodefordelingen kostet to forsøk: `single` er `n % 4 < 2` og typen er `(n / 4) * 2 + n % 2`, ikke `n % 2` og `n / 2`. Testen fanget begge.
+
+`conversions.wast` er likevel fortsatt overhoppet, og grunnen er en annen enn antatt: modulen bruker også `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3), som ingen av koderne har. Det står i `docs/STUBS.md` og er neste steg.

@@ -2287,4 +2287,100 @@ mod tests {
         };
         assert_eq!(run_program(&program, &[i32::MIN as u64, -1i64 as u64]), 0);
     }
+
+    #[test]
+    fn saturating_truncation_clamps_instead_of_trapping() {
+        // Each row is: opcode, result width, input bits for 2.5, NaN, +inf and
+        // -inf, then the four answers the specification asks for.
+        const F64_2_5: u64 = 0x4004_0000_0000_0000;
+        const F64_NAN: u64 = 0x7FF8_0000_0000_0000;
+        const F64_INF: u64 = 0x7FF0_0000_0000_0000;
+        const F64_NEG_INF: u64 = 0xFFF0_0000_0000_0000;
+        const F32_2_5: u64 = 0x4020_0000;
+        const F32_NAN: u64 = 0x7FC0_0000;
+        const F32_INF: u64 = 0x7F80_0000;
+        const F32_NEG_INF: u64 = 0xFF80_0000;
+        type Row = (u32, ValType, ValType, [u64; 4], [u64; 4]);
+        let rows: [Row; 8] = [
+            (
+                0,
+                ValType::F32,
+                ValType::I32,
+                [F32_2_5, F32_NAN, F32_INF, F32_NEG_INF],
+                [2, 0, 0x7FFF_FFFF, 0x8000_0000],
+            ),
+            (
+                1,
+                ValType::F32,
+                ValType::I32,
+                [F32_2_5, F32_NAN, F32_INF, F32_NEG_INF],
+                [2, 0, 0xFFFF_FFFF, 0],
+            ),
+            (
+                2,
+                ValType::F64,
+                ValType::I32,
+                [F64_2_5, F64_NAN, F64_INF, F64_NEG_INF],
+                [2, 0, 0x7FFF_FFFF, 0x8000_0000],
+            ),
+            (
+                3,
+                ValType::F64,
+                ValType::I32,
+                [F64_2_5, F64_NAN, F64_INF, F64_NEG_INF],
+                [2, 0, 0xFFFF_FFFF, 0],
+            ),
+            (
+                4,
+                ValType::F32,
+                ValType::I64,
+                [F32_2_5, F32_NAN, F32_INF, F32_NEG_INF],
+                [2, 0, i64::MAX as u64, i64::MIN as u64],
+            ),
+            (
+                5,
+                ValType::F32,
+                ValType::I64,
+                [F32_2_5, F32_NAN, F32_INF, F32_NEG_INF],
+                [2, 0, u64::MAX, 0],
+            ),
+            (
+                6,
+                ValType::F64,
+                ValType::I64,
+                [F64_2_5, F64_NAN, F64_INF, F64_NEG_INF],
+                [2, 0, i64::MAX as u64, i64::MIN as u64],
+            ),
+            (
+                7,
+                ValType::F64,
+                ValType::I64,
+                [F64_2_5, F64_NAN, F64_INF, F64_NEG_INF],
+                [2, 0, u64::MAX, 0],
+            ),
+        ];
+        for (op, from, to, inputs, wants) in rows {
+            for (input, want) in inputs.iter().zip(&wants) {
+                let program = Program {
+                    functions: vec![function(
+                        0,
+                        vec![from],
+                        vec![to],
+                        vec![Inst {
+                            op: Op::TruncSat(op),
+                            src: vec![Reg(0)],
+                            dst: vec![Reg(1)],
+                            dst_ty: vec![to],
+                        }],
+                        1,
+                    )],
+                };
+                assert_eq!(
+                    run_program(&program, &[*input]),
+                    *want,
+                    "opcode {op} on {input:#x}"
+                );
+            }
+        }
+    }
 }

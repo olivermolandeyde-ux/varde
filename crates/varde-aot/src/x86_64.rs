@@ -912,7 +912,7 @@ fn encode_inst(
         }
         Op::Call(index) => encode_call(asm, ctx, inst, *index, imports)?,
         Op::Unreachable => trap(asm, TRAP_UNREACHABLE, ctx.trap),
-        Op::TruncSat(_) => return Err(Unsupported::new("a saturating truncation")),
+        Op::TruncSat(n) => trunc_sat(asm, ctx, inst, *n),
         Op::Load(op, mem) => encode_load(asm, ctx, inst, *op, mem)?,
         Op::Store(op, mem) => encode_store(asm, ctx, inst, *op, mem)?,
         Op::MemorySize => {
@@ -1249,6 +1249,92 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
         _ => return Err(Unsupported::new("this conversion")),
     }
     Ok(())
+}
+
+/// A saturating truncation: a NaN becomes zero and out-of-range values clamp
+/// to the ends of the destination instead of trapping.
+fn trunc_sat(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, n: u32) {
+    // 0 and 1 are the signed and unsigned i32 forms, 2 and 3 the i64 ones.
+    let kind = (n / 4) * 2 + n % 2;
+    // The first two opcodes of each group read a single, the last two a double.
+    let single = n % 4 < 2;
+    let bound = |asm: &mut Asm, bits: u64| {
+        asm.mov_imm(RCX, bits as i64, true);
+        asm.movq_xmm_gpr(XMM_B, RCX);
+    };
+    ctx.read_float(asm, inst.src[0], XMM_A);
+    if single {
+        asm.cvtss2sd(XMM_A, XMM_A);
+    }
+    let done = asm.label();
+    // An unordered compare means a NaN, which the specification reads as 0.
+    asm.ucomisd(XMM_A, XMM_A);
+    let ordered = asm.label();
+    asm.jcc_label(0xB, ordered); // JNP
+    asm.alu(0x31, RAX, RAX, false);
+    asm.jmp_label(done);
+    asm.place(ordered);
+    let (upper, lower, high, low, wide) = match kind {
+        0 => (
+            0x41E0_0000_0000_0000,
+            0xC1E0_0000_0000_0000,
+            0x7FFF_FFFF,
+            0x8000_0000,
+            false,
+        ),
+        1 => (
+            0x41F0_0000_0000_0000,
+            0xBFF0_0000_0000_0000,
+            0xFFFF_FFFF,
+            0,
+            false,
+        ),
+        2 => (
+            0x43E0_0000_0000_0000,
+            0xC3E0_0000_0000_0000,
+            i64::MAX as u64,
+            i64::MIN as u64,
+            true,
+        ),
+        _ => (
+            0x43F0_0000_0000_0000,
+            0xBFF0_0000_0000_0000,
+            u64::MAX,
+            0,
+            true,
+        ),
+    };
+    bound(asm, upper);
+    asm.ucomisd(XMM_A, XMM_B);
+    let below = asm.label();
+    asm.jcc_label(0x2, below); // JB: the value is below the upper bound
+    asm.mov_imm(RAX, high as i64, wide);
+    asm.jmp_label(done);
+    asm.place(below);
+    bound(asm, lower);
+    asm.ucomisd(XMM_B, XMM_A);
+    let inside = asm.label();
+    asm.jcc_label(0x2, inside); // JB: the lower bound is below the value
+    asm.mov_imm(RAX, low as i64, wide);
+    asm.jmp_label(done);
+    asm.place(inside);
+    // The top half of the unsigned 64-bit range converts only after the sign
+    // bit has been taken out, because the instruction converts signed.
+    if kind == 3 {
+        bound(asm, 0x43E0_0000_0000_0000);
+        asm.ucomisd(XMM_A, XMM_B);
+        let small = asm.label();
+        asm.jcc_label(0x2, small);
+        asm.sd(0x5C, XMM_A, XMM_B);
+        asm.cvttsd2si(RAX, XMM_A, true);
+        asm.mov_imm(RCX, i64::MIN, true);
+        asm.alu(0x31, RAX, RCX, true);
+        asm.jmp_label(done);
+        asm.place(small);
+    }
+    asm.cvttsd2si(RAX, XMM_A, kind == 1 || kind >= 2);
+    asm.place(done);
+    ctx.write(asm, inst.dst[0], RAX);
 }
 
 /// `setcc cc` masked with "ordered", which is what `eq`, `lt` and `le` need:

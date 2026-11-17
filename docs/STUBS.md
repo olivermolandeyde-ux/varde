@@ -44,6 +44,7 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
   - stegbudsjettet i emulatoren er hevet fra 2 til 40 millioner, siden rekursive programmer kjører uoptimalisert kode.
 
 ## V7 – spec-korpuset (oppgave 8, under arbeid)
+- **Mangler i konverteringene:** `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3) er ikke kodet. `conversions.wast` har alle sammen i samme modul, så hele fila (593 asserts) hoppes over til de finnes; `trunc_sat` er kodet og dekket av `saturating_truncation_clamps_instead_of_trapping`.
 - **Rettet: f32-konverteringene** (`i32/i64.trunc_f32_s/u`, `i32.reinterpret_f32`, `f32.reinterpret_i32`) er kodet i begge backends; `f32.wast` gir 2 500 `assert_return` og 0 feil.
 - **Rettet: skift, rotasjoner og `rem_s` ved overløp.** Skiftfeilene satt i emulatoren, ikke i kodegenereringen: `shift()` masket telleren med seks bit også for 32-bits operander (maskinvaren bruker fem), og `rol`/`ror` roterte i 64 bit uten å holde seg innenfor operandbredden. `rem_s(MIN, -1)` feller ikke lenger, men deler på 1 og får 0. Hele korpuset går nå grønt på begge arkitekturer: 6 276 `assert_return` og 90 `assert_trap`.
 - **Moduler med importer hoppes over (3 785 saker).** Korpuset lenker minne, globale og funksjoner fra en tidligere modul i samme `.wast`-fil, mens driveren instansierer én modul om gangen. Derfor gir den 5 538 `assert_return` og 70 `assert_trap` mot tolkens 6 870 og 157. Neste steg er å koble modulene sammen i driveren.
