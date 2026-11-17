@@ -147,3 +147,114 @@ Valg: **(a)**. Avbrytelse krever at tilstandsmaskinen kan sendes inn i feilveien
 
 ## D33 – Mock-verten
 `varde-host-mock` får en `Host` som eier modulene og simulerer klokke (testen flytter tiden), filer (temp-mappe), nett (en tabell testen fyller) og tjenester (egne instanser, drepes og startes på nytt etter `restart`-regelen). UI er et tekst-tre som testen leser og trykker på. Gammel `run` for programmer med `main` beholdes.
+
+## D41 – Hvordan x86-64 bevises uten qemu
+Maskinen er ARM64 macOS, og `qemu-user` finnes ikke (D4). Alternativer: (a) be Oliver installere qemu, (b) kjøre en egen x86-64-binær under Rosetta 2, (c) skrive vår egen x86-64-emulator for det instruksjonssettet backendene sender ut, som testverktøy, og kjøre ARM64-koden direkte på maskinen.
+Valg: **(c)**, kombinert med to ting: hver instruksjon vi sender ut sammenlignes med kjente byte-sekvenser fra manualen, og hele kjøringen sammenlignes med tolken (`varde-wasm`). Emulatoren ligger i testkoden (std er lov der), ikke i kraten, og decoder de samme bytene som den ekte prosessoren ville gjort – den er skrevet uavhengig av koderen, så en feil i én av dem ikke skjules av den andre. (a) bryter «ikke installer uoppfordret». (b) krever `x86_64-apple-darwin`-target, en egen prosess og en egen ABI, og beviser bare at Rosetta kjører binæren, ikke at kodestrengen er riktig. Svakhet: en feil som finnes i både koder og emulator kan slippe gjennom; derfor byte-testene og sammenligningen med tolken. Sier Oliver senere ja til qemu, kjøres samme korpus der i tillegg uten at noen test svekkes.
+
+## D42 – Registerfordeling: lineær skanning, 14 + 14 registre, 8-byte spillplasser
+Backendene skal ikke gjøre egen fordeling. `regalloc::allocate` gir hver virtuell register enten en fysisk register eller en plass i rammen. Valg: lineær skanning over levetidsintervaller (ikke graf-farging), fordi det er kort kode, raskt nok for V7 og lett å bevise. Intervallene er konservative: en verdi som er levende over en blokkant utvides til hele blokkene, så vi kan spille for mye, men aldri dele en register mellom to levende verdier. Når registerfilen er full, gir intervallet som slutter sist fra seg registeret (ellers går det nye intervallet til rammen).
+- 14 heltalls- og 14 flyttallsregistre er til disposisjon for backendene; resten holdes av som skrapregistre til adresser, konstanter og spilltraffikken.
+- Spillplasser er 8 byte og nummereres fra 0; rammen rundes opp til 16 byte. `FrameLayout.slots` er brukt areal, `size` er det justerte arealet.
+- `Allocation` har `regs`, `slots`, `intervals` og `types`, så backenden kan slå opp uten å regne liveness på nytt, og testene kan sjekke at to overlappende intervaller aldri får samme register.
+
+## D43 – Kallkonvensjon for x86-64 (og senere ARM64)
+Vi eier ABI-en, siden all Varde-kode kalles fra `varde-rt` og aldri fra C. Valg:
+- Argumenter pushes høyre-mot-venstre, så argument `i` ligger på `[rbp+16+8i]` i den kalte funksjonen. Enkelt å kode, ingen parallelle flyttinger ved innløpet, og samme regel for 0–6 argumenter. Flere enn seks avvises til ABI-en utvides (se `docs/STUBS.md`).
+- Resultater kommer i `rax`, `rdx`, `rcx`, `rsi`, `rdi`, `r8`; opptil seks. Kalle-siden legger dem på stakken og henter dem derfra, så ingen resultatregister kan overskrive et annet på veien til sin plass.
+- Alle allokerbare registre er *callee-saved*: prologen pusher dem funksjonen bruker, epilogen popper dem. Da kan registerfordelingen se bort fra kall, og en verdi som er levende over et kall kan aldri ødelegges. Prisen er noen push/pop per funksjon.
+- `r15` er instanspeker (`[r15]` = minnebase, globalene fra `[r15+8]`, åtte byte hver), `rbp` er rammepeker, `rax`/`rcx`/`rdx`/`r11` er skrap (divisjon, skifttelling, adresser). Det gir ni allokerbare heltallsregistre (D42 er oppdatert).
+- Blokkparametre og returverdier flyttes via stakken (push alt, pop i motsatt rekkefølge). Det koster to stack-operasjoner per kant, men fjerner enhver sykel i en parallell flytting – og en feil der ville vært lydløs.
+
+## D46 – Trap-kontrakten
+Alle feller skriver en kode i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen med den vanlige epilogen og returnerer. Hvert kallssted leser ordet og hopper til sin egen stub, så en felle forplanter seg utover som en retur, og verten leser koden etter det ytterste kallet. Kodene: 1 minne utenfor grensene, 2 `unreachable`, 3 divisjon på null, 4 heltallsoverløp (`INT_MIN / -1`), 5 stakken er brukt opp.
+Instansord 2 er stakkgrensen (0 = ingen grense). Prologen sammenligner `rsp`/`sp` med den, så løpsk rekursjon feller i stedet for å gå i vakt-siden. Globale verdier starter dermed på ord 4 (byte 32).
+Ingen fysisk register er reservert for fellekoden, så begge backendene beholder ni allokerbare heltallsregistre; prisen er én lesing og én forgrening per kallssted.
+
+## D47 – Indirekte kall
+Instansen har to ord til: 4 er adressen til kalltabellen og 5 er lengden. Hver oppføring er 16 byte – en typeindeks og en kodeadresse – og fylles av kjøretiden, som kjenner både modulens element-segmenter og hvor koden ligger. Koderen sjekker indeksen mot lengden (felle 6) og oppføringens typeindeks mot signaturen (felle 7) før den hopper til adressen. Globale verdier starter dermed på ord 6 (byte 48).
+Typeindeksen er modulens egen typeindeks, ikke en hash: begge sider av sammenligningen kommer fra samme modul, så det er nok, og det koster ingen oppslag i kjøretiden.
+
+## D48 – Instanslayout og tabell
+`varde-aot` har fått `runtime::layout`, som fyller instansen fra en validert modul: minnebase og -størrelse, stakkgrense (0 = ingen), fellekode, tabelladresse og -lengde, og globale initialverdier fra ord 6. Data-segmentene kopieres inn i minnet, og kalltabellen bygges fra element-segmentene med absolutte adresser (`code_base + offset * stride`, der stride er 1 for x86-64-byte og 4 for ARM64-ord).
+Verten eier minnet og koden og oppgir adressene; `varde-aot` tar aldri stilling til `mmap`, sider eller `malloc`. Tabellen ligger i en egen `Vec` som `Layout` holder på, så pekeren i instansen forblir gyldig så lenge layouten lever.
+
+### D49 – Flyttall på ARM64
+`f64` har fått egne registre: `d6`–`d19` er allokerbare og `d0`–`d5` er reservert for resultater, av samme grunn som `x0`–`x7` ikke er allokerbare – epilogen gjenoppretter de lagrede registrene etter at resultatene er skrevet. `d30` og `d31` er skrape.
+Flyttall går på stakken som bitmønster, 8 byte per verdi (også `f32`, når den kommer), så rammen og argumentoverføringen er den samme som for heltall. `f64.lt` og `f64.le` sammenlignes med operandene byttet om, slik at `GT`/`GE` blir falske for NaN; `eq` og `ne` virker direkte fordi `fcmp` setter `Z=0` når paret er uordnet.
+`f32` og hele x86-64-flyttall er fortsatt avvist med `Unsupported`, ikke stilltiende feilkodet.
+
+### D50 – Flyttall på x86-64
+Ingen SSE-register er allokerbar: hver flyttallverdi ligger i rammen, og hver instruksjon henter operandene inn i `xmm14` og `xmm15`. Da trengs ingen redning av SSE-registre i prologen eller epilogen, og enkeltverdier koster to `movsd` ekstra. Resultatene kommer tilbake i `xmm0`–`xmm5` og går via stakken, som heltallsresultatene.
+`abs` og `neg` gjøres med `andpd`/`xorpd` mot en maske som bygges med `mov imm64` + `movq`, så ingen konstanttabell trengs i kjøretiden. `min`/`max` er en liten grein: `ucomisd` skiller mindre, større og likt, og for likt velger `orpd` (min) eller `andpd` (max) riktig fortegn på null. Sammenligningene bruker `setcc` pluss paritetsflagget: `ucomisd` setter CF og ZF også når paret er uordnet, så `eq`, `lt` og `le` maskes med `setnp`.
+`f32` og konverteringene er fortsatt avvist med `Unsupported`.
+
+### D51 – Kall av importerte funksjoner
+Importerte funksjoner kalles gjennom en tabell hvis adresse står i instansord 6. Hver oppføring er adressen til en vanlig C-funksjon `extern "C" fn(instans: *mut u64, a0..a4: u64) -> u64`, så verten kan skrive den i Rust eller C uten omslag: x86-64 tar instansen i `rdi` og verdiene i `rsi`, `rdx`, `rcx`, `r8`, `r9`; ARM64 i `x0` og `x1`–`x5`. Resultatet kommer i `rax`/`x0`.
+Hodet vokste derfor fra seks til sju ord, og globalene flyttet fra byte 48 til 56 (kontrakt 0.4). Argumentene går via stakken begge steder, så en verdi som bor i et argumentregister ikke ødelegges før den er lest.
+Grensene er fem argumenter og ett resultat, og flyttall avvises: Varde-kontrakten bruker `i32`/`i64` og høyest én returverdi, så det dekker `api/*.vapi`. Utvides når en vertsfunksjon trenger mer.
+Emulatoren i `crates/varde-aot/tests/emu.rs` kaller ekte Rust-funksjoner: adresser i vertsområdet (over `0x0100_0000_0000`) slås opp i en tabell med lukninger i stedet for å hoppes til.
+
+### D52 – `memory.grow` og vekstkroken
+Verten eier minnet (D48), så generert kode kan ikke utvide det selv. `memory.grow` kaller derfor en krok hvis adresse står i instansord 7, med signaturen `extern "C" fn(instans: *mut u64, delta: u64) -> u64`: kroken returnerer gammel størrelse i sider og oppdaterer ord 0 og 1. Er ord 7 null, gir `memory.grow` -1, som spesifikasjonen tillater.
+Hodet er dermed åtte ord, og globalene starter på byte 64 (kontrakt 0.5). Alternativet – en allokator inne i generert kode – ville krevd at koden kjente allokeringens opprinnelse og kunne `realloc`e den, som ikke er mulig uten verten.
+Testene viser begge sider: x86-64-emulatoren lar kroken utvide minnet og sjekker at `memory.size` følger med, og ARM64-testen reserverer fire sider på forhånd, vokser til tre og skriver og leser på en adresse som bare er gyldig etter veksten.
+
+### D53 – Tallkonverteringer mellom heltall og `f64`
+Begge backendene koder `i32.trunc_f64_s/u`, `i64.trunc_f64_s/u`, `f64.convert_i32_s/u`, `f64.convert_i64_s/u` og `reinterpret` (0xBD/0xBF som bitflytt). `f32`-variantene avvises fortsatt med `Unsupported`.
+Truncering kan ikke overlates til maskinen: ARM64 `fcvt*` metter til endepunktene og x86 `cvttsd2si` gir «indefinite», mens spesifikasjonen krever felle. Hver av de fire feller derfor på NaN og på verdier utenfor målet (fellekode 4, `TRAP_INT_OVERFLOW`) før konverteringen kjøres. Grensene er halvåpne og sjekkes med `ucomisd`/`fcmp` mot -2^31, 2^31, -1, 2^32, -2^63, 2^63, -1 og 2^64.
+Den usignerte 64-bits trunceringen konverterer i to steg: verdier over 2^63 trekkes fra først, konverteres, og signbiten legges tilbake med `xor` mot `i64::MIN`.
+Usignert 64-bits til `f64` går via `(x >> 1) | (x & 1)` og en dobling, fordi `cvtsi2sd`/`scvtf` bare tar fortegnede verdier. Det gir riktig avrunding også for de øverste verdiene.
+En felle skrives der den oppdages: `trap(...)` lagrer koden og hopper til funksjonens utgang, så hver grensesjekk hopper over sin egen `trap`-sekvens når verdien er lovlig. Å hoppe rett til den felles utgangsetiketten ville hoppet forbi lagringen.
+
+### D54 – Enkelpresisjon og `copysign`
+`f32` deler hjem med `f64`: samme 8-byte rammespalte og samme allokerte flyttallregister, men bare de lave 32 bitene betyr noe. På ARM64 er `s`-registeret den lave halvdelen av `d`-registeret med samme nummer, så allokatoren trenger ingen egen klasse; på x86-64 ligger verdien i rammen og går gjennom `xmm14`/`xmm15` med `movss`. Derfor er prolog, epilog, blokkparametre, kallargumenter, resultater og globale verdier uendret – bare aritmetikken, sammenligningene og last/lagring bytter til enkelpresisjonsformer.
+Enkeltpresisjon kodes med de ekte `ss`-/`s`-instruksjonene og ikke ved å regne i `f64` og runde av til slutt: dobbel avrunding kan gi et annet siste bit enn spesifikasjonen krever. `min`/`max` gjenbruker greinen fra `f64`, med `orps`/`andps` i stedet for `orpd`/`andpd` for å velge riktig nullfortegn.
+`copysign` tar fortegn fra andre operand og kodes som bitarbeid for begge bredder: flyttallene leses ut i heltallsregistre, `and` mot størrelsesmasken og signbiten, `or`, og tilbake. Det er billigere og enklere enn å bygge en vektormaske, og det håndterer NaN riktig uten egne sjekker.
+Det som fortsatt mangler av tallopkodene er `ceil`, `floor`, `trunc` og `nearest` (både `f32` og `f64`), som krever `frint*` på ARM64 og SSE4.1 `roundss`/`roundsd` på x86-64, pluss `promote`/`demote` og de resterende `f32`-konverteringene.
+
+### D55 – Enkelpresisjons-konvertering og grensen under −2³¹
+`f32.convert_i64_s/u` rundet gjennom `f64` og smalnet til slutt, som avrunder to ganger. For verdier over 2⁵³ der `f64`-formen ligger nøyaktig på en `f32`-midt mellom to naboer (for eksempel `0x8000008000000001` = 2⁶³ + 2³⁹ + 1, som i `f64` blir 2⁶³ + 2³⁹), valgte den andre runden den jevne naboen, og svaret ble én enkeltpresisjons-ulp feil.
+Begge backends konverterer nå rett til enkel presisjon: `cvtsi2ss` på x86-64 og `scvtf`/`ucvtf` med `S`-register på ARM64. Den usignerte 64-bits varianten har ingen egen instruksjon på x86-64; den halverer med `(x >> 1) | (x & 1)`, konverterer fortegnslikt (`h < 2⁶³`) og dobler med `mulss`. Den droppete biten blir dermed en sticky-bit, som er det som gjør at avrundingen forblir eksakt uten en andre runde. Alternativet – å beholde dobbel vei og rette opp med et halveringsknep i `f64` – ble prøvd og forkastet: det er vanskeligere å begrunne og ga ikke riktig svar for alle tilfeller.
+Nedre grense for `i32.trunc_f64_s` var −2³¹, men spesifikasjonen sier at det åpne intervallet mellom −2³¹−1 og −2³¹ fortsatt trunkerer til −2³¹. Grensen er derfor −2³¹−1 og eksklusiv (`JA` etter `ucomisd`, `LT` etter `fcmp`) i begge backends. Samme resonnement gjelder ikke `i64`: der er −2⁶³ nøyaktig representerbar og neste `f64` under er −2⁶³−1024, så det finnes ikke noe åpent intervall å ta feil av.
+
+### D56 – Fuzz av kodegenereringen: to fôr, og én delt x86-kjører
+Oppgave 9 krever at vilkårlige validerte moduler gir kjørbar kode og samme svar som tolken. Alternativer: (a) byte-mutere korpusmoduler og sammenligne svar, (b) generere programmer fra en typet stakkmodell, (c) begge.
+Målingen avgjorde: (a) alene gir ca. 7 % gyldige mutanter (183 av 2 448; 23 av 612 i første forsøk), fordi en byte-endring nesten alltid ødelegger en LEB-lengde eller en seksjonsramme. (b) alene når koderen hver gang, men lager aldri strukturelle feil. Valget er **(c)**: generatoren er det tette fôret, bytemutantene det brede.
+Sammenligningen ser bort fra NaN-payload (begge NaN regnes som like), siden to motorer kan velge ulikt bitmønster uten at svaret er uenige. Moduler med import, `start` eller `memory.grow` hoppes over i mutant-fôret: import og `start` gir ulikt utgangspunkt mellom driverne, og vekst gir ulik minnestørrelse når fuzz-kjøreren ikke gir rom. Vekst er dekket av korpusdriveren (D52, oppgave 8).
+x86-kjøreren ligger i `tests/support/aot.rs` med `reserve` som parameter, så korpusdriveren og fuzzeren ikke kan komme i utakt om instansoppsettet (D48). Frøet er fast, og utskriften tar med programmets bytes, så en feil kan spilles av igjen.
+
+### D57 – Hvordan AOT måles mot Rust
+Målet er «innen 2x av tilsvarende Rust». Alternativer: (a) måle idiomatisk Rust som kompilatoren får gjøre hva den vil med, (b) låse Rust-siden til scalar arbeid med `black_box`, (c) velge kerner der arbeidet ikke kan omformes.
+(a) ble prøvd og ga ugyldige tall: LLVM bretter en sum-løkke til en formel (0 ns), vektoriserer en fyll-og-summér-løkke (33x) og omformer naive `fib`, så sammenligningen sto mot en annen algoritme enn den koden gjør. (b) ble prøvd og var utilstrekkelig: `black_box` på argumentet stoppet ikke formelen, og per-iterasjons-`black_box` ville lagt overhead bare på Rust-siden.
+Valget er **(c)**: kernene har en seriell avhengighet (et lineært kongruenssteg) som ingen optimerer bort, så begge sider gjør den samme scalar jobben. Målingen tar én kjøring per måling (ingen løkke å heise arbeid ut av), beste av 20, vekselvis AOT og Rust.
+Resultatet er at målet ikke er nådd: rundt 2,6x for `hash` og `memory` og 4,0x for `recursion` (to kjøringer, 2,54–2,66x og 3,99–4,11x). Testen står som gate og skal ikke svekkes; optimaliseringen er oppgave 10b.
+
+### D58 – Lokalverdier holdes i samme register per blokk
+`local.get` og `local.set` senkes ikke lenger til en `Copy` hver gang. `Build::local_cur` holder registeret som er gjeldende for hver lokal, en lesing bruker det direkte, og `flush_locals` skriver tilbake til de kanoniske lokalregistrene ved hver blokkgrense, siden det er dem neste blokk leser. Det fjernet tre av elleve IR-instruksjoner i hash-løkka og ga `hash` 2,66 → 2,25x og `memory` 2,66 → 2,35x.
+Alternativet – blokkparametre (phi) for lokaler – gir enda mindre kode, men krever at hver gren sender med alle lokaler som er i live, og er en større omskriving av senkingen og av alle kantkopier. Det er utsatt, ikke glemt.
+To feller ble funnet av testene: (a) en lesing som fortsatt ligger på stakken når lokalen skrives, må flyttes til en fersk register før den kanoniske kan overskrives (`set_local`); (b) når en lokal får verdien til en annen (`local.get 1; local.set 0`), peker to lokaler på samme kanoniske register, og tilbakeskrivingen skrev over en verdi som fortsatt var i bruk (`flush_locals` kopierer slike verdier først). Uten (b) skrev `collections` ut en tom liste, og 98 tester fanget det.
+Å holde konstanter i registre over en løkke ble også prøvd og forkastet: de blir levende fra inngangsblokken til slutten, og med ni allokerbare heltallsregistre spilles løkkas egne verdier i stedet. `hash` gikk fra 2,66x til 3,00x. Konstanter materialiseres derfor fortsatt per bruk, men nå rett i målregisteret.
+
+### D59 – En benchmark-baseline må bevises med disassembling
+Første gyldige måling ga `recursion` 3,99–4,11x mot `rust_fib`, og ble rapportert som et reelt tall. `otool -tV` på testbinæret viser at det ikke var det: LLVM skriver om naiv `fib` til en løkke med ett rekursivt kall per iterasjon, og gjør det samme med en sum av to deltrær. Gjesten gjorde alle kallene, Rust gjorde færre, så forholdet målte ikke kodegenerering.
+Regelen er derfor: en kjerne er bare gyldig som baseline når disassemblingen viser samme kallstruktur som gjesten. Rekursjonskjernen er en implicit tregang der høyre barns indeks avhenger av venstre resultat (`right = 2i + 1 + (a & 1)`, der `a` er venstre deltre). Ingen slik omskriving kan gjøre det om til en løkke, og disassemblingen viser to `bl` per node, som i gjesten. Med likt kalletre er tallet 7,80x. Det er den ærlige statusen, og den er verre enn den forrige.
+
+## D60 – Instruksjonsvalg: direkte målregister og immediate-bretting
+Hash- og minneløkkene brukte 2,25x og 2,35x Rust etter D58, og disassemblingen viser hvorfor: hver binæroperasjon leste operandene inn i skrapregistre, kopierte den ene til et tredje, regnet der og kopierte resultatet til målet, og hver konstant ble materialisert med `movz`/`movk` i sin egen register.
+Valg:
+- **Direkte målregister.** En heltallsoperasjon skriver i verdens eget register når den har ett, ellers i skrapregisteret som spilllagringen leser. Registerfordeleren gir aldri en kilde og et mål samme register (intervallene overlapper i instruksjonsposisjonen), så kopien var aldri nødvendig.
+- **Immediate-bretting.** En konstant i andre operand blir et immediate-felt: 12-bit for `add`/`sub`/`cmp` (med fortegn byttet om, så `a + (-1)` blir `sub #1`), bitmask-immediate for `and`/`or`/`xor` (det finnes ingen annen immediate-form for logiske operasjoner, så kodingen søkes fram blant to `N`-verdier, 64 størrelser og 64 rotasjoner), `lsl` for multiplikasjon med en toerpotens, og `add rd, rn, rn, lsl #k` for en multiplikasjon med 2^k+1.
+- **Utelatte konstanter.** En konstant hvis eneste bruk ble brettet inn, sendes ikke ut i det hele tatt. Tabellen over konstanter er nøklet på **antall definisjoner**: en lokal starter som en konstant og skrives deretter om gjennom `Copy`, så startverdien er bare kjent så lenge ingenting annet skriver registeret. Uten den regelen ble `cmp` mot en lokal sammenlignet med dens opprinnelige null, og `tree.varde` rekurserte til vertsstacken tok slutt – ARM64-kjøresuiten fanget det.
+Effekt, målt nativt: `hash` 2,25 → 1,25x, `memory` 2,35 → 1,28x, `recursion` 7,80 → 3,51x. x86-64 har ikke fått de samme valgene ennå (se `docs/STUBS.md`).
+
+## D61 – Kallkonvensjon med registerargumenter
+Et kall kostet omtrent 20 instruksjoner mot Rusts sju (D43): to per argument for å pushe det, to for å lese det i den kalte funksjonen, stakkjusteringen rundt kallet, og én lagring per callee-saved register i prologen og epilogen.
+Valg for ARM64:
+- **Argumenter i registre.** Heltall i `x0`–`x5`, flyttall i `d0`–`d5`, talt per klasse. Den sjuende og senere av hver klasse går på stakken i 16-byte spor over rammen, og kalle-siden flytter `sp` bare når den har slike.
+- **Resultater i de samme registrene.** Et argument er dødt når kallet har lest det, og den kalte skriver resultatene til slutt, så én registerbank tjener begge veier. Det er også grunnen til at de ikke er allokerbare: en verdi som lever over et kall kan aldri ligge der.
+- **Alle allokerbare registre er fortsatt callee-saved**, så registerfordelingen kan se bort fra kall. Prologen lagrer dem i par med `stp`, epilogen henter dem med `ldp`.
+- **Stakkgrensen og fellekontrakten er uendret:** prologen sammenligner `sp` med grensen i instansord 2 (felle 5), og hvert kallssted leser fellekoden etter `bl`/`blr`. Ingen sikkerhetssjekk er fjernet for å spare instruksjoner.
+- **Driverne eier konteksten.** Testdriveren legger mål, instans og argumentmatrise i én heap-eid matrise og sender pekeren i `x0`. Første forsøk sendte pekerne som heltall i en lokal matrise, og da behandlet optimaliseringen matrisen som død før den genererte koden hadde lest den – det krasjet bare i release.
+- **x86-64 bruker fortsatt stakken** for egne kall. Semantikken er den samme (samme resultatregistre, samme fellekontrakt, samme callee-saved-regel), men ABI-en er ikke lik før porten er gjort; det står i `docs/STUBS.md` og i rapporten.
+Effekt, målt nativt tre ganger: `recursion` 3,51 → 1,92x, og `hash`/`memory` står på 1,25x og 1,28x.

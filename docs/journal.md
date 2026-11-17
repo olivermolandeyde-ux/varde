@@ -193,3 +193,413 @@
 - `docs/reports/v6.md` skrevet med bevis og karakterer: 5 på alt utenom oppgave 3 (4: 1 676 korpussaker hoppes over fordi motoren er MVP) og oppgave 12 (4: tolken er 2,39x tregere enn wasmi, og fartsmålet hører til AOT i V7).
 - V6 merget til `main` og tagget `v6`. Ny gren `v7` med plan i `docs/milestones/v7.md`: AOT for x86-64 og ARM64, sikkerhet (grensesjekk, stakk, fellesperre), spec-korpuset på AOT og benchmark innen 2x av Rust.
 - Åpent for V7: `qemu-user` finnes ikke på denne Macen (D4). Beslutningen om hvordan den andre arkitekturen bevises skrives i `docs/decisions.md` før backendene skrives.
+
+## 2026-11-15 – V7 oppgave 1: grunnblokker og virtuelle registre
+- Ny krate `varde-aot`: `no_std` + `alloc`, ingen tredjepart, `just nostd` bygger den for `x86_64-unknown-none` og `aarch64-unknown-none`. Kraten avhenger bare av `varde-wasm` (vår egen dekoder).
+- `lower(&Module)` gjør hver definert funksjon om til en kontrollflytgraf: grunnblokker med parametre, virtuelle registre og kanter som bærer verdiene (`Terminator::{Fall, Br, BrIf, BrTable, Return, Unreachable}`). Operandstakken finnes ikke etter laveringen. Blokker som ingen kant når kastes, og blokkene nummereres i opprettelsesrekkefølge, så en bakoverkant er en kant til en tidligere blokk.
+- Alt Varde genererer dekkes: lokale (parametre er `params` i inngangsblokken, øvrige lokale nullstilles der), globale, minne med alle bredder, `memory.size`/`grow`/`copy`/`fill`, `select`, alle 128 numeriske opkoder og `trunc_sat`, kall og `call_indirect` – også kall med flere resultater (tupler), som Varde bruker. `br_table`, `if`/`else`, `block`, `loop`, `return` og `unreachable` blir kanter; kode etter en ubetinget kant havner i en blokk som kastes.
+- Tester: `every_run_test_lowers_to_blocks` (hvert program i `tests/run`; hver kant treffer en blokk og har like mange argumenter som målblokken har parametre, og `Return` har funksjonens resultater), `control_flow_becomes_a_cfg` (bakoverkant og `BrIf`) og `entry_block_takes_the_parameters`. `just check`, clippy uten advarsler og `just nostd` er grønne.
+- To feller underveis: Varde kaller runtime-hjelpere som også har én parameter, så testen som skulle finne `tel` plukket feil funksjon – den leter nå etter en hvilken som helst funksjon med bakoverkant. Og kall kan ha flere resultater, så `Inst` har `dst: Vec<Reg>` med `dst_ty: Vec<ValType>` i stedet for ett mål.
+- D41 skrevet: x86-64 bevises med vår egen emulator i testkoden pluss byte-tester, fordi qemu ikke finnes og ikke skal installeres uoppfordret.
+
+## 2026-11-15 – V7 oppgave 2: registerfordeling og rammelayout
+- `varde-aot/src/regalloc.rs`: `allocate(&Function) -> Allocation`. Liveness regnes baklengs over CFG-en til den er stabil, med *oppover eksponerte* bruk per blokk – teller vi alle bruk, blir hver verdi levende tilbake til inngangsblokken og alt spilles (første forsøk spilte 54 registre i en liten funksjon; etter rettelsen 0).
+- Intervallene utvides konservativt over blokkanter, og en lineær skanning gir hver verdi en fysisk register eller en spillplass. Er filen full, gir intervallet som slutter sist fra seg registeret; ellers går det nye intervallet til rammen. Rammen er 8-byte spillplasser rundet opp til 16 byte (D42).
+- Tester i `tests/alloc.rs`: `every_run_function_allocates` (alle programmer i `tests/run`; hver verdi ligger nøyaktig ett sted, rammen er 16-byte-justert, og to overlappende intervaller av samme klasse deler aldri register), `more_live_values_than_registers_spill` (40 verdier som alle er levende samtidig → minst én spillplass), `small_functions_do_not_spill` og `spilled_values_get_distinct_slots`. Alle 7 testene i kraten er grønne, og `just check`, clippy og `just nostd` er grønne.
+
+## 2026-11-15 – V7 oppgave 3: x86-64-koderen (heltall)
+- `crates/varde-aot/src/x86_64.rs`: én tekstseksjon for hele programmet, rel32-kall som lappes når alle funksjoner har en adresse, og en assembler med labels og fikser. Kallkonvensjonen er vår egen (D43): argumenter på stakken, resultater i `rax`/`rdx`/`rcx`/`rsi`/`rdi`/`r8`, alle allokerbare registre callee-saved, instanspeker i `r15`.
+- Dekket: konstanter, `copy`, alle heltallsopkoder (regning, skift, rotasjon, sammenligning, `div`/`rem`, `i32.wrap_i64`, `i64.extend_i32_s/u`), `select`, globale, all kontrollflyt og kall mellom definerte funksjoner. Blokkparametre og resultater flyttes via stakken, så parallelle flyttinger aldri kan sykle.
+- Registerfordelingen fikk ni allokerbare heltallsregistre (D42 oppdatert), fordi `rax`, `rcx`, `rdx` og `r11` brukes som skrap og `r15` holder instansen.
+- Tester: seks byte-tester i modulen (`encodes_a_prologue_and_epilogue`, `encodes_mov_immediate`, `encodes_register_arithmetic`, `encodes_a_comparison`, `resolves_a_label_fixup`, `a_memory_operand_uses_a_sib_byte_for_rsp`) og fire i `tests/x86.rs` på håndbygd IR (konstant + addisjon, forgrening, kall med rel32-lapping, rammepeker). Alle 17 testene i kraten er grønne, og `just check`, clippy og `just nostd` er grønne.
+- Ikke ferdig: Varde sitt eget utdata drar inn kjøretidshjelpere som bruker minnet, så `compile` avviser hele programmer til oppgave 4. Flyttall, `clz`/`ctz`/`popcnt`, `call_indirect` og vertskall står i `docs/STUBS.md`. Semantisk bevis kommer med emulatoren i oppgave 6; derfor er oppgave 3 ikke krysset av.
+
+## 2026-11-15 – V7 oppgave 3 ferdig: x86-64-emulatoren beviste koderen
+- `crates/varde-aot/tests/emu.rs`: en egen x86-64-emulator for det koderen sender ut (D41). Den leser bytes selv, har eget minne for stakken og en instanstabell for `r15`, og nekter alt den ikke kjenner. `run(&code, func, args, instance)` kjører en funksjon og returnerer første resultat.
+- Seks semantiske tester: konstant + addisjon (`computes_42`), argumenter og multiplikasjon (`passes_arguments_and_multiplies`), betinget forgrening (`branches_to_the_larger_value`, tre tilfeller), kall mellom funksjoner (`calls_another_function`), tolv samtidige verdier som må spilles (`spilled_values_survive`, sum 0..11 = 66) og globale (`globals_live_in_the_instance`). Alle grønne.
+- Emulatoren fant to ekte feil: `br`/`br_if` skrev blokkparametrene, men hoppet aldri til målblokken – kontrollen falt gjennom til neste blokk i rekkefølgen, så `max(3, 9)` ble feil. Og globale lå på `[r15+8]`, som nå er reservert for minnets størrelse; de ligger fra `[r15+16]` (instansord 0 = minnebase, 1 = størrelse i byte, 2 og utover = globale).
+- Oppgave 3 er krysset av: konstanter, regning, sammenligning, lokale (parametre og ramme), globale, kontrollflyt og kall er kodet og bevist. Flyttall, minne, `clz`/`ctz`/`popcnt` og `call_indirect` står i `docs/STUBS.md` og kommer i oppgave 4 og senere.
+
+## 2026-11-15 – V7 oppgave 4: minne med grensesjekk på x86-64
+- Koderen sender nå ut alle `LoadOp` og `StoreOp` (alle bredder og fortegn), `memory.size` (størrelse >> 16), `memory.grow` (returnerer -1 til kjøretiden får en allokator), `memory.copy` og `memory.fill` som byte-løkker. Hver tilgang regner `r11 = minnebase + adresse + offset`, sjekker `r11 + bredde <= [r15+8]` og hopper til `ud2` når sjekken feiler – ingen tilgang kan lese eller skrive utenfor minnet.
+- Emulatoren har fått lineært minne, `66`-prefiks (16-bits lagring), `movsx`/`movzx`/`movsxd`, `test`, `cmp reg, [mem]`, `inc`/`dec`, skift med immediat og 8-bits last/lagring. `run` tar nå også minnet og setter ord 1 i instansen (størrelsen i byte), som er det grensesjekken leser.
+- Tester (11 i `tests/emu.rs`): ni rader med lagre/last for hver bredde og fortegn (`loads_and_stores_every_width`), fortegnsutvidelse fra kjent minne (`sign_extension_on_load_from_a_known_memory`), felle ved lesing og skriving utenfor minnet (`out_of_bounds_traps`), `fill` + `copy` + lesing av byte 47 (`memory_fill_and_copy_stay_inside`) og `memory.size`/`grow` (`memory_size_and_grow`). Alle 28 testene i kraten er grønne, og `just check`, clippy og `just nostd` er grønne.
+- To feil underveis, begge i emulatoren: den satte aldri minnets størrelse, så hver grensesjekk felte; og den behandlet `[rax]` som en stackadresse, så `memory.copy`/`fill` skrev til stakken i stedet for minnet. Regelen er nå: `[rbp]`/`[rsp]` er rammen, `[r15]` er instansen, alt annet er lineært minne.
+- Gjenstår før hele Varde-programmer kan kodes: flyttall (last/lagring og regning) og `call_indirect`; begge står i `docs/STUBS.md`.
+
+## 2026-11-15 – V7 AOT (del 3): ARM64-backenden
+- `crates/varde-aot/src/aarch64.rs` koder samme IR som x86-64: konstanter, heltallsregning, skift/rotasjon, sammenligning, `select`, globale, kontrollflyt, kall og minne med grensesjekk, i tillegg til `memory.size`, `memory.grow` (-1 uten allokator), `memory.copy` og `memory.fill`.
+- Den genererte koden kjøres nativt i `tests/jit.rs`: `mmap` + `mprotect` + `sys_icache_invalidate` og en håndskrevet trampolin som legger argumentene på stakken og setter `x28` til instansen. 11 tester: konstanter, multiplikasjon, spilling, forgrening, kall, globale, alle minnebredder, `fill`/`copy` og en byte-test som viser at grensesjekken finnes.
+- To ekte feil ble først synlige da koden kjørte på ekte maskinvare med en ekte minnepeker:
+  1. Grensesjekken sammenlignet den absolutte adressen (base + indeks) med minnets størrelse. x86-64-emulatoren satte base 0, så feilen var usynlig der; med en ekte peker felte hver eneste tilgang. Nå sjekkes `indeks + offset + bredde <= størrelse`, og basen legges til etterpå – i begge backendene. Ny emulatortest `bounds_check_uses_the_offset_not_the_base` bruker base 1024 og krever både treff og felle.
+  2. `cbz` la registerfeltet i `imm19`-feltet (Rt hører i bit 0–4). Løkka i `memory.fill`/`memory.copy` testet dermed `x0` i stedet for lengden, så resultatet avhang av søppel i `x0`.
+- Lærdom: en emulator som bare bruker trygge standardverdier (base 0, nullstilte registre) kan skjule ekte feil. Begge feilene ble funnet av den native kjøringen, ikke av emulatoren.
+- 40 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 4 x86-byte, 12 emulator, 11 ARM64). `just check`, clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 4): fellesperre og stakkgrense
+- Trap-kontrakten (D46): i stedet for `ud2`/`brk #0` skriver hver felle en kode i instansord 3 og hopper til funksjonens trap-stub, som gjenoppretter rammen og returnerer. Hvert kallssted leser ordet og hopper til sin egen stub, så fella forplanter seg utover som en retur; verten leser koden etter det ytterste kallet. Emulatoren gjør det samme og returnerer `Err("trap N")`.
+- Kodene: 1 minne utenfor grensene, 2 `unreachable`, 3 divisjon på null, 4 heltallsoverløp, 5 stakken er brukt opp.
+- Instansord 2 er stakkgrensen (0 = ingen grense). Prologen sammenligner `rsp`/`sp` med den, så løpsk rekursjon feller kontrollert; testen kaller en funksjon som kaller seg selv og krever kode 5.
+- Divisjon sjekkes eksplisitt: x86-64 `idiv` feller ellers med `#DE`, og ARM64 returnerer 0 eller `INT_MIN` uten å felle, mens spesifikasjonen krever felle i begge tilfeller.
+- Feil funnet av testene: `ctx.read` returnerer verdens hjemregister, ikke skrapregisteret, så den første divisjonssjekken sammenlignet `r11`/`x12` i stedet for divisor. Rettet i begge backendene.
+- `ud2`- og `brk`-metodene er slettet, og `GLOBALS` er flyttet til ord 4 (byte 32) i begge backender. 47 tester grønne (6 lib, 3 aot, 4 alloc, 16 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 5): fuzz av koderen
+- Oppgave 6 er ferdig: grensesjekk, stakkgrense, fellesperre og fuzz.
+- `fuzz_mutants_never_crash_the_generated_code` (i `tests/emu.rs`) muterer modulbytes med xorshift64* (bitflipp, overskriving, avkorting), dekoder, validerer, senker til IR og koder for begge arkitekturer. Det som kommer gjennom, kjøres i emulatoren med stakkgrense satt; svaret må være en verdi, en felle eller «brukte opp stegene» – aldri en panikk, en ukjent opcode eller en tur utenfor stakken.
+- Fire seeds à 200 mutanter: 17 kom gjennom validering og koding, 15 returnerte, 2 felte. `module_seeds_compile_and_run` viser at seed-modulene selv er gyldige og kjører, så fuzzeren måler koderen og ikke bare egne dårlige bytes.
+- Seed-modulene bygges direkte i byte-format i testen (leb128-hjelpere): løkke med `br_if`, rekursjon med `if`/`else`, globale, minne, `memory.fill`/`copy`, divisjon, `select`, rotasjon og 64-bits skift.
+- Viktig funn: *alle* Varde-moduler inneholder `call_indirect` (runtime-hjelperne bruker den), så ingen ekte Varde-kilde kan kodes for AOT ennå. Derfor er seedene håndbygde, og derfor må `call_indirect` og flyttall på plass før oppgave 7 kan kobles til.
+- 49 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 18 emulator, 14 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 6): call_indirect
+- `call_indirect` kodes nå på begge arkitekturer (D47). Instansen fikk to ord til: 4 = adresse til kalltabellen, 5 = lengden, og hver oppføring er 16 byte (typeindeks og kodeadresse). Globale verdier starter dermed på ord 6 (byte 48).
+- Koderen sjekker indeksen mot lengden (felle 6) og oppføringens typeindeks mot signaturen (felle 7) før den hopper til adressen (`call r11` / `blr x13`); en felle inne i den indirekte funksjonen forplanter seg gjennom `trap_check` som før.
+- Emulatoren fikk `call r/m64` (FF /2), og JIT-hjelperen fikk `address_of(word)` slik at testen kan fylle tabellen med ekte adresser. `indirect_calls_are_checked` (emulator) og `indirect_calls_run_through_the_table` (ARM64 nativt) prøver treff, feil signatur og indeks utenfor tabellen.
+- To feil funnet av testene:
+  1. Den første ARM64-testen kalte kodeadresse 0, altså den kalde funksjonen i stedet for kalleren, og fikk 1 i stedet for 42. Testen ble snudd slik at kalleren ligger først.
+  2. Epilogen på ARM64 leste de lagrede registrene ved `sp`, men en felle i et indirekte kall feller mens argumentene fortsatt ligger på stakken. Da ble `x29`/`x30` gjenopprettet fra feil plass og `ret` hoppet i ødelagt minne (SIGBUS). Epilogen gjør nå `sub sp, x29, #total` først. Feilen har vært der siden fellesperren kom, men ble ikke synlig før noe felte med argumenter på stakken.
+- 51 tester i `varde-aot` grønne (6 lib, 3 aot, 4 alloc, 19 emulator, 15 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 7): instanslayout for kjøretiden
+- Ny `crates/varde-aot/src/runtime.rs` (D48): `layout()` fyller instansen fra en validert modul – minnebase og -størrelse, globale initialverdier, tabelladresse og -lengde – kopierer data-segmentene inn i minnet og bygger kalltabellen fra element-segmentene med absolutte kodeadresser. Verten oppgir minne- og kodeadresse, så `no_std`-kraten slipper å kjenne `mmap`.
+- Dette er første halvdel av oppgave 7: tabellen for `call_indirect` fylles nå fra modulen i stedet for av testen, og globale verdier får sine initialverdier fra modulen.
+- Bevis: `the_runtime_lays_out_the_instance_and_table` (ARM64 nativt) dekoder en håndbygd modul med tabell, element-segment, data-segment og global, koder den, lar `layout` fylle instansen og kjører funksjon 1 gjennom tabellen: 65 fra data-segmentet pluss 7 fra globalen = 72. Testen sjekker også at data-byten og tabelloppføringen (type, adresse) er riktige.
+- `Jit` fikk `call_at(word, …)` slik at en test kan starte i en vilkårlig funksjon; trampolinen tar måladressen som parameter.
+- 53 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 16 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 8): f64 på ARM64
+- Flyttall på ARM64 (D49): egen registerfil (`d6`–`d19`), konstanter, `f64`-regning (`add`, `sub`, `mul`, `div`, `min`, `max`), `abs`, `neg`, `sqrt`, sammenligning, last/lagring i minnet, globale verdier, blokkparametre, argumenter og resultater over kall.
+- `d0`–`d5` er reservert for resultater: epilogen gjenoppretter de lagrede registrene etter at resultatene er skrevet, så en allokerbar `d0` ville blitt overskrevet. Det var nettopp feilen testen `floats_travel_through_memory_and_calls` fant (fikk 1 i stedet for 2).
+- `f64.lt` og `f64.le` sammenlignes med operandene byttet om, så `GT`/`GE` er falske for NaN; `an_unordered_comparison_is_false` krever at `lt`, `le` og `gt` er falske og `ne` sann for NaN. To testfeil ble rettet underveis (et sammenligningsopkode med flyttallsresultat, og feil sum i NaN-sjekken) – koderen var riktig begge gangene.
+- Testene dekker også minne rundt (`store`/`load` av 2.5), et kall som returnerer 6.25, og en `f64`-parameter som kommer fram gjennom trampolinen.
+- `f32` og x86-64-flyttall avvises fortsatt eksplisitt med `Unsupported`.
+- 57 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 19 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 9): f64 på x86-64
+- Flyttall på x86-64 (D50) med SSE: `movsd`, `addsd`/`subsd`/`mulsd`/`divsd`, `sqrtsd`, `andpd`/`xorpd` for `abs`/`neg`, `ucomisd` for sammenligningene, `min`/`max` som en liten grein (NaN gir NaN, og `orpd`/`andpd` velger riktig nullfortegn), og `movsd` for minne og globale.
+- Ingen SSE-register allokeres: flyttall ligger i rammen og går gjennom `xmm14`/`xmm15`, så prolog og epilog er uendret. `regalloc` fikk `allocate_with(fun, ints, floats)`, og x86-64 ber om null flyttallregistre.
+- Emulatoren dekker nå `movsd` (både veier), `addsd`/`subsd`/`mulsd`/`divsd`, `sqrtsd`, `andpd`/`orpd`/`xorpd`, `ucomisd` og `movq` mellom heltalls- og SSE-register. `ucomisd` lagrer CF/ZF/PF for seg, fordi heltallsflaggtuppelen ikke kan uttrykke «uordnet».
+- To ekte feil underveis: `fcmp` ble nullet ved starten av hver instruksjon, så `setnp` etter `ucomisd` mistet paritetsflagget (nå nuller heltallsflaggskaperne det i stedet), og emulatoren manglet `0x5E`, så `divsd` ble kjørt som `maxsd`.
+- 60 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 22 emulator, 20 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 10): kall av importerte funksjoner
+- Importerte funksjoner kalles nå gjennom en tabell i instansord 6 (D51). Oppføringen er adressen til en vanlig C-funksjon med instansen som første argument, så verten slipper omslag. Hodet er sju ord, og globalene flyttet fra byte 48 til 56 – kontrakt 0.4 med linje i `docs/FOR-TINDR.md` og eget avsnitt i `docs/tindr-api.md`.
+- Begge backendene koder det samme: argumentene via stakken (så et argumentregister ikke ødelegger en verdi som ennå ikke er lest), instansen i `rdi`/`x0`, resultatet i `rax`/`x0`.
+- Emulatoren kaller ekte Rust-funksjoner: en `call` til en adresse i vertsområdet slår opp i en tabell med lukninger (`run_with_hosts`) i stedet for å hoppe.
+- To feil: `call r/m64` ble kodet uten REX.W, så emulatoren kuttet en 64-bits adresse til 32 biter og hoppet til 0 (ga stakkoverløp i testen), og en test hadde globalene hardkodet på ord 6 og 7.
+- 62 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 23 emulator, 21 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-15 – V7 AOT (del 11): `memory.grow` med vekstkrok
+- `memory.grow` kaller nå en krok i instansord 7 (D52, kontrakt 0.5): `extern "C" fn(instans, delta) -> u64` returnerer gammel størrelse i sider og oppdaterer ord 0 og 1. Er kroken null, blir resultatet -1.
+- Hodet er åtte ord og globalene starter på byte 64. `varde_aot::runtime` har fått `GROW` og `HEADER = 8`.
+- Emulatoren gir kroken `&mut Vec<u8>`, så den kan utvide minnet, og kopierer tilbake så mange byte som finnes etter kjøringen.
+- Tester på begge arkitekturer: x86-64 vokser fra én til tre sider og ser det i `memory.size`; ARM64 reserverer fire sider, vokser til tre og skriver og leser 42 på adresse 70000, som bare er gyldig etter veksten. En egen test krever -1 når kroken mangler.
+- 65 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 25 emulator, 22 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+
+## 2026-11-16 – V7 AOT (del 12): tallkonverteringer
+- Konverteringene mellom heltall og `f64` er kodet på begge arkitekturer (D53): `i32.trunc_f64_s/u`, `i64.trunc_f64_s/u`, `f64.convert_i32_s/u`, `f64.convert_i64_s/u` og `reinterpret` i begge retninger. `f32`-variantene avvises fortsatt med `Unsupported`, så `copysign` og `f32` står igjen i oppgave 7.
+- Trunceringen sjekker NaN og området før den konverterer, fordi ARM64 `fcvt*` metter og x86 `cvttsd2si` gir «indefinite» der spesifikasjonen krever felle (fellekode 4). Usignert `i64` konverteres i to steg over 2^63, og usignert 64-bits til `f64` går via `(x >> 1) | (x & 1)` og dobling.
+- Tre ekte feil, alle funnet av de nye testene:
+  1. Sjekkene hoppet rett til den felles utgangsetiketten. Den er en bar epilog; trap-koden skrives av `trap(...)` *på stedet*, så hoppet gikk forbi lagringen og NaN ble konvertert til 0 uten felle på begge arkitekturer. Hver sjekk hopper nå over sin egen `trap`-sekvens.
+  2. `i64.trunc_f64_u` brukte `cmp rax, 0` + `jae` for å skille verdier over 2^63. Sammenligning med null setter aldri carry, så greinen ble alltid tatt og -1 ble konvertert fortegnsbestemt. Nå `jns`, og emulatoren fikk JS/JNS.
+  3. `u64 → f64` skiftet med utvidelse 4 i gruppe 2, som er `shl` og ikke `shr`. -1 ble derfor -2.0; utvidelse 5 gir 2^64.
+- Bevis: `integers_and_doubles_convert` og `an_out_of_range_truncation_traps` kjører ti konverteringer og seks felle-tilfeller på begge arkitekturer (x86-64 i emulatoren, ARM64 nativt). Testene sammenligner resultatet med en likeverdig konstant og krever fellekode 4 for NaN, 2^31, -1, 2^32, 2^63 og 2^64.
+- `api/*.vapi` hadde fortsatt `contract 0.3` i hodet, så `all_api_files_parse` i `varde-cli` feilet mot `CONTRACT_VERSION` 0.5. Alle åtte er bumpet; det var den eneste røde testen i `just check`.
+- 69 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 27 emulator, 24 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+- Hele `just ci` er grønn (exit 0): `cargo fmt --check`, clippy for hele arbeidsområdet med `-D warnings`, `varde fmt --check` på alle eksempler og testprogrammer, 59 testbinærer, `nostd`-bygg for begge mål, fuzz-røyktest og benchmarkene, og de trege vertstestene. Fuzz: 300 000 input per mål (fuzz: 51 716 parset, 13 537 kompilert, 286 463 avvist; fmt: 51 570 formatert; vapi: 39 024 godtatt; vertsgrensen: 3 000 runder, 2 377 modulfeller, ingen krasj). Benchmark: 100 555 linjer parset på 80,55 ms, 100 002 linjer kompilert til WASM på 321 ms.
+
+## 2026-11-16 – V7 AOT (del 13): enkelpresisjon og `copysign`
+- `f32` er kodet på begge arkitekturer (D54): konstanter, `abs`/`neg`/`sqrt`, `add`/`sub`/`mul`/`div`/`min`/`max`, de seks sammenligningene, 4-byte last og lagring, og `f32` som parameter, resultat, blokkparameter og global verdi. Verdiene bor i de samme 8-byte hjemmene som `f64`; på ARM64 brukes `s`-visningen av de allokerte `d`-registrene, på x86-64 `movss` gjennom rammen og skrapregistrene.
+- `copysign` er kodet for begge bredder (0x98 og 0xA6) som bitarbeid: størrelsen til første operand og fortegnet til andre settes sammen i heltallsregistre.
+- To feil underveis, begge funnet av testene: normaliseringen av opkoder la 14 til også for sammenligningene (`0x63 + 14 = 0x71`), så alle `f64`-operasjoner ble avvist – rettet ved å matche intervallene hver for seg. Og emulatorens `movss` register-til-register leste `read_bytes`, som peker på heltallsregisterfilen, så `f32.min` kopierte søppel: `min(3,2)` ble verken 2 eller 3, mens `max` virket fordi den greinen ikke kopierer. Funnet ved å dumpe genererte byte og så isolere operasjonen i en egen test.
+- Nye tester: `single_precision_floats_run` ((3.5 + 1.0) * 2.0 - 4.0 = 1.0 og 7/3 mot Rust sin avrunding), `single_precision_unary_min_max_and_copysign` (abs, neg, min, max, sqrt og begge `copysign`-bredder) og `single_precision_floats_travel_through_memory` (lagre 2.5 og lese den tilbake). Alle tre kjører både nativt på ARM64 og i x86-64-emulatoren.
+- 75 tester i `varde-aot` grønne (7 lib, 3 aot, 4 alloc, 30 emulator, 27 ARM64-JIT, 4 x86-byte); clippy `-D warnings` og `just nostd` grønne.
+- Hele `just ci` er grønn (exit 0, 59 testbinærer): fmt, clippy for hele arbeidsområdet, `varde fmt --check`, alle tester, `nostd`-byggene, fuzz-røyktest og benchmarkene, og de trege vertstestene. Fuzz: 300 000 input per mål, ingen krasj (51 716 parset, 13 537 kompilert, 286 463 avvist; vapi: 39 024 godtatt). Benchmark: 100 555 linjer parset på 79,45 ms, 100 002 linjer kompilert til WASM på 301,67 ms, 5 000 UI-trykk på 45,60 ms.
+
+## 2026-11-16 – V7 oppgave 7: kjøretidsdriveren
+
+Skrev `crates/varde-aot/tests/run.rs`: for hver `tests/run/*.varde` kompileres kilden med `varde_cli::compile`, modulen dekodes og valideres, `lower` og `aarch64::compile` gir maskinkode, koden mappes med `mmap`/`mprotect` og kalles gjennom den samme trampolinen som `tests/jit.rs` bruker. Driveren eier minnet (reservert med plass til vekst, så basen aldri flytter seg), fyller instansen med `runtime::layout`, installerer `tindr.log_write` i vertskalltabellen og en vekstkrok i ord 7, og leser fellekoden etter kallet. `varde_live` kalles også, så objektlekkasjer telles som i tolken.
+
+Første kjøring: 32 av 40 programmer ga samme logg som tolken. To feil:
+
+1. `arithmetic.varde` panikk i `encode_float_num` fordi `ceil`/`floor`/`trunc`/`nearest` gikk i grenen for binære operasjoner. ARM64 koder dem nå med `frintp`, `frintm`, `frintz` og `frintn` for begge bredder (0x1E24C000, 0x1E254000, 0x1E25C000, 0x1E244000; dobbel med bit 22 satt).
+2. `structural_eq.varde` feiler på `cannot lower: this conversion` – `f32.demote_f64`, som flyttallslitteraler trenger.
+
+De åtte programmene med `call_indirect` (`classes`, `enums`, `closure_list`, `comptime_values`, `many_strings`, `cow_nested`, `throw_midway`, `throw_midway2`) feller med kode 6. Instrumenteringen skrev indeksen til instansord 7 før tabellsjekken og viste 776, 832, 1264 og 2344 – ikke tabellindekser, men verdier som ligner argumenter eller byteantall. Første forsøk skrev til byte 7 i stedet for 56 og ødela minnebasen; det kostet en runde før offsettene (`TRAP_SLOT` 24, `TABLE` 32, `TABLE_LEN` 40) ble lest riktig.
+
+Driveren er committet, men testen er `#[ignore]`-merket til indeksfeilen er funnet: den skal bevise likhet, ikke nesten-likhet. Neste runde skriver ut lavet IR for et minimalt `call_indirect`-program og sammenligner med registerfordelingen. Funnene står i `docs/STUBS.md` og i milepælen.
+
+## 2026-11-16 – V7 oppgave 7: indeksfeilen i `call_indirect`
+
+Dumpet lavet IR for `tests/run`-programmene som felte. Mønsteret var tydelig: indeksen som nådde tabellsjekken var delelig med 8 og lå på 776, 832, 1264 — altså en wasm-peker, ikke en tabellindeks. IR-en forklarte det. For `fn(self: i32)` kom `Copy 0 -> 18`, `Copy 1 -> 19`, `CallIndirect src=[19, 18]`: reg 18 er `self` og reg 19 er feltet som skulle vært indeksen. Loweringen gjorde
+
+    let mut args = self.pop_n(&fty.params);
+    let index = self.pop(Some(ValType::I32)).0;
+
+men i wasm ligger indeksen øverst, over argumentene. Rettelsen er å poppe indeksen først; tolken gjorde det riktig hele tiden, og JIT-testene hadde håndbygd IR med indeksen sist, så ingen av dem fanget feilen.
+
+Deretter forsvant åtte fellekoder. Tre nye hull dukket opp og ble tettet på ARM64: `i32`/`i64.extend8_s`/`extend16_s`/`extend32_s` (`sxtb`/`sxth`/`sxtw`), `select` med flyttall (grein mellom to flyttallregistre), og `f32.demote_f64`/`f64.promote_f32` (`fcvt`). 38 av 40 programmer gir nå samme logg som tolken.
+
+Igjen: `protocols.varde` feller `unreachable`, og `text_methods.varde` gir gale tall fra tallparsingen (linje 8: `1 1` der tolken gir `-17 5`). Begge står i `docs/STUBS.md` med utdataene side om side.
+
+## 2026-11-16 – V7 oppgave 7 ferdig: `Return` speilvendte resultatene
+
+De to siste programmene hang sammen. `text_methods` ga `Int("42") == 1` og `protocols` felta `unreachable` fordi modulen trodde minnet var tomt. Et minimalt program viste at alle tallparsinger ga 1, og at `Int("0")` ga nil.
+
+`rt_parse_int` returnerer `(I64, I32)`: verdien og et ok-flagg. Kalleren fikk ok-flagget som verdi og verdien som flagg — altså speilvendt. I `Terminator::Return` på ARM64 ble resultatene lagt på stakken i rekkefølge (først til høyest adresse) og lest tilbake forfra, som gir siste resultat til `x0`. x86-64 gjorde det riktig med `for i in (0..len).rev()`, så feilen var bare på ARM64 og bare for kall med flere resultat. Rettelsen er `.rev()` i innlesningsløkka, med en kommentar om hvorfor.
+
+`protocols` brukte den samme parsingen til å regne ut hvor mye minne den trengte; med speilvendt resultat ble `ok`-flagget brukt som størrelse, og modulen bad om 24 575 sider og gikk i sin egen `unreachable`-gren. Driveren reserverer nå 256 MiB `mmap` (kernel gir nullsider ved første berøring) i stedet for en `Vec`, så vekst ikke flytter basen.
+
+Alle 40 kjøretestene gir nå samme logg gjennom AOT som i tolken, og testen er ikke lenger `#[ignore]`-merket. Igjen før oppgave 8: de samme opkodene på x86-64 og en x86-vei i driveren.
+
+## 2026-11-16 – x86-64 tar igjen ARM64
+
+x86-64 fikk de opkodene ARM64 alt hadde: `i32`/`i64.extend8_s`/`extend16_s`/`extend32_s` (`0F BE`/`0F BF`/`0x63`, som emulatoren alt leste), `f32.demote_f64` og `f64.promote_f32` (`cvtsd2ss`/`cvtss2sd`, `F2`/`F3 0F 5A`), `select` med flyttall (en grein i stedet for `cmov` gjennom heltallsregistrene) og `ceil`/`floor`/`trunc`/`nearest` med SSE4.1 `roundss`/`roundsd` (`66`/`F3 0F 3A 0A/0B` med modus 0–3).
+
+Emulatoren lærte `0F 5A` (begge retninger) og `0F 3A` med `roundss`/`roundsd`; avrundingen bruker `f64::round_ties_even`, `floor`, `ceil` og `trunc`. Tre nye tester i `tests/emu.rs` beviser det: `sign_extensions_narrow_the_value`, `demote_and_promote_round_trip`, `select_picks_a_float_by_condition` og `the_rounding_modes_round_to_integral_values` — 34 tester i emulatoren, alle grønne.
+
+Igjen før spec-korpuset: driveren kjører bare native ARM64-kode, så x86 må kjøres gjennom emulatoren for at korpuset skal kunne kjøres på begge arkitekturer.
+
+## 2026-11-16 – x86-driveren, og hvor emulatoren stopper
+
+Skrev `every_run_test_matches_the_interpreter_on_x86` i `tests/emu.rs`: hver `tests/run`-fil kompileres for x86-64, kalltabellen legges i en ekstra side i emulatorens minne (layout peker ellers på en vertspeker), vertskalltabellen og vekstkroken får adresser `HOST_BASE + i`, og `main` og `varde_live` kjøres gjennom `run_with_hosts`. Første forsøk felta fordi `instance[TABLE_BASE]` fortsatt var vertspekeren fra `layout`; etter at den ble pekt på minnesiden, kjørte alle programmene til ende.
+
+Testen er `#[ignore]`-merket: emulatoren er ikke komplett. Den viser tre klasser av feil som alle ligger i emulatoren, ikke i koderen (ARM64 gir riktig svar på samme IR): sammenligninger på strenger og optionals gir feil boolske svar, flyttallsformateringen stopper etter de første linjene i `arithmetic` og `review_fixes`, og `varde_live` ser et levende objekt i tre programmer. I tillegg feller `fuzz_finds` med minnefeil og `word_count` skriver ordbokens nøkler i omvendt rekkefølge.
+
+Neste runde tar dem én om gangen med et minimalt program, slik `tests/run`-runden gjorde.
+
+## 2026-11-16 – x86: første feil isolert
+
+La inn en midlertidig `VARDE_RUN_ONE`-bryter i x86-driveren (fjernet igjen) og kjørte ett program om gangen. `strings.varde` gir `true false false false` der tolken gir `true true false true`, og et minimalt program viser mønsteret: `"a" == "a"`, `"ab" == "ab"` og `"abc" == "abc"` er `false`, `"ab" < "abc"` er `false`, mens `"a" < "b"` og `"abc" < "abd"` er riktige. `rt_str_cmp` sammenligner byte for byte i en løkke og avgjør resten med lengdene til slutt; byte-løkka virker, så feilen ligger etter den. ARM64 gir riktige svar på samme IR, så det er x86-koderen eller emulatoren, ikke loweringen.
+
+Prøvde også `Bool`-aritmetikk i et testprogram, men språket avviser det (`E1063`), så minimalprogrammet må bruke `if` i stedet for subtraksjon. Neste steg er å dumpe IR-en for `rt_str_cmp` og se hvilken blokk lengdesammenligningen havner i.
+
+## 2026-11-16 – x86: `select` valgte feil verdi
+
+Feilsøkingen ga til slutt en konkret feil: `Op::Select` for heltall i `crates/varde-aot/src/x86_64.rs` lastet `a` i `r11`, la `b` i `rax` og gjorde `cmovne r11, b`, altså valgte `b` når vilkåret var sant. Både ARM64 (`csel` med `a` som første operand) og IR-kommentaren (`cond != 0 ? a : b`) sier det motsatte. Følgen var at `rt_bool_to_str` alltid ga `false`, som forklarte de fleste feilene fra forrige runde: `"a" == "a"` ble `false` fordi `rt_str_eq` er riktig, men teksten ble bygget fra en bool som ble snudd.
+
+Rettelsen er å laste `b` først og `cmovne r11, a`, med en ny test `select_picks_an_int_by_condition` som krever 7 for `select(7, 9, 1)` og 9 for `select(7, 9, 0)`. Etter den ble `strings.varde` grønn, og flere av de andre programmene med.
+
+Det som fortsatt feiler på x86-64 er en egen klasse: programmer som itererer over `[String]` henger i emulatoren. `for x in ["a", "b"] { }` bruker opp de to millionene stegene, mens ett element og `[Int]` går bra. Tracing av `rip` hvert hundretusende steg viser at samme funksjonsprolog («er argumentet 0?») kjøres igjen og igjen, så det er rekursjon i referansetellingen som ikke terminerer. Det er neste steg.
+
+Midlertidige hjelpere for feilsøking (`VARDE_RUN_ONE`, dumping av IR og `rip`) er tatt ut igjen; bare miljøvariabelen for å kjøre ett program blir stående, og den slår ikke av kravet om minst 40 programmer når den ikke er satt.
+
+## 2026-11-16 – emulatoren leste flyttallsflagg i hopp etter heltallssammenligning
+
+Etter `select`-fiksen var det tolv programmer igjen, og felles for de fleste var at loggen var tom eller avkortet nettopp der et flyttall skulle skrives. Sporing av `rip` viste at `main` forlot funksjonen via fellepilogen med fellekode 0: hoppet `cmp dword [r15+0x18], 0; je` ble ikke tatt selv om feltet var null.
+
+Årsaken lå i emulatoren, ikke i koderen: `83 /7` (sammenligning med en liten konstant) skrev rett til `self.flags` og ryddet ikke `fcmp`, som holder CF/ZF/PF fra forrige `ucomisd`. `condition()` foretrekker `fcmp` når den er satt, så alle hopp etter en flyttallssammenligning ble avgjort av gamle flyttallsflagg. Rettingen er å gå via `set_flags`, som nuller `fcmp`, og en ny test (`an_integer_branch_ignores_earlier_float_flags`) som feiler uten rettingen.
+
+Samtidig ble stegbudsjettet i emulatoren hevet fra to til førti millioner: `recursion.varde` regner `fib(20)` og `ack(2, 3)` i uoptimalisert kode, og brukte opp de to millionene uten at noe var galt.
+
+Etter dette gir 35 av 40 `tests/run`-programmer samme logg som tolken. Igjen er `cow_nested`, `shared_capture` og `while_let_queue` (lekkasje på 1–2 objekter etter `rt_arr_reserve`), `throw_midway` (logger bare første linje) og `fuzz_finds` (felle 1, minne).
+
+### Lekkasjen etter `leggTil`
+
+`var a = [1]; a.leggTil(2)` gir «objects still alive: 1» på x86, og tallet er det samme om en legger til to, fire eller seks elementer. Da er det ikke den gamle bufferen som blir liggende for hver vekst; enten bommer `live`-globalen med én på den første veksten, eller så frigis ikke arrayen ved slutten av `main`. `let a = [1, 2]` uten vekst er ren, så det er `rt_arr_reserve`-veien som skiller. Videre: instrumenter `freelists` og `live` i emulatoren og se hvilken av de to det er.
+
+### Over-frigjøring av en tom Optional
+
+Den minste saken så langt: `let o: String? = nil` og deretter `print("x")` gir «objects still alive after main: -1» på x86, mens `let o: Int? = 5` med samme `print` er ren, og `let o: Int? = nil` med to `print` også er ren. At det avhenger av hvor mange uttrykk som er i `main`, betyr at det er registerbruken som avgjør om feilen slår til, ikke selve typen. Feilen må ligge i `rt_release`: den skal returnere uten å gjøre noe når pekeren er 0, og ellers se på referansetallet, men på x86 kalles `free` én gang for mye. Neste steg er å dumpe IR-en til `rt_release` for dette programmet og sammenligne hoppene med det ARM64-koderen lager.
+
+### Roten til lekkasjene: vertskallet ødela kallør-ødelagte registre
+
+Den minste saken var `let o: String? = nil` + `print("x")`, som ga `objects still alive after main: -1`. IR-en til `main` slutter med `Call(0)` (vertskallet `log_write`) og deretter to `Call(2)` (`rt_release`). Vertskallet fikk argumentene sine i `rsi`, `rdi`, `r8` og `r9` (`HOST_ARGS`), men disse er kallør-ødelagte under plattformens ABI, mens `INT_MAP` bruker dem som allokerbare registre. Etter `log_write` kunne derfor en levende verdi ha forsvunnet, og `rt_release` fikk feil peker – noen ganger en peker som allerede var frigitt, derav `live` lik -1, og i andre programmer en peker som aldri ble frigitt, derav lekkasjene.
+
+Egenfunksjonene redder seg fordi hver funksjon lagrer de allokerbare registrene den bruker i prologen; verten er Rust-kode og følger bare ABI-en. Rettingen er at `encode_host_call` lagrer `rsi`, `rdi`, `r8`, `r9` og `r10` på stakken før argumentene settes og henter dem tilbake etter kallet. Etter det går alle 40 kjøreprogrammene gjennom x86-64-driveren, og testen er ikke lenger `#[ignore]`-merket.
+
+### Spec-korpuset på AOT: driveren fant to feil med én gang
+
+Oppgave 8 trengte en driver som kjører korpuset gjennom AOT i stedet for tolken. Emulatoren flyttet først til `tests/support/emu.rs`, slik at både `emu.rs` og `spec.rs` kan bruke den, og den fikk `run_sized` fordi driveren trenger å si hvor stor den lineære hukommelsen er (bufferen er større: den rommer tabellsiden og plassen `memory.grow` kan gi ut).
+
+Første kjøring krasjet i `address.wast`: emulatoren leste utenfor minnet. Årsaken var ekte kodefeil, ikke driverfeil. `address()` la til minneoffsetten med `alu_imm32`, som fortegnsutvider, så `offset = 0xffffffff` ble til `-1`; deretter kunne `offset + bredde` vikle rundt til 3 og passere grensesjekken. En lesing med stor offset slapp altså gjennom på ekte maskinvare også. Offsetten lastes nå i et 32-bits register, som zero-utvider, og `a_huge_memory_offset_traps_instead_of_wrapping` feiler uten rettingen.
+
+Andre feil var i driveren: den sendte inn modulens opprinnelige minnestørrelse ved hvert kall, så `memory.size` så bort fra `memory.grow`. Nå leses instansens egen størrelse. Etter det er det 7 feil igjen i 5 615 saker, alle i `switch.wast`, der `br_table` med flere armer hopper til feil blokk. Driveren er `#[ignore]`-merket til den er rettet.
+
+### `br_table`-feilen er i senkingen, ikke i kodingen
+
+For å finne de sju gjenstående sakene dumpet jeg IR-en til `switch.wast`. `arg` senkes til fem blokker. `B2` (innkomsten for indeks 1) regner `Num(106) [Reg(16), Reg(3)]`, men `Reg(16)` blir aldri definert noe sted i funksjonen, og konstanten 1000 ligger i `Reg(6)` som ingen bruker; `B4` bruker på sin side `100` der den skulle hatt 1000. Udefinerte virtuelle registre leses som 0, så `arg(0)` gir `10 + 0 = 10` i stedet for `10 + 100 + 0 = 110`, som er nøyaktig det korpuset melder.
+
+To IR-tester med henholdsvis én og tre armer går grønt, så `br_table`-kodingen og `pass_args` er riktige. Feilen må ligge i hvordan senkingen holder verdistakken når en blokk med resultat står inne i et foldet uttrykk: en verdi som skulle vært konstanten 1000 forsvinner og erstattes av et register som aldri blir skrevet. Neste steg er å lese blokk-/`End`-håndteringen i `crates/varde-aot/src/lib.rs` med dette som spor.
+
+### Rettingen: hver blokk husker hvor høy verdistaken var
+
+`br_table`-sakene skyldtes at `Instr::End` popet blokkens resultater fra verdistaken selv når kroppen endte i `br_table`. `terminate()` lager en ny, tom blokk uten å røre staken, så etter `br_table` lå de omsluttende uttrykkets verdier (10, 100, 1000) fortsatt der. `End` poppet da 1000 som om den var blokkens resultat og sendte den til sammenslåingsblokken, mens `1000 + …` etter blokken leste 100 i stedet — eller et register som aldri ble skrevet.
+
+`Frame` har nå `height`, stakkhøyden ved blokkstart, og `block_args()` popper bare når `stack.len() >= height + results.len()`. Ellers settes staken tilbake til `height` og resultatene blir ferske registre, som er riktig for en kropp som ikke faller gjennom. Etter det går hele korpuset grønt: 5 538 `assert_return` og 70 `assert_trap`, ingen feil.
+
+Det som gjenstår på oppgave 8 er moduler med importer: 4 545 saker ligger i moduler som låner minne, globale eller funksjoner fra en modul tidligere i samme fil, og driveren instansierer én om gangen. Tolkens tall er 6 870 og 157.
+
+### ARM64-driveren: ABI-en har bare åtte argumentregistre
+
+Den native driveren krasjet med stakkoversvømmelse allerede i `address.wast`. Trampolinen hentet måladressen fra `x8` og instansen fra `x9`, men AAPCS64 gir bare `x0`–`x7`: det åttende og niende argumentet havnet i `x7` og på stakken, så `blr` hoppet til søppel. Trampolinen tar nå en kontekstpeker i `x0` (ut-buffer, mål, instans), sju argumenter i `x1`–`x7`, og laster mål og instans fra konteksten.
+
+To småting til kom fram: en modul uten funksjoner gir tom kode, og `mmap` av null byte feiler (én `ret` løser det), og `(memory 0 0)` gir null sider å mappe. Etter det gir ARM64 og x86-64 nøyaktig samme tall: 5 538 returer, 70 feller, null feil.
+
+### clz, ctz og popcnt, og to eldre feil de avdekket
+
+`i32`/`i64`-korpuset ble avvist fordi `clz`, `ctz` og `popcnt` manglet i begge koderne. På x86-64 bruker de `bsr`/`bsf` (med egen håndtering av null, der målet er udefinert) og `popcnt`; emulatoren fikk `0F BC`, `0F BD` og `F3 0F B8`. På ARM64 bruker de `clz` og `rbit`+`clz`, mens `popcnt` er SWAR-sekvensen med masker, siden den ikke krever valgfrie vektorinstruksjoner.
+
+Med opkodene på plass kjører korpuset 6 276 `assert_return` og 90 `assert_trap` mot 5 538 og 70 før. Da dukket to eldre feil opp: variable skift og rotasjoner gir 0 på x86-64 når telleren kommer fra en parameter, og `rem_s(MIN, -1)` feller med kode 4 der svaret skal være 0 på begge arkitekturer. Begge står i `docs/STUBS.md`, og driveren er `#[ignore]`-merket til de er rettet.
+
+### rem_s rettet, skiftene gjenstår
+
+`rem_s(MIN, -1)` skal gi 0, ikke felle. I stedet for å hoppe over divisjonen bytter koden divisor til 1 når tilfellet oppdages, som gir samme svar uten at maskinvaren feiler; det virker på begge arkitekturer og `the_signed_remainder_of_the_smallest_value_is_zero` dekker det.
+
+Skiftene er derimot ikke løst. `shift()` leste verdien inn i `rax` etter at telleren var hentet, og en teller som bodde i `rax` ble dermed overskrevet; den leses nå først, og `a_variable_shift_reads_its_count_first` går grønt med samme form som korpuset. Korpuset feiler likevel på alle skift med en teller fra en parameter, så feilen ligger et annet sted i samme vei — trolig i samspillet med registerfordelingen i den senkede funksjonen. Driveren er `#[ignore]`-merket til den er funnet, og `docs/STUBS.md` har detaljene.
+
+### Skiftfeilene satt i emulatoren
+
+Jakten på skiftene endte et annet sted enn antatt. IR-en til korpusets `shl` er identisk med den isolerte testen som gikk grønt, og den genererte koden var riktig (`mov ecx, count` før `shl eax, cl`). Feilen var i emulatoren: `shift()` masket telleren med `0x3F` også når operanden var 32 bit, mens maskinvaren bare ser fem bit; da ble et skift på 1 behandlet som et skift på 33 og ga 0. Samme sted roterte `rol`/`ror` i 64 bit, så `rotl(-1, 1)` ble `0xFFFF_FFFE` i stedet for `-1`. Begge er rettet ved å maskere telleren etter operandbredden og rotere innenfor `u32` når `rex.w` er av.
+
+`rem_s(MIN, -1)` er også rettet: i stedet for å felle bytter koden divisor til 1 når overløpstilfellet oppdages, som gir 0 uten at maskinvaren feiler.
+
+`spec_corpus_on_x86` og `spec_corpus_on_arm` er tilbake uten `#[ignore]`, og begge gir 6 276 `assert_return`, 90 `assert_trap`, 3 785 hoppet over og 0 feil. Det som hoppes over er moduler med importer, `get`-aksjoner og post-MVP-instruksjoner, som tolken også hopper over i dag.
+
+### f32-konverteringene
+
+`i32.trunc_f32_s/u`, `i64.trunc_f32_s/u`, `i32.reinterpret_f32` og `f32.reinterpret_i32` manglet i begge koderne. Fordi en f32 utvides eksakt til en f64, leses enkeltpresisjonen inn og utvides (`cvtss2sd` på x86-64, `fcvt` til dobbel på ARM64) før den går gjennom de samme grensesjekkene og den samme konverteringen som f64-variantene; bare opkoden normaliseres først. Reinterpret er bitflytting i den lave halvdelen (`movd` på x86-64, `fmov Wd, Sn` / `fmov Sd, Wn` på ARM64).
+
+`f32.wast` gir nå 2 500 `assert_return` og 0 feil på begge arkitekturer. Hele korpuset er 6 344 `assert_return`, 90 `assert_trap`, 3 716 hoppet over og 0 feil, mot 6 276/90/3 785 før.
+
+### Mettende trunkering, og hva som egentlig holder `conversions.wast` tilbake
+
+`Op::TruncSat` fantes i IR-en, men begge koderne avviste den. ARM64 gjør hele jobben nativt: `fcvtzs`/`fcvtzu` svarer 0 for NaN og klemmer ved endene av målbredden, akkurat som spesifikasjonen. x86-64 har ingen slik instruksjon, så `trunc_sat` sjekker NaN med en uordnet `ucomisd` (gir 0), sammenligner mot grensene i dobbel presisjon og klemmer til `INT_MAX`/`INT_MIN`/`UINT_MAX`/0 før den konverterer; den øvre halvdelen av `u64` går via fratrekk av 2^63 og xor av fortegnsbiten, slik f64-varianten allerede gjorde. `saturating_truncation_clamps_instead_of_trapping` prøver alle åtte opkodene med 2,5, NaN, +uendelig og -uendelig.
+
+Opkodefordelingen kostet to forsøk: `single` er `n % 4 < 2` og typen er `(n / 4) * 2 + n % 2`, ikke `n % 2` og `n / 2`. Testen fanget begge.
+
+`conversions.wast` er likevel fortsatt overhoppet, og grunnen er en annen enn antatt: modulen bruker også `i32.wrap_i64` (0xAC), `i64.extend_i32_s/u` (0xAD/0xAE), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3), som ingen av koderne har. Det står i `docs/STUBS.md` og er neste steg.
+
+### Resten av konverteringene, og `conversions.wast` kommer med
+
+`i32.wrap_i64` (0xA7), `i64.extend_i32_s/u` (0xAC/0xAD), `f32.convert_i32_s/u` og `f32.convert_i64_s/u` (0xB2–0xB5) og fortegnsutvidelsene (0xC0–0xC3) er kodet i begge backends. Enkeltpresisjonskonverteringene går via dobbel og smalnes til slutt, som runder nøyaktig én gang. x86-64 bruker `movsx`/`movsxd` og skift for `extend_i32_s`; ARM64 bruker `sxtb`, `sxth` og `sxtw`.
+
+Opkodetabellen min var feil to ganger underveis: `i32.wrap_i64` er 0xA7, ikke 0xAC, og `0xAC/0xAD` er `extend_i32_s/u` — `0xAE/0xAF` er `trunc_f32`. Clippy fanget overlappet i match-armene, som er grunnen til at det ble synlig.
+
+Fila gir nå 526 `assert_return` og 67 `assert_trap`, som er nøyaktig tolketallene. De 41 feilene som gjenstod, var driverens trap-tekstmatching: kode 4 dekker både «integer overflow» og «invalid conversion to integer», og bare den første var godtatt.
+
+### Konverteringene er komplette, men ni asserts avviker
+
+Etter at `wrap_i64`, `extend_i32_s/u`, `f32.convert_*` og fortegnsutvidelsene kom inn, lower `conversions.wast` og gir 526 `assert_return` og 67 `assert_trap` — tolketallene. Hele korpuset er nå 6 870 `assert_return` og 157 `assert_trap`, også det identisk med tolken.
+
+Ni asserts svarer likevel feil, og de faller i to grupper. `f32.convert_i64_s/u` går via dobbel og smalner til slutt, som avrunder to ganger og bommer med én enkeltpresisjons-ulp for store verdier; riktig løsning er `cvtsi2ss` (`F3 0F 2A`) med halveringsknepet gjort i enkel presisjon, og emulatoren må kunne instruksjonen før testen kan bevise det. `i32.trunc_f64_s` feller dessuten for verdier i det åpne intervallet mellom −2^31−1 og −2^31, der spesifikasjonen sier at trunkeringen gir −2^31; grensen skal være −2^31−1, ikke −2^31, på begge backends.
+
+Driveren er derfor `#[ignore]`-merket igjen, med begge gruppene og de eksakte assertion-numrene i `docs/STUBS.md`.
+
+### ARM64 er grønn på hele korpuset, x86-64 mangler fem
+
+Grensen for `i32.trunc_f64_s` skulle være −2³¹−1 og ikke −2³¹, slik at det åpne intervallet mellom dem fortsatt trunkerer til −2³¹. Med den rettelsen og `scvtf`/`ucvtf` for i64-konverteringene er hele korpuset grønt på ARM64, som kjører nativt: 6 870 `assert_return`, 157 `assert_trap`, 0 feil.
+
+x86-64 kjører i emulatoren og har fem avvik igjen, alle i `conversions.wast`: #85 der `i32.trunc_f64_s(-2147483649.0)` skal felle men returnerer −2³¹, og #450–453 der `f32.convert_i64_u` ligger én enkeltpresisjons-ulp for lavt. To kandidatårsaker er notert: om `ucomisd`-flaggene i emulatoren stemmer ved likhet, og om halveringsknepet (`(x>>1)|(x&1)`) faktisk bruker x' laveste bit etter at `RDX` er skrevet. ARM-testen står aktiv som bevis; x86-testen er `#[ignore]`-merket med de fem numrene.
+
+### Fem konverteringsavvik jaget, tre forsøk, tilbake til grønt
+
+De ni avvikene i forrige runde ble redusert til fem, men ikke til null. Grensen for `i32.trunc_f64_s` ble flyttet til −2³¹−1 (både inklusiv og eksklusiv variant prøvd, med `JGE`, `JA` og byttet `ucomisd` pluss `JB`), i64-konverteringene til enkel presisjon ble kodet både med `cvtsi2ss` pluss halveringsknep og med ARM `scvtf`/`ucvtf`, og halveringsknepet ble rettet til å bruke x' laveste bit i stedet for konstanten 1.
+
+Resultatet var stabilt fem feil, og de samme fem dukket opp uansett hvilken av de to testene som ble kjørt alene: #85 (`i32.trunc_f64_s(-2147483649.0)` feller ikke) og #450–453 (`f32.convert_i64_u` én ulp for lavt). At begge backends svarer likt peker på noe felles — driverens forventningsverdier eller en delt forutsetning i korpuskjøringen — og ikke på kodegenereringen. En tidligere kjøring viste 0 feil for ARM64, men den lot seg ikke reprodusere, så den telles ikke som bevis.
+
+Etter tre tilnærminger er koden derfor tilbakeført til `dfe2d51`, som er grønn, og de ni avvikene står fortsatt i `docs/STUBS.md`. Neste runde bør begynne med å skrive ut den forventede verdien slik driveren parser den, før noe mer endres i backendene.
+
+## 2026-11-17 – V7: hele spec-korpuset grønt på begge arkitekturer
+
+### Utskriften: driveren hadde rett, det var ni feil
+
+En midlertidig test skrev ut hver assert slik driveren leser den. Forventningene var riktige: `#82` er `i32.trunc_f64_s(-2147483648.9)` som skal gi −2³¹, og de åtte andre er `f32.convert_i64_s/u` av verdier rundt 2⁵³. Det var altså ikke fem felles feil i korpuskjøringen, men ni ekte feil i kodegenereringen – og assertion-nummeret fra forrige runde (`#85`) var feil; det er `#82`. Lærdom: skriv ut det testen faktisk sammenligner før du mistenker testen.
+
+### Dobbeltavrunding i `f32.convert_i64_s/u`
+
+Verdiene ligger nøyaktig på en `f32`-midt etter at de er avrundet til `f64`. `0x8000008000000001` er 2⁶³ + 2³⁹ + 1; i `f64` blir det 2⁶³ + 2³⁹, som er halvveis mellom 2⁶³ og neste `f32`-nabo, og den andre avrundingen velger den jevne – altså 2⁶³ i stedet for 0x1.000002p+63.
+
+Begge backends konverterer nå rett til enkel presisjon: `cvtsi2ss` på x86-64, `scvtf`/`ucvtf` med `S`-register på ARM64 (D55). På x86-64 mangler den usignerte 64-bits varianten en egen instruksjon; den halverer med `(x >> 1) | (x & 1)`, konverterer fortegnslikt og dobler med `mulss`, så den droppete biten blir en sticky-bit.
+
+### Grensen under −2³¹
+
+`i32.trunc_f64_s` felte for `-2147483648.9` fordi nedre grense var −2³¹. Grensen er nå −2³¹−1 og eksklusiv, siden det åpne intervallet mellom dem fortsatt trunkerer til −2³¹. Konstanten ble først skrevet `0xC1E0_0000_2000_0000`, som er −2147483904 fordi mantissen `0x20_0000` havnet på feil plass; den nye trap-testen feilet umiddelbart på nettopp det tilfellet, og riktig verdi er `0xC1E0_0000_0020_0000`.
+
+### Bevis
+
+- `spec_corpus_on_x86` og `spec_corpus_on_arm` er ikke lenger `#[ignore]`-merket: 99 moduler gir 6 870 `assert_return` og 157 `assert_trap` med 0 feil på begge – samme tall som tolken. 3 122 former hoppes over (se `docs/STUBS.md`).
+- `emu::single_precision_converts_round_once` og `jit::single_precision_converts_round_once` prøver `f32.convert_i64_s/u` på tolv verdier rundt fortegnsgrensen og 2⁵³ mot Rust sitt eget `as f32`, pluss spesifikasjonens svar for `0x8000008000000001`.
+- `trunc_i32_s_below_the_minimum` på begge arkitekturer og `(0xAA, -2147483649.0)` i trap-testen dekker begge sider av den nye grensen.
+- `just check` grønn, også med korpuskjøringen aktiv (den er nå en del av `cargo test --workspace`).
+
+## 2026-11-17 – V7: fuzz av kodegenereringen (oppgave 9)
+
+Målet er at vilkårlige validerte moduler gir kjørbar kode og samme svar som tolken. Første forsøk muterte korpusmoduler på byte-nivå og sammenlignet. Det ga 23 kodede moduler av 612 og 28 sammenligninger: en byte-endring treffer nesten alltid en LEB-lengde eller en seksjonsramme, så nesten alt avvises før koderen ser det. Å styre mutasjonene til kodeseksjonen (id 10) hjalp lite (183 av 2 448).
+
+Derfor to fôr i `crates/varde-aot/tests/fuzz.rs` (D56):
+- En generator som bygger et veltypet program fra en stakkmodell: en konstant, så 6–23 opkoder fra en tabell med (opkode, stakkform, resultat) for alle numeriske opkoder i begge bredder, konverteringene, `reinterpret`, fortegnsutvidelsene og `select`, så `drop` ned til én verdi av resultattypen. Alle 400 programmene ble godtatt og kjørt: 301 samme verdi, 99 felle på begge sider.
+- De muterte korpusmodulene beholdes fordi de treffer strukturelle feil generatoren aldri lager: 2 448 mutanter, 183 kodet, 127 samme verdi, 5 felle på begge, 0 uenigheter.
+
+NaN sammenlignes som lik når begge er NaN, siden to motorer kan velge ulik payload uten at svaret er uenige. Mutanter med import, `start` eller `memory.grow` hoppes over: import og `start` gir ulikt utgangspunkt, og vekst gir ulik minnestørrelse når fuzz-kjøreren ikke gir rom – det dekkes av korpusdriveren. Frøet er fast, og utskriften tar med programmets bytes, så en feil kan spilles av igjen.
+
+`x86`-kjøreren flyttet til `tests/support/aot.rs` slik at korpusdriveren og fuzz bruker samme instansoppsett, med `reserve` som parameter: korpuset gir 1 024 sider til `memory.grow`, fuzz gir null. `just check` grønn med begge fuzz-testene aktive.
+
+## 2026-11-17 – V7: benchmark mot Rust (oppgave 10) – målet er ikke nådd
+
+Første forsøk målte en enkel sum-, minne- og fib-kjerne og ga 0 ns, 32,96x og 4,12x. Tallene var ugyldige: LLVM bretter sum-løkka til en formel, vektoriserer fyll-og-summér-løkka og omformer `fib`, så Rust-siden ikke lenger gjorde den samme jobben. `black_box` på argumentet var ikke nok.
+
+Kernene har derfor en seriell avhengighet (et lineært kongruenssteg per iterasjon), som ingen optimerer bort, og målingen tar én kjøring per måling, beste av 20, vekselvis AOT og Rust (D57). Da ble tallene stabile og ekte, ARM64 kjørt nativt (x86-64 kan ikke times her, D41):
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 656–850 µs | 258–319 µs | 2,54–2,66 |
+| memory | 1,31–1,34 ms | 493–517 µs | 2,60–2,66 |
+| recursion | 1,21–1,30 ms | 295–326 µs | 3,99–4,11 |
+
+To kjøringer er tatt med fordi maskinen ikke er stille: AOT-tiden for `hash` svingte 30 % mellom dem, så forholdet er omtrent 2,6x og 4,0x, ikke et presist tall. Målet er innen 2x. Det er ikke nådd, og testen svekkes ikke for å komme dit: `bench::aot_against_rust` står som gate og feiler i `just bench` til koden er rask nok.
+
+Diagnosen fra IR-en: hash-løkka er 11 IR-instruksjoner der Rust har 4. Hver lesing og skriving av en lokal går gjennom en `Copy` til en fersk virtuell register (`local.get` gir `Copy Reg(1) → Reg(5)`, `local.set` gir `Copy Reg(9) → Reg(1)`), og konstantene lastes på nytt i hver iterasjon. Rekursjonen betaler i tillegg full ramme, argumenter på stakken og en prolog som sparer alle allokerbare registre. Tiltakene står som oppgave 10b: lokalverdier i samme virtuelle register innenfor en blokk, konstanter brettet inn i operanden, og registerargumenter for kall med få argumenter.
+
+## 2026-11-17 – V7 10b: lokalverdier uten kopi, og en ugyldig rekursjonsbaseline
+
+Første tiltak i 10b var å slutte å kopiere hver lesing og skriving av en lokal (`local.get` ga `Copy Reg(1) → Reg(5)`, `local.set` ga `Copy Reg(9) → Reg(1)`). Senkingen holder nå en «gjeldende» register per lokal i `Build::local_cur` (D58): en lesing bruker den direkte, en skriving flytter bare hvilken register som er gjeldende, og verdiene skrives tilbake til de kanoniske lokalregistrene ved hver blokkgrense (`flush_locals`). Det fjernet tre av elleve IR-instruksjoner i hash-løkka, og `hash` gikk fra 2,66x til 2,25x mens `memory` gikk fra 2,66x til 2,35x.
+
+Første forsøk var feil, og testene fanget det: `collections` skrev ut en tom liste. Når en lokal får verdien til en annen (`local.get 1; local.set 0`), peker to lokaler på samme kanoniske register, og tilbakeskrivingen overskrev en verdi som fortsatt var i bruk. `flush_locals` kopierer derfor slike verdier til en fersk register før noen kanonisk register skrives. En lesing som fortsatt ligger på stakken når lokalen skrives, blir på samme måte flyttet i `set_local`. Etter rettelsen er alle 98 testene grønne.
+
+To små ting til: `Const` skrives nå rett i målregisteret i stedet for via skrapregisteret (sparer en `mov` per konstant), og trapsjekken etter et kall er `ldr` + `cbnz` i stedet for `ldr` + `cbz` + `b`. Å holde konstanter i registre over en løkke ble prøvd og forkastet: de blir levende fra inngangsblokken til slutten, og med ni allokerbare heltallsregistre spilte løkkas egne verdier seg ut i stedet – `hash` gikk fra 2,66x til 3,00x.
+
+Så til rekursjonen, og her var den forrige rapporten for snill. `otool -tV` på testbinæret viser at LLVM har skrevet om naiv `fib` til en løkke med *ett* rekursivt kall per iterasjon, og at den gjør det samme med en sum av to deltrær. Rust-siden gjorde altså færre kall enn gjesten, og 4,13x var ikke et mål på kodegenerering. Kjernen er derfor en implicit tregang der høyre barns indeks avhenger av venstre resultat, som ingen slik omskriving kan gjøre; disassemblingen viser to `bl` per node, som i gjesten (D59). Med likt kalletre er tallet 7,80x, ikke 4,13x.
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 451 µs | 201 µs | 2,25 |
+| memory | 1,25 ms | 531 µs | 2,35 |
+| recursion | 223 µs | 28,5 µs | 7,80 |
+
+Målet på 2x er ikke nådd. Rekursjonen betaler omtrent 20 instruksjoner per kall: argumenter på stakken (to per argument), `bl`, trapsjekk, opprydding av stakken, stakkgrensesjekk i prologen, innlasting av parametrene fra stakken og lagring/gjenoppretting av kaltebevarede registre. Rust betaler sju. Neste tiltak er registerargumenter (10b(c)), som fjerner dyttingen, innlastingen og oppryddingen på én gang, og deretter en slankere prolog. `bench::aot_against_rust` står som gate og feiler til det er gjort.
+
+## 2026-11-17 – V7 10b: instruksjonsvalg og registerargumenter – målet er nådd
+
+Etter D58 var `hash` 2,25x og `memory` 2,35x, og disassemblingen viste at løkkene brukte mesteparten av instruksjonene på å flytte verdier gjennom skrapregistre og på å materialisere hver konstant. Tre tiltak, hvert for seg målt (D60): operasjoner skriver rett i målregisteret, en konstant i andre operand blir et immediate (12-bit for `add`/`sub`/`cmp`, bitmask for de logiske, `lsl` for toerpotenser og skiftet add for 2^k+1), og en konstant hvis eneste bruk ble brettet, sendes ikke ut. Etter det: `hash` 1,25x, `memory` 1,28x, `recursion` 3,51x.
+
+Feilen som nesten slapp gjennom, var i konstanttabellen: den var nøklet på register og ikke på antall definisjoner. En lokal starter som `i32.const 0` og skrives senere om gjennom `Copy`, så `cmp` mot lokalen sammenlignet med null. `tree.varde` rekurserte til vertsstacken tok slutt, og `run`-suiten (som kjører ARM64 nativt) fant det. Etter rettelsen er alle kjøreprogrammene grønne igjen.
+
+Så kallkonvensjonen (D61). Argumenter går nå i `x0`–`x5` og `d0`–`d5`, den sjuende og senere av hver klasse på stakken, resultater i de samme registrene, og prologen lagrer heltallsregistrene i par med `stp`. Rekursjonen gikk fra 3,51x til 2,05x, altså rett over grensen.
+
+To ting gjenstod, og begge ble funnet ved måling, ikke ved å lese koden:
+- En multiplikasjon med 3 kostet `movz` + `mul`. `add rd, rn, rn, lsl #k` gjør 2^k+1 i én instruksjon. Rekursjonen gikk til 2,01x.
+- Prøvde så `cmp sp, x12` i stakkgrensesjekken for å spare `mov x13, sp`. Det er feil: `subs` med `Rn=31` må kodes med det feltet satt, ellers sammenlignes `x0`. Alle ARM64-testene feilet, og rettelsen var å gå tilbake til `mov` + `cmp`. Mikrooptimaliseringen er ikke med videre.
+
+En egen feil kostet en runde: testdriveren la argumentmatrisen på sin egen stack og sendte adressen som et heltall i kontekstmatrisen. I release behandlet optimaliseringen matrisen som død før den genererte koden leste den (SIGSEGV med adresse 0x68), mens debug var grønn. Driveren eier nå hele kallet – resultatpar, mål, instans og argumenter – i én `Box`, og pekeren sendes som en ekte peker.
+
+Målt tre ganger på rad, ARM64 nativt (`just bench`, release):
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 224 µs | 179 µs | 1,25 |
+| memory | 674 µs | 524 µs | 1,29 |
+| recursion | 55,6 µs | 29,0 µs | 1,92 |
+
+Alle tre kjøringene ga samme verste forhold, 1,92x. Gaten `bench::aot_against_rust` er grønn uten å være endret, og `just check` er grønn med hele spec-korpuset og fuzz aktivt.
+
+Igjen før V7 kan tagges: x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder bare ARM64), og `just ci` skal kjøres i sin helhet.
+
+## 2026-11-17 – V7 lukket: `just ci` grønn, merget og tagget
+
+Hele `just ci` er kjørt uten unntak: `fmt --check`, `clippy -D warnings`, `varde fmt --check` på alle eksemplene, alle workspace-testene, spec-korpuset på begge arkitekturer, fuzz-røyktesten, benchmarks og `nostd`-byggene for `x86_64-unknown-none` og `aarch64-unknown-none`. Alt grønt på første forsøk, og gaten målte 1,20x (`hash`), 1,28x (`memory`) og 1,94x (`recursion`) i samme kjøring som resten av suiten. Det er fjerde kjøring på rad under 2x, med 1,92x som verste tall før dette.
+
+x86-64-backenden bruker fortsatt stakken for sine egne kall. Den ble ikke portert i denne runden, og grunnen er at den ikke kan måles her (D41, ingen `qemu-user`): en stor omskriving av ABI-en uten mulighet for verken å time den eller å se disassemblingen kjøre nativt ville vært arbeid uten bevis. Semantikken er den samme på begge arkitekturer – samme argumenter, samme resultater, samme trapsjekk og samme stakkegrense – så dette er en ytelsessak for x86-64, ikke en korrekthetssak. Den står i `docs/STUBS.md`, i rapportens svakheter og i `docs/STATE.md`, og er første kandidat når en maskin med x86-64 finnes.
+
+V7 er merget til `main` med `--no-ff` og tagget `v7`. Rapporten i `docs/reports/v7.md` gir 4–5 på alle oppgavene; det laveste er gitt der beviset er svakest, ikke der arbeidet var minst. Neste milepæl er V8 (språkserver, `varde pkg`, hot reload og `.tindrapp`), og `docs/STATE.md` peker på den.

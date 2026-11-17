@@ -20,6 +20,8 @@ nostd:
     cargo build -q -p varde-rt --target aarch64-unknown-none
     cargo build -q -p varde-wasm --target x86_64-unknown-none
     cargo build -q -p varde-wasm --target aarch64-unknown-none
+    cargo build -q -p varde-aot --target x86_64-unknown-none
+    cargo build -q -p varde-aot --target aarch64-unknown-none
 
 # short fuzz run in release mode
 fuzz iters="300000":
@@ -27,6 +29,7 @@ fuzz iters="300000":
 
 bench:
     {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
+    {{t}} 300 cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture
 
 # tests that are too slow for every run
 slow:

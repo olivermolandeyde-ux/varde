@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
-contract 0.3
+contract 0.5
 module tindr
 
 // Ui: the right to show one window. The app describes its views as a tree

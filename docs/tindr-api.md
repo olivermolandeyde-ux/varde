@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Kontrakten mellom Varde og Tindr
 
-**Versjon 0.3.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`) fra V5. Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
+**Versjon 0.5.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`) fra V5. Endringene fra 0.3 er hodet på AOT-instansen (nederst i dokumentet): vertskalltabellen (0.4) og vekstkroken (0.5). Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.
 
 Fasit er filene i `api/*.vapi`. De leses av en parser (`varde_syntax::vapi`) og testes i `vapi::all_api_files_parse`. Denne teksten forklarer dem.
 
@@ -79,3 +79,26 @@ En tjeneste er en egen modul. En klient har en `Gate` til den og sender forespø
 
 ## Mock-verten
 `varde-host-mock` implementerer hele kontrakten 0.3 på utviklermaskinen: UI som tekst-tre, filer i en midlertidig mappe (både asynkrone og blokkerende kall), nett og klokke styrt av testen, og tjenester som kan krasje og startes på nytt. Kameramodulene i `api/media.vapi` er ikke koblet til ennå (se `docs/STUBS.md`).
+
+## AOT-instansen (0.5, D51 og D52)
+Kjører Tindr en modul som AOT-kode i stedet for i tolken, får den et *instanshode* av 64-biters ord som kjøretiden og den genererte koden deler:
+
+| Ord | Innhold |
+|---|---|
+| 0 | Adressen til modulens lineære minne |
+| 1 | Minnets størrelse i byte |
+| 2 | Laveste stakkadresse koden kan bruke (0 slår grensesjekken av) |
+| 3 | Fellekode fra forrige kall (0 = ingen) |
+| 4 | Adressen til tabellen for `call_indirect` (16 byte per oppføring: typeindeks, kodeadresse), eller 0 |
+| 5 | Lengden av den tabellen |
+| 6 | Adressen til **vertskalltabellen**: 8 byte per importert funksjon, med adressen til vertsfunksjonen |
+| 7 | Adressen til **vekstkroken** (se under), eller 0 |
+| 8 … | Modulens globale verdier, 8 byte hver |
+
+En vertsfunksjon kalles direkte med instansen som første argument: `extern "C" fn(instans: *mut u64, a0: u64, a1: u64, a2: u64, a3: u64, a4: u64) -> u64`. På x86-64 går instansen i `rdi` og verdiene i `rsi`, `rdx`, `rcx`, `r8`, `r9`; på ARM64 i `x0` og `x1`–`x5`. Resultatet kommer i `rax`/`x0`. Høyest fem argumenter og ett resultat; flyttall avvises foreløpig. Verten eier tabellen og skriver adressen i ord 6 før koden kalles; `varde_aot::runtime::layout` lar ord 6 og 7 stå tomme.
+
+### Vekst (0.5)
+`memory.grow` kaller vekstkroken i ord 7 med instansen og antall sider: `extern "C" fn(instans: *mut u64, delta: u64) -> u64`. Kroken eier allokeringen, så den må utvide minnet, skrive ny base i ord 0 og ny størrelse i ord 1, og returnere den gamle størrelsen i sider. Er ord 7 null, gir `memory.grow` -1. Tindr kan reservere adresseområdet når modulen lastes og la kroken bare justere ord 1, slik testene i `crates/varde-aot` gjør.
+
+## Interne kall i generert kode (ikke en kontraktsendring)
+Fra V7 går argumenter mellom Varde-funksjoner i `x0`–`x5` og `d0`–`d5` på ARM64, med den sjuende og senere av hver klasse på stakken, og resultatene kommer i de samme registrene (D61). Dette er usynlig for Tindr: vertskall-ABI-en (`x0` = instans, verdiene i `x1`–`x5`) og instanslayouten er uendret, så kontrakten står fortsatt på **0.5** og `docs/FOR-TINDR.md` trenger ingen ny linje. x86-64 bruker fortsatt stakken for egne kall til porten er gjort.
