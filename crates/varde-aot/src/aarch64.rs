@@ -226,6 +226,34 @@ impl Asm {
         self.emit(base | ((rn as u32) << 5));
     }
 
+    /// `cmp rn, #imm`, the immediate form of the same subtraction.
+    fn cmp_imm(&mut self, rn: u8, imm: u32, wide: bool) {
+        let base = if wide { 0xF100_001Fu32 } else { 0x7100_001F };
+        self.emit(base | ((imm & 0xFFF) << 10) | ((rn as u32) << 5));
+    }
+
+    /// `and`/`orr`/`eor rd, rn, #imm`. The logical operations have no plain
+    /// immediate form, only the bitmask encoding `bitmask` searches for.
+    fn logic_imm(&mut self, kind: u32, rd: u8, rn: u8, imm: (u32, u32, u32), wide: bool) {
+        let (n, immr, imms) = imm;
+        let base = match (kind, wide) {
+            (0, true) => 0x9200_0000u32,
+            (0, false) => 0x1200_0000,
+            (1, true) => 0xB200_0000,
+            (1, false) => 0x3200_0000,
+            (2, true) => 0xD200_0000,
+            _ => 0x5200_0000,
+        };
+        self.emit(base | (n << 22) | (immr << 16) | (imms << 10) | ((rn as u32) << 5) | rd as u32);
+    }
+
+    /// `lsl rd, rn, #shift` in 32 bits, from the UBFM form.
+    fn lsl_imm_w(&mut self, rd: u8, rn: u8, shift: u32) {
+        let immr = (32 - shift) & 31;
+        let imms = 31 - shift;
+        self.emit(0x5300_0000 | (immr << 16) | (imms << 10) | ((rn as u32) << 5) | rd as u32);
+    }
+
     fn cset(&mut self, rd: u8, cond: u8, wide: bool) {
         let base = if wide { 0x9A80_0400u32 } else { 0x1A80_0400 };
         self.emit(
@@ -562,6 +590,11 @@ struct Ctx<'a> {
     total: i32,
     /// The trap stub at the end of the function.
     trap: u32,
+    /// The value of every register an integer constant defines, so an
+    /// operation can fold it into an immediate field (D60).
+    consts: &'a [Option<i64>],
+    /// Constants whose only use folded them; they are not materialised.
+    elided: &'a [bool],
 }
 
 impl Ctx<'_> {
@@ -707,11 +740,14 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     saved.sort_unstable_by_key(|s| (s.float, s.reg));
     let total = (((8 * saved.len() + alloc.frame.size as usize) + 15) & !15) as i32;
     let trap_label = asm.label();
+    let (consts, elided) = const_tables(fun, alloc.types.len());
     let ctx = Ctx {
         alloc: &alloc,
         saved: &saved,
         total,
         trap: trap_label,
+        consts: &consts,
+        elided: &elided,
     };
 
     asm.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
@@ -773,6 +809,16 @@ fn encode_inst(
 ) -> Result<(), Unsupported> {
     match &inst.op {
         Op::Const(c) => {
+            // A constant that an operation folded into its immediate field and
+            // that nothing else reads needs no instruction (D60).
+            if ctx
+                .elided
+                .get(inst.dst[0].index())
+                .copied()
+                .unwrap_or(false)
+            {
+                return Ok(());
+            }
             let (v, wide) = match c {
                 Const::I32(v) => (*v as u32 as u64, false),
                 Const::I64(v) => (*v as u64, true),
@@ -936,10 +982,38 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
     };
     if let Some(cond) = compare(op) {
         let a = ctx.read(asm, inst.src[0], SCRATCH2);
-        let b = ctx.read(asm, inst.src[1], SCRATCH3);
-        asm.cmp_reg(a, b, wide);
+        match bin_const(ctx, inst).and_then(imm12) {
+            Some(imm) => asm.cmp_imm(a, imm, wide),
+            None => {
+                let b = ctx.read(asm, inst.src[1], SCRATCH3);
+                asm.cmp_reg(a, b, wide);
+            }
+        }
         asm.cset(SCRATCH2, cond, false);
         ctx.write(asm, dst, SCRATCH2);
+        return Ok(());
+    }
+    // A constant in the second operand becomes an immediate, and the `Const`
+    // itself disappears when this was its only use (D60).
+    if let Some(f) = bin_const(ctx, inst).and_then(|v| fold(op, v, wide)) {
+        let a = ctx.read(asm, inst.src[0], SCRATCH2);
+        let out = match ctx.loc(dst) {
+            Loc::Reg(x) => x,
+            _ => SCRATCH2,
+        };
+        match f {
+            Fold::Add(imm) => asm.add_imm(out, a, imm, false, wide),
+            Fold::Sub(imm) => asm.add_imm(out, a, imm, true, wide),
+            Fold::Logic(kind, imm) => asm.logic_imm(kind, out, a, imm, wide),
+            Fold::Lsl(shift) => {
+                if wide {
+                    asm.lsl_imm(out, a, shift);
+                } else {
+                    asm.lsl_imm_w(out, a, shift);
+                }
+            }
+        }
+        ctx.write(asm, dst, out);
         return Ok(());
     }
     match op {
@@ -951,13 +1025,7 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         }
         0x6A | 0x7C => logic_bin(asm, ctx, inst, 1, wide),
         0x6B | 0x7D => logic_bin(asm, ctx, inst, 0, wide),
-        0x6C | 0x7E => {
-            let a = ctx.read(asm, inst.src[0], SCRATCH2);
-            asm.mov_reg(SCRATCH3, a, wide);
-            let b = ctx.read(asm, inst.src[1], SCRATCH4);
-            asm.mul(SCRATCH3, SCRATCH3, b, wide);
-            ctx.write(asm, dst, SCRATCH3);
-        }
+        0x6C | 0x7E => mul_bin(asm, ctx, inst, wide),
         0x71 | 0x83 => logic_bin(asm, ctx, inst, 3, wide),
         0x72 | 0x84 => logic_bin(asm, ctx, inst, 2, wide),
         0x73 | 0x85 => logic_bin(asm, ctx, inst, 4, wide),
@@ -1068,27 +1136,225 @@ fn popcnt_swar(asm: &mut Asm, x: u8, mask: u8, tmp: u8, wide: bool) {
     asm.lsr_imm(x, x, shift);
 }
 
+/// The register an instruction writes its integer result into: the value's own
+/// register when it has one, otherwise the scratch register that the store to
+/// its frame slot reads (D60).
+fn out_reg(ctx: &Ctx, dst: Reg) -> u8 {
+    match ctx.loc(dst) {
+        Loc::Reg(x) => x,
+        _ => SCRATCH2,
+    }
+}
+
 fn logic_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, kind: u32, wide: bool) {
     let a = ctx.read(asm, inst.src[0], SCRATCH2);
-    asm.mov_reg(SCRATCH3, a, wide);
-    let b = ctx.read(asm, inst.src[1], SCRATCH4);
+    let b = ctx.read(asm, inst.src[1], SCRATCH3);
+    let out = out_reg(ctx, inst.dst[0]);
     match kind {
-        0 => asm.add_reg(SCRATCH3, SCRATCH3, b, true, wide),
-        1 => asm.add_reg(SCRATCH3, SCRATCH3, b, false, wide),
-        2 => asm.logic_reg(1, SCRATCH3, SCRATCH3, b, wide),
-        3 => asm.logic_reg(0, SCRATCH3, SCRATCH3, b, wide),
-        _ => asm.logic_reg(2, SCRATCH3, SCRATCH3, b, wide),
+        0 => asm.add_reg(out, a, b, true, wide),
+        1 => asm.add_reg(out, a, b, false, wide),
+        2 => asm.logic_reg(1, out, a, b, wide),
+        3 => asm.logic_reg(0, out, a, b, wide),
+        _ => asm.logic_reg(2, out, a, b, wide),
     }
-    ctx.write(asm, inst.dst[0], SCRATCH3);
+    ctx.write(asm, inst.dst[0], out);
 }
 
 /// kind: 0 = lsl, 1 = lsr, 2 = asr, 3 = ror.
 fn shift_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, kind: u32, wide: bool) {
     let a = ctx.read(asm, inst.src[0], SCRATCH2);
-    asm.mov_reg(SCRATCH3, a, wide);
-    let b = ctx.read(asm, inst.src[1], SCRATCH4);
-    asm.shift_reg(kind, SCRATCH3, SCRATCH3, b, wide);
-    ctx.write(asm, inst.dst[0], SCRATCH3);
+    let b = ctx.read(asm, inst.src[1], SCRATCH3);
+    let out = out_reg(ctx, inst.dst[0]);
+    asm.shift_reg(kind, out, a, b, wide);
+    ctx.write(asm, inst.dst[0], out);
+}
+
+fn mul_bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    let b = ctx.read(asm, inst.src[1], SCRATCH3);
+    let out = out_reg(ctx, inst.dst[0]);
+    asm.mul(out, a, b, wide);
+    ctx.write(asm, inst.dst[0], out);
+}
+
+/// The immediate an operation folded a constant operand into.
+#[derive(Clone, Copy)]
+enum Fold {
+    Add(u32),
+    Sub(u32),
+    /// `and`, `orr` or `eor`, with the bitmask encoding.
+    Logic(u32, (u32, u32, u32)),
+    Lsl(u32),
+}
+
+/// The constant in a binary operation's second operand, if it has one.
+fn bin_const(ctx: &Ctx, inst: &crate::Inst) -> Option<i64> {
+    let r = *inst.src.get(1)?;
+    ctx.consts.get(r.index()).copied().flatten()
+}
+
+/// A 12-bit immediate, which `add`, `sub` and `cmp` accept.
+fn imm12(v: i64) -> Option<u32> {
+    (0..=0xFFF).contains(&v).then_some(v as u32)
+}
+
+/// How `op` can fold the constant `v` into an immediate field, if at all.
+fn fold(op: u8, v: i64, wide: bool) -> Option<Fold> {
+    match op {
+        // `a + (-1)` is `a - 1`, and `a - (-1)` is `a + 1`.
+        0x6A | 0x7C => match (imm12(v), imm12(-v)) {
+            (Some(imm), _) => Some(Fold::Add(imm)),
+            (None, Some(imm)) => Some(Fold::Sub(imm)),
+            _ => None,
+        },
+        0x6B | 0x7D => match (imm12(v), imm12(-v)) {
+            (Some(imm), _) => Some(Fold::Sub(imm)),
+            (None, Some(imm)) => Some(Fold::Add(imm)),
+            _ => None,
+        },
+        0x71 | 0x83 => bitmask(v, wide).map(|imm| Fold::Logic(0, imm)),
+        0x72 | 0x84 => bitmask(v, wide).map(|imm| Fold::Logic(1, imm)),
+        0x73 | 0x85 => bitmask(v, wide).map(|imm| Fold::Logic(2, imm)),
+        // A multiply by a power of two is a shift.
+        0x6C | 0x7E => {
+            let u = if wide { v as u64 } else { v as u32 as u64 };
+            (u.is_power_of_two() && (wide || u <= 1 << 31)).then(|| Fold::Lsl(u.trailing_zeros()))
+        }
+        _ => None,
+    }
+}
+
+/// Encodes `value` as an ARM64 bitmask immediate. The space is small (two `N`
+/// values, 64 sizes and 64 rotations), so it is searched instead of derived;
+/// the search happens while compiling, never while running.
+fn bitmask(value: i64, wide: bool) -> Option<(u32, u32, u32)> {
+    let bits = if wide { 64 } else { 32 };
+    let v = if wide {
+        value as u64
+    } else {
+        value as u32 as u64
+    };
+    for n in 0..if wide { 2 } else { 1 } {
+        for imms in 0..64 {
+            for immr in 0..64 {
+                if decode_bitmask(n, immr, imms, bits) == Some(v) {
+                    return Some((n, immr, imms));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The mask a bitmask immediate denotes: `len` picks the element size, then the
+/// pattern is a run of ones rotated inside that element and repeated.
+fn decode_bitmask(n: u32, immr: u32, imms: u32, bits: u32) -> Option<u64> {
+    let field = (n << 6) | (!imms & 0x3F);
+    if field == 0 {
+        return None;
+    }
+    let len = 31 - field.leading_zeros();
+    let esize = 1u32 << len;
+    if esize > bits {
+        return None;
+    }
+    let ones = |count: u32| {
+        if count >= 64 {
+            u64::MAX
+        } else {
+            (1u64 << count) - 1
+        }
+    };
+    let levels = esize - 1;
+    let s = imms & levels;
+    let r = immr & levels;
+    let element = if s == levels {
+        ones(esize)
+    } else {
+        ones(s + 1)
+    };
+    let rotated = if r == 0 {
+        element
+    } else {
+        ((element >> r) | (element << (esize - r))) & ones(esize)
+    };
+    let mut out = 0u64;
+    let mut i = 0;
+    while i < bits {
+        out |= rotated << i;
+        i += esize;
+    }
+    Some(out)
+}
+
+/// The value of every register an integer constant defines, and which of those
+/// constants an operation folded, with a single use, into an immediate.
+fn const_tables(fun: &Function, regs: usize) -> (Vec<Option<i64>>, Vec<bool>) {
+    let mut consts: Vec<Option<i64>> = vec![None; regs];
+    let mut defs = vec![0u32; regs];
+    let mut uses = vec![0u32; regs];
+    let mut candidates: Vec<(u8, Reg, bool)> = Vec::new();
+    for block in &fun.blocks {
+        for r in &block.params {
+            defs[r.index()] += 1;
+        }
+        for inst in &block.insts {
+            for r in &inst.src {
+                uses[r.index()] += 1;
+            }
+            for r in &inst.dst {
+                defs[r.index()] += 1;
+            }
+            match &inst.op {
+                Op::Const(Const::I32(v)) => consts[inst.dst[0].index()] = Some(*v as i64),
+                Op::Const(Const::I64(v)) => consts[inst.dst[0].index()] = Some(*v),
+                Op::Num(op) if inst.src.len() == 2 => {
+                    candidates.push((*op, inst.src[1], matches!(op, 0x7C..=0x8A)));
+                }
+                _ => {}
+            }
+        }
+        for r in term_uses(&block.term) {
+            uses[r.index()] += 1;
+        }
+    }
+    // A register written again is not the constant any more. Locals start as a
+    // constant and are then rewritten through `Copy`, so the definition count
+    // is what makes the table sound; without it a loop bound compared against a
+    // local read its initial zero.
+    for (i, c) in consts.iter_mut().enumerate() {
+        if defs[i] != 1 {
+            *c = None;
+        }
+    }
+    let mut elided = vec![false; regs];
+    for (op, r, wide) in candidates {
+        let Some(v) = consts.get(r.index()).copied().flatten() else {
+            continue;
+        };
+        if uses[r.index()] == 1 && fold(op, v, wide).is_some() {
+            elided[r.index()] = true;
+        }
+    }
+    (consts, elided)
+}
+
+fn term_uses(term: &Terminator) -> Vec<Reg> {
+    match term {
+        Terminator::Br { args, .. } => args.clone(),
+        Terminator::BrIf { cond, args, .. } => {
+            let mut out = args.clone();
+            out.push(*cond);
+            out
+        }
+        Terminator::BrTable { index, args, .. } => {
+            let mut out = args.clone();
+            out.push(*index);
+            out
+        }
+        Terminator::Return(args) => args.clone(),
+        _ => Vec::new(),
+    }
 }
 
 /// `rotl` is `ror` by the negated count.
@@ -1805,6 +2071,19 @@ fn encode_term(
             if args.len() > RESULT_REGS.len() {
                 return Err(Unsupported::new("more than six results"));
             }
+            // One result goes straight to its home: the stack round-trip below
+            // is a parallel-move shuffle that a single value never needs.
+            if args.len() == 1 {
+                let v = args[0];
+                if ctx.is_float(v) {
+                    ctx.read_float_into(asm, v, FRESULT[0]);
+                } else {
+                    let reg = ctx.read(asm, v, SCRATCH2);
+                    asm.mov_reg(RESULT_REGS[0], reg, ctx.wide(v));
+                }
+                epilogue(asm, ctx);
+                return Ok(());
+            }
             for v in args {
                 if ctx.is_float(*v) {
                     ctx.read_float_into(asm, *v, FSCRATCH);
@@ -1846,6 +2125,17 @@ fn pass_args(
 ) -> Result<(), Unsupported> {
     let params = &fun.blocks[target as usize].params;
     debug_assert_eq!(params.len(), args.len());
+    if args.len() == 1 {
+        let (v, p) = (args[0], params[0]);
+        if ctx.is_float(v) {
+            ctx.read_float_into(asm, v, FSCRATCH);
+            ctx.write_float(asm, p, FSCRATCH);
+        } else {
+            let reg = ctx.read(asm, v, SCRATCH2);
+            ctx.write(asm, p, reg);
+        }
+        return Ok(());
+    }
     for v in args {
         let reg = if ctx.is_float(*v) {
             ctx.read_float_into(asm, *v, FSCRATCH);
