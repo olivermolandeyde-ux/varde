@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–11 er ferdige, og 2x-målet er nådd: tre kjøringer gir `hash` 1,25x, `memory` 1,29x og `recursion` 1,92x
-- **Oppgave:** V7 er ferdig på ARM64. Før tagg: porter kallkonvensjonen (D61) til x86-64, kjør `just ci`, merge til `main` og tagg `v7`
-- **Sist gjort:** 10b(c): argumenter går i `x0`–`x5` og `d0`–`d5` med den sjuende og senere av hver klasse på stakken, resultater i de samme registrene, parede `stp`/`ldp` for rammen og `add rd, rn, rn, lsl #k` for 2^k+1 (D61). I tillegg: direkte målregister, immediate-bretting og utelatte konstanter (D60). `bench::aot_against_rust` er grønn og uendret. To feil ble funnet av ARM64-suiten: konstanttabellen måtte nøkles på antall definisjoner (`tree.varde` rekurserte i hjel), og testdriveren måtte eie argumentmatrisen på heapen (krasjet bare i release)
-- **Neste steg:** gi x86-64 samme kallkonvensjon som ARM64 (samme registre eller tilsvarende, oppdater `crates/varde-aot/src/x86_64.rs`, emulatoren og `docs/tindr-api.md`), så `just ci`, `docs/reports/v7.md` er skrevet, merge til `main` og tagg `v7`
-- **Blokkert:** ingenting. x86-64 kan fortsatt ikke times her (D41), så 2x gjelder ARM64 nativt
+- **Milepæl:** V7 AOT er ferdig, merget til `main` og tagget `v7` (V0–V6 er også tagget). Neste milepæl er V8 verktøy
+- **Oppgave:** V8: skriv `docs/milestones/v8.md` (språkserver, `varde pkg` med låsefil, hot reload, `.tindrapp`-pakking og manifest), og start med språkserveren
+- **Sist gjort:** V7 lukket. 2x-målet er nådd på ARM64 med gaten uendret: `hash` 1,20x, `memory` 1,28x og `recursion` 1,94x i den siste `just ci`-kjøringen, og 1,25 / 1,29 / 1,92x over tre kjøringer før det. `just ci` er grønn i sin helhet: alle workspace-tester, spec-korpuset på begge arkitekturer, fuzz, benchmarks og `nostd`-byggene. D58–D61 er skrevet, og rapport og milepæl er oppdatert
+- **Neste steg:** `docs/milestones/v8.md` med 5–15 oppgaver og navngitte akseptansetester, så LSP-en: fullføring, gå-til-definisjon og feilmeldinger fra typesjekkeren
+- **Blokkert:** ingenting. To kjente hull: x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder ARM64), og x86-64 kan ikke times på denne maskinen (D41)
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
@@ -13,7 +13,7 @@ STATUS: CONTINUE
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
 - `just ci` tar ca. 10 minutter; kjør den i bakgrunnen og les `/tmp`-loggen. Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
-- WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbiter over bit 5, og tekstformatet kaller dem «malformed».
+- WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.
 - En `World` som tas ut av `State` mens en app kjører, gjør at vertsfunksjoner ser en tom verden; la den ligge og kall `advance_own` i stedet.
@@ -27,5 +27,7 @@ STATUS: CONTINUE
 - `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), begge flyttallbreddene kodes på begge arkitekturer (D49, D50, D54), importerte funksjoner kalles gjennom vertskalltabellen (D51), og alle konverteringene er komplette (D53, D55).
 - AOT-driveren for korpuset er `crates/varde-aot/tests/spec.rs`: 6 870 `assert_return`, 157 `assert_trap`, 3 122 hoppet over, 0 feil på begge arkitekturer. Den kjøres av `cargo test --workspace` (ca. 23 s for x86-64-emulatoren). Hoppene er asserts uten en modul backenden bygde, `table`-felt, `module quote` og post-MVP-instruksjoner.
 - Fuzzdriveren `crates/varde-aot/tests/fuzz.rs` sammenligner AOT mot tolken. Generatoren der er det tette fôret (alle programmer gyldige); bytemutantene er det brede (ca. 7 % gyldige). Sammenligningen godtar ulik NaN-payload, og hopper over moduler med import, `start` eller `memory.grow` (se `docs/STUBS.md`).
+- Ytelse: målekommandoen er `cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture`; gaten ligger i `crates/varde-aot/tests/bench.rs` og skal ikke endres. Mål én endring om gangen og disassembler med `otool -tV` før du tror på et tall. Release-krasj i JIT-testen som også finnes på `0b76d5c` er pre-eksisterende; reproduser med `--release` før du peker på siste commit. Testdriverens kallkontekst (resultatpar, mål, instans, argumentmatrise) må eies i én `Box` som sendes som ekte peker – ellers behandler optimaliseringen den som død, og det krasjer bare i release.
+- Tanken bak AOT-koden på ARM64: argumenter i `x0`–`x5` og `d0`–`d5`, resten på stakken i 16-byte spor, resultater i de samme registrene, alle allokerbare registre callee-saved, rammen lagret med `stp`/`ldp` (D61). Konstanter brettes inn i operanden der ISA-en har et immediate (D60), og konstanttabellen nøkles på antall definisjoner, ikke på register.
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->

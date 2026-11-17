@@ -595,3 +595,11 @@ Målt tre ganger på rad, ARM64 nativt (`just bench`, release):
 Alle tre kjøringene ga samme verste forhold, 1,92x. Gaten `bench::aot_against_rust` er grønn uten å være endret, og `just check` er grønn med hele spec-korpuset og fuzz aktivt.
 
 Igjen før V7 kan tagges: x86-64-backenden bruker fortsatt stakken for egne kall (D61 gjelder bare ARM64), og `just ci` skal kjøres i sin helhet.
+
+## 2026-11-17 – V7 lukket: `just ci` grønn, merget og tagget
+
+Hele `just ci` er kjørt uten unntak: `fmt --check`, `clippy -D warnings`, `varde fmt --check` på alle eksemplene, alle workspace-testene, spec-korpuset på begge arkitekturer, fuzz-røyktesten, benchmarks og `nostd`-byggene for `x86_64-unknown-none` og `aarch64-unknown-none`. Alt grønt på første forsøk, og gaten målte 1,20x (`hash`), 1,28x (`memory`) og 1,94x (`recursion`) i samme kjøring som resten av suiten. Det er fjerde kjøring på rad under 2x, med 1,92x som verste tall før dette.
+
+x86-64-backenden bruker fortsatt stakken for sine egne kall. Den ble ikke portert i denne runden, og grunnen er at den ikke kan måles her (D41, ingen `qemu-user`): en stor omskriving av ABI-en uten mulighet for verken å time den eller å se disassemblingen kjøre nativt ville vært arbeid uten bevis. Semantikken er den samme på begge arkitekturer – samme argumenter, samme resultater, samme trapsjekk og samme stakkegrense – så dette er en ytelsessak for x86-64, ikke en korrekthetssak. Den står i `docs/STUBS.md`, i rapportens svakheter og i `docs/STATE.md`, og er første kandidat når en maskin med x86-64 finnes.
+
+V7 er merget til `main` med `--no-ff` og tagget `v7`. Rapporten i `docs/reports/v7.md` gir 4–5 på alle oppgavene; det laveste er gitt der beviset er svakest, ikke der arbeidet var minst. Neste milepæl er V8 (språkserver, `varde pkg`, hot reload og `.tindrapp`), og `docs/STATE.md` peker på den.
