@@ -535,3 +535,19 @@ Derfor to fôr i `crates/varde-aot/tests/fuzz.rs` (D56):
 NaN sammenlignes som lik når begge er NaN, siden to motorer kan velge ulik payload uten at svaret er uenige. Mutanter med import, `start` eller `memory.grow` hoppes over: import og `start` gir ulikt utgangspunkt, og vekst gir ulik minnestørrelse når fuzz-kjøreren ikke gir rom – det dekkes av korpusdriveren. Frøet er fast, og utskriften tar med programmets bytes, så en feil kan spilles av igjen.
 
 `x86`-kjøreren flyttet til `tests/support/aot.rs` slik at korpusdriveren og fuzz bruker samme instansoppsett, med `reserve` som parameter: korpuset gir 1 024 sider til `memory.grow`, fuzz gir null. `just check` grønn med begge fuzz-testene aktive.
+
+## 2026-11-17 – V7: benchmark mot Rust (oppgave 10) – målet er ikke nådd
+
+Første forsøk målte en enkel sum-, minne- og fib-kjerne og ga 0 ns, 32,96x og 4,12x. Tallene var ugyldige: LLVM bretter sum-løkka til en formel, vektoriserer fyll-og-summér-løkka og omformer `fib`, så Rust-siden ikke lenger gjorde den samme jobben. `black_box` på argumentet var ikke nok.
+
+Kernene har derfor en seriell avhengighet (et lineært kongruenssteg per iterasjon), som ingen optimerer bort, og målingen tar én kjøring per måling, beste av 20, vekselvis AOT og Rust (D57). Da ble tallene stabile og ekte, ARM64 kjørt nativt (x86-64 kan ikke times her, D41):
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 656–850 µs | 258–319 µs | 2,54–2,66 |
+| memory | 1,31–1,34 ms | 493–517 µs | 2,60–2,66 |
+| recursion | 1,21–1,30 ms | 295–326 µs | 3,99–4,11 |
+
+To kjøringer er tatt med fordi maskinen ikke er stille: AOT-tiden for `hash` svingte 30 % mellom dem, så forholdet er omtrent 2,6x og 4,0x, ikke et presist tall. Målet er innen 2x. Det er ikke nådd, og testen svekkes ikke for å komme dit: `bench::aot_against_rust` står som gate og feiler i `just bench` til koden er rask nok.
+
+Diagnosen fra IR-en: hash-løkka er 11 IR-instruksjoner der Rust har 4. Hver lesing og skriving av en lokal går gjennom en `Copy` til en fersk virtuell register (`local.get` gir `Copy Reg(1) → Reg(5)`, `local.set` gir `Copy Reg(9) → Reg(1)`), og konstantene lastes på nytt i hver iterasjon. Rekursjonen betaler i tillegg full ramme, argumenter på stakken og en prolog som sparer alle allokerbare registre. Tiltakene står som oppgave 10b: lokalverdier i samme virtuelle register innenfor en blokk, konstanter brettet inn i operanden, og registerargumenter for kall med få argumenter.

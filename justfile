@@ -29,6 +29,7 @@ fuzz iters="300000":
 
 bench:
     {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
+    {{t}} 300 cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture
 
 # tests that are too slow for every run
 slow:

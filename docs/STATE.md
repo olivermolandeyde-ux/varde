@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–9 ferdige: 40 kjøretester og hele spec-korpuset er like tolken på begge arkitekturer, og fuzz gir ingen uenigheter
-- **Oppgave:** 10 i `docs/milestones/v7.md`: benchmark AOT mot tilsvarende Rust-kode, med tallene i rapporten (mål: innen 2x)
-- **Sist gjort:** fuzz av kodegenereringen (D56). `crates/varde-aot/tests/fuzz.rs` har to fôr: en generator som bygger 400 veltypede programmer (301 samme verdi, 99 felle på begge) og 2 448 bytemutanter av korpusmoduler (183 kodet, 127 samme verdi, 5 felle på begge, 0 uenigheter). x86-kjøreren er flyttet til `tests/support/aot.rs`
-- **Neste steg:** oppgave 10: mål AOT-koden mot tilsvarende Rust-kode gjennom ABI-en fra oppgave 7 (ikke gjennom testtrampolinen), legg tallene i `docs/reports/v7.md` og skriv rapporten (oppgave 11)
-- **Blokkert:** ingenting
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–9 ferdige; oppgave 10 er målt, men målet om 2x er ikke nådd
+- **Oppgave:** 10b i `docs/milestones/v7.md`: optimaliser kodegenereringen til AOT er innen 2x av Rust
+- **Sist gjort:** `crates/varde-aot/tests/bench.rs` måler AOT mot Rust på ARM64 med én kjøring per måling, beste av 20, vekselvis. To kjøringer ga `hash` 2,54–2,66x, `memory` 2,60–2,66x og `recursion` 3,99–4,11x (AOT-tiden for `hash` svingte 30 % mellom kjøringene – maskinen er ikke stille). IR-en viser at hver lokal leses/skrives gjennom en `Copy` til en fersk v-register og at konstanter lastes på nytt hver iterasjon (D57)
+- **Neste steg:** 10b: (a) hold lokalverdier i samme virtuelle register innenfor en blokk, spyl ved blokkgrenser, (b) brett konstanter inn i operanden, (c) registerargumenter for kall med få argumenter. Mål på nytt etter hvert tiltak
+- **Blokkert:** V7 kan ikke tagges før `bench::aot_against_rust` er grønn. Testen står og skal ikke svekkes
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
