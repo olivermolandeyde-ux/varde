@@ -456,3 +456,9 @@ Jakten på skiftene endte et annet sted enn antatt. IR-en til korpusets `shl` er
 `rem_s(MIN, -1)` er også rettet: i stedet for å felle bytter koden divisor til 1 når overløpstilfellet oppdages, som gir 0 uten at maskinvaren feiler.
 
 `spec_corpus_on_x86` og `spec_corpus_on_arm` er tilbake uten `#[ignore]`, og begge gir 6 276 `assert_return`, 90 `assert_trap`, 3 785 hoppet over og 0 feil. Det som hoppes over er moduler med importer, `get`-aksjoner og post-MVP-instruksjoner, som tolken også hopper over i dag.
+
+### f32-konverteringene
+
+`i32.trunc_f32_s/u`, `i64.trunc_f32_s/u`, `i32.reinterpret_f32` og `f32.reinterpret_i32` manglet i begge koderne. Fordi en f32 utvides eksakt til en f64, leses enkeltpresisjonen inn og utvides (`cvtss2sd` på x86-64, `fcvt` til dobbel på ARM64) før den går gjennom de samme grensesjekkene og den samme konverteringen som f64-variantene; bare opkoden normaliseres først. Reinterpret er bitflytting i den lave halvdelen (`movd` på x86-64, `fmov Wd, Sn` / `fmov Sd, Wn` på ARM64).
+
+`f32.wast` gir nå 2 500 `assert_return` og 0 feil på begge arkitekturer. Hele korpuset er 6 344 `assert_return`, 90 `assert_trap`, 3 716 hoppet over og 0 feil, mot 6 276/90/3 785 før.

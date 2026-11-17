@@ -1451,8 +1451,20 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
         asm.fmov_d_x(FSCRATCH2, SCRATCH);
     };
     match op {
-        0xAA..=0xAB | 0xB0..=0xB1 => {
+        0xA8..=0xAB | 0xAE..=0xB1 => {
             ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            // A single widens into a double exactly, so one set of range
+            // checks and one conversion serve both widths.
+            if matches!(op, 0xA8 | 0xA9 | 0xAE | 0xAF) {
+                asm.fcvt(false, FSCRATCH, FSCRATCH);
+            }
+            let op = match op {
+                0xA8 => 0xAA,
+                0xA9 => 0xAB,
+                0xAE => 0xB0,
+                0xAF => 0xB1,
+                other => other,
+            };
             // A trap is a store of its code followed by a jump to the exit, so
             // each check jumps over its own trap site when the value is fine.
             let refused = |asm: &mut Asm, cond: u8| {
@@ -1537,6 +1549,17 @@ fn encode_convert(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Resul
         0xBF => {
             let a = ctx.read(asm, inst.src[0], SCRATCH2);
             asm.fmov_d_x(FSCRATCH, a);
+            ctx.write_float(asm, dst, FSCRATCH);
+        }
+        // The f32 reinterprets move the low half of the register.
+        0xBC => {
+            ctx.read_float_into(asm, inst.src[0], FSCRATCH);
+            asm.fmov_w_s(SCRATCH2, FSCRATCH);
+            ctx.write(asm, dst, SCRATCH2);
+        }
+        0xBE => {
+            let a = ctx.read(asm, inst.src[0], SCRATCH2);
+            asm.fmov_s_w(FSCRATCH, a);
             ctx.write_float(asm, dst, FSCRATCH);
         }
         _ => return Err(Unsupported::new("this conversion")),

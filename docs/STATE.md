@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–7 ferdige: alle 40 kjøretestene er like tolken både gjennom AOT på ARM64 og som x86-64-kode i emulatoren
 - **Oppgave:** 8 i `docs/milestones/v7.md`: spec-korpuset med AOT på begge arkitekturer. Driveren kjører; 7 `br_table`-feil i `switch.wast` gjenstår
-- **Sist gjort:** korpuset går grønt på begge arkitekturer — 6 276 `assert_return`, 90 `assert_trap`, 0 feil. Skift- og rotasjonsfeilene satt i emulatoren (telleren ble masket med 6 bit for 32-bits skift, og `rol`/`ror` roterte i 64 bit), og `rem_s(MIN, -1)` deler nå på 1 i stedet for å felle
-- **Neste steg:** `f32`-konverteringene (`i32.trunc_f32_s/u`, `i64.trunc_f32_s/u`, `i32.reinterpret_f32`, `f32.reinterpret_i32`) i begge koderne, ved å lese f32 som f64 med `cvtss2sd` og gjenbruke f64-grensesjekkene; deretter modullenking for de 3 785 overhoppede sakene
+- **Sist gjort:** la inn de seks f32-konverteringene i begge koderne ved å utvide enkeltpresisjonen eksakt til dobbel og gjenbruke f64-grensesjekkene. Korpuset er nå 6 344 `assert_return`, 90 `assert_trap`, 3 716 hoppet over, 0 feil på begge arkitekturer
+- **Neste steg:** modullenking for de 3 716 overhoppede sakene (importer av minne, globale og funksjoner mellom moduler) og `get`-aksjoner; deretter `f32`-sammenligningene og resten av milepælens oppgaver
 - **Blokkert:** ingenting
 
 ## Husk
