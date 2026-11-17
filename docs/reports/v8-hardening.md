@@ -17,7 +17,7 @@ Bevis:
 ## 2. Closures og reload
 En closure er en heap-blokk der `HEADER` er en tabellindeks, og kallet går gjennom `call_indirect`. Heapen ble kopiert ved reload, men indeksen hørte til den gamle modulen. `render` bygger callback-tabellen på nytt, så hendelser registrert av verten er trygge; tilstand som selv er en closure var det ikke.
 
-Valget er en kontrollerbar kompatibilitetsregel (D64, oppdatert): reload krever likt antall funksjoner og lik tabellengde i tillegg til datalayouten. Da peker en bevart indeks på samme plass i den nye modulen. Endres formen, avvises byttet med en forklarende feil, og appen står urørt.
+Valget er en kontrollerbar kompatibilitetsregel (D64): reload krever likt antall funksjoner og lik tabellengde i tillegg til datalayouten. Da peker en bevart indeks på samme plass i den nye modulen. Endres formen, avvises byttet med en forklarende feil, og appen står urørt.
 
 Bevis:
 - `hot_reload::a_closure_in_state_survives_a_view_edit`: closure i `@tilstand` gir 6, trykk gir 8, visningsteksten byttes, gir 8, nytt trykk gir 10.
