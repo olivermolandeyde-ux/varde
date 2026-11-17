@@ -501,6 +501,14 @@ impl Asm {
         self.cbz_fixups.push((at, label, rt));
     }
 
+    /// `cbnz rt, label`. The patch in `resolve` only rewrites the offset, so
+    /// sharing `cbz_fixups` keeps the opcode.
+    fn cbnz_x(&mut self, rt: u8, label: u32) {
+        let at = self.words.len();
+        self.emit(0xB500_0000 | rt as u32);
+        self.cbz_fixups.push((at, label, rt));
+    }
+
     /// Patches a relative branch: `bits` wide, starting at `shift`.
     /// `b`/`bl` keep the offset in the low bits, `b.cond`/`cbz` at bit 5.
     fn patch(&mut self, at: usize, target: usize, base: u32, bits: u32, shift: u32) {
@@ -781,8 +789,15 @@ fn encode_inst(
                     return Ok(());
                 }
             };
-            asm.mov_imm(SCRATCH2, v, wide);
-            ctx.write(asm, inst.dst[0], SCRATCH2);
+            // A materialised constant costs a `movz`/`movk` pair; writing it
+            // straight into the home register saves the copy through scratch.
+            match ctx.loc(inst.dst[0]) {
+                Loc::Reg(x) => asm.mov_imm(x, v, wide),
+                _ => {
+                    asm.mov_imm(SCRATCH2, v, wide);
+                    ctx.write(asm, inst.dst[0], SCRATCH2);
+                }
+            }
         }
         Op::Copy => {
             if ctx.is_float(inst.src[0]) {
@@ -1656,10 +1671,7 @@ fn trap(asm: &mut Asm, code: u8, target: u32) {
 /// Continues in place unless a trap code is pending, then leaves the function.
 fn trap_check(asm: &mut Asm, target: u32) {
     asm.ldr(SCRATCH4, INSTANCE, TRAP_SLOT, 4);
-    let clear = asm.label();
-    asm.cbz_x(SCRATCH4, clear);
-    asm.b_label(target);
-    asm.place(clear);
+    asm.cbnz_x(SCRATCH4, target);
 }
 
 fn encode_call_indirect(

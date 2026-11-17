@@ -1,10 +1,10 @@
 STATUS: CONTINUE
 
 - **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–9 ferdige; oppgave 10 er målt, men målet om 2x er ikke nådd
-- **Oppgave:** 10b i `docs/milestones/v7.md`: optimaliser kodegenereringen til AOT er innen 2x av Rust
-- **Sist gjort:** `crates/varde-aot/tests/bench.rs` måler AOT mot Rust på ARM64 med én kjøring per måling, beste av 20, vekselvis. To kjøringer ga `hash` 2,54–2,66x, `memory` 2,60–2,66x og `recursion` 3,99–4,11x (AOT-tiden for `hash` svingte 30 % mellom kjøringene – maskinen er ikke stille). IR-en viser at hver lokal leses/skrives gjennom en `Copy` til en fersk v-register og at konstanter lastes på nytt hver iterasjon (D57)
-- **Neste steg:** 10b: (a) hold lokalverdier i samme virtuelle register innenfor en blokk, spyl ved blokkgrenser, (b) brett konstanter inn i operanden, (c) registerargumenter for kall med få argumenter. Mål på nytt etter hvert tiltak
-- **Blokkert:** V7 kan ikke tagges før `bench::aot_against_rust` er grønn. Testen står og skal ikke svekkes
+- **Oppgave:** 10b i `docs/milestones/v7.md`: optimaliser kodegenereringen til AOT er innen 2x av Rust. (a) er gjort, (c) registerargumenter gjenstår
+- **Sist gjort:** 10b(a): lokalverdier holdes i samme virtuelle register innenfor en blokk og skrives tilbake ved blokkgrenser (D58), konstanter skrives rett i målregisteret, og trapsjekken etter et kall er to instruksjoner. `hash` 2,66 → 2,25x, `memory` 2,66 → 2,35x. Rekursjonsbaselinen var ugyldig: `otool -tV` viser at LLVM skrev om både naiv `fib` og deltre-summen til en løkke med ett rekursivt kall per iterasjon. Med en kjerne som ikke kan skrives om (høyre barn avhenger av venstre resultat) er rekursjonen 7,80x, ikke 4,13x (D59)
+- **Neste steg:** 10b(c): registerargumenter for kall med få argumenter, som fjerner dytting, innlasting og stakkopprydding per kall (ny kallkonvensjon på begge arkitekturer, i driverne og i `docs/tindr-api.md`), deretter slankere prolog. Mål på nytt
+- **Blokkert:** V7 kan ikke tagges før `bench::aot_against_rust` er grønn. Testen står og skal ikke svekkes. Rekursjonen er 7,80x med likt kalletre; et kall koster omtrent 20 instruksjoner mot Rusts sju
 
 ## Husk
 - Repoet ligger i `~/Developer/varde` (flyttet fra `~/Desktop/varde` 2026-11-15, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.

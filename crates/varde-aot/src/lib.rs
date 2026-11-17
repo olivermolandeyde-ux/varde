@@ -199,6 +199,8 @@ struct Build<'a> {
     globals: &'a [(ValType, bool)],
     local_types: Vec<ValType>,
     locals: Vec<Reg>,
+    /// Where each local's value currently lives (D58).
+    local_cur: Vec<Reg>,
     blocks: Vec<Block>,
     current: BlockId,
     stack: Vec<(Reg, ValType)>,
@@ -212,6 +214,57 @@ impl<'a> Build<'a> {
         let r = Reg(self.next_reg);
         self.next_reg += 1;
         r
+    }
+
+    /// Writes local `i`. The value stays in its own register and the canonical
+    /// local register is only written when the block ends, so a read costs
+    /// nothing and several writes in one block cost a single copy (D58).
+    fn set_local(&mut self, i: usize, v: Reg, t: ValType) {
+        let old = self.local_cur[i];
+        if old == v {
+            return;
+        }
+        // A read of the old value that is still on the stack must keep seeing
+        // it, so it moves to a fresh register before the canonical is rewritten.
+        if self.stack.iter().any(|(r, _)| *r == old) {
+            let keep = self.value(Op::Copy, vec![old], t);
+            for (r, _) in self.stack.iter_mut() {
+                if *r == old {
+                    *r = keep;
+                }
+            }
+        }
+        self.local_cur[i] = v;
+    }
+
+    /// Writes the current values back into the canonical local registers, which
+    /// is what the next block reads.
+    fn flush_locals(&mut self) {
+        let mut pending: Vec<(usize, Reg)> = Vec::new();
+        for i in 0..self.locals.len() {
+            let cur = self.local_cur[i];
+            if cur != self.locals[i] {
+                pending.push((i, cur));
+            }
+        }
+        if pending.is_empty() {
+            return;
+        }
+        // A current value may be another local's canonical register (`local.get
+        // 1; local.set 0`). Writing the canonicals would then overwrite a value
+        // that is still needed, so those move to a fresh register first.
+        for item in &mut pending {
+            let (i, cur) = *item;
+            if self.locals.contains(&cur) {
+                let t = self.local_types[i];
+                *item = (i, self.value(Op::Copy, vec![cur], t));
+            }
+        }
+        for (i, cur) in pending {
+            let t = self.local_types[i];
+            self.inst(Op::Copy, vec![cur], vec![self.locals[i]], vec![t]);
+            self.local_cur[i] = self.locals[i];
+        }
     }
 
     fn new_block(&mut self, types: &[ValType]) -> BlockId {
@@ -282,6 +335,7 @@ impl<'a> Build<'a> {
     }
 
     fn terminate(&mut self, term: Terminator) {
+        self.flush_locals();
         self.blocks[self.current as usize].term = term;
         self.current = self.new_block(&[]);
     }
@@ -324,6 +378,7 @@ impl<'a> Build<'a> {
 
     /// Where a block ends: a branch to its join, carrying the results.
     fn close_block(&mut self, join: BlockId, args: Vec<Reg>) {
+        self.flush_locals();
         self.blocks[self.current as usize].term = Terminator::Br { target: join, args };
         self.current = join;
         let (params, types) = {
@@ -408,6 +463,7 @@ impl<'a> Build<'a> {
                         return Err(Unsupported::new("an else outside an if"));
                     }
                     let args = self.block_args(&f);
+                    self.flush_locals();
                     self.blocks[self.current as usize].term = Terminator::Br {
                         target: f.join,
                         args,
@@ -542,9 +598,8 @@ impl<'a> Build<'a> {
                         .local_types
                         .get(*i as usize)
                         .ok_or(Unsupported::new("a local that does not exist"))?;
-                    let local = self.locals[*i as usize];
-                    let dst = self.value(Op::Copy, vec![local], t);
-                    self.stack.push((dst, t));
+                    let v = self.local_cur[*i as usize];
+                    self.stack.push((v, t));
                 }
                 Instr::LocalSet(i) => {
                     let t = *self
@@ -552,8 +607,7 @@ impl<'a> Build<'a> {
                         .get(*i as usize)
                         .ok_or(Unsupported::new("a local that does not exist"))?;
                     let v = self.pop(Some(t)).0;
-                    let local = self.locals[*i as usize];
-                    self.inst(Op::Copy, vec![v], vec![local], vec![t]);
+                    self.set_local(*i as usize, v, t);
                 }
                 Instr::LocalTee(i) => {
                     let t = *self
@@ -561,8 +615,7 @@ impl<'a> Build<'a> {
                         .get(*i as usize)
                         .ok_or(Unsupported::new("a local that does not exist"))?;
                     let v = self.pop(Some(t)).0;
-                    let local = self.locals[*i as usize];
-                    self.inst(Op::Copy, vec![v], vec![local], vec![t]);
+                    self.set_local(*i as usize, v, t);
                     self.stack.push((v, t));
                 }
                 Instr::GlobalGet(i) => {
@@ -852,6 +905,7 @@ fn lower_function(
         globals,
         local_types: Vec::new(),
         locals: Vec::new(),
+        local_cur: Vec::new(),
         blocks: Vec::new(),
         current: 0,
         stack: Vec::new(),
@@ -882,6 +936,7 @@ fn lower_function(
     }
     b.locals = locals;
     b.local_types = local_types;
+    b.local_cur = b.locals.clone();
     b.frames.push(Frame {
         kind: Kind::Func,
         branch: entry,

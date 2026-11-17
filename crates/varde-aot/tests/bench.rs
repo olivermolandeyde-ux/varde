@@ -14,6 +14,14 @@
 //! - one call per measurement, best of many, alternating the sides, so nothing
 //!   is hoisted and a drifting machine does not favour either.
 //!
+//! The recursion kernel walks an implicit binary tree whose shape comes from a
+//! runtime bound, and the right child index depends on the left result. A naive
+//! `fib` is not a usable baseline: LLVM rewrites it into a loop with one
+//! recursive call per step (checked with `otool -tV`), and it does the same to a
+//! plain sum of two subtrees, so the Rust side made half the calls inside a
+//! loop while the guest made all of them. With the dependency between the two
+//! calls there is no such rewrite, and the disassembly shows the two `bl`s.
+//!
 //! x86-64 cannot be timed on this machine (no qemu-user, D41), so the numbers
 //! are ARM64 run natively. `just bench` runs this in release mode; a debug
 //! build would time unoptimised encoding against optimised Rust.
@@ -76,15 +84,26 @@ const MEM: &str = r#"(module
         (br 0)))
     (local.get $s)))"#;
 
-/// Recursion, so the cost of a call and a frame is measured and not hidden.
-const FIB: &str = r#"(module
-  (func $fib (export "fib") (param $n i32) (result i32)
-    (if (result i32) (i32.lt_s (local.get $n) (i32.const 2))
-      (then (i32.const 1))
+/// Recursion over an implicit binary tree: node `i` has children `2i` and
+/// `2i+1`, and a node is a leaf when `2i` passes the runtime bound `$n`. Both
+/// children are visited, so the cost of a call and a frame is measured and not
+/// hidden, and no optimiser can turn the shape into a loop.
+const TREE: &str = r#"(module
+  (func $tree (export "tree") (param $i i32) (param $n i32) (result i32)
+    (local $left i32) (local $a i32)
+    (local.set $left (i32.mul (local.get $i) (i32.const 2)))
+    (if (result i32)
+      (i32.gt_u (local.get $left) (local.get $n))
+      (then (local.get $i))
       (else
-        (i32.add
-          (call $fib (i32.sub (local.get $n) (i32.const 1)))
-          (call $fib (i32.sub (local.get $n) (i32.const 2))))))))"#;
+        (local.set $a (call $tree (local.get $left) (local.get $n)))
+        (i32.sub
+          (i32.mul (local.get $a) (i32.const 3))
+          (call $tree
+            (i32.add
+              (i32.add (local.get $left) (i32.const 1))
+              (i32.and (local.get $a) (i32.const 1)))
+            (local.get $n)))))))"#;
 
 #[inline(never)]
 fn rust_hash(n: i32) -> i32 {
@@ -112,12 +131,14 @@ fn rust_mem(rounds: i32, buf: &mut [u8]) -> i32 {
 }
 
 #[inline(never)]
-fn rust_fib(n: i32) -> i32 {
-    if n < 2 {
-        1
-    } else {
-        rust_fib(n - 1).wrapping_add(rust_fib(n - 2))
+fn rust_tree(i: i32, n: i32) -> i32 {
+    let left = i.wrapping_mul(2);
+    if left > n {
+        return i;
     }
+    let a = rust_tree(left, n);
+    let right = left.wrapping_add(1).wrapping_add(a & 1);
+    a.wrapping_mul(3).wrapping_sub(rust_tree(right, n))
 }
 
 /// One call per measurement, the best of many, alternating the sides.
@@ -146,14 +167,14 @@ fn aot_against_rust() {
         return;
     }
 
-    let (hash_n, mem_rounds, fib_n) = (200_000i32, 8i32, 27i32);
+    let (hash_n, mem_rounds, tree_n) = (200_000i32, 8i32, 32_767i32);
     // Calls per measurement. Every one is hundreds of microseconds, far above
     // the clock's resolution.
     const ROUNDS: u32 = 20;
 
     let mut hash = Native::new(&module(HASH)).expect("hash compiles");
     let mut mem = Native::new(&module(MEM)).expect("mem compiles");
-    let mut fib = Native::new(&module(FIB)).expect("fib compiles");
+    let mut tree = Native::new(&module(TREE)).expect("tree compiles");
 
     // Both sides must first agree on the answer; a benchmark of the wrong
     // computation measures nothing.
@@ -169,9 +190,9 @@ fn aot_against_rust() {
         "mem disagrees"
     );
     assert_eq!(
-        fib.invoke("fib", &[fib_n as u64]).expect("fib runs"),
-        vec![Value::I32(rust_fib(fib_n))],
-        "fib disagrees"
+        tree.invoke("tree", &[1, tree_n as u64]).expect("tree runs"),
+        vec![Value::I32(rust_tree(1, tree_n))],
+        "tree disagrees"
     );
 
     let mut rows: Vec<(&str, Duration, Duration)> = Vec::new();
@@ -197,10 +218,10 @@ fn aot_against_rust() {
     rows.push(("memory", a, r));
     let (a, r) = compare(
         || {
-            fib.invoke("fib", &[fib_n as u64]).expect("fib runs");
+            tree.invoke("tree", &[1, tree_n as u64]).expect("tree runs");
         },
         || {
-            std::hint::black_box(rust_fib(fib_n));
+            std::hint::black_box(rust_tree(1, tree_n));
         },
         ROUNDS,
     );

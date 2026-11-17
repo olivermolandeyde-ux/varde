@@ -551,3 +551,21 @@ Kernene har derfor en seriell avhengighet (et lineært kongruenssteg per iterasj
 To kjøringer er tatt med fordi maskinen ikke er stille: AOT-tiden for `hash` svingte 30 % mellom dem, så forholdet er omtrent 2,6x og 4,0x, ikke et presist tall. Målet er innen 2x. Det er ikke nådd, og testen svekkes ikke for å komme dit: `bench::aot_against_rust` står som gate og feiler i `just bench` til koden er rask nok.
 
 Diagnosen fra IR-en: hash-løkka er 11 IR-instruksjoner der Rust har 4. Hver lesing og skriving av en lokal går gjennom en `Copy` til en fersk virtuell register (`local.get` gir `Copy Reg(1) → Reg(5)`, `local.set` gir `Copy Reg(9) → Reg(1)`), og konstantene lastes på nytt i hver iterasjon. Rekursjonen betaler i tillegg full ramme, argumenter på stakken og en prolog som sparer alle allokerbare registre. Tiltakene står som oppgave 10b: lokalverdier i samme virtuelle register innenfor en blokk, konstanter brettet inn i operanden, og registerargumenter for kall med få argumenter.
+
+## 2026-11-17 – V7 10b: lokalverdier uten kopi, og en ugyldig rekursjonsbaseline
+
+Første tiltak i 10b var å slutte å kopiere hver lesing og skriving av en lokal (`local.get` ga `Copy Reg(1) → Reg(5)`, `local.set` ga `Copy Reg(9) → Reg(1)`). Senkingen holder nå en «gjeldende» register per lokal i `Build::local_cur` (D58): en lesing bruker den direkte, en skriving flytter bare hvilken register som er gjeldende, og verdiene skrives tilbake til de kanoniske lokalregistrene ved hver blokkgrense (`flush_locals`). Det fjernet tre av elleve IR-instruksjoner i hash-løkka, og `hash` gikk fra 2,66x til 2,25x mens `memory` gikk fra 2,66x til 2,35x.
+
+Første forsøk var feil, og testene fanget det: `collections` skrev ut en tom liste. Når en lokal får verdien til en annen (`local.get 1; local.set 0`), peker to lokaler på samme kanoniske register, og tilbakeskrivingen overskrev en verdi som fortsatt var i bruk. `flush_locals` kopierer derfor slike verdier til en fersk register før noen kanonisk register skrives. En lesing som fortsatt ligger på stakken når lokalen skrives, blir på samme måte flyttet i `set_local`. Etter rettelsen er alle 98 testene grønne.
+
+To små ting til: `Const` skrives nå rett i målregisteret i stedet for via skrapregisteret (sparer en `mov` per konstant), og trapsjekken etter et kall er `ldr` + `cbnz` i stedet for `ldr` + `cbz` + `b`. Å holde konstanter i registre over en løkke ble prøvd og forkastet: de blir levende fra inngangsblokken til slutten, og med ni allokerbare heltallsregistre spilte løkkas egne verdier seg ut i stedet – `hash` gikk fra 2,66x til 3,00x.
+
+Så til rekursjonen, og her var den forrige rapporten for snill. `otool -tV` på testbinæret viser at LLVM har skrevet om naiv `fib` til en løkke med *ett* rekursivt kall per iterasjon, og at den gjør det samme med en sum av to deltrær. Rust-siden gjorde altså færre kall enn gjesten, og 4,13x var ikke et mål på kodegenerering. Kjernen er derfor en implicit tregang der høyre barns indeks avhenger av venstre resultat, som ingen slik omskriving kan gjøre; disassemblingen viser to `bl` per node, som i gjesten (D59). Med likt kalletre er tallet 7,80x, ikke 4,13x.
+
+| kjerne | AOT | Rust | forhold |
+|---|---|---|---|
+| hash | 451 µs | 201 µs | 2,25 |
+| memory | 1,25 ms | 531 µs | 2,35 |
+| recursion | 223 µs | 28,5 µs | 7,80 |
+
+Målet på 2x er ikke nådd. Rekursjonen betaler omtrent 20 instruksjoner per kall: argumenter på stakken (to per argument), `bl`, trapsjekk, opprydding av stakken, stakkgrensesjekk i prologen, innlasting av parametrene fra stakken og lagring/gjenoppretting av kaltebevarede registre. Rust betaler sju. Neste tiltak er registerargumenter (10b(c)), som fjerner dyttingen, innlastingen og oppryddingen på én gang, og deretter en slankere prolog. `bench::aot_against_rust` står som gate og feiler til det er gjort.
