@@ -382,6 +382,30 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(h);
                 f.b.call(self.rt.release);
             }
+            ("File", "skrivBytes") => {
+                // Pack the list into a contiguous buffer the host can write.
+                let (a, h) = (f.b.local(I32), f.b.local(I32));
+                f.b.set(a);
+                f.b.set(h);
+                f.b.get(h);
+                f.b.load(Mem::I32, HEADER);
+                f.b.get(a);
+                f.b.call(self.rt.bytes_pack);
+                let buf = f.b.local(I32);
+                f.b.set(buf);
+                f.b.get(buf);
+                f.b.i32(STR_BYTES as i32);
+                f.b.op(Op::I32Add);
+                f.b.get(a);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.i64(0);
+                self.call_host(f, "file_write");
+                self.host_task_with(f, Some(buf));
+                f.b.get(a);
+                f.b.call(self.rt.release);
+                f.b.get(h);
+                f.b.call(self.rt.release);
+            }
             ("File", "lesDel") | ("Response", "lesDel") => {
                 // Reads up to `antall` bytes into a new string.
                 let file = owner == "File";

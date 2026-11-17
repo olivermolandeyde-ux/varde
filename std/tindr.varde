@@ -105,6 +105,8 @@ struct Tidspunkt {
         return try await lesDel(forskyvning: 0, antall: n)
     }
     @builtin @alias("write") async fn skriv(tekst: String) throws {}
+    /// Writes raw bytes, including bytes that are not valid UTF-8.
+    @builtin @alias("writeBytes") async fn skrivBytes(biter: [UInt8]) throws {}
     @builtin @alias("size") async fn størrelse() throws -> Int {}
     /// Services only: reads without suspending.
     @builtin @alias("readAllNow") blocking fn lesAltNå() throws -> String {}

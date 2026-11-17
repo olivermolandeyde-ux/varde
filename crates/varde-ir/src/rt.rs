@@ -51,6 +51,8 @@ pub struct Rt {
     pub arr_reserve: FuncId,
     /// Drop function of an array whose elements are pointers.
     pub arr_ptr_drop: FuncId,
+    /// Packs an array of bytes into one contiguous string block.
+    pub bytes_pack: FuncId,
     pub str_sub: FuncId,
     pub str_starts: FuncId,
     pub str_find: FuncId,
@@ -151,6 +153,7 @@ impl Rt {
             arr_alloc: placeholder(m, "rt_arr_alloc"),
             arr_reserve: placeholder(m, "rt_arr_reserve"),
             arr_ptr_drop: placeholder(m, "rt_arr_ptr_drop"),
+            bytes_pack: placeholder(m, "rt_bytes_pack"),
             str_sub: placeholder(m, "rt_str_sub"),
             str_starts: placeholder(m, "rt_str_starts"),
             str_find: placeholder(m, "rt_str_find"),
@@ -206,6 +209,7 @@ impl Rt {
         Self::put(m, self.arr_alloc, self.arr_alloc_fn());
         Self::put(m, self.arr_reserve, self.arr_reserve_fn());
         Self::put(m, self.arr_ptr_drop, self.arr_ptr_drop_fn());
+        Self::put(m, self.bytes_pack, self.bytes_pack_fn());
         Self::put(m, self.str_sub, self.str_sub_fn());
         Self::put(m, self.str_starts, self.str_starts_fn());
         Self::put(m, self.str_find, self.str_find_fn());
@@ -1000,6 +1004,36 @@ impl Rt {
         );
         b.get(c);
         b.finish("rt_arr_reserve", None)
+    }
+
+    /// `bytes_pack(array) -> String`: copies the low byte of every element
+    /// into a contiguous block. The array is borrowed; the result is owned.
+    fn bytes_pack_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let a = 0;
+        let n = b.local(I32);
+        let out = b.local(I32);
+        let i = b.local(I32);
+        b.get(a);
+        b.load(Mem::I32, ARR_LEN);
+        b.tee(n);
+        b.call(self.str_new);
+        b.set(out);
+        Self::range(&mut b, i, n, |b, _| {
+            b.get(out);
+            b.get(i);
+            b.op(Op::I32Add);
+            b.get(a);
+            b.get(i);
+            b.i32(8);
+            b.op(Op::I32Mul);
+            b.op(Op::I32Add);
+            b.load(Mem::I64, ARR_ELEMS);
+            b.op(Op::I32WrapI64);
+            b.store(Mem::I32Store8, STR_BYTES);
+        });
+        b.get(out);
+        b.finish("rt_bytes_pack", None)
     }
 
     fn arr_ptr_drop_fn(&self) -> Func {

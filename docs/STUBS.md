@@ -97,7 +97,7 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 ## V10 – full selvhosting (analyse, ikke implementert)
 
 - **Kompilatorlogikken er fortsatt Rust.** Lexer, parser, typesjekk, IR og kodegenerering er ca. 28 200 linjer Rust. V10.1–V10.8 i `docs/milestones/v10.md` flytter den gradvis; ingen del er flyttet ennå.
-- **Varde mangler byte-I/O.** `File.skriv` tar `String`, mens en WASM-modul er vilkårlige bytes. `File.lesBytes`/`File.skrivBytes`/`String.fraBytes` er planlagt i V10.1 og finnes ikke.
+- **Byte-I/O er delvis på plass (V10.1).** `File.skrivBytes([UInt8])` skriver vilkårlige bytes (testet med `0, 255, 128` og tom liste), men `File.lesBytes` og `String.fraBytes` mangler. `File.skriv` tar fortsatt tekst.
 - **Varde mangler kompilator-ABI.** `main`, `app` og `tjeneste` er de eneste enhetene; en `kompilator`-enhet med V9-minne-ABI er planlagt i V10.1.
 - **Flerfilspakker mangler.** `import` fra en annen pakke kompileres ikke, og pakkegrafen fra D65 er ikke implementert. Kompilatoren må bygges som en pakke med flere filer.
 - **Symboltabeller er lineære.** Ordbøker er lister av par og sortering er O(n²); en deterministisk, effektiv tabell er en forutsetning for V10.4–V10.7.

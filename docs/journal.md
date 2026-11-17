@@ -699,3 +699,9 @@ Første forsøk kopierte hele minnet. Det ble forkastet før det ble skrevet fer
 **Plan.** V10 er delt i V10.1–V10.8: byte-I/O og `kompilator`-ABI, lexer, parser, typesjekk, kjerne-backend, fullt språk, selvkompilering og herding. Bootstrap er stage0 (Rust) → stage1 → stage2 → stage3, med `stage2 == stage3` som bevis. Rust beholdes for motor, AOT, mock-vert, CLI og harness; kompilatorlogikken skal være Varde.
 
 **Status.** Bare analysen er levert. Ingen kompilatorlogikk er flyttet, V9-taggen er urørt, og V10 er ikke i nærheten av å bli erklært ferdig. Se `docs/analysis/v10-selfhost.md`, `docs/milestones/v10.md` og `docs/reports/v10-analysis.md`.
+
+## 2026-11-17 – V10.1 påbegynt: byte-utskrift fra Varde
+
+`File.skrivBytes([UInt8])` er lagt til i `std/tindr.varde`, med en `host_builtin`-gren i `lower_ui.rs` og runtime-hjelperen `rt_bytes_pack` i `rt.rs`. Hjelperen pakker 8-byte-listeelementene til en sammenhengende buffer som `file_write` kan skrive, og oppgaven eier bufferen til verten svarer. To tester i `crates/varde-cli/tests/byte_files.rs` skriver `0, 255, 1, 128, 65` og en tom liste og leser filen tilbake byte for byte.
+
+Dette er første byggestein i V10.1, ikke full V10.1: `File.lesBytes`, `String.fraBytes`, `kompilator`-enheten, flerfilspakker, symboltabellen og bootstrap-harnesset gjenstår. Ingen self-hosting er erklært.
