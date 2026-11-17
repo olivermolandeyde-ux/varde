@@ -52,6 +52,12 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 - **Moduler med importer bygges fortsatt ikke i driveren**, men de telles nå blant de 3 122 hoppede formene. Måltallet er nådd likevel, fordi de samme sakene også finnes i moduler uten importer. Å koble moduler sammen i driveren er utsatt til V8, der pakker og moduler får sin egen semantikk.
 - `memory.grow` i emulatoren er begrenset til 1 024 sider og til modulens egen maks, siden bufferen eier tabellsiden på slutten.
 
+## V7 – fuzz av kodegenereringen (oppgave 9, ferdig)
+- **Fuzzdriveren er `crates/varde-aot/tests/fuzz.rs`** med to fôr: muterte korpusmoduler og genererte, garantert gyldige programmer. Begge sammenligner AOT mot `varde_wasm`-tolken.
+- **Hoppet over i mutant-fôret:** moduler med import, `start`-funksjon eller `memory.grow`. Import og `start` gir tolk og AOT ulikt utgangspunkt her (start kjøres bare av tolken i denne driveren), og vekst gir ulik minnestørrelse fordi fuzz-kjøreren ikke gir rom. Vekst dekkes av korpusdriveren, som har vekstkrok (D52).
+- **Bare ca. 7 % av bytemutantene validerer**, så det fôret er tynt alene. Derfor generatoren, som når koderen hver gang. Bytemutantene beholdes fordi de treffer strukturelle feil (LEB-lengder, seksjonsrammer) som generatoren aldri lager.
+- **Generatoren dekker ikke minne eller kontrollflyt:** den bygger rette programmer av numeriske opkoder. Minne, `br_table`, `call_indirect` og rammeverket rundt dem er dekket av korpusdriveren og `emu`-testene, ikke av generatoren.
+
 ## V7 – x86-64-backenden (oppgave 3, ferdig)
 Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flyttall i begge bredder (D50, D54), alle konverteringene (D53, D55), `copysign`, `ceil`/`floor`/`trunc`/`nearest`, `clz`/`ctz`/`popcnt`, `select` med flyttall, fortegnsutvidelsene, `call_indirect` (D47) og `memory.grow` gjennom vekstkroken (D52). Det som gjenstår er grenser, ikke hull:
 - **Vertsflyttall:** en vertsfunksjon kan ikke gi flyttall og ikke mer enn ett resultat (D51). Det holder for `api/*.vapi` i dag, men må utvides hvis kontrakten får en funksjon som returnerer flere verdier

@@ -523,3 +523,15 @@ Begge backends konverterer nå rett til enkel presisjon: `cvtsi2ss` på x86-64, 
 - `emu::single_precision_converts_round_once` og `jit::single_precision_converts_round_once` prøver `f32.convert_i64_s/u` på tolv verdier rundt fortegnsgrensen og 2⁵³ mot Rust sitt eget `as f32`, pluss spesifikasjonens svar for `0x8000008000000001`.
 - `trunc_i32_s_below_the_minimum` på begge arkitekturer og `(0xAA, -2147483649.0)` i trap-testen dekker begge sider av den nye grensen.
 - `just check` grønn, også med korpuskjøringen aktiv (den er nå en del av `cargo test --workspace`).
+
+## 2026-11-17 – V7: fuzz av kodegenereringen (oppgave 9)
+
+Målet er at vilkårlige validerte moduler gir kjørbar kode og samme svar som tolken. Første forsøk muterte korpusmoduler på byte-nivå og sammenlignet. Det ga 23 kodede moduler av 612 og 28 sammenligninger: en byte-endring treffer nesten alltid en LEB-lengde eller en seksjonsramme, så nesten alt avvises før koderen ser det. Å styre mutasjonene til kodeseksjonen (id 10) hjalp lite (183 av 2 448).
+
+Derfor to fôr i `crates/varde-aot/tests/fuzz.rs` (D56):
+- En generator som bygger et veltypet program fra en stakkmodell: en konstant, så 6–23 opkoder fra en tabell med (opkode, stakkform, resultat) for alle numeriske opkoder i begge bredder, konverteringene, `reinterpret`, fortegnsutvidelsene og `select`, så `drop` ned til én verdi av resultattypen. Alle 400 programmene ble godtatt og kjørt: 301 samme verdi, 99 felle på begge sider.
+- De muterte korpusmodulene beholdes fordi de treffer strukturelle feil generatoren aldri lager: 2 448 mutanter, 183 kodet, 127 samme verdi, 5 felle på begge, 0 uenigheter.
+
+NaN sammenlignes som lik når begge er NaN, siden to motorer kan velge ulik payload uten at svaret er uenige. Mutanter med import, `start` eller `memory.grow` hoppes over: import og `start` gir ulikt utgangspunkt, og vekst gir ulik minnestørrelse når fuzz-kjøreren ikke gir rom – det dekkes av korpusdriveren. Frøet er fast, og utskriften tar med programmets bytes, så en feil kan spilles av igjen.
+
+`x86`-kjøreren flyttet til `tests/support/aot.rs` slik at korpusdriveren og fuzz bruker samme instansoppsett, med `reserve` som parameter: korpuset gir 1 024 sider til `memory.grow`, fuzz gir null. `just check` grønn med begge fuzz-testene aktive.

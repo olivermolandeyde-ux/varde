@@ -1,9 +1,9 @@
 STATUS: CONTINUE
 
-- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–8 ferdige: alle 40 kjøretestene er like tolken, og hele spec-korpuset er grønt på begge arkitekturer med samme tall som tolken
-- **Oppgave:** 9 i `docs/milestones/v7.md`: fuzz av kodegenereringen — vilkårlige validerte moduler gir kjørbar kode, og AOT og tolk gir samme svar
-- **Sist gjort:** de ni avvikene var ekte kodefeil, ikke driverfeil. `f32.convert_i64_s/u` avrundet to ganger gjennom `f64` og konverteres nå rett til enkel presisjon i begge backends; nedre grense for `i32.trunc_f64_s` er −2³¹−1, eksklusiv (D55). `spec_corpus_on_x86` og `spec_corpus_on_arm` er ikke lenger `#[ignore]`-merket: 6 870 `assert_return`, 157 `assert_trap`, 0 feil
-- **Neste steg:** oppgave 9: bygg videre på `fuzz_mutants_never_crash_the_generated_code` i `crates/varde-aot/tests/emu.rs`, som i dag bare sjekker at kodene ikke krasjer, og sammenlign AOT mot `varde-wasm`-tolken for hver mutant som validerer
+- **Milepæl:** V7 AOT (V0–V6 ferdige og tagget). Oppgave 1–9 ferdige: 40 kjøretester og hele spec-korpuset er like tolken på begge arkitekturer, og fuzz gir ingen uenigheter
+- **Oppgave:** 10 i `docs/milestones/v7.md`: benchmark AOT mot tilsvarende Rust-kode, med tallene i rapporten (mål: innen 2x)
+- **Sist gjort:** fuzz av kodegenereringen (D56). `crates/varde-aot/tests/fuzz.rs` har to fôr: en generator som bygger 400 veltypede programmer (301 samme verdi, 99 felle på begge) og 2 448 bytemutanter av korpusmoduler (183 kodet, 127 samme verdi, 5 felle på begge, 0 uenigheter). x86-kjøreren er flyttet til `tests/support/aot.rs`
+- **Neste steg:** oppgave 10: mål AOT-koden mot tilsvarende Rust-kode gjennom ABI-en fra oppgave 7 (ikke gjennom testtrampolinen), legg tallene i `docs/reports/v7.md` og skriv rapporten (oppgave 11)
 - **Blokkert:** ingenting
 
 ## Husk
@@ -26,5 +26,6 @@ STATUS: CONTINUE
 - Hele Varde-korpuset kan nå kodes. Det som gjenstår er grenser for vertskall (flyttall, flere resultater, mer enn seks argumenter) og ytelse, ikke manglende opkoder (se `docs/STUBS.md`).
 - `call_indirect` er på plass (D47), tabellen fylles av `runtime::layout` (D48), begge flyttallbreddene kodes på begge arkitekturer (D49, D50, D54), importerte funksjoner kalles gjennom vertskalltabellen (D51), og alle konverteringene er komplette (D53, D55).
 - AOT-driveren for korpuset er `crates/varde-aot/tests/spec.rs`: 6 870 `assert_return`, 157 `assert_trap`, 3 122 hoppet over, 0 feil på begge arkitekturer. Den kjøres av `cargo test --workspace` (ca. 23 s for x86-64-emulatoren). Hoppene er asserts uten en modul backenden bygde, `table`-felt, `module quote` og post-MVP-instruksjoner.
+- Fuzzdriveren `crates/varde-aot/tests/fuzz.rs` sammenligner AOT mot tolken. Generatoren der er det tette fôret (alle programmer gyldige); bytemutantene er det brede (ca. 7 % gyldige). Sammenligningen godtar ulik NaN-payload, og hopper over moduler med import, `start` eller `memory.grow` (se `docs/STUBS.md`).
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
