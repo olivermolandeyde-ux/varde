@@ -27,6 +27,16 @@ fn temp_package() -> PathBuf {
     root
 }
 
+fn copy_compiler(package: &Path) {
+    for entry in std::fs::read_dir(root().join("compiler")).expect("compiler/") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|e| e == "varde") {
+            let name = path.file_name().unwrap();
+            std::fs::copy(&path, package.join(name)).expect("copy compiler file");
+        }
+    }
+}
+
 fn corpus() -> Vec<(String, String)> {
     let mut found: Vec<(String, String)> = Vec::new();
     for dir in ["examples", "tests/parse/ok", "tests/parse/err", "tests/run"] {
@@ -43,6 +53,28 @@ fn corpus() -> Vec<(String, String)> {
         }
     }
     found.sort();
+    // Synthetic cases cover boundaries that the repository corpus does not.
+    // They go through the same Rust oracle and Varde lexer as the files.
+    for (name, source) in [
+        (
+            "synthetic/numeric_boundaries",
+            "0 1_000 0xff 0b1010 0o17 3.14 1e9 2.5e-3 1_2.3_4e+5_6 18446744073709551615 18446744073709551616 0xffffffffffffffff 0x10000000000000000 0x",
+        ),
+        (
+            "synthetic/multibyte_unknown_escape",
+            "Z\n名_0x0>a?0b^{ 0>\"\\å名{,<>\"\\;名//let0språk+",
+        ),
+        (
+            "synthetic/envelope_as_source",
+            "VARDESRC/1\n3 1\npkg3 6\nsrcabc",
+        ),
+        (
+            "synthetic/comments_and_directive",
+            "#språk norsk // kommentar\n/* a /* b */ c */ hvis sann {\n    名(\"\\u{1F600}\")\n}\n",
+        ),
+    ] {
+        found.push((name.to_string(), source.to_string()));
+    }
     found
 }
 
@@ -180,8 +212,7 @@ fn varde_lexer_matches_rust_on_corpus() {
     }
 
     let package = temp_package();
-    let lexer = std::fs::read_to_string(root().join("compiler/lexer.varde")).expect("lexer source");
-    std::fs::write(package.join("lexer.varde"), lexer).expect("write lexer");
+    copy_compiler(&package);
     std::fs::write(package.join("main.varde"), driver(&cases)).expect("write driver");
 
     let wasm = varde_cli::package::compile(&package, None).unwrap_or_else(|errors| {

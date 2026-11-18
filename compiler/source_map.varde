@@ -1,0 +1,367 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.2: owned source files, the VARDESRC/1 envelope, and source locations.
+//
+// A SourceMap owns every String it contains. Varde Strings are reference
+// counted values, so there is no lifetime parameter and no borrowed source
+// text. Spans in Lexed are byte offsets in the one file that was lexed.
+
+struct SourceFile {
+    var path: String
+    var text: String
+    var line_starts: [Int]
+}
+
+struct SourceMap {
+    var package: String
+    var files: [SourceFile]
+}
+
+struct SourceMapError {
+    var code: String
+    var start: Int
+    var end: Int
+    var detail: String
+}
+
+struct SourceLoad {
+    var map: SourceMap
+    var error: SourceMapError?
+}
+
+fn empty_source_map() -> SourceMap {
+    SourceMap(package: "", files: [])
+}
+
+fn source_error(code: String, start: Int, end: Int, detail: String) -> SourceLoad {
+    SourceLoad(
+        map: empty_source_map(),
+        error: .some(SourceMapError(
+            code: code,
+            start: start,
+            end: end,
+            detail: detail
+        ))
+    )
+}
+
+fn source_ok(package: String, files: [SourceFile]) -> SourceLoad {
+    SourceLoad(
+        map: SourceMap(package: package, files: files),
+        error: nil
+    )
+}
+
+fn source_map_from_text(text: String) -> SourceLoad {
+    source_map_from_bytes(text.bytes)
+}
+
+fn source_map_from_bytes(bytes: [UInt8]) -> SourceLoad {
+    if starts_bytes(bytes, 0, "VARDESRC/1\n") {
+        parse_envelope(bytes)
+    } else if starts_bytes(bytes, 0, "VARDESRC/") {
+        let end = if bytes.antall < 11 { bytes.antall } else { 11 }
+        source_error("E0020", 0, end, "")
+    } else {
+        raw_source_map(bytes)
+    }
+}
+
+fn raw_source_map(bytes: [UInt8]) -> SourceLoad {
+    let text_opt = String.fraBytes(bytes_slice(bytes, 0, bytes.antall))
+    if text_opt == nil {
+        return source_error("E0023", 0, bytes.antall, "")
+    }
+    let text = text_opt ?? ""
+    let file = SourceFile(
+        path: "<input>",
+        text: text,
+        line_starts: line_starts_of(text)
+    )
+    var files: [SourceFile] = []
+    files.leggTil(file)
+    source_ok("<input>", files)
+}
+
+fn parse_envelope(bytes: [UInt8]) -> SourceLoad {
+    let len = bytes.antall
+    let (package_len, after_package_len, package_ok) = read_length(bytes, 11, 32)
+    if !package_ok {
+        let end = if after_package_len > 11 { after_package_len } else { 12 }
+        return source_error("E0021", 11, end, "")
+    }
+    let (file_count, after_count, count_ok) = read_length(bytes, after_package_len, 10)
+    if !count_ok {
+        let end = if after_count > after_package_len { after_count } else { after_package_len + 1 }
+        return source_error("E0021", after_package_len, end, "")
+    }
+    if file_count == 0 {
+        return source_error("E0024", 0, len, "")
+    }
+    if file_count > 10_000 {
+        return source_error("E0026", after_package_len, after_count, "")
+    }
+    if package_len == 0 {
+        return source_error("E0024", 11, after_count, "")
+    }
+    if after_count + package_len > len {
+        return source_error("E0022", after_count, len, "")
+    }
+    let package_start = after_count
+    let package_end = package_start + package_len
+    let package_opt = String.fraBytes(bytes_slice(bytes, package_start, package_end))
+    if package_opt == nil {
+        return source_error("E0023", package_start, package_end, "")
+    }
+    let package = package_opt ?? ""
+
+    var files: [SourceFile] = []
+    var pos = package_end
+    var index = 0
+    while index < file_count {
+        let (path_len, after_path_len, path_ok) = read_length(bytes, pos, 32)
+        if !path_ok {
+            let end = if after_path_len > pos { after_path_len } else { pos + 1 }
+            return source_error("E0021", pos, end, "")
+        }
+        let (source_len, after_source_len, source_ok) = read_length(bytes, after_path_len, 10)
+        if !source_ok {
+            let end = if after_source_len > after_path_len { after_source_len } else { after_path_len + 1 }
+            return source_error("E0021", after_path_len, end, "")
+        }
+        if path_len == 0 {
+            return source_error("E0024", after_source_len, after_source_len, "")
+        }
+        let path_start = after_source_len
+        if path_start + path_len > len {
+            return source_error("E0022", path_start, len, "")
+        }
+        let path_end = path_start + path_len
+        let source_start = path_end
+        if source_start + source_len > len {
+            return source_error("E0022", source_start, len, "")
+        }
+        let source_end = source_start + source_len
+        let path_opt = String.fraBytes(bytes_slice(bytes, path_start, path_end))
+        if path_opt == nil {
+            return source_error("E0023", path_start, path_end, "")
+        }
+        let path = path_opt ?? ""
+        if path.erTom {
+            return source_error("E0024", path_start, path_end, "")
+        }
+        for existing in files {
+            if existing.path == path {
+                return source_error("E0025", path_start, path_end, path)
+            }
+        }
+        let source_opt = String.fraBytes(bytes_slice(bytes, source_start, source_end))
+        if source_opt == nil {
+            return source_error("E0023", source_start, source_end, "")
+        }
+        let source = source_opt ?? ""
+        files.leggTil(SourceFile(
+            path: path,
+            text: source,
+            line_starts: line_starts_of(source)
+        ))
+        pos = source_end
+        index += 1
+    }
+    if pos != len {
+        return source_error("E0022", pos, len, "")
+    }
+    source_ok(package, files)
+}
+
+// Returns (value, position after the delimiter, ok). Delimiters are one
+// ASCII byte: space after a length, newline after the file count and source
+// length. Signs, empty fields and overflow are rejected.
+fn read_length(bytes: [UInt8], at: Int, stop: Int) -> (Int, Int, Bool) {
+    if at < 0 || at >= bytes.antall {
+        return (0, at, false)
+    }
+    var value = 0
+    var i = at
+    var any = false
+    while i < bytes.antall && bytes[i] as Int != stop {
+        let digit = bytes[i] as Int
+        if digit < 48 || digit > 57 {
+            return (value, i, false)
+        }
+        if value > 100_000_000 {
+            return (value, i, false)
+        }
+        value = value * 10 + (digit - 48)
+        any = true
+        i += 1
+    }
+    if !any || i >= bytes.antall {
+        return (value, i, false)
+    }
+    (value, i + 1, true)
+}
+
+fn starts_bytes(bytes: [UInt8], at: Int, text: String) -> Bool {
+    let pattern = text.bytes
+    if at < 0 || at + pattern.antall > bytes.antall {
+        return false
+    }
+    var i = 0
+    while i < pattern.antall {
+        if bytes[at + i] != pattern[i] {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn bytes_slice(bytes: [UInt8], start: Int, end: Int) -> [UInt8] {
+    var out: [UInt8] = []
+    var i = start
+    while i < end && i < bytes.antall {
+        out.leggTil(bytes[i])
+        i += 1
+    }
+    out
+}
+
+fn bytes_string(bytes: [UInt8]) -> String {
+    String.fraBytes(bytes)!
+}
+
+fn line_starts_of(text: String) -> [Int] {
+    var starts: [Int] = [0]
+    let bytes = text.bytes
+    var i = 0
+    while i < bytes.antall {
+        if bytes[i] == 10 {
+            starts.leggTil(i + 1)
+        }
+        i += 1
+    }
+    starts
+}
+
+// 1-based line and column. The column counts code points, not bytes or UTF-16
+// units; a byte in the middle of a code point is rounded down to its lead.
+fn line_col(file: SourceFile, offset: Int) -> (Int, Int) {
+    let len = file.text.bytes.antall
+    var at = offset
+    if at < 0 {
+        at = 0
+    }
+    if at > len {
+        at = len
+    }
+    var line = 0
+    while line + 1 < file.line_starts.antall && file.line_starts[line + 1] <= at {
+        line += 1
+    }
+    let bytes = file.text.bytes
+    var i = file.line_starts[line]
+    var col = 1
+    while i < at {
+        let byte = bytes[i] as Int
+        if (byte & 0xC0) != 0x80 {
+            col += 1
+        }
+        i += 1
+    }
+    (line + 1, col)
+}
+
+fn line_text(file: SourceFile, line: Int) -> String {
+    let bytes = file.text.bytes
+    let start = file.line_starts[line - 1]
+    var end = start
+    while end < bytes.antall && bytes[end] != 10 {
+        end += 1
+    }
+    bytes_string(bytes_slice(bytes, start, end))
+}
+
+fn spaces(count: Int) -> String {
+    var out = ""
+    var i = 0
+    while i < count {
+        out += " "
+        i += 1
+    }
+    out
+}
+
+fn carets(count: Int) -> String {
+    var out = ""
+    var i = 0
+    while i < count {
+        out += "^"
+        i += 1
+    }
+    out
+}
+
+fn span_width(file: SourceFile, start: Int, end: Int) -> Int {
+    let bytes = file.text.bytes
+    var i = start
+    var width = 0
+    while i < end && i < bytes.antall {
+        let byte = bytes[i] as Int
+        if byte != 10 && (byte & 0xC0) != 0x80 {
+            width += 1
+        }
+        i += 1
+    }
+    if width < 1 {
+        1
+    } else if width > 60 {
+        60
+    } else {
+        width
+    }
+}
+
+fn render_error(file: SourceFile, error: LexError, lang: String) -> String {
+    let (line, col) = line_col(file, error.start)
+    let content = line_text(file, line)
+    let label = if is_norwegian(lang) { "feil" } else { "error" }
+    let width = span_width(file, error.start, error.end)
+    "\(label)[\(error.code)]: \(error_text(error, lang))\n --> \(file.path):\(line):\(col)\n  |\n\(line) | \(content)\n  | \(spaces(col - 1))\(carets(width))"
+}
+
+fn dump_source_map(load: SourceLoad) {
+    match load.error {
+        .some(error) => {
+            print("SMERR|\(error.code)|\(error.start)|\(error.end)|\(hex(source_error_text(error, "en")))")
+        }
+        nil => {
+            let map = load.map
+            print("SM|\(hex(map.package))|\(map.files.antall)")
+            for file in map.files {
+                var starts = ""
+                for start in file.line_starts {
+                    starts += "\(start),"
+                }
+                print("SF|\(hex(file.path))|\(hex(file.text))|\(starts)")
+            }
+        }
+    }
+}
+
+fn dump_source_map_reports(load: SourceLoad, lang: String) {
+    match load.error {
+        .some(error) => {
+            print("SMERR|\(error.code)|\(error.start)|\(error.end)|\(hex(source_error_text(error, lang)))")
+        }
+        nil => {
+            for file in load.map.files {
+                print("FILE|\(hex(file.path))|\(file.text.bytes.antall)")
+                let lexed = lex(file.text)
+                for error in lexed.errors {
+                    print("REPORT|\(error.code)")
+                    print(render_error(file, error, lang))
+                }
+            }
+        }
+    }
+}

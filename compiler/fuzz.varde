@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.2: deterministic fuzzing of the Varde lexer.
+//
+// The generator is part of the test, not the lexer. It prints the seed and
+// input before each run, so a trapped host call leaves the failing seed in the
+// log. `lexed_ok` checks the public invariants that arbitrary input must keep.
+
+fn fuzz_seed_next(state: Int) -> Int {
+    (state * 1_103_515_245 + 12_345) & 0x7FFFFFFF
+}
+
+fn fuzz_input(seed: Int) -> String {
+    let pool = [
+        "a", "Z", "0", "9", "_", " ", "\n", "\t", "\"", "\\",
+        "(", ")", "{", "}", "[", "]", "/", "*", "#", "@",
+        ".", ",", ";", ":", "+", "-", "<", ">", "=", "&",
+        "|", "^", "~", "?", "!", "%", "é", "ø", "å", "名",
+        "前", "😀", "/*", "*/", "//", "0x", "0b", "0o", "1e",
+        "\\u{", "\\(", "språk", "fn", "let", "match", "app"
+    ]
+    var state = fuzz_seed_next(seed)
+    let length = state % 64
+    var out = ""
+    var i = 0
+    while i < length {
+        state = fuzz_seed_next(state)
+        out += pool[state % pool.antall]
+        i += 1
+    }
+    out
+}
+
+fn valid_span(start: Int, end: Int, len: Int) -> Bool {
+    start >= 0 && start <= end && end <= len
+}
+
+fn lexed_ok(lexed: Lexed, source: String) -> Bool {
+    let len = source.bytes.antall
+    if lexed.tokens.antall == 0 {
+        return false
+    }
+    var previous_end = 0
+    for token in lexed.tokens {
+        if token.start < previous_end || !valid_span(token.start, token.end, len) {
+            return false
+        }
+        previous_end = token.end
+    }
+    let last = lexed.tokens[lexed.tokens.antall - 1]
+    var last_ok = false
+    match last.kind {
+        .slutt => {
+            last_ok = last.start == len && last.end == len
+        }
+        _ => {}
+    }
+    if !last_ok {
+        return false
+    }
+    for error in lexed.errors {
+        if error.start > error.end || !valid_span(error.start, error.end, len) {
+            return false
+        }
+    }
+    for comment in lexed.comments {
+        if comment.start > comment.end || !valid_span(comment.start, comment.end, len) {
+            return false
+        }
+    }
+    true
+}
+
+fn fuzz(iterations: Int) -> Bool {
+    var seed = 1
+    while seed <= iterations {
+        print("FUZZ|begin|seed=\(seed)")
+        let input = fuzz_input(seed)
+        print("FUZZ|seed=\(seed)|len=\(input.bytes.antall)|hex=\(hex(input))")
+        let lexed = lex(input)
+        if !lexed_ok(lexed, input) {
+            print("FUZZ|FAIL|seed=\(seed)")
+            return false
+        }
+        seed += 1
+    }
+    print("FUZZ|OK|iterations=\(iterations)")
+    true
+}

@@ -1,0 +1,166 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.2: one catalogue for every lexer and source-envelope diagnostic.
+//
+// The lexer stores a stable code and a small detail (for example the
+// character in E0001), never a finished localized sentence. That keeps
+// English and Norwegian in step and makes the codes testable.
+
+fn error_text(error: LexError, lang: String) -> String {
+    diagnostic_text(error.code, lang, error.detail)
+}
+
+fn source_error_text(error: SourceMapError, lang: String) -> String {
+    diagnostic_text(error.code, lang, error.detail)
+}
+
+fn is_norwegian(lang: String) -> Bool {
+    lang == "no" || lang == "nb" || lang == "norsk"
+}
+
+fn diagnostic_dump(code: String, detail: String) {
+    print("D|\(code)|en|\(diagnostic_text(code, "en", detail))")
+    print("D|\(code)|no|\(diagnostic_text(code, "no", detail))")
+}
+
+fn diagnostic_text(code: String, lang: String, detail: String) -> String {
+    let norwegian = is_norwegian(lang)
+    if code == "E0001" {
+        if norwegian {
+            "uventet tegn '\(detail)'"
+        } else {
+            "unexpected character '\(detail)'"
+        }
+    } else if code == "E0002" {
+        if norwegian {
+            "kommentaren lukkes aldri; legg til '*/'"
+        } else {
+            "comment is never closed; add '*/'"
+        }
+    } else if code == "E0003" {
+        if norwegian {
+            "et '#'-direktiv må stå på første linje i fila, og det kan bare være ett"
+        } else {
+            "a '#' directive must be the first line of the file, and there can be only one"
+        }
+    } else if code == "E0004" {
+        if norwegian {
+            "ukjent direktiv; skriv '#språk norsk' eller '#lang en'"
+        } else {
+            "unknown directive; write '#språk norsk' or '#lang en'"
+        }
+    } else if code == "E0005" {
+        if norwegian {
+            "et tall kan ikke ha en bokstav rett etter seg"
+        } else {
+            "a number cannot be followed directly by a letter"
+        }
+    } else if code == "E0006" {
+        if norwegian {
+            "tallet er for stort for en Float"
+        } else {
+            "number is too large for a Float"
+        }
+    } else if code == "E0007" {
+        if norwegian {
+            "forventet sifre etter tallprefikset"
+        } else {
+            "expected digits after the number prefix"
+        }
+    } else if code == "E0008" {
+        if norwegian {
+            "tallet er for stort for et 64-bits heltall"
+        } else {
+            "number is too large for a 64-bit integer"
+        }
+    } else if code == "E0009" {
+        if norwegian {
+            "strenger er nøstet for dypt"
+        } else {
+            "strings are nested too deeply"
+        }
+    } else if code == "E0010" {
+        if norwegian {
+            "strengen mangler avsluttende anførselstegn (\")"
+        } else {
+            "string is missing its closing quote (\")"
+        }
+    } else if code == "E0011" {
+        if norwegian {
+            "ugyldig \\u{...}; skriv et Unicode-kodepunkt i hex, som \\u{1F600}"
+        } else {
+            "bad \\u{...} escape; write a Unicode code point in hex, like \\u{1F600}"
+        }
+    } else if code == "E0012" {
+        if norwegian {
+            "ukjent escape-tegn i strengen; bruk \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} eller \\(...)"
+        } else {
+            "unknown escape in string; use \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} or \\(...)"
+        }
+    } else if code == "E0013" {
+        if norwegian {
+            "interpolasjonen lukkes aldri; legg til ')'"
+        } else {
+            "interpolation is never closed; add ')'"
+        }
+    } else if code == "E0014" {
+        if norwegian {
+            "løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring"
+        } else {
+            "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
+        }
+    } else if code == "E0126" {
+        if norwegian {
+            "for mange feil; stopper etter 50"
+        } else {
+            "too many errors; stopping after 50"
+        }
+    } else if code == "E0020" {
+        if norwegian {
+            "ugyldig kildekonvolutt; forventet 'VARDESRC/1'"
+        } else {
+            "invalid source envelope header; expected 'VARDESRC/1'"
+        }
+    } else if code == "E0021" {
+        if norwegian {
+            "ugyldig kildekonvolutt; forventet en desimallengde og et linjeskift"
+        } else {
+            "malformed source envelope; expected a decimal length and a line break"
+        }
+    } else if code == "E0022" {
+        if norwegian {
+            "kildekonvolutten er avkuttet eller har data etter siste fil"
+        } else {
+            "source envelope is truncated or has trailing data"
+        }
+    } else if code == "E0023" {
+        if norwegian {
+            "kildefilen er ikke gyldig UTF-8"
+        } else {
+            "source file is not valid UTF-8"
+        }
+    } else if code == "E0024" {
+        if norwegian {
+            "kildekonvolutten har tomt pakkenavn, tom filsti eller ingen filer"
+        } else {
+            "source envelope has an empty package, an empty path, or no files"
+        }
+    } else if code == "E0025" {
+        if norwegian {
+            "kildekonvolutten har samme filsti to ganger: '\(detail)'"
+        } else {
+            "source envelope has the same path twice: '\(detail)'"
+        }
+    } else if code == "E0026" {
+        if norwegian {
+            "kildekonvolutten har for mange filer (grense 10000)"
+        } else {
+            "source envelope has too many files (limit 10000)"
+        }
+    } else {
+        if norwegian {
+            "ukjent diagnostikkkode '\(code)'"
+        } else {
+            "unknown diagnostic code '\(code)'"
+        }
+    }
+}

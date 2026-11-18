@@ -756,3 +756,19 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 Funnene underveis var reelle avvik, ikke bare testtilpasning: Varde lexet `>>` som ett symbol mens Rust gir to `>`; en uavsluttet blokkkommentar havnet i kommentarlisten; et ukjent direktiv la igjen et kommentarspenn; et ukjent escape-spenn var to byte i stedet for én; et tall som fulgte en bokstav, fikk for kort feiltoken; og 64-bits overflyt ble ikke oppdaget. Alle er rettet i lexeren, ikke i forventet utdata.
 
 Dette er ikke full V10.2. SourceMap/`VARDESRC/1`, en tospråklig feilkatalog og deterministisk fuzz gjenstår, og tall lagres som normalisert literalskrivemåte i stedet for `u64`/`f64` (D77). Testen tar rundt 105 s fordi hele korpuset kjøres i én Varde-`main`; den er ikke kjørt i `just ci` ennå. `cargo fmt --all --check` og clippy for testen er grønne.
+
+## 2026-11-18 – V10.2 ferdig: SourceMap, katalog, fuzz og hele gaten
+
+**SourceMap og konvolutt.** `compiler/source_map.varde` eier filene, linjestartene og `VARDESRC/1`-konvolutten. Rå tekst blir én fil med stien `<input>`. Konvoluttfeilene E0020–E0026 dekker header, lengder, avkutting, ugyldig UTF-8, tomme felt, duplikate stier og for mange filer. `line_col` teller kode punkter, og `render_error` gir fil, linje, kolonne, kildeutdrag og markør. Testene inkluderer flerfilskonvolutt, alle feilklassene og ugyldig UTF-8 uten krasj.
+
+**Tospråklig katalog.** `compiler/diagnostics.varde` har E0001–E0014, E0126 og E0020–E0026 på engelsk og norsk. `LexError` og `SourceMapError` bærer bare kode, spenn og en liten `detail`. Testen krever at hver kode finnes på begge språk, at tekstene er forskjellige, og at detaljene for E0001/E0012/E0025 er riktige.
+
+**Fuzz og tall.** `compiler/fuzz.varde` bruker en fast LCG, 56 biter og 1 000 frø; frøet skrives før hver kjøring, og hele kjøringen gjentas med byte-identisk utdata. Talltesten dekker alle prefikser, `_` i heltall/brøk/eksponent, fortegn i eksponent, `u64::MAX`, overflyt, hex-grensen og `0x` uten sifre. Heltallsoverflyt gir E0008; skrivemåten bevares (D77).
+
+**To feil funnet av testene.** Et ukjent escape foran et flerbyte-tegn hoppet to byte i stedet for `1 + tegnets_bytelengde`, slik at en enslig fortsettelsesbyte felte `String.fraBytes(...)!`. Fuzz-frø 99 er regresjonen. Samme sted markerte Varde hele det escapede tegnet, mens Rust markerer bare backslash; spennet er rettet til `start..start+1`.
+
+**Utvidet korpus.** Fire syntetiske saker er lagt til differensialkorpusen: tallgrenser, flerbyte-escape, en konvolutt lest som kilde, og nøstede kommentarer med direktiv. Korpusen er dermed 257 filer og gir 0 avvik. Den tok 106,47 s i `just check`/`just ci`, og V10.2-testene tok 54,38 s.
+
+**Bevis.** `cargo test -p varde-cli --test lexer_varde`: 1/1, 106,47 s. `cargo test -p varde-cli --test lexer_v10_2`: 6/6, 54,38 s. `just check` grønn. Full `just ci` grønn, inkludert 300 000 fuzz-inndata, benchmark (hash 1,25x, memory 1,29x, recursion 1,92x) og selvhosting. Se `docs/reports/v10.2.md`.
+
+**Gjenstår.** Flyttallsoverflyt E0006 krever `f64`-avrunding og er utsatt til V10.3 sammen med verdikonverteringen (D77). Fuzzen er ikke dekningsstyrt, og katalogen er en håndholdt duplikat av Rust-kodene. V10.3 er ikke startet.
