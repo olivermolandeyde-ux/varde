@@ -739,3 +739,20 @@ Analyserte `compiler_entry`, V9-ABI-en, bootstrap-harnesset og V10.1-kriteriet. 
 Fant også en konkret ABI-mangel: `compiler_entry` godtar bare `fn kompilere(String) -> [UInt8]`, avviser `throws`/`Result`, og `varde_compile` returnerer 0 for enhver returverdi. En ekte kompileringsfeil kan derfor ikke rapporteres, så negativtesten for kompilatorfeil kan ikke skrives meningsfullt før ABI-en utvides.
 
 Ingen kode er endret og V10.2 er ikke startet. D76 og milepælsfilen fører den reviderte planen: V10.1a er fundamentet, V10.1b er en egen hello-gate etter V10.2–V10.5, og V10.1-merket settes ikke før gaten er grønn.
+
+## 2026-11-18 – V10.2: første Varde-lexer
+
+`compiler/lexer.varde` er skrevet som et Varde-bibliotek uten `fn main` eller egen ABI. Det leser UTF-8 med BOM, mellomrom, identifikatorer (inkludert æøå og andre Unicode-bokstaver), engelske nøkkelord og norske aliaser, `#språk norsk`/`#lang en` med etterfølgende `//`-kommentar, linje- og blokkommentarer som kan nøstes, tall med `0x`/`0b`/`0o`, `_`, desimalpunkt, eksponent og 64-bits overflyt, og strenger med `\n`, `\t`, `\r`, `\0`, `\\`, `\"`, `\u{...}` og `\(...)`-interpolasjon. Feilene har kode og byte-spenn; tall som følges av bokstaver får samme token- og feilspenn som Rust-lexeren.
+
+Testen `crates/varde-cli/tests/lexer_varde.rs` genererer en Varde-`main` med korpuset som strengliteraler. Stage0 kompilerer driveren, `varde-host-mock` kjører den på `varde-wasm`, og Rust sammenligner en kanonisk dump med `varde_syntax::lex_all`. Korpuset er alle 22 eksempler, 182 parse-caser og 49 kjøreprogrammer, altså 253 filer. Første grønne kjøring:
+
+```text
+running 1 test
+test varde_lexer_matches_rust_on_corpus ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 105.32s
+```
+
+Funnene underveis var reelle avvik, ikke bare testtilpasning: Varde lexet `>>` som ett symbol mens Rust gir to `>`; en uavsluttet blokkkommentar havnet i kommentarlisten; et ukjent direktiv la igjen et kommentarspenn; et ukjent escape-spenn var to byte i stedet for én; et tall som fulgte en bokstav, fikk for kort feiltoken; og 64-bits overflyt ble ikke oppdaget. Alle er rettet i lexeren, ikke i forventet utdata.
+
+Dette er ikke full V10.2. SourceMap/`VARDESRC/1`, en tospråklig feilkatalog og deterministisk fuzz gjenstår, og tall lagres som normalisert literalskrivemåte i stedet for `u64`/`f64` (D77). Testen tar rundt 105 s fordi hele korpuset kjøres i én Varde-`main`; den er ikke kjørt i `just ci` ennå. `cargo fmt --all --check` og clippy for testen er grønne.

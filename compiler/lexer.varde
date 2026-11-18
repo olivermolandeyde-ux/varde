@@ -1,0 +1,1060 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.2: the first compiler component written in Varde.
+//
+// This file is a library. It does not define an entry point; the test
+// driver in the repository supplies `fn main` and calls `lex`/`dump`.
+// That keeps tests out of the compiler package.
+
+struct Span {
+    var start: Int
+    var end: Int
+}
+
+struct LexError {
+    var code: String
+    var start: Int
+    var end: Int
+    var message: String
+}
+
+enum StrPart {
+    tekst(String)
+    uttrykk(Span)
+}
+
+enum TokenKind {
+    navn(String)
+    heltall(String)
+    flyttall(String)
+    streng([StrPart])
+    symbol(String)
+    feil
+    slutt
+}
+
+struct Token {
+    var kind: TokenKind
+    var start: Int
+    var end: Int
+    var nl_before: Bool
+    var space_before: Bool
+}
+
+struct Lexed {
+    var tokens: [Token]
+    var errors: [LexError]
+    var comments: [Span]
+    var norwegian: Bool
+}
+
+class Lexer {
+    var source: String
+    var bytes: [UInt8] = []
+    var pos: Int = 0
+    var end: Int = 0
+    var norwegian: Bool = false
+    var seen_directive: Bool = false
+    var nesting: Int = 0
+    var tokens: [Token] = []
+    var errors: [LexError] = []
+    var comments: [Span] = []
+    var nl: Bool = false
+    var space: Bool = false
+
+    fn run() -> Lexed {
+        self.bytes = self.source.bytes
+        self.end = self.bytes.antall
+        if self.end >= 3 && self.bytes[0] == 0xEF && self.bytes[1] == 0xBB && self.bytes[2] == 0xBF {
+            self.pos = 3
+        }
+        while self.pos < self.end {
+            if self.errors.antall > 50 {
+                break
+            }
+            let start = self.pos
+            let (cp, size) = self.cp_at(self.pos)
+            if self.is_whitespace(cp) {
+                if cp == 10 {
+                    self.nl = true
+                }
+                self.space = true
+                self.pos += size
+                continue
+            }
+            if self.starts_at(self.pos, "//") {
+                self.pos = self.line_end(self.pos)
+                self.comments.leggTil(Span(start: start, end: self.pos))
+                self.space = true
+                continue
+            }
+            if self.starts_at(self.pos, "/*") {
+                let had_nl = self.block_comment(start)
+                if had_nl {
+                    self.nl = true
+                }
+                self.space = true
+                continue
+            }
+            if cp == 35 {
+                self.directive()
+                self.space = true
+                continue
+            }
+            let before = self.errors.antall
+            let parsed = self.read_token(cp, size, start)
+            let end = self.pos
+            let final_kind = if self.errors.antall > before {
+                TokenKind.feil
+            } else {
+                parsed
+            }
+            self.tokens.leggTil(Token(
+                kind: final_kind,
+                start: start,
+                end: end,
+                nl_before: self.nl,
+                space_before: self.space
+            ))
+            self.nl = false
+            self.space = false
+        }
+        if self.errors.antall > 50 {
+            let at = self.end
+            self.errors.leggTil(LexError(
+                code: "E0126",
+                start: at,
+                end: at,
+                message: "too many errors; stopping after 50"
+            ))
+        }
+        self.tokens.leggTil(Token(
+            kind: TokenKind.slutt,
+            start: self.end,
+            end: self.end,
+            nl_before: self.nl,
+            space_before: self.space
+        ))
+        Lexed(
+            tokens: self.tokens,
+            errors: self.errors,
+            comments: self.comments,
+            norwegian: self.norwegian
+        )
+    }
+
+    fn read_token(cp: Int, size: Int, start: Int) -> TokenKind {
+        if self.is_ident_start(cp) {
+            return self.word(cp, size, start)
+        }
+        if self.is_ascii_digit(cp) {
+            return self.number(start)
+        }
+        if cp == 34 {
+            return self.string(start)
+        }
+        if self.is_combining(cp) {
+            self.add_error(
+                "E0014",
+                start,
+                start + size,
+                "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
+            )
+            self.pos += size
+            return TokenKind.feil
+        }
+        let sym = self.symbol_at(start)
+        if sym != "" {
+            self.pos += sym.bytes.antall
+            return TokenKind.symbol(sym)
+        }
+        let ch = self.text_between(start, start + size)
+        self.add_error(
+            "E0001",
+            start,
+            start + size,
+            "unexpected character '\(ch)'"
+        )
+        self.pos += size
+        TokenKind.feil
+    }
+
+    fn word(cp: Int, size: Int, start: Int) -> TokenKind {
+        self.pos += size
+        while self.pos < self.end {
+            let (next, next_size) = self.cp_at(self.pos)
+            if self.is_ident_continue(next) {
+                self.pos += next_size
+            } else {
+                // A combining mark is not part of the word. Stopping here
+                // leaves it for the main loop, which reports E0014 as its
+                // own token, so a valid prefix such as `a` is still a name.
+                break
+            }
+        }
+        let text = self.text_between(start, self.pos)
+        let english = self.english_keyword(text)
+        if english != "" {
+            return TokenKind.symbol(english)
+        }
+        if self.norwegian {
+            let alias = self.norwegian_keyword(text)
+            if alias != "" {
+                return TokenKind.symbol(alias)
+            }
+        }
+        TokenKind.navn(text)
+    }
+
+    fn number(start: Int) -> TokenKind {
+        var radix = 10
+        var prefix = ""
+        if self.starts_at(self.pos, "0x") {
+            radix = 16
+            prefix = "0x"
+        } else if self.starts_at(self.pos, "0b") {
+            radix = 2
+            prefix = "0b"
+        } else if self.starts_at(self.pos, "0o") {
+            radix = 8
+            prefix = "0o"
+        }
+        if radix != 10 {
+            self.pos += 2
+        }
+        var digits = ""
+        while self.pos < self.end {
+            let (cp, size) = self.cp_at(self.pos)
+            if cp == 95 || self.is_digit(cp, radix) {
+                if cp != 95 {
+                    digits += self.text_between(self.pos, self.pos + size)
+                }
+                self.pos += size
+            } else {
+                break
+            }
+        }
+        let after_dot = self.after_dot(start)
+        var is_float = false
+        if radix == 10 && !after_dot {
+            if self.pos + 1 < self.end && self.bytes[self.pos] == 46 {
+                let (next, _) = self.cp_at(self.pos + 1)
+                if self.is_ascii_digit(next) {
+                    self.pos += 1
+                    digits += "."
+                    is_float = true
+                    while self.pos < self.end {
+                        let (cp, size) = self.cp_at(self.pos)
+                        if cp == 95 || self.is_digit(cp, 10) {
+                            if cp != 95 {
+                                digits += self.text_between(self.pos, self.pos + size)
+                            }
+                            self.pos += size
+                        } else {
+                            break
+                        }
+                    }
+                }
+            }
+            if self.pos < self.end {
+                let (e, _) = self.cp_at(self.pos)
+                if e == 101 || e == 69 {
+                    var exp_at = self.pos + 1
+                    if exp_at < self.end {
+                        let (sign, _) = self.cp_at(exp_at)
+                        if sign == 43 || sign == 45 {
+                            exp_at += 1
+                        }
+                    }
+                    if exp_at < self.end {
+                        let (d, _) = self.cp_at(exp_at)
+                        if self.is_ascii_digit(d) {
+                            digits += self.text_between(self.pos, exp_at)
+                            self.pos = exp_at
+                            while self.pos < self.end {
+                                let (cp, size) = self.cp_at(self.pos)
+                                if cp == 95 || self.is_digit(cp, 10) {
+                                    if cp != 95 {
+                                        digits += self.text_between(self.pos, self.pos + size)
+                                    }
+                                    self.pos += size
+                                } else {
+                                    break
+                                }
+                            }
+                            is_float = true
+                        }
+                    }
+                }
+            }
+        }
+        if digits == "" {
+            self.add_error(
+                "E0007",
+                start,
+                self.pos,
+                "expected digits after the number prefix"
+            )
+            return TokenKind.feil
+        }
+        if self.pos < self.end {
+            let (next, next_size) = self.cp_at(self.pos)
+            if self.is_ident_continue(next) {
+                self.add_error(
+                    "E0005",
+                    start,
+                    self.pos + next_size,
+                    "a number cannot be followed directly by a letter"
+                )
+                // Rust skips a damaged token's identifier tail after reporting
+                // it, so the error token spans `12abc`, not just `12a`.
+                while self.pos < self.end {
+                    let (c, s) = self.cp_at(self.pos)
+                    if !self.is_ident_continue(c) {
+                        break
+                    }
+                    self.pos += s
+                }
+                return TokenKind.feil
+            }
+        }
+        if !is_float && !self.fits_u64(digits, radix) {
+            self.add_error(
+                "E0008",
+                start,
+                self.pos,
+                "number is too large for a 64-bit integer"
+            )
+            return TokenKind.feil
+        }
+        let spelling = prefix + digits
+        if is_float {
+            TokenKind.flyttall(spelling)
+        } else {
+            TokenKind.heltall(spelling)
+        }
+    }
+
+    fn after_dot(start: Int) -> Bool {
+        if self.tokens.antall == 0 {
+            return false
+        }
+        let last = self.tokens[self.tokens.antall - 1]
+        if last.end != start {
+            return false
+        }
+        match last.kind {
+            .symbol(s) => s == ".",
+            _ => false
+        }
+    }
+
+    fn string(start: Int) -> TokenKind {
+        self.nesting += 1
+        if self.nesting > 32 {
+            self.add_error(
+                "E0009",
+                start,
+                start + 1,
+                "strings are nested too deeply"
+            )
+            self.pos += 1
+            self.nesting -= 1
+            return TokenKind.feil
+        }
+        self.pos += 1
+        var text: [UInt8] = []
+        var parts: [StrPart] = []
+        while self.pos < self.end {
+            let (cp, size) = self.cp_at(self.pos)
+            if cp == 10 {
+                self.add_error(
+                    "E0010",
+                    start,
+                    start + 1,
+                    "string is missing its closing quote (\")"
+                )
+                self.nesting -= 1
+                return TokenKind.feil
+            }
+            if cp == 34 {
+                self.pos += 1
+                if text.antall > 0 || parts.antall == 0 {
+                    parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
+                }
+                self.nesting -= 1
+                return TokenKind.streng(parts)
+            }
+            if cp == 92 {
+                let (next, _) = self.cp_at(self.pos + 1)
+                if next == 40 {
+                    if text.antall > 0 {
+                        parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
+                        text = []
+                    }
+                    let inner_start = self.pos + 2
+                    let inner_end = self.skip_interpolation(inner_start)
+                    if inner_end >= self.end {
+                        self.add_error(
+                            "E0013",
+                            self.pos,
+                            self.pos + 2,
+                            "interpolation is never closed; add ')'"
+                        )
+                        self.nesting -= 1
+                        self.pos = self.end
+                        return TokenKind.feil
+                    }
+                    parts.leggTil(StrPart.uttrykk(Span(
+                        start: inner_start,
+                        end: inner_end
+                    )))
+                    self.pos = inner_end + 1
+                    continue
+                }
+                if next == 110 {
+                    text.leggTil(10)
+                    self.pos += 2
+                    continue
+                }
+                if next == 116 {
+                    text.leggTil(9)
+                    self.pos += 2
+                    continue
+                }
+                if next == 114 {
+                    text.leggTil(13)
+                    self.pos += 2
+                    continue
+                }
+                if next == 48 {
+                    text.leggTil(0)
+                    self.pos += 2
+                    continue
+                }
+                if next == 92 || next == 34 {
+                    text.leggTil(next as UInt8)
+                    self.pos += 2
+                    continue
+                }
+                if next == 117 && self.pos + 2 < self.end && self.bytes[self.pos + 2] == 123 {
+                    let close = self.find_byte(self.pos + 3, 125)
+                    if close < 0 {
+                        self.add_error(
+                            "E0011",
+                            self.pos,
+                            self.pos + 2,
+                            "bad \\u{...} escape; write a Unicode code point in hex, like \\u{1F600}"
+                        )
+                        self.pos += 2
+                        continue
+                    }
+                    let code = self.hex_value(self.text_between(self.pos + 3, close))
+                    if code < 0 || !self.valid_codepoint(code) {
+                        self.add_error(
+                            "E0011",
+                            self.pos,
+                            self.pos + 2,
+                            "bad \\u{...} escape; write a Unicode code point in hex, like \\u{1F600}"
+                        )
+                        self.pos = close + 1
+                        continue
+                    }
+                    let encoded = self.utf8_bytes(code)
+                    var k = 0
+                    while k < encoded.antall {
+                        text.leggTil(encoded[k])
+                        k += 1
+                    }
+                    self.pos = close + 1
+                    continue
+                }
+                self.add_error(
+                    "E0012",
+                    self.pos,
+                    self.pos + 1,
+                    "unknown escape in string; use \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} or \\(...)"
+                )
+                self.pos += 2
+                continue
+            }
+            var k = 0
+            while k < size {
+                text.leggTil(self.bytes[self.pos + k])
+                k += 1
+            }
+            self.pos += size
+        }
+        self.add_error(
+            "E0010",
+            start,
+            start + 1,
+            "string is missing its closing quote (\")"
+        )
+        self.nesting -= 1
+        TokenKind.feil
+    }
+
+    fn skip_interpolation(start: Int) -> Int {
+        var i = start
+        var depth = 1
+        while i < self.end {
+            let (cp, size) = self.cp_at(i)
+            if cp == 34 {
+                i = self.skip_string(i)
+                continue
+            }
+            if cp == 40 {
+                depth += 1
+                i += size
+                continue
+            }
+            if cp == 41 {
+                depth -= 1
+                if depth == 0 {
+                    return i
+                }
+                i += size
+                continue
+            }
+            if cp == 47 && i + 1 < self.end && self.bytes[i + 1] == 47 {
+                i = self.line_end(i)
+                continue
+            }
+            if cp == 47 && i + 1 < self.end && self.bytes[i + 1] == 42 {
+                var d = 1
+                i += 2
+                while i < self.end && d > 0 {
+                    if i + 1 < self.end && self.bytes[i] == 47 && self.bytes[i + 1] == 42 {
+                        d += 1
+                        i += 2
+                    } else if i + 1 < self.end && self.bytes[i] == 42 && self.bytes[i + 1] == 47 {
+                        d -= 1
+                        i += 2
+                    } else {
+                        i += 1
+                    }
+                }
+                continue
+            }
+            i += size
+        }
+        self.end
+    }
+
+    fn skip_string(start: Int) -> Int {
+        var i = start + 1
+        while i < self.end {
+            let (cp, size) = self.cp_at(i)
+            if cp == 10 {
+                return i
+            }
+            if cp == 34 {
+                return i + 1
+            }
+            if cp == 92 {
+                let (next, _) = self.cp_at(i + 1)
+                if next == 40 {
+                    let close = self.skip_interpolation(i + 2)
+                    i = close + 1
+                    continue
+                }
+                i += 2
+                continue
+            }
+            i += size
+        }
+        self.end
+    }
+
+    fn block_comment(start: Int) -> Bool {
+        var depth = 0
+        var had_nl = false
+        while self.pos < self.end {
+            if self.starts_at(self.pos, "/*") {
+                depth += 1
+                self.pos += 2
+            } else if self.starts_at(self.pos, "*/") {
+                depth -= 1
+                self.pos += 2
+                if depth == 0 {
+                    self.comments.leggTil(Span(start: start, end: self.pos))
+                    return had_nl
+                }
+            } else {
+                let (cp, size) = self.cp_at(self.pos)
+                if cp == 10 {
+                    had_nl = true
+                }
+                self.pos += size
+            }
+        }
+        self.add_error(
+            "E0002",
+            start,
+            start + 2,
+            "comment is never closed; add '*/'"
+        )
+        had_nl
+    }
+
+    fn directive() {
+        let start = self.pos
+        let end = self.line_end(start)
+        // A `//` comment may follow the directive; only the text before it
+        // selects the language. The comment span still covers the whole line.
+        var content_end = end
+        var i = start + 1
+        while i + 1 < end {
+            if self.bytes[i] == 47 && self.bytes[i + 1] == 47 {
+                content_end = i
+                break
+            }
+            i += 1
+        }
+        let line = self.text_between(start + 1, content_end)
+        let words = self.words(line)
+        if self.tokens.antall > 0 || self.seen_directive {
+            self.add_error(
+                "E0003",
+                start,
+                start + 1,
+                "a '#' directive must be the first line of the file, and there can be only one"
+            )
+            self.pos = end
+            return
+        }
+        self.seen_directive = true
+        if words.antall == 2 {
+            if (words[0] == "språk" || words[0] == "lang") && (words[1] == "norsk" || words[1] == "no" || words[1] == "nb") {
+                self.norwegian = true
+                self.comments.leggTil(Span(start: start, end: end))
+                self.pos = end
+                return
+            }
+            if (words[0] == "språk" || words[0] == "lang") && (words[1] == "engelsk" || words[1] == "english" || words[1] == "en") {
+                self.norwegian = false
+                self.comments.leggTil(Span(start: start, end: end))
+                self.pos = end
+                return
+            }
+        }
+        self.add_error(
+            "E0004",
+            start,
+            end,
+            "unknown directive; write '#språk norsk' or '#lang en'"
+        )
+        self.pos = end
+    }
+
+    fn words(text: String) -> [String] {
+        let b = text.bytes
+        var out: [String] = []
+        var i = 0
+        while i < b.antall {
+            while i < b.antall && (b[i] == 32 || b[i] == 9 || b[i] == 13) {
+                i += 1
+            }
+            let start = i
+            while i < b.antall && b[i] != 32 && b[i] != 9 && b[i] != 13 {
+                i += 1
+            }
+            if i > start {
+                var w: [UInt8] = []
+                var k = start
+                while k < i {
+                    w.leggTil(b[k])
+                    k += 1
+                }
+                out.leggTil(self.bytes_to_string(w))
+            }
+        }
+        out
+    }
+
+    fn symbol_at(start: Int) -> String {
+        let symbols = [
+            "..<", "...", "==", "!=", "<=", ">=", "&&", "||", "??", "?.",
+            "..", "+=", "-=", "*=", "/=", "%=", "<<", "->", "=>",
+            "+", "-", "*", "/", "%", "<", ">", "!", "?", ".", "=", "&", "|", "^",
+            "~", "(", ")", "[", "]", "{", "}", ",", ":", ";", "@"
+        ]
+        for s in symbols {
+            if self.starts_at(start, s) {
+                return s
+            }
+        }
+        ""
+    }
+
+    fn english_keyword(text: String) -> String {
+        let words = [
+            "as", "async", "await", "blocking", "break", "catch", "class", "comptime",
+            "const", "continue", "defer", "do", "else", "enum", "extend", "false", "fn",
+            "for", "guard", "if", "import", "in", "is", "let", "match", "mut", "nil",
+            "protocol", "pub", "return", "self", "static", "struct", "throw", "throws",
+            "true", "try", "var", "weak", "while"
+        ]
+        for w in words {
+            if text == w {
+                return w
+            }
+        }
+        ""
+    }
+
+    fn norwegian_keyword(text: String) -> String {
+        let words = [
+            ["funksjon", "fn"], ["la", "let"], ["hvis", "if"], ["ellers", "else"],
+            ["mens", "while"], ["returner", "return"], ["bryt", "break"],
+            ["fortsett", "continue"], ["velg", "match"], ["struktur", "struct"],
+            ["klasse", "class"], ["protokoll", "protocol"], ["utvid", "extend"],
+            ["importer", "import"], ["offentlig", "pub"], ["selv", "self"],
+            ["sann", "true"], ["usann", "false"], ["ingen", "nil"], ["asynk", "async"],
+            ["vent", "await"], ["kaster", "throws"], ["kast", "throw"], ["prøv", "try"],
+            ["fang", "catch"], ["gjør", "do"], ["vokt", "guard"], ["utsett", "defer"],
+            ["som", "as"], ["er", "is"], ["blokkerende", "blocking"], ["svak", "weak"],
+            ["konstant", "const"], ["endrer", "mut"], ["statisk", "static"]
+        ]
+        for pair in words {
+            if text == pair[0] {
+                return pair[1]
+            }
+        }
+        ""
+    }
+
+    fn starts_at(at: Int, text: String) -> Bool {
+        let b = text.bytes
+        if at < 0 || at + b.antall > self.end {
+            return false
+        }
+        var i = 0
+        while i < b.antall {
+            if self.bytes[at + i] != b[i] {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    fn line_end(at: Int) -> Int {
+        var i = at
+        while i < self.end {
+            if self.bytes[i] == 10 {
+                return i
+            }
+            i += 1
+        }
+        self.end
+    }
+
+    fn find_byte(at: Int, byte: UInt8) -> Int {
+        var i = at
+        while i < self.end {
+            if self.bytes[i] == byte {
+                return i
+            }
+            i += 1
+        }
+        -1
+    }
+
+    fn text_between(start: Int, end: Int) -> String {
+        var out: [UInt8] = []
+        var i = start
+        while i < end {
+            out.leggTil(self.bytes[i])
+            i += 1
+        }
+        self.bytes_to_string(out)
+    }
+
+    fn bytes_to_string(bytes: [UInt8]) -> String {
+        String.fraBytes(bytes)!
+    }
+
+    fn cp_at(at: Int) -> (Int, Int) {
+        if at >= self.end {
+            return (0, 1)
+        }
+        let b0 = self.bytes[at] as Int
+        if b0 < 0x80 {
+            return (b0, 1)
+        }
+        if b0 >= 0xC0 && b0 < 0xE0 && at + 1 < self.end {
+            let b1 = self.bytes[at + 1] as Int
+            return (((b0 & 0x1F) << 6) | (b1 & 0x3F), 2)
+        }
+        if b0 >= 0xE0 && b0 < 0xF0 && at + 2 < self.end {
+            let b1 = self.bytes[at + 1] as Int
+            let b2 = self.bytes[at + 2] as Int
+            return (((b0 & 0x0F) << 12) | ((b1 & 0x3F) << 6) | (b2 & 0x3F), 3)
+        }
+        if b0 >= 0xF0 && at + 3 < self.end {
+            let b1 = self.bytes[at + 1] as Int
+            let b2 = self.bytes[at + 2] as Int
+            let b3 = self.bytes[at + 3] as Int
+            return (((b0 & 0x07) << 18) | ((b1 & 0x3F) << 12) | ((b2 & 0x3F) << 6) | (b3 & 0x3F), 4)
+        }
+        (0xFFFD, 1)
+    }
+
+    fn utf8_bytes(cp: Int) -> [UInt8] {
+        var out: [UInt8] = []
+        if cp <= 0x7F {
+            out.leggTil(cp as UInt8)
+        } else if cp <= 0x7FF {
+            out.leggTil((0xC0 | (cp >> 6)) as UInt8)
+            out.leggTil((0x80 | (cp & 0x3F)) as UInt8)
+        } else if cp <= 0xFFFF {
+            out.leggTil((0xE0 | (cp >> 12)) as UInt8)
+            out.leggTil((0x80 | ((cp >> 6) & 0x3F)) as UInt8)
+            out.leggTil((0x80 | (cp & 0x3F)) as UInt8)
+        } else {
+            out.leggTil((0xF0 | (cp >> 18)) as UInt8)
+            out.leggTil((0x80 | ((cp >> 12) & 0x3F)) as UInt8)
+            out.leggTil((0x80 | ((cp >> 6) & 0x3F)) as UInt8)
+            out.leggTil((0x80 | (cp & 0x3F)) as UInt8)
+        }
+        out
+    }
+
+    fn fits_u64(digits: String, radix: Int) -> Bool {
+        let max = if radix == 10 {
+            "18446744073709551615"
+        } else if radix == 16 {
+            "ffffffffffffffff"
+        } else if radix == 8 {
+            "1777777777777777777777"
+        } else {
+            "1111111111111111111111111111111111111111111111111111111111111111"
+        }
+        let d = digits.bytes
+        let m = max.bytes
+        var first = 0
+        while first < d.antall && d[first] == 48 {
+            first += 1
+        }
+        let len = d.antall - first
+        if len > m.antall {
+            return false
+        }
+        if len < m.antall {
+            return true
+        }
+        var i = 0
+        while i < len {
+            let a = d[first + i]
+            let lowered = if a >= 65 && a <= 70 { (a as Int + 32) as UInt8 } else { a }
+            if lowered < m[i] {
+                return true
+            }
+            if lowered > m[i] {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    fn hex_value(text: String) -> Int {
+        if text.erTom {
+            return -1
+        }
+        var value = 0
+        for b in text.bytes {
+            let c = b as Int
+            var d = -1
+            if c >= 48 && c <= 57 {
+                d = c - 48
+            } else if c >= 65 && c <= 70 {
+                d = c - 55
+            } else if c >= 97 && c <= 102 {
+                d = c - 87
+            }
+            if d < 0 {
+                return -1
+            }
+            value = value * 16 + d
+        }
+        value
+    }
+
+    fn valid_codepoint(cp: Int) -> Bool {
+        cp >= 0 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF)
+    }
+
+    fn is_ascii_digit(cp: Int) -> Bool {
+        cp >= 48 && cp <= 57
+    }
+
+    fn is_digit(cp: Int, radix: Int) -> Bool {
+        if radix == 10 {
+            return cp >= 48 && cp <= 57
+        }
+        if radix == 2 {
+            return cp == 48 || cp == 49
+        }
+        if radix == 8 {
+            return cp >= 48 && cp <= 55
+        }
+        return (cp >= 48 && cp <= 57) || (cp >= 65 && cp <= 70) || (cp >= 97 && cp <= 102)
+    }
+
+    fn is_whitespace(cp: Int) -> Bool {
+        cp == 32 || cp == 9 || cp == 10 || cp == 13 || cp == 11 || cp == 12 || cp == 0xA0 || cp == 0x2028 || cp == 0x2029
+    }
+
+    fn is_combining(cp: Int) -> Bool {
+        (cp >= 0x300 && cp <= 0x36F) || (cp >= 0x1AB0 && cp <= 0x1AFF) || (cp >= 0x1DC0 && cp <= 0x1DFF) || (cp >= 0x20D0 && cp <= 0x20FF) || (cp >= 0xFE20 && cp <= 0xFE2F)
+    }
+
+    fn is_ident_start(cp: Int) -> Bool {
+        if cp == 95 || (cp >= 65 && cp <= 90) || (cp >= 97 && cp <= 122) {
+            return true
+        }
+        if cp < 0x80 {
+            return false
+        }
+        if cp == 0xD7 || cp == 0xF7 {
+            return false
+        }
+        if cp >= 0xC0 && cp <= 0x24F {
+            return true
+        }
+        if cp >= 0x370 && cp <= 0x3FF {
+            return true
+        }
+        if cp >= 0x400 && cp <= 0x52F {
+            return true
+        }
+        if cp >= 0x531 && cp <= 0x58F {
+            return true
+        }
+        if cp >= 0x5D0 && cp <= 0x5EA {
+            return true
+        }
+        if cp >= 0x620 && cp <= 0x64A {
+            return true
+        }
+        if cp >= 0x900 && cp <= 0x97F {
+            return true
+        }
+        if cp >= 0x3040 && cp <= 0x30FF {
+            return true
+        }
+        if cp >= 0x3400 && cp <= 0x4DBF {
+            return true
+        }
+        if cp >= 0x4E00 && cp <= 0x9FFF {
+            return true
+        }
+        if cp >= 0xAC00 && cp <= 0xD7AF {
+            return true
+        }
+        if cp >= 0xF900 && cp <= 0xFAFF {
+            return true
+        }
+        false
+    }
+
+    fn is_ident_continue(cp: Int) -> Bool {
+        if self.is_ident_start(cp) {
+            return true
+        }
+        if cp >= 48 && cp <= 57 {
+            return true
+        }
+        if cp >= 0x660 && cp <= 0x669 {
+            return true
+        }
+        if cp >= 0x6F0 && cp <= 0x6F9 {
+            return true
+        }
+        if cp >= 0x966 && cp <= 0x96F {
+            return true
+        }
+        false
+    }
+
+    fn add_error(code: String, start: Int, end: Int, message: String) {
+        self.errors.leggTil(LexError(
+            code: code,
+            start: start,
+            end: end,
+            message: message
+        ))
+    }
+}
+
+fn lex(source: String) -> Lexed {
+    let lexer = Lexer(source: source)
+    lexer.run()
+}
+
+// Canonical, ASCII-only form used by the differential test. It is a test
+// aid, not part of the parser: no compiler decision depends on this text.
+fn dump(lexed: Lexed) {
+    print("NORWEGIAN=\(if lexed.norwegian { 1 } else { 0 })")
+    for e in lexed.errors {
+        print("ERR|\(e.code)|\(e.start)|\(e.end)|\(hex(e.message))")
+    }
+    for c in lexed.comments {
+        print("CMT|\(c.start)|\(c.end)")
+    }
+    for t in lexed.tokens {
+        print("TOK|\(token_dump(t.kind))|\(t.start)|\(t.end)|\(if t.nl_before { 1 } else { 0 })|\(if t.space_before { 1 } else { 0 })")
+    }
+    print("")
+}
+
+fn token_dump(kind: TokenKind) -> String {
+    match kind {
+        .navn(s) => "N:\(hex(s))"
+        .heltall(s) => "I:\(hex(s))"
+        .flyttall(s) => "F:\(hex(s))"
+        .symbol(s) => "P:\(hex(s))"
+        .streng(parts) => {
+            var out = "S"
+            for part in parts {
+                match part {
+                    .tekst(s) => { out += "|T:\(hex(s))" }
+                    .uttrykk(sp) => { out += "|X:\(sp.start):\(sp.end)" }
+                }
+            }
+            out
+        }
+        .feil => "E"
+        .slutt => "Z"
+    }
+}
+
+fn hex(text: String) -> String {
+    var out = ""
+    for byte in text.bytes {
+        let n = byte as Int
+        out += hex_digit(n / 16)
+        out += hex_digit(n % 16)
+    }
+    out
+}
+
+fn hex_digit(n: Int) -> String {
+    if n < 10 {
+        "\(n)"
+    } else if n == 10 {
+        "a"
+    } else if n == 11 {
+        "b"
+    } else if n == 12 {
+        "c"
+    } else if n == 13 {
+        "d"
+    } else if n == 14 {
+        "e"
+    } else {
+        "f"
+    }
+}
