@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # V10-analyse – full selvhosting
 
-**Konklusjon: full selvhosting er ikke oppnådd, og V10 kan ikke fullføres i én milepæl.** I dag finnes ingen kompilatorlogikk i Varde. Kompilatoren er ca. 28 200 linjer Rust (frontend, IR, backend og driver), og V9 beviser bare at den Rust-bygde kompilatoren kjører på `varde-wasm`. V10 deles derfor i V10.1–V10.8 med en avhengighetsrekkefølge og navngitte akseptansetester. Denne analysen er V10.0; ingen implementering er startet, og V9-taggen er urørt.
+**Konklusjon: full selvhosting er ikke oppnådd, og V10 kan ikke fullføres i én milepæl.** I dag finnes ingen kompilatorlogikk i Varde. Kompilatoren er ca. 28 200 linjer Rust (frontend, IR, backend og driver), og V9 beviser bare at den Rust-bygde kompilatoren kjører på `varde-wasm`. V10 deles derfor i V10.1–V10.8 med en avhengighetsrekkefølge og navngitte akseptansetester. V10.1-infrastrukturen er levert, men V10.1-akseptansen er blokkert av V10.2–V10.5 (D76); V9-taggen er urørt.
 
 ## 1. Metode
 
@@ -58,7 +58,7 @@ Kontrakten har `file_read`/`file_write` med peker og lengde (`api/files.vapi`), 
 ### 5.2 Kompilator-ABI i språket
 Varde kan ikke eksportere en vilkårlig funksjon. `main`, `app` og `tjeneste` er de eneste enhetene, og eksportene genereres av laveringen. En Varde-kompilator må kunne kalles av bootstrap-harnesset og av Tindr på samme måte som V9-modulen.
 
-**Status (V10.1, ABI):** enheten `kompilator Navn { fn kompilere(kilde: String) -> [UInt8] ... }` er additiv og genererer V9-navnene (`varde_input_ptr`, `varde_input_capacity`, `varde_compile`, resultat/feil). Funksjonene er stateless. ABI-en er testet med en identitetsfunksjon, ugyldig UTF-8 og for stor input; den er en transport, ikke en kompilator. Diagnostikk fra selve kompilatoren er ikke definert ennå.
+**Status (V10.1, ABI):** enheten `kompilator Navn { fn kompilere(kilde: String) -> [UInt8] ... }` er additiv og genererer V9-navnene (`varde_input_ptr`, `varde_input_capacity`, `varde_compile`, resultat/feil). Funksjonene er stateless. ABI-en er testet med en identitetsfunksjon, ugyldig UTF-8 og for stor input; den er en transport, ikke en kompilator. Diagnostikk fra selve kompilatoren er ikke definert ennå. `compiler_entry` avviser `throws` og `Result`, og `varde_compile` returnerer alltid 0 når `kompilere` returnerer; en ekte kompileringsfeil kan derfor ikke representeres i ABI-en før den utvides med en feilstatus og et diagnostikkformat.
 
 ### 5.3 Flere filer og moduler
 Kompilatoren blir for stor for én fil. `import` fra en annen pakke kompileres ikke (STUBS), og pakkeavhengighetsgrafen fra D65 mangler. Selv samme-pakke-moduler er ikke implementert i kompilatoren.
@@ -145,4 +145,5 @@ Hver milepæl får egen `docs/milestones/v10.N.md`, rapport og karakterer. V10.1
 - V10.0 (denne analysen) er levert.
 - Ingen kompilatorlogikk er flyttet til Varde ennå.
 - V9-taggen og V9-artefaktene er urørt.
-- V10.1-infrastrukturen er levert: byte-I/O, `kompilator`-ABI, flerfilspakke-fundament, deterministisk `Env` og bootstrap-harness-skjelett, med tester. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt, fordi kompilatorlogikken først kommer i V10.2–V10.6. V10.1 er derfor ikke formelt ferdig, og V10.2 er ikke startet.
+- V10.1-infrastrukturen er levert: byte-I/O, `kompilator`-ABI, flerfilspakke-fundament, deterministisk `Env` og bootstrap-harness-skjelett, med tester. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt, fordi kompilatorlogikken først kommer i V10.2–V10.5, og ABI-en mangler en feilstatus. V10.1 er derfor ikke formelt ferdig, og V10.2 er ikke startet.
+- Den reviderte planen står i D76 og i milepælsfilen: V10.1b er en egen hello-gate etter V10.2–V10.5, ikke en senking av kravet. Gaten skal kjøre den ekte Varde-enheten gjennom V9-ABI-en, laste den produserte modulen med `varde-host-mock`, kreve forventet utdata og teste ugyldig kilde, ugyldig ABI-inndata og kompilatorfeil.

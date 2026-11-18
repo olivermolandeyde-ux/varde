@@ -731,3 +731,11 @@ Første versjon er bevisst enkel: samme-pakke-moduler deler navnerom, aliaser br
 V10.1-infrastrukturen er dermed levert, men V10.1 er ikke formelt ferdig: analysens akseptanse krever at en Varde-kompilator bygger «hello», og det krever lexer/parser/backend (V10.2–V10.6). Ingen slik logikk er skrevet, og V10.2 er ikke startet.
 
 `cargo fmt --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` og `just check` er alle grønne etter oppryddingen. `just ci` er ikke kjørt fordi milepælen ikke er ferdig.
+
+## 2026-11-18 – V10.1-akseptansen: avhengighetsanalyse
+
+Analyserte `compiler_entry`, V9-ABI-en, bootstrap-harnesset og V10.1-kriteriet. Konklusjonen er at V10.1-akseptansen ikke kan lukkes med dagens arkitektur uten å gjøre en av to forbudte ting: la Rust kompilere på vegne av `kompilator`-enheten, eller returnere en hardkodet hello-modul. Det finnes ingen Varde-lexer, parser, typesjekk eller WASM-backend å kjøre i enheten.
+
+Fant også en konkret ABI-mangel: `compiler_entry` godtar bare `fn kompilere(String) -> [UInt8]`, avviser `throws`/`Result`, og `varde_compile` returnerer 0 for enhver returverdi. En ekte kompileringsfeil kan derfor ikke rapporteres, så negativtesten for kompilatorfeil kan ikke skrives meningsfullt før ABI-en utvides.
+
+Ingen kode er endret og V10.2 er ikke startet. D76 og milepælsfilen fører den reviderte planen: V10.1a er fundamentet, V10.1b er en egen hello-gate etter V10.2–V10.5, og V10.1-merket settes ikke før gaten er grønn.
