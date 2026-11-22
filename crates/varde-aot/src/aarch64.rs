@@ -822,10 +822,10 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     asm.add_imm(SCRATCH5, SP, 0, false, true); // mov x13, sp
     asm.ldr(SCRATCH4, INSTANCE, LIMIT, 8);
     asm.cmp_reg(SCRATCH5, SCRATCH4, true);
-    let fits = asm.label();
-    asm.b_cond_label(HI, fits);
-    trap(asm, TRAP_STACK, trap_label);
-    asm.place(fits);
+    // The overflow path is out of line, after the epilogue, so the common
+    // case falls through without a taken branch.
+    let overflow = asm.label();
+    asm.b_cond_label(LS, overflow);
     let (mut ints, mut floats, mut slot) = (0usize, 0usize, 0usize);
     for p in &fun.blocks[fun.entry as usize].params {
         if ctx.is_float(*p) {
@@ -854,17 +854,41 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     for _ in &fun.blocks {
         labels.push(asm.label());
     }
+    let (uses, defs) = count_uses(fun, alloc.types.len());
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
-        for inst in &block.insts {
-            encode_inst(asm, &ctx, inst, imports)?;
+        // A comparison that only feeds the `br_if` after it sets the flags and
+        // the branch reads them: no `cset`, no register, no second `cmp`.
+        let fused = fusable(&ctx, block, &uses, &defs);
+        for (k, inst) in block.insts.iter().enumerate() {
+            match fused {
+                Some((at, _)) if at == k => {
+                    let Op::Num(op) = inst.op else {
+                        unreachable!("only a numeric comparison is fused")
+                    };
+                    let wide = (0x50..=0x5A).contains(&op) || ctx.wide(inst.src[0]);
+                    compare_flags(asm, &ctx, inst, wide);
+                }
+                _ => encode_inst(asm, &ctx, inst, imports)?,
+            }
         }
-        encode_term(asm, &ctx, fun, &block.term, &labels)?;
+        let next = (b + 1 < fun.blocks.len()).then_some(b as u32 + 1);
+        encode_term(
+            asm,
+            &ctx,
+            fun,
+            &block.term,
+            &labels,
+            next,
+            fused.map(|(_, cc)| cc),
+        )?;
     }
     // The one exit every trap uses. The frame is intact at every trap site, so
     // the ordinary epilogue unwinds correctly from anywhere.
     asm.place(trap_label);
     epilogue(asm, &ctx);
+    asm.place(overflow);
+    trap(asm, TRAP_STACK, trap_label);
     Ok(())
 }
 
@@ -1016,6 +1040,81 @@ fn encode_inst(
     Ok(())
 }
 
+/// Sets the flags for an integer comparison (`cmp a, b` or `cmp a, #imm`).
+fn compare_flags(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, wide: bool) {
+    let a = ctx.read(asm, inst.src[0], SCRATCH2);
+    match bin_const(ctx, inst).and_then(imm12) {
+        Some(imm) => asm.cmp_imm(a, imm, wide),
+        None => {
+            let b = ctx.read(asm, inst.src[1], SCRATCH3);
+            asm.cmp_reg(a, b, wide);
+        }
+    }
+}
+
+/// The position and condition code of a comparison that a `br_if` can branch
+/// on directly instead of going through a 0/1 register: an integer comparison
+/// whose only reader is the terminator, followed in its block only by copies
+/// and constants (they are `mov`s, which leave the flags alone; the front end
+/// writes the locals back in exactly that place).
+fn fusable(ctx: &Ctx, block: &crate::Block, uses: &[u32], defs: &[u32]) -> Option<(usize, u8)> {
+    let Terminator::BrIf { cond, .. } = &block.term else {
+        return None;
+    };
+    let at = block
+        .insts
+        .iter()
+        .rposition(|i| !matches!(i.op, Op::Copy | Op::Const(_)))?;
+    let inst = &block.insts[at];
+    let Op::Num(op) = inst.op else { return None };
+    let cc = compare(op)?;
+    if inst.dst.first() != Some(cond)
+        || ctx.is_float(inst.src[0])
+        || uses[cond.index()] != 1
+        || defs[cond.index()] != 1
+    {
+        return None;
+    }
+    Some((at, cc))
+}
+
+/// How many times each register is read and written in the function.
+fn count_uses(fun: &Function, n: usize) -> (Vec<u32>, Vec<u32>) {
+    let (mut uses, mut defs) = (vec![0u32; n], vec![0u32; n]);
+    let mut read = |r: &crate::Reg| {
+        if let Some(c) = uses.get_mut(r.index()) {
+            *c += 1;
+        }
+    };
+    for b in &fun.blocks {
+        for i in &b.insts {
+            i.src.iter().for_each(&mut read);
+        }
+        match &b.term {
+            Terminator::Br { args, .. } => args.iter().for_each(&mut read),
+            Terminator::BrIf { cond, args, .. } => {
+                read(cond);
+                args.iter().for_each(&mut read);
+            }
+            Terminator::BrTable { index, args, .. } => {
+                read(index);
+                args.iter().for_each(&mut read);
+            }
+            Terminator::Return(values) => values.iter().for_each(&mut read),
+            _ => {}
+        }
+        for p in &b.params {
+            defs[p.index()] += 1;
+        }
+        for i in &b.insts {
+            for d in &i.dst {
+                defs[d.index()] += 1;
+            }
+        }
+    }
+    (uses, defs)
+}
+
 fn compare(op: u8) -> Option<u8> {
     Some(match op {
         0x46 | 0x51 => EQ,
@@ -1048,14 +1147,7 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         _ => ctx.wide(inst.src[0]),
     };
     if let Some(cond) = compare(op) {
-        let a = ctx.read(asm, inst.src[0], SCRATCH2);
-        match bin_const(ctx, inst).and_then(imm12) {
-            Some(imm) => asm.cmp_imm(a, imm, wide),
-            None => {
-                let b = ctx.read(asm, inst.src[1], SCRATCH3);
-                asm.cmp_reg(a, b, wide);
-            }
-        }
+        compare_flags(asm, ctx, inst, wide);
         asm.cset(SCRATCH2, cond, false);
         ctx.write(asm, dst, SCRATCH2);
         return Ok(());
@@ -2149,12 +2241,20 @@ fn encode_term(
     fun: &Function,
     term: &Terminator,
     labels: &[u32],
+    next: Option<u32>,
+    fused: Option<u8>,
 ) -> Result<(), Unsupported> {
+    // A jump to the block that is emitted next is just falling through.
+    let jump = |asm: &mut Asm, target: u32| {
+        if next != Some(target) {
+            asm.b_label(labels[target as usize]);
+        }
+    };
     match term {
-        Terminator::Fall(target) => asm.b_label(labels[*target as usize]),
+        Terminator::Fall(target) => jump(asm, *target),
         Terminator::Br { target, args } => {
             pass_args(asm, ctx, fun, args, *target)?;
-            asm.b_label(labels[*target as usize]);
+            jump(asm, *target);
         }
         Terminator::BrIf {
             cond,
@@ -2162,11 +2262,26 @@ fn encode_term(
             args,
             other,
         } => {
-            let c = ctx.read(asm, *cond, SCRATCH2);
-            asm.cmp_zero(c, false);
-            asm.b_cond_label(EQ, labels[*other as usize]);
-            pass_args(asm, ctx, fun, args, *target)?;
-            asm.b_label(labels[*target as usize]);
+            // The condition under which control goes to `target`: the fused
+            // comparison itself, or "the register is not zero".
+            let take = match fused {
+                Some(cc) => cc,
+                None => {
+                    let c = ctx.read(asm, *cond, SCRATCH2);
+                    asm.cmp_zero(c, false);
+                    NE
+                }
+            };
+            if args.is_empty() && next == Some(*other) {
+                // `other` follows: branch to `target` when taken, else fall.
+                asm.b_cond_label(take, labels[*target as usize]);
+            } else {
+                // Leave for `other` when not taken (the inverse condition:
+                // flipping the low bit swaps eq/ne, hi/ls, lt/ge, ...).
+                asm.b_cond_label(take ^ 1, labels[*other as usize]);
+                pass_args(asm, ctx, fun, args, *target)?;
+                jump(asm, *target);
+            }
         }
         Terminator::BrTable {
             index,

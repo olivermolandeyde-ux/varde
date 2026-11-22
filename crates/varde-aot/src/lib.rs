@@ -16,6 +16,7 @@
 extern crate alloc;
 
 pub mod aarch64;
+mod dce;
 pub mod regalloc;
 pub mod runtime;
 pub mod x86_64;
@@ -951,7 +952,8 @@ fn lower_function(
     if !b.frames.is_empty() {
         return Err(Unsupported::new("a function that does not end"));
     }
-    let blocks = prune(b.blocks)?;
+    let mut blocks = prune(b.blocks)?;
+    dce::eliminate(&mut blocks);
     Ok(Function {
         index,
         ty,
