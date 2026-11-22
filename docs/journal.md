@@ -788,3 +788,6 @@ Hypotesen fra D79 ble prøvd før koding: et håndlagt frameless blad-prefiks to
 
 ## AOT: sakte sti, målt kostnad og x86-64 (D81)
 Oppgaven var å trimme den trege stien. Målt først: kompakt ramme og fjerning av blad-stiens stakksjekk ga ingenting, men én overflødig `mov w0, w0` på blad-stiens retur kostet 3,5 µs fordi den ligger på avhengighetskjeden. Gjort: C (ingen selvflytting av resultat i `x0`), A (entry-sjekken ut av den trege stien) og B (entry-testen én gang). `recursion` 39,1 til 35,1 µs; 1,47x til 1,32x median, maks 1,57x i 60 kjøringer. x86-64 undersøkt, ikke implementert. `just ci` grønn. Se `docs/reports/aot-slow-path.md`.
+
+## x86-64: registerargumenter bak en inngangstunk (D82)
+Olivers valg: behold den stakkbaserte inngangen utad og bruk registre internt. Trinn 1: tunk per funksjon, `Code.internal`. Trinn 2: intern registerkonvensjon, kallere sparer `rsi/rdi/r8/r9`. Trinn 3: de fire blir flyktige i fordeleren. Funnet underveis: en smal selvflytting må fortsatt nullutvide (`mov r32, r32`), siden en verdi før kom inn gjennom en 32-bits lasting; indirekte kall må gå gjennom tunken fordi tabellen bygges fra de eksterne inngangene; `memory.grow`-kroken kan ødelegge `r10` (eldre feil, ikke rettet). Mutasjonssjekker: seks endringer, hver felt av en navngitt test. Se `docs/reports/x86-d66.md`.
