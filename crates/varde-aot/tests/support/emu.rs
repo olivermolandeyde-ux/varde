@@ -938,11 +938,57 @@ pub fn run_with_hosts(
     .map(|(r, _)| r)
 }
 
+/// How the emulator enters a function.
+pub enum Entry<'a> {
+    /// The external, stack-based convention: every argument pushed, last first.
+    External(&'a [u64]),
+    /// The internal register convention (D66): integers in `rdi`, `rsi`, `rdx`,
+    /// `rcx`, `r8`, `r9`, floats in `xmm0`..`xmm5`, and the rest on the stack
+    /// in order, at `[rsp+8]` upwards at entry.
+    Internal {
+        ints: &'a [u64],
+        floats: &'a [u64],
+        stack: &'a [u64],
+    },
+}
+
+/// Runs one function through its internal entry with the register convention.
+pub fn run_internal(
+    code: &Code,
+    func: u32,
+    entry: Entry<'_>,
+    instance: &mut [u64],
+    memory: &mut [u8],
+) -> Result<(u64, u64), String> {
+    let size = memory.len() as u64;
+    run_entry(code, func, entry, instance, memory, &[], size)
+}
+
 /// The shared body: runs one function and returns `rax` and `xmm0`.
 fn run_registers(
     code: &Code,
     func: u32,
     args: &[u64],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+    memory_size: u64,
+) -> Result<(u64, u64), String> {
+    run_entry(
+        code,
+        func,
+        Entry::External(args),
+        instance,
+        memory,
+        hosts,
+        memory_size,
+    )
+}
+
+fn run_entry(
+    code: &Code,
+    func: u32,
+    entry: Entry<'_>,
     instance: &mut [u64],
     memory: &mut [u8],
     hosts: &[HostFn],
@@ -964,13 +1010,34 @@ fn run_registers(
     // word 1; every bounds check reads the latter.
     emu.instance[1] = memory_size;
     emu.r[4] = (STACK - 64) as u64;
-    for v in args.iter().rev() {
-        emu.push(*v);
-    }
+    let table = match entry {
+        Entry::External(args) => {
+            for v in args.iter().rev() {
+                emu.push(*v);
+            }
+            &code.entries
+        }
+        Entry::Internal {
+            ints,
+            floats,
+            stack,
+        } => {
+            for v in stack.iter().rev() {
+                emu.push(*v);
+            }
+            // rdi, rsi, rdx, rcx, r8, r9.
+            for (reg, v) in [7usize, 6, 2, 1, 8, 9].into_iter().zip(ints) {
+                emu.r[reg] = *v;
+            }
+            for (x, v) in floats.iter().enumerate() {
+                emu.xmm[x] = *v;
+            }
+            &code.internal
+        }
+    };
     emu.push(SENTINEL);
     emu.r[15] = 0;
-    emu.rip = code
-        .entries
+    emu.rip = table
         .get(func as usize)
         .copied()
         .flatten()

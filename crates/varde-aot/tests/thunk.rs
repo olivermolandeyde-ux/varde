@@ -265,7 +265,7 @@ fn a_direct_call_forwards_every_signature_and_bypasses_the_thunk() {
             checked += 1;
         }
     }
-    assert!(checked > 60, "{checked}");
+    assert!(checked > 120, "{checked}");
 }
 
 fn call_entry(code: &Code, func: u32, args: &[u64]) -> (u64, u64) {
@@ -273,7 +273,7 @@ fn call_entry(code: &Code, func: u32, args: &[u64]) -> (u64, u64) {
 }
 
 /// The most values an internal call carries today.
-const MAX_CALL_VALUES: usize = 6;
+const MAX_CALL_VALUES: usize = 12;
 
 #[test]
 fn a_trap_in_the_callee_comes_back_through_the_thunk() {
@@ -295,4 +295,224 @@ fn a_trap_in_the_callee_comes_back_through_the_thunk() {
     assert_eq!(call(&code, 0, &[14, 2]).expect("runs").0 & 0xFFFF_FFFF, 7);
     let err = call(&code, 0, &[7, 0]).expect_err("must trap");
     assert!(err.contains("trap"), "{err}");
+}
+
+/// The convention written out independently of the encoder: integers in
+/// `rdi`, `rsi`, `rdx`, `rcx`, `r8`, `r9`, floats in `xmm0`..`xmm5`, everything
+/// else on the stack in parameter order.
+fn split_internal(params: &[ValType], args: &[u64]) -> (Vec<u64>, Vec<u64>, Vec<u64>) {
+    let (mut ints, mut floats, mut stack) = (Vec::new(), Vec::new(), Vec::new());
+    for (p, a) in params.iter().zip(args) {
+        if *p == F64 || *p == ValType::F32 {
+            if floats.len() < 6 {
+                floats.push(*a);
+            } else {
+                stack.push(*a);
+            }
+        } else if ints.len() < 6 {
+            ints.push(*a);
+        } else {
+            stack.push(*a);
+        }
+    }
+    (ints, floats, stack)
+}
+
+#[test]
+fn the_thunk_and_the_internal_entry_agree_for_every_signature() {
+    let mut checked = 0;
+    for params in signatures() {
+        for ty in [I32, I64, F64] {
+            if !params.contains(&ty) {
+                continue;
+            }
+            let code = compile(
+                &Program {
+                    functions: vec![weighted(0, &params, ty)],
+                },
+                0,
+            )
+            .expect("encodes");
+            let args = args_for(&params);
+            let (ints, floats, stack) = split_internal(&params, &args);
+            let mut instance = vec![0u64; 64];
+            let mut memory = vec![0u8; 1 << 12];
+            let internal = run_internal(
+                &code,
+                0,
+                Entry::Internal {
+                    ints: &ints,
+                    floats: &floats,
+                    stack: &stack,
+                },
+                &mut instance,
+                &mut memory,
+            )
+            .expect("runs");
+            let external = call(&code, 0, &args).expect("runs");
+            let pick = |(a, b): (u64, u64)| {
+                if ty == F64 {
+                    b
+                } else if ty == I32 {
+                    a & 0xFFFF_FFFF
+                } else {
+                    a
+                }
+            };
+            assert_eq!(pick(internal), pick(external), "{params:?} {ty:?}");
+            assert_eq!(
+                pick(internal),
+                model(&params, &args, ty),
+                "{params:?} {ty:?}"
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 150, "{checked}");
+}
+
+/// Nine or more values live across a call occupy every allocatable register,
+/// including `rsi`, `rdi`, `r8` and `r9`, which the callee overwrites with its
+/// arguments. Every one of them must survive.
+fn pressure_program(callee_params: &[ValType], indirect: bool) -> (Program, u32) {
+    let n = callee_params.len() as u32;
+    let live = 12u32;
+    // Reg 0..live: constants; the call; then everything is summed.
+    let mut insts: Vec<Inst> = (0..live)
+        .map(|i| const_of(I64, 1_000_003 * (i as i64 + 1), i))
+        .collect();
+    let mut next = live;
+    let mut args: Vec<u32> = Vec::new();
+    for (i, p) in callee_params.iter().enumerate() {
+        match p {
+            ValType::F64 => insts.push(const_of(F64, i as i64 + 2, next)),
+            _ => insts.push(inst(
+                Op::Num(0x7C),
+                &[i as u32 % live, (i as u32 + 1) % live],
+                next,
+                I64,
+            )),
+        }
+        args.push(next);
+        next += 1;
+    }
+    let result = next;
+    if indirect {
+        let index = next + 1;
+        insts.push(const_of(I32, 0, index));
+        args.push(index);
+        insts.push(Inst {
+            op: Op::CallIndirect { ty: 0, table: 0 },
+            src: args.iter().map(|r| Reg(*r)).collect(),
+            dst: vec![Reg(result)],
+            dst_ty: vec![I64],
+        });
+        next += 1;
+    } else {
+        insts.push(Inst {
+            op: Op::Call(0),
+            src: args.iter().map(|r| Reg(*r)).collect(),
+            dst: vec![Reg(result)],
+            dst_ty: vec![I64],
+        });
+    }
+    let mut acc = result;
+    for (t, i) in (next + 1..).zip(0..live) {
+        insts.push(inst(Op::Num(0x7C), &[acc, i], t, I64));
+        acc = t;
+    }
+    let caller = function(1, &[], &[I64], insts, vec![acc]);
+    let _ = n;
+    (
+        Program {
+            functions: vec![weighted(0, callee_params, I64), caller],
+        },
+        live,
+    )
+}
+
+fn pressure_model(params: &[ValType], live: u32) -> u64 {
+    let c = |i: u32| 1_000_003u64 * (i as u64 + 1);
+    let args: Vec<u64> = params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match p {
+            ValType::F64 => (i as f64 + 2.0).to_bits(),
+            _ => c(i as u32 % live).wrapping_add(c((i as u32 + 1) % live)),
+        })
+        .collect();
+    let mut sum = model(params, &args, I64);
+    for i in 0..live {
+        sum = sum.wrapping_add(c(i));
+    }
+    sum
+}
+
+#[test]
+fn values_in_the_argument_registers_survive_direct_calls() {
+    for params in signatures() {
+        if params.is_empty() || !params.contains(&I64) || params.len() > 12 {
+            continue;
+        }
+        let (program, live) = pressure_program(&params, false);
+        let code = compile(&program, 0).expect("encodes");
+        let (rax, _) = call(&code, 1, &[]).expect("runs");
+        assert_eq!(rax, pressure_model(&params, live), "{params:?}");
+    }
+}
+
+#[test]
+fn values_in_the_argument_registers_survive_indirect_calls() {
+    for params in signatures() {
+        if params.is_empty() || !params.contains(&I64) || params.len() > 6 {
+            continue;
+        }
+        let (program, live) = pressure_program(&params, true);
+        let code = compile(&program, 0).expect("encodes");
+        // The table holds the external entry of function 0, type index 0.
+        let mut memory = vec![0u8; 4096];
+        let mut instance = vec![0u64; 1024];
+        instance[4] = 1024;
+        instance[5] = 1;
+        memory[1024..1032].copy_from_slice(&0u64.to_le_bytes());
+        memory[1032..1040].copy_from_slice(&(code.entries[0].unwrap() as u64).to_le_bytes());
+        let (rax, _) = run_bits(&code, 1, &[], &mut instance, &mut memory, &[]).expect("runs");
+        assert_eq!(rax, pressure_model(&params, live), "{params:?}");
+    }
+}
+
+#[test]
+fn runaway_recursion_traps_through_the_thunk() {
+    // f(n) = f(n + 1): the stack limit stops it instead of the emulator stack.
+    let rec = function(
+        0,
+        &[I64],
+        &[I64],
+        vec![
+            const_of(I64, 1, 1),
+            inst(Op::Num(0x7C), &[0, 1], 2, I64),
+            Inst {
+                op: Op::Call(0),
+                src: vec![Reg(2)],
+                dst: vec![Reg(3)],
+                dst_ty: vec![I64],
+            },
+        ],
+        vec![3],
+    );
+    let code = compile(
+        &Program {
+            functions: vec![rec],
+        },
+        0,
+    )
+    .expect("encodes");
+    let mut instance = vec![0u64; 64];
+    instance[2] = (STACK - 4096) as u64;
+    let mut memory = vec![0u8; 1 << 12];
+    let err = run_bits(&code, 0, &[0], &mut instance, &mut memory, &[]).expect_err("must trap");
+    assert!(
+        err.contains(&format!("trap {}", varde_aot::TRAP_STACK)),
+        "{err}"
+    );
 }

@@ -56,6 +56,21 @@ pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 1
 /// Where a call returns its results, in order.
 const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
 
+/// Where a Varde function takes its integer arguments internally (D66): the
+/// SysV order, so the host-call registers and the internal ones line up. The
+/// seventh and later integer arguments, and the seventh and later floats, go on
+/// the stack in parameter order, eight bytes each, at `[rsp+8+8k]` on entry.
+const INT_ARGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
+
+/// Floats are passed in `xmm0`..`xmm5`.
+const FLOAT_ARGS: usize = 6;
+
+/// The allocatable registers a callee overwrites with its arguments. The
+/// allocator still treats them as callee-saved, so every caller keeps its own
+/// values in them across a call by saving and restoring them itself. This goes
+/// away when they become volatile (D66, a later stage).
+const CLOBBERED: [u8; 4] = [RSI, RDI, R8, R9];
+
 /// The scratch SSE registers: the first and second operand of an instruction.
 const XMM_A: u8 = 14;
 const XMM_B: u8 = 15;
@@ -743,6 +758,108 @@ impl Ctx<'_> {
     }
 }
 
+/// Where one argument travels in the internal convention.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ArgLoc {
+    Int(usize),
+    Float(usize),
+    Stack(usize),
+}
+
+/// Assigns each argument a register or a stack position. Returns the
+/// locations in parameter order and the number of stack arguments.
+fn classify(floats: impl Iterator<Item = bool>) -> (Vec<ArgLoc>, usize) {
+    let (mut ints, mut fl, mut stack) = (0usize, 0usize, 0usize);
+    let mut locs = Vec::new();
+    for is_float in floats {
+        locs.push(if is_float && fl < FLOAT_ARGS {
+            fl += 1;
+            ArgLoc::Float(fl - 1)
+        } else if !is_float && ints < INT_ARGS.len() {
+            ints += 1;
+            ArgLoc::Int(ints - 1)
+        } else {
+            stack += 1;
+            ArgLoc::Stack(stack - 1)
+        });
+    }
+    (locs, stack)
+}
+
+/// Copies `(destination, source, wide)` register moves as if they all happened
+/// at once. A move whose destination no pending move still reads goes first;
+/// when only cycles are left, one destination is saved in `r11` and the moves
+/// that read it read the copy.
+fn parallel_move(asm: &mut Asm, mut moves: Vec<(u8, u8, bool)>) {
+    // A 32-bit value already in place keeps its upper half, but every value
+    // enters a function zero-extended (the old convention loaded it with a
+    // 32-bit load), so such a move still clears it. It goes last: nothing else
+    // can write this register, and readers of it are unaffected.
+    let in_place: Vec<u8> = moves
+        .iter()
+        .filter(|(d, s, wide)| d == s && !wide)
+        .map(|(d, _, _)| *d)
+        .collect();
+    moves.retain(|(d, s, _)| d != s);
+    while !moves.is_empty() {
+        let ready = (0..moves.len()).find(|&i| {
+            let d = moves[i].0;
+            moves.iter().all(|(_, s, _)| *s != d)
+        });
+        match ready {
+            Some(i) => {
+                let (d, s, wide) = moves.remove(i);
+                asm.mov_rr(d, s, wide);
+            }
+            None => {
+                let d = moves[0].0;
+                asm.mov_rr(R11, d, true);
+                for m in moves.iter_mut() {
+                    if m.1 == d {
+                        m.1 = R11;
+                    }
+                }
+            }
+        }
+    }
+    for d in in_place {
+        asm.mov_rr(d, d, false);
+    }
+}
+
+/// The external entry of a function: where a host or an indirect-call table
+/// enters. Outside, the convention is the stack-based one: the caller pushes the
+/// arguments, last first, and calls, so argument `i` is at `[rsp+8+8i]` on
+/// entry. The thunk moves them into the internal convention and calls the body.
+/// Results and the trap code are left untouched: they come back in the same
+/// registers and in the instance, so the thunk only has to return.
+fn encode_thunk(asm: &mut Asm, fun: &Function, body: u32) {
+    let types = &fun.blocks[fun.entry as usize].param_types;
+    let (locs, _) = classify(types.iter().map(|t| !is_integer(*t)));
+    // The stack arguments first, last pushed first, so the first one ends up
+    // nearest `rsp` as the callee expects.
+    let mut pushed = 0i32;
+    for (i, loc) in locs.iter().enumerate().rev() {
+        if matches!(loc, ArgLoc::Stack(_)) {
+            asm.load_mem(RAX, RSP, 8 + 8 * i as i32 + 8 * pushed, true);
+            asm.push_r(RAX);
+            pushed += 1;
+        }
+    }
+    for (i, loc) in locs.iter().enumerate() {
+        let at = 8 + 8 * i as i32 + 8 * pushed;
+        match loc {
+            ArgLoc::Int(k) => asm.load_mem(INT_ARGS[*k], RSP, at, types[i] == ValType::I64),
+            ArgLoc::Float(k) => asm.movsd_load(*k as u8, RSP, at),
+            ArgLoc::Stack(_) => {}
+        }
+    }
+    let at = asm.call();
+    asm.fixups.push((at, body));
+    asm.add_rsp(8 * pushed as u32);
+    asm.ret();
+}
+
 /// Encodes every function of a lowered program.
 pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
     let mut asm = Asm::new();
@@ -772,13 +889,6 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
         entries,
         internal,
     })
-}
-
-/// The external entry of a function: where a host or an indirect-call table
-/// enters. The stack-based convention outside is unchanged (D66): the caller
-/// pushes the arguments, last first, and calls; the thunk forwards to the body.
-fn encode_thunk(asm: &mut Asm, _fun: &Function, body: u32) {
-    asm.jmp_label(body);
 }
 
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
@@ -823,14 +933,36 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     asm.jcc_label(0x3, fits);
     trap(asm, TRAP_STACK, trap_label);
     asm.place(fits);
-    for (i, p) in fun.blocks[fun.entry as usize].params.iter().enumerate() {
-        let at = 16 + 8 * i as i32;
-        if ctx.is_int(*p) {
-            asm.load_mem(RAX, RBP, at, ctx.wide(*p));
-            ctx.write(asm, *p, RAX);
-        } else {
-            asm.movsd_load(XMM_A, RBP, at);
-            ctx.write_float(asm, *p, XMM_A);
+    // Arguments arrive in the internal convention. Floats and stores to spill
+    // slots come first, then the register-to-register moves as one parallel
+    // copy (the argument registers are also homes), then the stack arguments.
+    let params = &fun.blocks[fun.entry as usize].params;
+    let (locs, _) = classify(params.iter().map(|p| ctx.is_float(*p)));
+    for (p, loc) in params.iter().zip(&locs) {
+        if let ArgLoc::Float(k) = loc {
+            ctx.write_float(asm, *p, *k as u8);
+        }
+    }
+    let mut moves = Vec::new();
+    for (p, loc) in params.iter().zip(&locs) {
+        if let ArgLoc::Int(k) = loc {
+            match ctx.loc(*p) {
+                Loc::Slot(off) => asm.store_mem(INT_ARGS[*k], RBP, off, ctx.wide(*p)),
+                Loc::Reg(x) => moves.push((x, INT_ARGS[*k], ctx.wide(*p))),
+            }
+        }
+    }
+    parallel_move(asm, moves);
+    for (p, loc) in params.iter().zip(&locs) {
+        if let ArgLoc::Stack(n) = loc {
+            let at = 16 + 8 * *n as i32;
+            if ctx.is_int(*p) {
+                asm.load_mem(RAX, RBP, at, ctx.wide(*p));
+                ctx.write(asm, *p, RAX);
+            } else {
+                asm.movsd_load(XMM_A, RBP, at);
+                ctx.write_float(asm, *p, XMM_A);
+            }
         }
     }
 
@@ -1888,17 +2020,45 @@ fn encode_call(
     if index < imports {
         return encode_host_call(asm, ctx, inst, index);
     }
-    if inst.src.len() > 6 || inst.dst.len() > 6 {
-        return Err(Unsupported::new("a call with more than six values"));
+    if inst.dst.len() > RESULT_REGS.len() {
+        return Err(Unsupported::new("a call with more than six results"));
     }
-    for v in inst.src.iter().rev() {
-        if ctx.is_float(*v) {
-            ctx.read_float(asm, *v, XMM_A);
-            asm.movq_gpr_xmm(RAX, XMM_A);
-            asm.push_r(RAX);
-        } else {
-            let x = ctx.read(asm, *v, RAX);
-            asm.push_r(x);
+    let (locs, _) = classify(inst.src.iter().map(|v| ctx.is_float(*v)));
+    // The callee overwrites the argument registers, which the allocator also
+    // uses for values that live across calls: keep them on the stack.
+    for r in CLOBBERED {
+        asm.push_r(r);
+    }
+    let mut pushed = 0usize;
+    for (v, loc) in inst.src.iter().zip(&locs).rev() {
+        if matches!(loc, ArgLoc::Stack(_)) {
+            if ctx.is_float(*v) {
+                ctx.read_float(asm, *v, XMM_A);
+                asm.movq_gpr_xmm(RAX, XMM_A);
+                asm.push_r(RAX);
+            } else {
+                let x = ctx.read(asm, *v, RAX);
+                asm.push_r(x);
+            }
+            pushed += 1;
+        }
+    }
+    let mut moves = Vec::new();
+    for (v, loc) in inst.src.iter().zip(&locs) {
+        match loc {
+            ArgLoc::Float(k) => ctx.read_float(asm, *v, *k as u8),
+            ArgLoc::Int(k) => {
+                if let Loc::Reg(x) = ctx.loc(*v) {
+                    moves.push((INT_ARGS[*k], x, ctx.wide(*v)));
+                }
+            }
+            ArgLoc::Stack(_) => {}
+        }
+    }
+    parallel_move(asm, moves);
+    for (v, loc) in inst.src.iter().zip(&locs) {
+        if let (ArgLoc::Int(k), Loc::Slot(off)) = (loc, ctx.loc(*v)) {
+            asm.load_mem(INT_ARGS[*k], RBP, off, ctx.wide(*v));
         }
     }
     let at = asm.call();
@@ -1916,9 +2076,18 @@ fn encode_call(
             asm.push_r(RESULT_REGS[i]);
         }
     }
+    restore_clobbered(asm, inst.dst.len() + pushed);
     write_results(asm, ctx, &inst.dst);
-    asm.add_rsp(8 * (inst.src.len() + inst.dst.len()) as u32);
+    asm.add_rsp(8 * (inst.dst.len() + pushed + CLOBBERED.len()) as u32);
     Ok(())
+}
+
+/// Reloads the registers `encode_call` pushed. `above` is how many words sit
+/// between `rsp` and the saved ones.
+fn restore_clobbered(asm: &mut Asm, above: usize) {
+    for (j, r) in CLOBBERED.iter().rev().enumerate() {
+        asm.load_mem(*r, RSP, 8 * (above + j) as i32, true);
+    }
 }
 
 /// An imported function: the instance goes in `rdi` and the arguments in the
@@ -1998,6 +2167,12 @@ fn encode_call_indirect(
         ));
     }
     let (args, index) = inst.src.split_at(inst.src.len() - 1);
+    // The table holds external entries, so the call goes through the callee's
+    // thunk with the stack-based convention. The callee body still overwrites
+    // the argument registers: keep ours (see `encode_call`).
+    for r in CLOBBERED {
+        asm.push_r(r);
+    }
     for v in args.iter().rev() {
         if ctx.is_float(*v) {
             ctx.read_float(asm, *v, XMM_A);
@@ -2037,8 +2212,9 @@ fn encode_call_indirect(
             asm.push_r(RESULT_REGS[i]);
         }
     }
+    restore_clobbered(asm, inst.dst.len() + args.len());
     write_results(asm, ctx, &inst.dst);
-    asm.add_rsp(8 * (args.len() + inst.dst.len()) as u32);
+    asm.add_rsp(8 * (args.len() + inst.dst.len() + CLOBBERED.len()) as u32);
     Ok(())
 }
 
@@ -2233,5 +2409,98 @@ mod tests {
         let mut asm = Asm::new();
         asm.load_mem(RAX, RSP, 8, true);
         assert_eq!(asm.text, [0x48, 0x8B, 0x84, 0x24, 8, 0, 0, 0]);
+    }
+}
+
+#[cfg(test)]
+mod convention_tests {
+    use super::*;
+
+    /// Runs the register `mov`s `parallel_move` emitted on a register file:
+    /// `[REX] 89 /r`, with the 32-bit form clearing the upper half.
+    fn run(bytes: &[u8], regs: &mut [u64; 16]) {
+        let mut i = 0;
+        while i < bytes.len() {
+            let (mut w, mut r, mut b) = (false, 0usize, 0usize);
+            if bytes[i] & 0xF0 == 0x40 {
+                w = bytes[i] & 8 != 0;
+                r = ((bytes[i] >> 2) & 1) as usize * 8;
+                b = (bytes[i] & 1) as usize * 8;
+                i += 1;
+            }
+            assert_eq!(bytes[i], 0x89, "only register movs are expected");
+            let modrm = bytes[i + 1];
+            assert_eq!(modrm >> 6, 3, "register to register");
+            let src = ((modrm >> 3) & 7) as usize + r;
+            let dst = (modrm & 7) as usize + b;
+            regs[dst] = if w {
+                regs[src]
+            } else {
+                regs[src] & 0xFFFF_FFFF
+            };
+            i += 2;
+        }
+    }
+
+    #[test]
+    fn a_parallel_move_behaves_as_if_all_moves_happen_at_once() {
+        // The destinations are the registers that are both argument registers
+        // and homes; the sources add `rbx`, which is only ever a source. Every
+        // mapping, in both widths, covers swaps, rotations, fan-out and no-ops.
+        let dsts = [RDI, RSI, R8, R9];
+        let pool = [RDI, RSI, R8, R9, 3u8];
+        let mut cases = 0;
+        for wide in [true, false] {
+            for code in 0..pool.len().pow(dsts.len() as u32) {
+                let mut c = code;
+                let moves: Vec<(u8, u8, bool)> = dsts
+                    .iter()
+                    .map(|d| {
+                        let s = pool[c % pool.len()];
+                        c /= pool.len();
+                        (*d, s, wide)
+                    })
+                    .collect();
+                let mut file = [0u64; 16];
+                for (i, r) in file.iter_mut().enumerate() {
+                    *r = 0x1_0000_0000 + 0x1000 + i as u64;
+                }
+                let before = file;
+                let mut asm = Asm::new();
+                parallel_move(&mut asm, moves.clone());
+                run(&asm.text, &mut file);
+                for (d, s, _) in &moves {
+                    let want = if wide {
+                        before[*s as usize]
+                    } else {
+                        before[*s as usize] & 0xFFFF_FFFF
+                    };
+                    assert_eq!(file[*d as usize], want, "{moves:?}");
+                }
+                // Nothing but the destinations and the cycle breaker changed.
+                for r in 0..16u8 {
+                    if !dsts.contains(&r) && r != R11 {
+                        assert_eq!(file[r as usize], before[r as usize], "{moves:?}");
+                    }
+                }
+                cases += 1;
+            }
+        }
+        assert_eq!(cases, 1250);
+    }
+
+    #[test]
+    fn arguments_are_classified_by_register_class_and_overflow_in_order() {
+        // 7 integers and 7 floats: the seventh of each goes on the stack, in
+        // parameter order across both classes.
+        let kinds: Vec<bool> = (0..14).map(|i| i % 2 == 1).collect();
+        let (locs, stack) = classify(kinds.iter().copied());
+        assert_eq!(stack, 2);
+        assert_eq!(locs[0], ArgLoc::Int(0));
+        assert_eq!(locs[1], ArgLoc::Float(0));
+        assert_eq!(locs[10], ArgLoc::Int(5));
+        assert_eq!(locs[11], ArgLoc::Float(5));
+        assert_eq!(locs[12], ArgLoc::Stack(0));
+        assert_eq!(locs[13], ArgLoc::Stack(1));
     }
 }
