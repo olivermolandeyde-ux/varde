@@ -44,6 +44,10 @@ pub extern "C" fn varde_input_capacity() -> u32 {
 /// Compiles the UTF-8 source in the input buffer and stores the result.
 #[unsafe(no_mangle)]
 pub extern "C" fn varde_compile(len: u32) -> u32 {
+    // Every call starts with both output buffers empty, so the buffer that
+    // does not match the status never holds text from an earlier call.
+    lock(&RESULT).clear();
+    lock(&ERROR).clear();
     let len = len as usize;
     if len > INPUT_CAPACITY {
         *lock(&ERROR) = b"the source is larger than the compiler's input buffer".to_vec();

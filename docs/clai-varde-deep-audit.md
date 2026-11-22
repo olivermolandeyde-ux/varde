@@ -484,11 +484,11 @@ Git and the Rust toolchain were missing. Per the instruction, the patch was firs
 **New verified fact (corrects the R2/R3 framing):** HEAD itself, not only the patch, leaked one block per call in the legacy path, because the previous result was never released at the start of `varde_compile` (test: `live` 3 vs 2). The patch's prologue release fixed that and is kept. So the "legacy leak" in P2-1 was two separate things: a pre-existing leak of the previous result, and the patch's removed `release(ret)`; both are now fixed.
 
 ## R4-4 New findings
-- **Rust reference module leaves the other buffer stale between calls** (`crates/varde-selfhost/src/lib.rs`: success keeps the old error, failure keeps the old result). The Varde unit clears both. The Tindr contract does not promise clearing. Severity P2 for the contract; `selfhost.rs` conformance test documents it, V9 module untouched. Needs a decision: either promise clearing in `docs/FOR-TINDR.md` and fix the Rust module, or state that hosts read only the buffer matching the status.
+- **Rust reference module left the other buffer stale between calls** (`crates/varde-selfhost/src/lib.rs`). **Fixed on Oliver's decision (2026-11-22):** both buffers are now cleared at the start of every call, the conformance test asserts it, and `docs/FOR-TINDR.md` states it.
 - The old `benchmark_253_abi_calls_timing` test asserted nothing and was removed.
 
 ## R4-5 Evidence
-`compiler_unit`: 18/18 (13 of 18 failed before the fix). `just check` exit 0 after the last code change. `just ci` exit 0 (4 min 50 s) before the conformance test was added to `selfhost.rs`; that test and the selfhost target pass (4/4) afterwards, but the whole `just ci` was not re-run. Details: `docs/reports/v10.1b-abi.md`.
+`compiler_unit`: 18/18 (13 of 18 failed before the fix). `just check` exit 0 after the last code change. `just ci` exit 0 (4 min 50 s) before the conformance test and the buffer-clearing fix; after them `just check`, `just slow` and `just selfhost` (4/4) pass, but the `bench` step of `just ci` fails on `recursion` at 2.3x Rust (goal 2x) in repeated runs, caused by a varying Rust baseline (`varde-aot` untouched). Full `just ci` is therefore not green at the moment. Details: `docs/reports/v10.1b-abi.md`.
 
 ## R4-6 Still open
 Hello gate / V10.1 mark (V10.2–V10.5); enum in a second package file untested; shared `compiler/abi.varde` deferred; Round 2 decision list items (test tiering, float literal policy E0006, repo hygiene incl. nested `varde/`, parser recovery contract). V10.3 is not started.

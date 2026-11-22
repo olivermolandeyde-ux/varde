@@ -231,10 +231,8 @@ fn a_source_larger_than_the_buffer_is_refused() {
 /// V10.1b conformance: the Rust compiler module and a Varde `kompilator`
 /// unit (see `compiler_unit.rs`) must agree on the host-visible ABI, so the
 /// Tindr side can treat them alike: the same capacity, the same statuses for
-/// invalid input, and the same meaning of each status. The two do differ in one respect that
-/// the contract does not promise: the Rust module leaves the other buffer
-/// stale between calls, while the Varde unit clears both on every call.
-/// Hosts must therefore read only the buffer that matches the status.
+/// invalid input, and the same meaning of each status. Both clear the two output buffers at the start of every call, so the
+/// buffer that does not match the status is always empty.
 #[test]
 #[ignore = "needs the WASI compiler; run via `just selfhost`"]
 fn the_rust_module_agrees_with_the_varde_unit_abi() {
@@ -258,14 +256,17 @@ fn the_rust_module_agrees_with_the_varde_unit_abi() {
     );
     let error = String::from_utf8(compiler.bytes_at(ptr, len)).expect("UTF-8 diagnostics");
     assert!(error.contains("UTF-8"), "{error}");
+    assert_eq!(compiler.i32("varde_result_len"), 0);
 
     // Source error: status 1 and diagnostic text.
     assert!(compiler.compile("fn main() {\n    let x = \n}\n").is_err());
     assert!(compiler.i32("varde_error_len") > 0);
+    assert_eq!(compiler.i32("varde_result_len"), 0);
 
     // Success after failure: status 0 and a module.
     let wasm = compiler
         .compile("fn main() {\n    print(\"hei\")\n}\n")
         .expect("valid source builds");
     assert!(wasm.starts_with(b"\0asm"));
+    assert_eq!(compiler.i32("varde_error_len"), 0);
 }

@@ -30,7 +30,9 @@ er fortsatt 0.8), men et eget modul-ABI. Tindr må:
    inndata.
 4. lese `varde_result_ptr`/`varde_result_len` (WASM) eller
    `varde_error_ptr`/`varde_error_len` (UTF-8-diagnostikk, engelsk) før neste
-   kall, siden bufferne brukes om igjen.
+   kall, siden bufferne brukes om igjen. Begge bufferne tømmes ved starten av hvert
+   kall (Varde-enheter og Rust-modulen oppfører seg likt), så bufferen som ikke
+   hører til statusen er tom.
 
 Modulen har ingen fil-, nett-, klokke- eller UI-tilgang. Den kompilerer hele
 filer; `--unit`, `pkg`, `fmt` og `lsp` ligger fortsatt i CLI-en på verten.

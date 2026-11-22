@@ -779,6 +779,6 @@ Dette er ikke full V10.2. SourceMap/`VARDESRC/1`, en tospråklig feilkatalog og 
 
 **Hva som ble gjort.** Testene ble skrevet først (13 av 18 feilet mot den gamle koden). `compiler_abi` i `lower_compiler.rs` verifiserer enumen etter struktur; tag og nyttelastforskyvning utledes av deklarasjonen, så `feil` kan stå først. `throws` og `async` avvises, prelude-`Result` avvises med en melding som siterer den påkrevde deklarasjonen, og `release` er tilbake i den eldre veien. Patchens frigjøring av forrige resultat/feil i starten av `varde_compile` er beholdt: uten den lekket også den gamle veien ett blokk per kall (testen viste `live` 3 mot 2).
 
-**Funn underveis.** Rust-referansemodulen (`varde-selfhost`) tømmer ikke den andre bufferen mellom kall, mens Varde-enheten tømmer begge. Kontrakten lover ikke tømming, så verten må bare lese bufferen som hører til statusen. Dette er dokumentert i konformanstesten i stedet for å endre V9-modulen.
+**Funn underveis.** Rust-referansemodulen (`varde-selfhost`) tømte ikke den andre bufferen mellom kall, mens Varde-enheten tømmer begge. Etter Olivers valg tømmer nå også Rust-modulen begge bufferne ved kallstart (to linjer), konformanstesten sjekker det, og `docs/FOR-TINDR.md` er oppdatert.
 
 **Bevis.** `compiler_unit`: 18/18. `just check` og full `just ci` grønne (exit 0). Se `docs/reports/v10.1b-abi.md`. V10.3 er ikke startet.
