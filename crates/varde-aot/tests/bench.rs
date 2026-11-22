@@ -141,16 +141,43 @@ fn rust_tree(i: i32, n: i32) -> i32 {
     a.wrapping_mul(3).wrapping_sub(rust_tree(right, n))
 }
 
-/// One call per measurement, the best of many, alternating the sides.
+/// Best of many samples, alternating the sides.
+///
+/// Two things keep the ratio stable on a machine with frequency scaling:
+/// both sides are first run for a warm-up period so the core is at full
+/// clock, and every sample repeats the call enough times to last at least
+/// `SAMPLE` (a single 20 us call is dominated by clock ramp-up and timer
+/// noise). The same repeat count is used for both sides. The Rust
+/// closures pass their arguments through `black_box`: the baselines are pure
+/// `#[inline(never)]` functions, and with constant arguments LLVM hoists
+/// the repeated call out of the loop, which measured 0.5 us instead of 22 us.
 fn compare<A: FnMut(), R: FnMut()>(mut aot: A, mut rust: R, rounds: u32) -> (Duration, Duration) {
+    const WARM_UP: Duration = Duration::from_millis(300);
+    const SAMPLE: Duration = Duration::from_millis(2);
+
+    let warm = Instant::now();
+    let mut calls = 0u32;
+    while warm.elapsed() < WARM_UP {
+        aot();
+        rust();
+        calls += 1;
+    }
+    // Calls per sample, from the slower side's average over the warm-up.
+    let per_pair = warm.elapsed() / calls.max(1);
+    let repeat = (SAMPLE.as_nanos() / (per_pair.as_nanos() / 2).max(1)).clamp(1, 100_000) as u32;
+
     let (mut best_aot, mut best_rust) = (Duration::MAX, Duration::MAX);
     for _ in 0..rounds {
         let start = Instant::now();
-        aot();
-        best_aot = best_aot.min(start.elapsed());
+        for _ in 0..repeat {
+            aot();
+        }
+        best_aot = best_aot.min(start.elapsed() / repeat);
         let start = Instant::now();
-        rust();
-        best_rust = best_rust.min(start.elapsed());
+        for _ in 0..repeat {
+            rust();
+        }
+        best_rust = best_rust.min(start.elapsed() / repeat);
     }
     (best_aot, best_rust)
 }
@@ -201,7 +228,7 @@ fn aot_against_rust() {
             hash.invoke("hash", &[hash_n as u64]).expect("hash runs");
         },
         || {
-            std::hint::black_box(rust_hash(hash_n));
+            std::hint::black_box(rust_hash(std::hint::black_box(hash_n)));
         },
         ROUNDS,
     );
@@ -211,7 +238,7 @@ fn aot_against_rust() {
             mem.invoke("mem", &[mem_rounds as u64]).expect("mem runs");
         },
         || {
-            std::hint::black_box(rust_mem(mem_rounds, &mut buf));
+            std::hint::black_box(rust_mem(std::hint::black_box(mem_rounds), &mut buf));
         },
         ROUNDS,
     );
@@ -221,7 +248,10 @@ fn aot_against_rust() {
             tree.invoke("tree", &[1, tree_n as u64]).expect("tree runs");
         },
         || {
-            std::hint::black_box(rust_tree(1, tree_n));
+            std::hint::black_box(rust_tree(
+                std::hint::black_box(1),
+                std::hint::black_box(tree_n),
+            ));
         },
         ROUNDS,
     );
