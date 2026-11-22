@@ -41,7 +41,17 @@ pub const ZR: u8 = 31;
 
 /// Allocatable integer registers, in `PhysReg` order. `x19`–`x27` are
 /// callee-saved in the platform ABI too, so our convention needs no surprises.
-pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [19, 20, 21, 22, 23, 24, 25, 26, 27];
+pub const INT_MAP: [u8; regalloc::INT_REGISTERS + VOLATILE + ARG_PINS] = [
+    19, 20, 21, 22, 23, 24, 25, 26, 27, 6, 7, 8, 14, 15, 0, 1, 2, 3, 4, 5,
+];
+/// How many caller-saved integer registers follow the callee-saved ones in
+/// `INT_MAP` (D80): `x6`, `x7`, `x8`, `x14` and `x15`. A call destroys them, so
+/// the allocator only gives them to values that are not live over a call.
+pub const VOLATILE: usize = 5;
+/// `INT_MAP` also names `x0`–`x5`, after the pools, for parameters that stay in
+/// the register they arrive in (the frameless entry of a shrink-wrapped
+/// function). The allocator never hands these out.
+const ARG_PINS: usize = 6;
 
 /// Allocatable float registers, in `PhysReg` order: `d6`-`d19`. `d0`-`d5` are
 /// reserved for results, because the epilogue restores the saved registers
@@ -627,6 +637,7 @@ struct Saved {
     float: bool,
 }
 
+#[derive(Clone, Copy)]
 struct Ctx<'a> {
     alloc: &'a Allocation,
     saved: &'a [Saved],
@@ -638,6 +649,9 @@ struct Ctx<'a> {
     consts: &'a [Option<i64>],
     /// Constants whose only use folded them; they are not materialised.
     elided: &'a [bool],
+    /// Whether the frame is set up here. Where it is not, a return is a plain
+    /// `ret`.
+    framed: bool,
 }
 
 impl Ctx<'_> {
@@ -765,46 +779,92 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
     })
 }
 
-fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
-    let alloc = regalloc::allocate(fun);
-    let mut saved: Vec<Saved> = Vec::new();
-    for (i, p) in alloc.regs.iter().enumerate() {
-        let Some(p) = p else { continue };
-        let float = matches!(alloc.types[i], ValType::F32 | ValType::F64);
-        let reg = if float {
-            FLOAT_MAP[p.0 as usize]
-        } else {
-            INT_MAP[p.0 as usize]
-        };
-        if !saved.iter().any(|s| s.reg == reg && s.float == float) {
-            saved.push(Saved { reg, float });
+/// What the shrink-wrapping pass may have changed about a function: the
+/// function to emit, its allocation, and the block that starts the framed
+/// region (`None` when the whole function is framed or frameless).
+struct Plan<'a> {
+    fun: alloc::borrow::Cow<'a, Function>,
+    alloc: Allocation,
+    frame_block: Option<usize>,
+}
+
+/// True when every register `r` of the frameless region (the blocks before
+/// `frame_block`, and the arguments its last block hands on) lives in a
+/// caller-saved integer register: such code touches no callee-saved register,
+/// no frame slot and no stack.
+fn region_is_frameless(fun: &Function, alloc: &Allocation, frame_block: usize) -> bool {
+    let ok = |r: &Reg| {
+        !matches!(alloc.types[r.index()], ValType::F32 | ValType::F64)
+            && alloc
+                .reg(*r)
+                .is_some_and(|p| p.0 as usize >= regalloc::INT_REGISTERS)
+    };
+    let block_ok = |b: &crate::Block| {
+        b.params.iter().all(ok)
+            && b.insts
+                .iter()
+                .all(|i| i.src.iter().all(ok) && i.dst.iter().all(ok))
+            && match &b.term {
+                Terminator::Return(values) => values.iter().all(ok),
+                Terminator::Br { args, .. } => args.iter().all(ok),
+                Terminator::BrIf { cond, args, .. } => ok(cond) && args.iter().all(ok),
+                _ => false,
+            }
+    };
+    fun.blocks[..=frame_block].iter().all(block_ok)
+}
+
+fn plan(fun: &Function) -> Plan<'_> {
+    let allocate = |f: &Function| {
+        regalloc::allocate_pools(
+            f,
+            regalloc::INT_REGISTERS,
+            regalloc::FLOAT_REGISTERS,
+            VOLATILE,
+        )
+    };
+    if let Some(split) = crate::shrink::split(fun) {
+        let mut alloc = allocate(&split.fun);
+        // The entry's parameters stay where they arrive. Nothing in the
+        // frameless region writes `x0`–`x5` before it returns, and the move
+        // into the original entry (after the frame is set up) reads them.
+        let params = &split.fun.blocks[0].params;
+        for (i, p) in params.iter().enumerate() {
+            alloc.regs[p.index()] = Some(regalloc::PhysReg(
+                (regalloc::INT_REGISTERS + VOLATILE + i) as u8,
+            ));
+        }
+        if region_is_frameless(&split.fun, &alloc, split.frame_block) {
+            return Plan {
+                frame_block: Some(split.frame_block),
+                alloc,
+                fun: alloc::borrow::Cow::Owned(split.fun),
+            };
         }
     }
-    saved.sort_unstable_by_key(|s| (s.float, s.reg));
-    let total = (((8 * saved.len() + alloc.frame.size as usize) + 15) & !15) as i32;
-    let trap_label = asm.label();
-    let (consts, elided) = const_tables(fun, alloc.types.len());
-    let ctx = Ctx {
-        alloc: &alloc,
-        saved: &saved,
-        total,
-        trap: trap_label,
-        consts: &consts,
-        elided: &elided,
-    };
+    Plan {
+        alloc: allocate(fun),
+        fun: alloc::borrow::Cow::Borrowed(fun),
+        frame_block: None,
+    }
+}
 
+/// Saves the frame pointer, the link register and the callee-saved registers,
+/// and traps when the stack is below the runtime's limit. Returns the label of
+/// the out-of-line overflow stub, which the caller places after the epilogue.
+fn emit_frame_setup(asm: &mut Asm, ctx: &Ctx) -> u32 {
     asm.emit(0xA9BF_7BFD); // stp x29, x30, [sp, #-16]!
     asm.emit(0x9100_03FD); // mov x29, sp
-    if total > 0 {
-        asm.add_imm_big(SP, SP, total as u32, true);
+    if ctx.total > 0 {
+        asm.add_imm_big(SP, SP, ctx.total as u32, true);
     }
     let mut i = 0;
-    while i < saved.len() {
-        let s = saved[i];
+    while i < ctx.saved.len() {
+        let s = ctx.saved[i];
         // Integer registers are sorted first, so neighbours pair up; a pair is
         // one store instead of two.
         if !s.float
-            && let Some(next) = saved.get(i + 1).filter(|n| !n.float)
+            && let Some(next) = ctx.saved.get(i + 1).filter(|n| !n.float)
         {
             asm.stp(s.reg, next.reg, SP, (8 * i) as u32);
             i += 2;
@@ -817,15 +877,24 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         }
         i += 1;
     }
-    // `sp` must stay above the limit the runtime installed; runaway recursion
-    // traps instead of walking into the guard page.
-    asm.add_imm(SCRATCH5, SP, 0, false, true); // mov x13, sp
+    emit_stack_check(asm)
+}
+
+/// `sp` must stay above the limit the runtime installed; runaway recursion
+/// traps instead of walking into the guard page. Returns the label of the
+/// out-of-line overflow stub, which the caller places after its epilogue, so
+/// the common case falls through without a taken branch.
+fn emit_stack_check(asm: &mut Asm) -> u32 {
     asm.ldr(SCRATCH4, INSTANCE, LIMIT, 8);
-    asm.cmp_reg(SCRATCH5, SCRATCH4, true);
-    // The overflow path is out of line, after the epilogue, so the common
-    // case falls through without a taken branch.
+    // cmp sp, x12: the shifted-register form cannot name `sp`, the extended one can.
+    asm.emit(0xEB20_63FF | (SCRATCH4 as u32) << 16);
     let overflow = asm.label();
     asm.b_cond_label(LS, overflow);
+    overflow
+}
+
+/// Moves the incoming arguments to the homes of the entry block's parameters.
+fn emit_entry_params(asm: &mut Asm, ctx: &Ctx, fun: &Function) {
     let (mut ints, mut floats, mut slot) = (0usize, 0usize, 0usize);
     for p in &fun.blocks[fun.entry as usize].params {
         if ctx.is_float(*p) {
@@ -849,6 +918,90 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
             slot += 1;
         }
     }
+}
+
+fn encode_function(asm: &mut Asm, source: &Function, imports: u32) -> Result<(), Unsupported> {
+    let Plan {
+        fun,
+        alloc,
+        frame_block,
+    } = plan(source);
+    let fun: &Function = &fun;
+    let mut saved: Vec<Saved> = Vec::new();
+    for (i, p) in alloc.regs.iter().enumerate() {
+        let Some(p) = p else { continue };
+        let float = matches!(alloc.types[i], ValType::F32 | ValType::F64);
+        // The caller-saved registers are not ours to preserve.
+        if !float && p.0 as usize >= regalloc::INT_REGISTERS {
+            continue;
+        }
+        let reg = if float {
+            FLOAT_MAP[p.0 as usize]
+        } else {
+            INT_MAP[p.0 as usize]
+        };
+        if !saved.iter().any(|s| s.reg == reg && s.float == float) {
+            saved.push(Saved { reg, float });
+        }
+    }
+    saved.sort_unstable_by_key(|s| (s.float, s.reg));
+    let total = (((8 * saved.len() + alloc.frame.size as usize) + 15) & !15) as i32;
+    // A function that calls nothing, keeps nothing in a callee-saved register
+    // and spills nothing needs no frame at all: no `sp` adjustment, no saves,
+    // no stack check (it cannot recurse), and `ret` is its whole epilogue.
+    // Stack-passed parameters are read through the frame pointer, so they need
+    // the frame.
+    let has_call = fun
+        .blocks
+        .iter()
+        .any(|b| b.insts.iter().any(|i| i.op.is_call()));
+    let all_in_regs = {
+        let params = &fun.blocks[fun.entry as usize].params;
+        let floats = params
+            .iter()
+            .filter(|p| matches!(alloc.types[p.index()], ValType::F32 | ValType::F64))
+            .count();
+        floats <= ARG_FREGS.len() && params.len() - floats <= ARG_REGS.len()
+    };
+    let frameless = frame_block.is_none()
+        && !has_call
+        && saved.is_empty()
+        && alloc.frame.size == 0
+        && all_in_regs;
+    let trap_label = asm.label();
+    let (consts, elided) = const_tables(fun, alloc.types.len());
+    let framed = Ctx {
+        alloc: &alloc,
+        saved: &saved,
+        total,
+        trap: trap_label,
+        consts: &consts,
+        elided: &elided,
+        framed: true,
+    };
+    // The blocks before the frame is set up run with the plain epilogue.
+    let bare = Ctx {
+        framed: false,
+        total: 0,
+        saved: &[],
+        ..framed
+    };
+
+    // The stub that ends a trap in the frameless part: nothing to unwind.
+    let bare_exit = asm.label();
+    let mut overflow = None;
+    let mut bare_overflow = None;
+    let start = if frameless || frame_block.is_some() {
+        // The same check as a framed function makes on entry, so a call with
+        // too little stack traps whether or not the optimiser removed the
+        // frame. Nothing is written to the stack before it.
+        bare_overflow = Some(emit_stack_check(asm));
+        &bare
+    } else {
+        overflow = Some(emit_frame_setup(asm, &framed));
+        &framed
+    };
+    emit_entry_params(asm, start, fun);
 
     let mut labels: Vec<u32> = Vec::new();
     for _ in &fun.blocks {
@@ -857,9 +1010,17 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     let (uses, defs) = count_uses(fun, alloc.types.len());
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
+        if frame_block == Some(b) {
+            overflow = Some(emit_frame_setup(asm, &framed));
+        }
+        let ctx = if frameless || frame_block.is_some_and(|f| b < f) {
+            &bare
+        } else {
+            &framed
+        };
         // A comparison that only feeds the `br_if` after it sets the flags and
         // the branch reads them: no `cset`, no register, no second `cmp`.
-        let fused = fusable(&ctx, block, &uses, &defs);
+        let fused = fusable(ctx, block, &uses, &defs);
         for (k, inst) in block.insts.iter().enumerate() {
             match fused {
                 Some((at, _)) if at == k => {
@@ -867,15 +1028,15 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
                         unreachable!("only a numeric comparison is fused")
                     };
                     let wide = (0x50..=0x5A).contains(&op) || ctx.wide(inst.src[0]);
-                    compare_flags(asm, &ctx, inst, wide);
+                    compare_flags(asm, ctx, inst, wide);
                 }
-                _ => encode_inst(asm, &ctx, inst, imports)?,
+                _ => encode_inst(asm, ctx, inst, imports)?,
             }
         }
         let next = (b + 1 < fun.blocks.len()).then_some(b as u32 + 1);
         encode_term(
             asm,
-            &ctx,
+            ctx,
             fun,
             &block.term,
             &labels,
@@ -884,11 +1045,24 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         )?;
     }
     // The one exit every trap uses. The frame is intact at every trap site, so
-    // the ordinary epilogue unwinds correctly from anywhere.
+    // the ordinary epilogue unwinds correctly from anywhere. A frameless
+    // function has nothing to unwind: its exit is `ret`.
     asm.place(trap_label);
-    epilogue(asm, &ctx);
-    asm.place(overflow);
-    trap(asm, TRAP_STACK, trap_label);
+    epilogue(asm, if frameless { &bare } else { &framed });
+    if let Some(overflow) = overflow {
+        asm.place(overflow);
+        trap(asm, TRAP_STACK, trap_label);
+    }
+    if let Some(overflow) = bare_overflow {
+        asm.place(overflow);
+        trap(
+            asm,
+            TRAP_STACK,
+            if frameless { trap_label } else { bare_exit },
+        );
+    }
+    asm.place(bare_exit);
+    asm.ret();
     Ok(())
 }
 
@@ -2206,6 +2380,10 @@ fn encode_call_indirect(
 }
 
 fn epilogue(asm: &mut Asm, ctx: &Ctx) {
+    if !ctx.framed {
+        asm.ret();
+        return;
+    }
     // A trap can fire while an indirect call still has its arguments on the
     // stack, so the frame base is restored before the saved registers are read
     // back; otherwise they are loaded from the wrong place and `ret` jumps into
@@ -2358,6 +2536,35 @@ fn encode_term(
     Ok(())
 }
 
+/// Copies `(destination, source, wide)` register moves as if they all happened
+/// at once. A move whose destination no other pending move still reads goes
+/// first; when only cycles are left, one destination is saved in `SCRATCH2`
+/// and the moves that read it read the copy instead.
+fn parallel_move(asm: &mut Asm, mut moves: Vec<(u8, u8, bool)>) {
+    moves.retain(|(d, s, _)| d != s);
+    while !moves.is_empty() {
+        let ready = (0..moves.len()).find(|&i| {
+            let d = moves[i].0;
+            moves.iter().all(|(_, s, _)| *s != d)
+        });
+        match ready {
+            Some(i) => {
+                let (d, s, wide) = moves.remove(i);
+                asm.mov_reg(d, s, wide);
+            }
+            None => {
+                let d = moves[0].0;
+                asm.mov_reg(SCRATCH2, d, true);
+                for m in moves.iter_mut() {
+                    if m.1 == d {
+                        m.1 = SCRATCH2;
+                    }
+                }
+            }
+        }
+    }
+}
+
 fn pass_args(
     asm: &mut Asm,
     ctx: &Ctx,
@@ -2376,6 +2583,20 @@ fn pass_args(
             let reg = ctx.read(asm, v, SCRATCH2);
             ctx.write(asm, p, reg);
         }
+        return Ok(());
+    }
+    // Several values that all sit in integer registers move as a parallel
+    // copy: no stack, and a cycle costs one scratch register.
+    let homes: Option<Vec<(u8, u8, bool)>> = args
+        .iter()
+        .zip(params)
+        .map(|(v, p)| match (ctx.loc(*v), ctx.loc(*p)) {
+            (Loc::Reg(src), Loc::Reg(dst)) => Some((dst, src, ctx.wide(*p))),
+            _ => None,
+        })
+        .collect();
+    if let Some(moves) = homes {
+        parallel_move(asm, moves);
         return Ok(());
     }
     for v in args {
@@ -2400,4 +2621,61 @@ fn pass_args(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Runs the `mov` words `parallel_move` emitted on a register file.
+    fn run(words: &[u32], regs: &mut [u64; 32]) {
+        for w in words {
+            // `orr xd, xzr, xm` (wide) or `orr wd, wzr, wm`.
+            let wide = w & 0x8000_0000 != 0;
+            assert_eq!(
+                w & 0x7FE0_FFE0,
+                0x2A00_03E0,
+                "only movs are expected: {w:08x}"
+            );
+            let (rd, rm) = ((w & 31) as usize, ((w >> 16) & 31) as usize);
+            regs[rd] = if wide {
+                regs[rm]
+            } else {
+                regs[rm] & 0xFFFF_FFFF
+            };
+        }
+    }
+
+    #[test]
+    fn a_parallel_move_behaves_as_if_all_moves_happen_at_once() {
+        // Every mapping from four destinations to sources among five registers,
+        // which includes swaps, rotations, fan-out and no-ops.
+        let regs = [19u8, 20, 21, 22];
+        let pool = [19u8, 20, 21, 22, 6];
+        let mut cases = 0;
+        for code in 0..pool.len().pow(regs.len() as u32) {
+            let mut c = code;
+            let moves: Vec<(u8, u8, bool)> = regs
+                .iter()
+                .map(|d| {
+                    let s = pool[c % pool.len()];
+                    c /= pool.len();
+                    (*d, s, true)
+                })
+                .collect();
+            let mut file = [0u64; 32];
+            for (i, r) in file.iter_mut().enumerate() {
+                *r = 0x1000 + i as u64;
+            }
+            let before = file;
+            let mut asm = Asm::new();
+            parallel_move(&mut asm, moves.clone());
+            run(&asm.words, &mut file);
+            for (d, s, _) in &moves {
+                assert_eq!(file[*d as usize], before[*s as usize], "{moves:?}");
+            }
+            cases += 1;
+        }
+        assert_eq!(cases, 625);
+    }
 }

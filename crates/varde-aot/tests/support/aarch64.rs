@@ -61,6 +61,7 @@ const TRAMPOLINE: &[u32] = &[
     0xA9BE_7BFD, // stp x29, x30, [sp, #-32]!
     0x9100_03FD, // mov x29, sp
     0xF900_0BF3, // str x19, [sp, #16]
+    0xF900_0FFC, // str x28, [sp, #24]   (callee-saved in the platform ABI)
     0xAA00_03F3, // mov x19, x0          (context)
     0xF940_0A6A, // ldr x10, [x19, #16]   (target)
     0xF940_0E69, // ldr x9, [x19, #24]    (instance)
@@ -100,6 +101,7 @@ const TRAMPOLINE: &[u32] = &[
     0xFD00_0660, // str d0, [x19, #8]     (the float result)
     0x9100_03BF, // mov sp, x29
     0xF940_0BF3, // ldr x19, [sp, #16]
+    0xF940_0FFC, // ldr x28, [sp, #24]
     0xA8C2_7BFD, // ldp x29, x30, [sp], #32
     0xD65F_03C0, // ret
 ];
@@ -241,6 +243,12 @@ impl Native {
             layout,
             call: Box::new([0u64; CALL_WORDS]),
         })
+    }
+
+    /// Installs the lowest stack address the code may use (instance word 2).
+    /// The driver leaves it at 0, which disables the check.
+    pub fn set_stack_limit(&mut self, limit: u64) {
+        self.layout.instance[varde_aot::runtime::STACK_LIMIT] = limit;
     }
 
     /// Calls an exported function; `args` are the raw bits of the values.

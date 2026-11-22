@@ -30,22 +30,28 @@ const MAP_ANON: i32 = 0x1000;
 /// The trampoline, one word per instruction. The platform hands it the four
 /// arguments in `x0`..`x3`, the target in `x4` and the instance in `x5`, which
 /// are already the registers the convention passes arguments in (D61), so it
-/// only has to keep the link register:
+/// only has to keep the link register and `x28`, which the platform ABI makes
+/// callee-saved: compiled Rust code (release builds keep live values there)
+/// would otherwise see the instance pointer in its place.
 ///
 /// ```text
 /// sub sp, sp, #16
 /// str x30, [sp]        ; `blr` overwrites x30
+/// str x28, [sp, #8]
 /// mov x28, x5          ; the instance pointer
 /// blr x4
+/// ldr x28, [sp, #8]
 /// ldr x30, [sp]
 /// add sp, sp, #16
 /// ret
 /// ```
-pub const TRAMPOLINE: [u32; 7] = [
+pub const TRAMPOLINE: [u32; 9] = [
     0xD100_43FF,
     0xF900_03FE,
+    0xF900_07FC,
     0xAA05_03FC,
     0xD63F_0080,
+    0xF940_07FC,
     0xF940_03FE,
     0x9100_43FF,
     0xD65F_03C0,
@@ -54,12 +60,14 @@ pub const TRAMPOLINE: [u32; 7] = [
 /// The trampoline for a call whose argument is an `f64`: the platform hands the
 /// bits over in `x0`, and `fmov d0, x0` puts them where the convention passes
 /// the first float argument (D61).
-pub const TRAMPOLINE_FLOAT: [u32; 8] = [
+pub const TRAMPOLINE_FLOAT: [u32; 10] = [
     0xD100_43FF, // sub sp, sp, #16
     0xF900_03FE, // str x30, [sp]
+    0xF900_07FC, // str x28, [sp, #8]
     0x9E67_0000, // fmov d0, x0
     0xAA05_03FC, // mov x28, x5
     0xD63F_0080, // blr x4
+    0xF940_07FC, // ldr x28, [sp, #8]
     0xF940_03FE, // ldr x30, [sp]
     0x9100_43FF, // add sp, sp, #16
     0xD65F_03C0, // ret

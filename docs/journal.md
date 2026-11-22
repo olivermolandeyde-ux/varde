@@ -782,3 +782,6 @@ Dette er ikke full V10.2. SourceMap/`VARDESRC/1`, en tospråklig feilkatalog og 
 **Funn underveis.** Rust-referansemodulen (`varde-selfhost`) tømte ikke den andre bufferen mellom kall, mens Varde-enheten tømmer begge. Etter Olivers valg tømmer nå også Rust-modulen begge bufferne ved kallstart (to linjer), konformanstesten sjekker det, og `docs/FOR-TINDR.md` er oppdatert.
 
 **Bevis.** `compiler_unit`: 18/18. `just check` og full `just ci` grønne (exit 0). Se `docs/reports/v10.1b-abi.md`. V10.3 er ikke startet.
+
+## AOT: caller-saved registre og shrink-wrapping (D80)
+Hypotesen fra D79 ble prøvd før koding: et håndlagt frameless blad-prefiks tok `recursion` fra 49,3 til 35,1 µs. Implementert: flyktige registre (ARM64), frameless blad, og en spekulativ frameless tidlig utgang for funksjoner med kall. En første versjon ble *verre* (64 µs) av stakkbasert argumentflytting og fikk så parallell registerflytting. En ekte feil ble funnet av `errors.varde` (parameter brukt etter innledende kall lå i flyktig register) og er rettet med orakeltest. Release-SIGBUS i `jit`-testene var trampolinene som overskrev `x28`; rettet og bevist. `recursion`: 49,3 → 39,0 µs (1,86x → 1,47x median, maks 1,99x mot Rusts raskeste modus i 1 av 40). `just check` og `just ci` grønne. Se `docs/reports/aot-shrink-wrap.md`.

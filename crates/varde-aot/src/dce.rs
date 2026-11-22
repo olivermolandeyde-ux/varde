@@ -65,7 +65,7 @@ impl Bits {
 }
 
 /// True for an instruction that only reads registers and writes registers.
-fn is_pure(inst: &Inst) -> bool {
+pub(crate) fn is_pure(inst: &Inst) -> bool {
     match inst.op {
         Op::Const(_) | Op::Copy | Op::GlobalGet(_) | Op::MemorySize => true,
         // Integer division and remainder trap on zero and overflow, and the

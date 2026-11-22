@@ -149,6 +149,21 @@ pub fn allocate(fun: &Function) -> Allocation {
 /// float values in the frame only passes zero float registers, which turns
 /// every float value into a slot.
 pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usize) -> Allocation {
+    allocate_pools(fun, int_registers, float_registers, 0)
+}
+
+/// The same, with `volatile` extra integer registers that a call destroys.
+/// They are numbered after the callee-saved ones (`PhysReg(int_registers)` and
+/// up) and only go to values no call can destroy (see `crosses_call` below for
+/// the exact rule), so a value never has to survive a call in a register the
+/// callee may overwrite. With
+/// `volatile == 0` the result is the same as before the pool existed.
+pub fn allocate_pools(
+    fun: &Function,
+    int_registers: usize,
+    float_registers: usize,
+    volatile: usize,
+) -> Allocation {
     let n_blocks = fun.blocks.len();
     let mut n_regs = 0usize;
     let mut types: Vec<ValType> = Vec::new();
@@ -312,6 +327,34 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
         });
     }
 
+    // The instructions that call out, for the pool rule: where they are and
+    // which registers they define.
+    let mut calls: Vec<(u32, Vec<Reg>)> = Vec::new();
+    for (b, block) in fun.blocks.iter().enumerate() {
+        for (k, inst) in block.insts.iter().enumerate() {
+            if inst.op.is_call() {
+                calls.push((block_start[b] + k as u32, inst.dst.clone()));
+            }
+        }
+    }
+    // True when a call destroys a value that is still needed afterwards.
+    //
+    // A call at position `p` is crossed by `r` when `r` is defined before it
+    // and used after it. The interval says where `r` is live, with two edge
+    // cases. A call at the very start of the interval crosses `r` unless that
+    // call is what defines `r`: a block parameter or a function parameter is
+    // defined before the block's first instruction, which may itself be a call
+    // (the value must survive it). A call at the very end only reads `r`.
+    // Intervals are conservative over blocks, so this covers every value that
+    // is live over the call in the control-flow graph.
+    let crosses_call = |r: Reg, iv: &Interval| {
+        let first = calls.partition_point(|(p, _)| *p < iv.start);
+        calls[first..]
+            .iter()
+            .take_while(|(p, _)| *p < iv.end)
+            .any(|(p, dsts)| *p > iv.start || !dsts.contains(&r))
+    };
+
     // Linear scan in start order.
     let mut order: Vec<Reg> = (0..n_regs as u32).map(Reg).collect();
     order.sort_by_key(|r| (intervals[r.0 as usize].start, r.0));
@@ -319,11 +362,16 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
     let mut slots: Vec<Option<u32>> = vec![None; n_regs];
     let mut free_int: Vec<u8> = (0..int_registers as u8).rev().collect();
     let mut free_float: Vec<u8> = (0..float_registers as u8).rev().collect();
+    let mut free_volatile: Vec<u8> = (int_registers as u8..(int_registers + volatile) as u8)
+        .rev()
+        .collect();
     struct Active {
         end: u32,
         reg: Reg,
         phys: PhysReg,
         class: Class,
+        /// Whether `phys` is one of the caller-saved registers.
+        volatile: bool,
     }
     let mut active: Vec<Active> = Vec::new();
     let mut next_slot = 0u32;
@@ -337,12 +385,27 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
             if active[k].end < s {
                 let a = active.remove(k);
                 match a.class {
+                    Class::Int if a.volatile => free_volatile.push(a.phys.0),
                     Class::Int => free_int.push(a.phys.0),
                     Class::Float => free_float.push(a.phys.0),
                 }
             } else {
                 k += 1;
             }
+        }
+        // A value that lives over a call may only use a register the callee
+        // preserves.
+        let may_use_volatile = class == Class::Int && !crosses_call(r, &intervals[i]);
+        if may_use_volatile && let Some(phys) = free_volatile.pop() {
+            regs[i] = Some(PhysReg(phys));
+            active.push(Active {
+                end: e,
+                reg: r,
+                phys: PhysReg(phys),
+                class,
+                volatile: true,
+            });
+            continue;
         }
         let pool = match class {
             Class::Int => &mut free_int,
@@ -355,6 +418,7 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
                 reg: r,
                 phys: PhysReg(phys),
                 class,
+                volatile: false,
             });
             continue;
         }
@@ -363,11 +427,11 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
         let worst = active
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.class == class)
+            .filter(|(_, a)| a.class == class && (may_use_volatile || !a.volatile))
             .max_by_key(|(_, a)| a.end)
-            .map(|(k, a)| (k, a.end, a.reg, a.phys));
+            .map(|(k, a)| (k, a.end, a.reg, a.phys, a.volatile));
         match worst {
-            Some((k, worst_end, worst_reg, worst_phys)) if worst_end > e => {
+            Some((k, worst_end, worst_reg, worst_phys, worst_volatile)) if worst_end > e => {
                 slots[worst_reg.0 as usize] = Some(next_slot * 8);
                 next_slot += 1;
                 regs[worst_reg.0 as usize] = None;
@@ -378,6 +442,7 @@ pub fn allocate_with(fun: &Function, int_registers: usize, float_registers: usiz
                     reg: r,
                     phys: worst_phys,
                     class,
+                    volatile: worst_volatile,
                 });
             }
             _ => {

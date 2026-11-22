@@ -19,6 +19,7 @@ pub mod aarch64;
 mod dce;
 pub mod regalloc;
 pub mod runtime;
+mod shrink;
 pub mod x86_64;
 
 pub use regalloc::{Allocation, FrameLayout, Interval, PhysReg, allocate};
@@ -89,6 +90,17 @@ pub enum Op {
         table: u32,
     },
     Unreachable,
+}
+
+impl Op {
+    /// True for the operations that call out of the function: a defined or
+    /// imported function, an indirect call, and `memory.grow` (a host hook).
+    /// Everything not preserved by the callee is lost across them, which is
+    /// why a value that is live over one may not stay in a caller-saved
+    /// register.
+    pub fn is_call(&self) -> bool {
+        matches!(self, Op::Call(_) | Op::CallIndirect { .. } | Op::MemoryGrow)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

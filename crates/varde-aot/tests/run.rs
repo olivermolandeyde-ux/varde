@@ -34,19 +34,22 @@ const MAP_ANON: i32 = 0x1000;
 const PAGE: u64 = 65_536;
 
 /// The trampoline from `tests/jit.rs`: stages up to four arguments on the
-/// stack, passes the instance in `x28` and the target in `x4`.
-const TRAMPOLINE: [u32; 11] = [
-    0xD101_83FF,
-    0xF900_2BFE,
+/// stack, passes the instance in `x28` and the target in `x4`. `x28` is
+/// callee-saved in the platform ABI, so it is kept in the frame and restored.
+const TRAMPOLINE: [u32; 13] = [
+    0xD101_83FF, // sub sp, sp, #0x60
+    0xF900_2BFE, // str x30, [sp, #0x50]
+    0xF900_2FFC, // str x28, [sp, #0x58]
     0xF900_03E0,
     0xF900_0BE1,
     0xF900_13E2,
     0xF900_1BE3,
-    0xAA05_03FC,
-    0xD63F_0080,
-    0xF940_2BFE,
-    0x9101_83FF,
-    0xD65F_03C0,
+    0xAA05_03FC, // mov x28, x5
+    0xD63F_0080, // blr x4
+    0xF940_2FFC, // ldr x28, [sp, #0x58]
+    0xF940_2BFE, // ldr x30, [sp, #0x50]
+    0x9101_83FF, // add sp, sp, #0x60
+    0xD65F_03C0, // ret
 ];
 
 /// Executable memory for one compiled module.

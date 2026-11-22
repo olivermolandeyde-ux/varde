@@ -273,3 +273,57 @@ fn aot_against_rust() {
         "goal 6 broken: the slowest kernel is {worst:.2}x the Rust version"
     );
 }
+
+/// What the generated code for each kernel costs in static terms. Printed, not
+/// asserted: the numbers belong in a report next to the timings.
+///
+/// - `words`: the size of the code;
+/// - `saves`: loads and stores of callee-saved registers `x19`–`x27` against
+///   `sp` (the prologue's and the epilogues' save and restore of the registers
+///   the function uses; a `stp`/`ldp` counts once for the pair);
+/// - `frames`: frame setups (`stp x29, x30, [sp, #-16]!`);
+/// - `spills`: accesses to frame slots, which this backend always makes through
+///   `sub x9, x29, #offset`.
+#[test]
+#[ignore = "benchmark, run with `just bench` in release mode"]
+fn static_code_report() {
+    let kernels: [(&str, &str); 3] = [("hash", HASH), ("memory", MEM), ("recursion", TREE)];
+    println!(
+        "{:<10} {:>6} {:>6} {:>7} {:>7}",
+        "kernel", "words", "saves", "frames", "spills"
+    );
+    for (name, src) in kernels {
+        let wasm = module(src);
+        let bytes: &'static [u8] = Box::leak(wasm.into_boxed_slice());
+        let m = varde_wasm::decode(bytes).expect("decodes");
+        let program = varde_aot::lower(&m).expect("lowers");
+        let code = varde_aot::aarch64::compile(&program, 0).expect("encodes");
+        let (mut saves, mut frames, mut spills) = (0, 0, 0);
+        for w in &code.words {
+            let rn = (w >> 5) & 31;
+            let rt = w & 31;
+            let rt2 = (w >> 10) & 31;
+            let callee = |r: u32| (19..=27).contains(&r);
+            // stp/ldp, signed offset or pre/post index, 64-bit, against sp.
+            let pair = matches!(
+                w & 0xFFC0_0000,
+                0xA900_0000 | 0xA940_0000 | 0xA980_0000 | 0xA8C0_0000
+            );
+            // str/ldr, unsigned offset, 64-bit, against sp.
+            let single = matches!(w & 0xFFC0_0000, 0xF900_0000 | 0xF940_0000);
+            if rn == 31 && pair && (callee(rt) || callee(rt2)) || rn == 31 && single && callee(rt) {
+                saves += 1;
+            }
+            if *w == 0xA9BF_7BFD {
+                frames += 1;
+            }
+            if w & 0xFFC0_03FF == 0xD100_03A9 && ((w >> 5) & 31) == 29 {
+                spills += 1;
+            }
+        }
+        println!(
+            "{name:<10} {:>6} {saves:>6} {frames:>7} {spills:>7}",
+            code.words.len()
+        );
+    }
+}
