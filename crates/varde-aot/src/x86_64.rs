@@ -49,9 +49,19 @@ pub const RBP: u8 = 5;
 pub const R11: u8 = 11;
 pub const R15: u8 = 15;
 
-/// Allocatable integer registers, in `PhysReg` order. The rest of the file is
-/// scratch or fixed: instance pointer, frame pointer and stack pointer.
-pub const INT_MAP: [u8; regalloc::INT_REGISTERS] = [3, 6, 7, 8, 9, 10, 12, 13, 14];
+/// Callee-saved allocatable integer registers: `rbx`, `r10`, `r12`, `r13`,
+/// `r14`. A callee that uses one saves and restores it.
+pub const CALLEE_SAVED: usize = 5;
+
+/// Volatile allocatable integer registers: `rsi`, `rdi`, `r8`, `r9`. They carry
+/// the first arguments, so any call destroys them; the allocator gives them
+/// only to values no call can destroy (D66, same mechanism as ARM64's D80).
+pub const VOLATILE: usize = 4;
+
+/// Allocatable integer registers, in `PhysReg` order: the callee-saved ones
+/// first, then the volatile ones. The rest of the file is scratch or fixed:
+/// instance pointer, frame pointer and stack pointer.
+pub const INT_MAP: [u8; CALLEE_SAVED + VOLATILE] = [3, 10, 12, 13, 14, 6, 7, 8, 9];
 
 /// Where a call returns its results, in order.
 const RESULT_REGS: [u8; 6] = [RAX, RDX, RCX, 6, 7, 8];
@@ -64,12 +74,6 @@ const INT_ARGS: [u8; 6] = [RDI, RSI, RDX, RCX, R8, R9];
 
 /// Floats are passed in `xmm0`..`xmm5`.
 const FLOAT_ARGS: usize = 6;
-
-/// The allocatable registers a callee overwrites with its arguments. The
-/// allocator still treats them as callee-saved, so every caller keeps its own
-/// values in them across a call by saving and restoring them itself. This goes
-/// away when they become volatile (D66, a later stage).
-const CLOBBERED: [u8; 4] = [RSI, RDI, R8, R9];
 
 /// The scratch SSE registers: the first and second operand of an instruction.
 const XMM_A: u8 = 14;
@@ -894,11 +898,12 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
     // No SSE register is allocatable: a float value lives in its frame slot
     // and passes through the scratch registers (D50).
-    let alloc = regalloc::allocate_with(fun, regalloc::INT_REGISTERS, 0);
+    let alloc = regalloc::allocate_pools(fun, CALLEE_SAVED, 0, VOLATILE);
     let mut saved: Vec<u8> = Vec::new();
     for (i, p) in alloc.regs.iter().enumerate() {
         let Some(p) = p else { continue };
-        if !is_integer(alloc.types[i]) {
+        // A volatile register belongs to no callee to save.
+        if !is_integer(alloc.types[i]) || p.0 as usize >= CALLEE_SAVED {
             continue;
         }
         let x = INT_MAP[p.0 as usize];
@@ -2024,11 +2029,6 @@ fn encode_call(
         return Err(Unsupported::new("a call with more than six results"));
     }
     let (locs, _) = classify(inst.src.iter().map(|v| ctx.is_float(*v)));
-    // The callee overwrites the argument registers, which the allocator also
-    // uses for values that live across calls: keep them on the stack.
-    for r in CLOBBERED {
-        asm.push_r(r);
-    }
     let mut pushed = 0usize;
     for (v, loc) in inst.src.iter().zip(&locs).rev() {
         if matches!(loc, ArgLoc::Stack(_)) {
@@ -2076,18 +2076,9 @@ fn encode_call(
             asm.push_r(RESULT_REGS[i]);
         }
     }
-    restore_clobbered(asm, inst.dst.len() + pushed);
     write_results(asm, ctx, &inst.dst);
-    asm.add_rsp(8 * (inst.dst.len() + pushed + CLOBBERED.len()) as u32);
+    asm.add_rsp(8 * (inst.dst.len() + pushed) as u32);
     Ok(())
-}
-
-/// Reloads the registers `encode_call` pushed. `above` is how many words sit
-/// between `rsp` and the saved ones.
-fn restore_clobbered(asm: &mut Asm, above: usize) {
-    for (j, r) in CLOBBERED.iter().rev().enumerate() {
-        asm.load_mem(*r, RSP, 8 * (above + j) as i32, true);
-    }
 }
 
 /// An imported function: the instance goes in `rdi` and the arguments in the
@@ -2168,11 +2159,7 @@ fn encode_call_indirect(
     }
     let (args, index) = inst.src.split_at(inst.src.len() - 1);
     // The table holds external entries, so the call goes through the callee's
-    // thunk with the stack-based convention. The callee body still overwrites
-    // the argument registers: keep ours (see `encode_call`).
-    for r in CLOBBERED {
-        asm.push_r(r);
-    }
+    // thunk with the stack-based convention.
     for v in args.iter().rev() {
         if ctx.is_float(*v) {
             ctx.read_float(asm, *v, XMM_A);
@@ -2212,9 +2199,8 @@ fn encode_call_indirect(
             asm.push_r(RESULT_REGS[i]);
         }
     }
-    restore_clobbered(asm, inst.dst.len() + args.len());
     write_results(asm, ctx, &inst.dst);
-    asm.add_rsp(8 * (args.len() + inst.dst.len() + CLOBBERED.len()) as u32);
+    asm.add_rsp(8 * (args.len() + inst.dst.len()) as u32);
     Ok(())
 }
 

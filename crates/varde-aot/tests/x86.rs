@@ -71,9 +71,14 @@ fn encodes_a_function_that_returns_42() {
     // `mov eax, 40` and `mov eax, 2` are `B8 imm32` in 32-bit form.
     assert!(code.text.windows(5).any(|w| w == [0xB8, 40, 0, 0, 0]));
     assert!(code.text.windows(5).any(|w| w == [0xB8, 2, 0, 0, 0]));
-    // `add eax, <operand>` is `01 /r`: with the operand in a register it is
-    // two bytes, with a spilled one it goes through r11 (`44 01 D8`).
-    let add_rr = code.text.windows(2).any(|w| w == [0x01, 0xF0]);
+    // `add eax, <operand>` is `01 /r` with `rax` as the destination (ModRM
+    // `11 src 000`), with a REX prefix when the operand is `r8`-`r15`. Which
+    // register holds the operand is the allocator's choice, so any will do; a
+    // spilled one goes through r11 (`44 01 D8`).
+    let add_rr = code
+        .text
+        .windows(2)
+        .any(|w| w[0] == 0x01 && w[1] & 0xC7 == 0xC0);
     let add_ra = code.text.windows(3).any(|w| w == [0x44, 0x01, 0xD8]);
     assert!(add_rr || add_ra, "no add instruction: {:02X?}", code.text);
     assert_eq!(*code.text.last().unwrap(), 0xC3);

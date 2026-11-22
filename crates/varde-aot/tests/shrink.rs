@@ -563,17 +563,24 @@ fn live_over_calls(fun: &Function) -> Vec<(usize, usize, Vec<u32>)> {
 }
 
 fn check_no_volatile_across_calls(fun: &Function, what: &str) {
-    let alloc = varde_aot::regalloc::allocate_pools(
+    check_pools(
         fun,
+        what,
         varde_aot::regalloc::INT_REGISTERS,
         varde_aot::regalloc::FLOAT_REGISTERS,
         5,
     );
+}
+
+/// The oracle for any pool split: `int` callee-saved registers, then `volatile`
+/// ones that no call may leave a live value in.
+fn check_pools(fun: &Function, what: &str, int: usize, float: usize, volatile: usize) {
+    let alloc = varde_aot::regalloc::allocate_pools(fun, int, float, volatile);
     for (b, k, live) in live_over_calls(fun) {
         for r in live {
             if let Some(p) = alloc.regs.get(r as usize).copied().flatten() {
                 assert!(
-                    (p.0 as usize) < varde_aot::regalloc::INT_REGISTERS
+                    (p.0 as usize) < int
                         || matches!(
                             alloc.types[r as usize],
                             varde_wasm::ValType::F32 | varde_wasm::ValType::F64
@@ -631,6 +638,46 @@ fn no_value_that_is_live_over_a_call_is_in_a_caller_saved_register() {
                 .filter(|i| i.op.is_call())
                 .count();
             check_no_volatile_across_calls(fun, &format!("{name} function {}", fun.index));
+            // The split version (the frameless entry in front) must hold too.
+        }
+    }
+    assert!(functions > 500, "only {functions} functions were checked");
+    assert!(calls > 500, "only {calls} calls were checked");
+}
+
+#[test]
+fn on_x86_64_no_value_that_is_live_over_a_call_is_in_an_argument_register() {
+    let mut functions = 0;
+    let mut calls = 0;
+    for (name, src) in corpus() {
+        // Programs that do not compile to a lowerable module are not the
+        // subject here.
+        let Ok(wasm) = varde_cli::compile(&src) else {
+            continue;
+        };
+        let bytes: &'static [u8] = Box::leak(wasm.into_boxed_slice());
+        let Ok(m) = varde_wasm::decode(bytes) else {
+            continue;
+        };
+        let Ok(program) = varde_aot::lower(&m) else {
+            continue;
+        };
+        for fun in &program.functions {
+            functions += 1;
+            calls += fun
+                .blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .filter(|i| i.op.is_call())
+                .count();
+            // The same pool split the x86-64 encoder allocates with.
+            check_pools(
+                fun,
+                &format!("x86-64 {name} function {}", fun.index),
+                varde_aot::x86_64::CALLEE_SAVED,
+                0,
+                varde_aot::x86_64::VOLATILE,
+            );
             // The split version (the frameless entry in front) must hold too.
         }
     }
