@@ -40,5 +40,16 @@ selfhost:
     cargo build -q -p varde-selfhost --release --target wasm32-wasip1
     VARDE_SELFHOST_WASM=$PWD/target/wasm32-wasip1/release/varde_selfhost.wasm {{t}} 600 cargo test -q --release -p varde-cli --test selfhost -- --ignored --nocapture
 
+# The generated x86-64 code decoded by LLVM (needs clang and llvm-objdump). Not
+# native execution; see x86-native for that.
+x86-static:
+    {{t}} 300 cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
+
+# Runs the generated x86-64 code on the CPU. Only meaningful on an x86-64 host:
+# elsewhere the tests are reported as ignored, never as passed (D85).
+x86-native:
+    @if [ "$(uname -m)" != "x86_64" ]; then echo "x86-native: this host is $(uname -m), not x86-64. The native tests are IGNORED; nothing ran natively."; fi
+    {{t}} 300 cargo test -p varde-aot --test native_x86 -- --nocapture
+
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
-ci: test fuzz bench slow selfhost
+ci: test fuzz bench slow selfhost x86-static
