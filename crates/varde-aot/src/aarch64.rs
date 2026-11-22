@@ -992,10 +992,16 @@ fn encode_function(asm: &mut Asm, source: &Function, imports: u32) -> Result<(),
     let mut overflow = None;
     let mut bare_overflow = None;
     let start = if frameless || frame_block.is_some() {
-        // The same check as a framed function makes on entry, so a call with
-        // too little stack traps whether or not the optimiser removed the
-        // frame. Nothing is written to the stack before it.
-        bare_overflow = Some(emit_stack_check(asm));
+        // A frameless function makes the same check a framed one makes, so a
+        // call with too little stack traps whether or not the optimiser
+        // removed the frame. A shrink-wrapped function checks where it leaves
+        // without a frame (the start of its early exit, below) and, on the
+        // other path, in `emit_frame_setup`, exactly as it did unwrapped: the
+        // frame check covers the entry check there, so making both would only
+        // cost the common slow path three instructions.
+        if frameless {
+            bare_overflow = Some(emit_stack_check(asm));
+        }
         &bare
     } else {
         overflow = Some(emit_frame_setup(asm, &framed));
@@ -1010,6 +1016,11 @@ fn encode_function(asm: &mut Asm, source: &Function, imports: u32) -> Result<(),
     let (uses, defs) = count_uses(fun, alloc.types.len());
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
+        // Block 1 of a shrink-wrapped function is the first block of the
+        // frameless early exit, entered only from the copied test.
+        if frame_block.is_some() && b == 1 {
+            bare_overflow = Some(emit_stack_check(asm));
+        }
         if frame_block == Some(b) {
             overflow = Some(emit_frame_setup(asm, &framed));
         }
@@ -2499,7 +2510,13 @@ fn encode_term(
                     ctx.read_float_into(asm, v, FRESULT[0]);
                 } else {
                     let reg = ctx.read(asm, v, SCRATCH2);
-                    asm.mov_reg(RESULT_REGS[0], reg, ctx.wide(v));
+                    // A result that is already in `x0` needs no move. For an
+                    // `i32` the move would only clear the upper half, which no
+                    // consumer relies on (D81), but it sits on the dependency
+                    // chain of every caller that uses the result.
+                    if reg != RESULT_REGS[0] {
+                        asm.mov_reg(RESULT_REGS[0], reg, ctx.wide(v));
+                    }
                 }
                 epilogue(asm, ctx);
                 return Ok(());

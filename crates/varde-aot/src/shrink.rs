@@ -319,6 +319,26 @@ pub(crate) fn split(fun: &Function) -> Option<Split> {
             term: shifted(&b.term, shift),
         });
     }
+    // The original entry is reached from `S` only when the copied test chose
+    // the slow side, and the test is pure, so the original would choose the
+    // same side again. When nothing else branches to it, it can go straight
+    // there and the test is not made twice. (A branch back to the entry block
+    // would need the real test, so then it stays.)
+    let e0_at = shift as usize;
+    let entered_elsewhere = blocks
+        .iter()
+        .enumerate()
+        .any(|(i, b)| i != s as usize && crate::dce::successors(&b.term).contains(&shift));
+    if !entered_elsewhere && let Terminator::BrIf { target, other, .. } = blocks[e0_at].term.clone()
+    {
+        let slow = if fast_is_target { other } else { target };
+        blocks[e0_at].term = Terminator::Br {
+            target: slow,
+            args: Vec::new(),
+        };
+        // The side that returned early may now be unreachable.
+        blocks = crate::prune(blocks).ok()?;
+    }
     // The copied entry computes the same locals the original does, and the
     // slow path recomputes them, so most of what the copy writes is never read.
     crate::dce::eliminate(&mut blocks);

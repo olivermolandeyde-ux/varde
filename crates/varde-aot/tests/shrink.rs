@@ -661,3 +661,102 @@ fn the_oracle_catches_a_parameter_used_after_a_leading_call() {
     check_no_volatile_across_calls(f, "param_over_call");
     let _ = Op::Copy;
 }
+
+// ---- the upper half of an i32 (D81) ------------------------------------
+
+/// An `i32` result that is already in `x0` is returned without a move, so its
+/// upper 32 bits are whatever the caller passed in. Nothing may depend on them:
+/// the host reads the low half, and every consumer re-zeroes what it widens or
+/// uses as an address.
+#[test]
+fn nothing_depends_on_the_upper_half_of_an_i32() {
+    if !is_arm64() {
+        return;
+    }
+    let wasm = module(
+        r#"(module
+  (memory 1)
+  (data (i32.const 8) "\07\00\00\00")
+  (func $id (param i32) (result i32) (local.get 0))
+  (func (export "id") (param i32) (result i32) (call $id (local.get 0)))
+  (func (export "widen") (param i32) (result i64) (i64.extend_i32_u (call $id (local.get 0))))
+  (func (export "load") (param i32) (result i32) (i32.load (call $id (local.get 0))))
+  (func (export "eq") (param i32) (result i32) (i32.eq (call $id (local.get 0)) (i32.const 8)))
+  (func (export "lt") (param i32) (result i32) (i32.lt_u (call $id (local.get 0)) (i32.const 9)))
+  (func (export "shr") (param i32) (result i32) (i32.shr_u (call $id (local.get 0)) (i32.const 1)))
+  (func (export "add") (param i32) (result i32) (i32.add (call $id (local.get 0)) (i32.const 1)))
+  ;; The early exit runs frameless on the parameter in `x0` itself.
+  (func (export "widen_early") (param i32) (result i64)
+    (if (i32.gt_u (local.get 0) (i32.const 100))
+      (then (return (i64.extend_i32_u (local.get 0)))))
+    (i64.extend_i32_u (call $id (local.get 0))))
+  (func (export "shr_early") (param i32) (result i32)
+    (if (i32.gt_u (local.get 0) (i32.const 100))
+      (then (return (i32.shr_u (local.get 0) (i32.const 3)))))
+    (i32.add (call $id (local.get 0)) (i32.const 1)))
+  (func (export "select") (param i32) (result i32)
+    (select (i32.const 11) (i32.const 22) (call $id (local.get 0)))))"#,
+    );
+    let mut native = Native::new(&wasm).expect("compiles");
+    let mut interp = Instance::from_owned(wasm.clone(), u64::MAX).expect("loads");
+    for x in [0u32, 1, 8, 9, 101, 0x8000_0000] {
+        for dirt in [0u64, 0xDEAD_BEEF_0000_0000, 0xFFFF_FFFF_0000_0000] {
+            for name in [
+                "id",
+                "widen",
+                "load",
+                "eq",
+                "lt",
+                "shr",
+                "add",
+                "select",
+                "widen_early",
+                "shr_early",
+            ] {
+                // `load` needs an in-bounds address.
+                if name == "load" && x != 8 && x != 0 {
+                    continue;
+                }
+                let want = match interp.invoke(&mut NoHost, name, &[Value::I32(x as i32)]) {
+                    Ok(v) => show(v),
+                    Err(_) => Outcome::Trap,
+                };
+                let got = match native.invoke(name, &[dirt | x as u64]) {
+                    Ok(v) => show(v),
+                    Err(_) => Outcome::Trap,
+                };
+                assert_eq!(got, want, "{name}({x:#x}) with {dirt:#x} above it");
+            }
+        }
+    }
+}
+
+// ---- what the slow path no longer repeats (D81) ------------------------
+
+#[test]
+fn the_slow_path_makes_neither_the_entry_test_nor_the_stack_check_twice() {
+    let wasm = module(
+        r#"(module
+  (func $f (export "f") (param i32) (result i32)
+    (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+      (then (local.get 0))
+      (else (i32.add
+        (call $f (i32.sub (local.get 0) (i32.const 1)))
+        (call $f (i32.sub (local.get 0) (i32.const 2))))))))"#,
+    );
+    let (words, entries) = words_of(&wasm);
+    let f = function_words(&words, &entries, 0);
+    const CMP_SP: u32 = 0xEB2C_63FF; // cmp sp, x12
+    let is_w_compare = |w: &u32| {
+        w & 0xFF80_001F == 0x7100_001F // cmp wN, #imm
+            || w & 0xFF20_001F == 0x6B00_001F // cmp wN, wM
+    };
+    // One stack check on the frameless exit and one after the frame is set up:
+    // each path makes one. The test itself is made once, in the copy; the
+    // original entry goes straight to the slow side.
+    assert_eq!(f.iter().filter(|w| **w == CMP_SP).count(), 2, "{f:08x?}");
+    assert_eq!(f.iter().filter(|w| is_w_compare(w)).count(), 1, "{f:08x?}");
+    // The function does not start with the stack check (`ldr x12, [x28, #16]`):
+    // that check belongs to the frameless exit and to the frame setup.
+    assert_ne!(f[0], 0xF940_0B8C, "{f:08x?}");
+}

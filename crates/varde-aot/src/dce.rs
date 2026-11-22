@@ -282,3 +282,8 @@ fn drop_dead_params(blocks: &mut [Block], n: usize) {
         });
     }
 }
+
+/// The blocks a terminator can continue in.
+pub(crate) fn successors(term: &Terminator) -> Vec<BlockId> {
+    edges(term).into_iter().map(|(t, _)| t).collect()
+}

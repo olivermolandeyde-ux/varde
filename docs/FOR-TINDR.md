@@ -15,6 +15,9 @@
 | 0.6 | `v8` | Apper eksporterer nå `render`: den tegner hele UI-treet på nytt fra tilstanden uten å initialisere den. Bruk den til hot reload: last den nye modulen, krev likt data-slutt, likt antall globale verdier og lik minnestørrelse, kopier minnet fra data-slutten og utover og alle globale verdier fra den gamle instansen, og kall `render`. Ventende vertsoperasjoner må være ferdige først. Ellers: start appen på nytt. Detaljer i `docs/tindr-api.md`, avsnittet «Hot reload». |
 | 0.5 | `v7` | `memory.grow` går nå gjennom en vekstkrok i instansord 7: `extern "C" fn(instans: *mut u64, delta: u64) -> u64`. Kroken eier allokeringen, må oppdatere ord 0 (base) og ord 1 (størrelse i byte) og returnere gammel størrelse i sider. Er ord 7 null, gir `memory.grow` -1. Globalene starter på ord 8 (byte 64). Enkleste Tindr-løsning: reserver adresseområdet når modulen lastes, og la kroken bare justere ord 1. |
 
+## AOT-resultater (D81)
+Ingen ny kontraktsversjon. Les et `i32`-resultat fra AOT-kode som de lave 32 bitene av `rax`/`x0`: de øvre 32 bitene er uspesifiserte (som i AAPCS64), fordi en funksjon som returnerer en `i32` som allerede ligger i `x0` ikke lenger nullstiller dem. Verten skal ikke lese hele registeret som `u64` for et `i32`-resultat. Det samme gjelder `i32`-argumenter: send dem gjerne nullutvidet, men koden forutsetter det ikke.
+
 ## Kompilatormodulen (V9, ABI 1)
 
 V9 legger til `target/wasm32-wasip1/release/varde_selfhost.wasm`: kompilatoren
