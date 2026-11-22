@@ -119,6 +119,6 @@ One branch per milestone, small commits, tag `vN` after `just ci` is green and
 V10 is split into V10.1–V10.8 (see `docs/analysis/v10-selfhost.md`). Only
 V10.0, the analysis, exists. The compiler is still Rust; there is no Varde
 lexer, parser, type checker or code generator yet. V10.1 has started: `File.skrivBytes` now writes raw bytes. `File.lesBytes`,
-`String.fraBytes`, a `kompilator` unit that emits the V9 memory ABI,
+`String.fraBytes`, a `kompilator` unit that emits the V9 memory ABI (returning `enum Kompileringsresultat { ok([UInt8]) feil(String) }`; status 0/1/2; legacy `-> [UInt8]` accepted until V10.5, see D78),
 multi-file packages and a bootstrap harness skeleton remain. `just bootstrap` does not exist and must not be claimed until
 stage2 and stage3 are byte-identical.

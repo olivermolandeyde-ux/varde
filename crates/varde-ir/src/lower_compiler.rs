@@ -1,12 +1,30 @@
 // SPDX-License-Identifier: Apache-2.0
-//! V10.1: the `kompilator` unit and its V9 memory ABI.
+//! V10.1b: the `kompilator` unit and its V9 memory ABI (decision D78).
 //!
-//! A compiler unit owns a `kompilere(String) -> [UInt8]` function. The
-//! generated module exposes the same input/result/error buffers as
+//! A compiler unit owns a `kompilere(String) -> Kompileringsresultat`
+//! function, where `Kompileringsresultat` is declared in the unit's package as
+//!
+//! ```text
+//! enum Kompileringsresultat { ok([UInt8]) feil(String) }
+//! ```
+//!
+//! The declaration is verified structurally (name, no generics, exactly these
+//! two cases with exactly these payload types); the case order is free, the
+//! tag and payload offset are derived from the declaration. The prelude
+//! `Result` is deliberately not the ABI. The legacy `-> [UInt8]` signature
+//! stays accepted until V10.5. `throws` and `async` are rejected: the ABI has
+//! nothing that would look at the error register or await a future.
+//!
+//! The generated module exposes the same input/result/error buffers as
 //! `crates/varde-selfhost`: the host writes UTF-8 source at
 //! `varde_input_ptr()`, calls `varde_compile(len)`, and reads either the
 //! module bytes or a diagnostic. The ABI is only a transport; the compiler
 //! logic in the unit is written in Varde.
+//!
+//! Status codes returned by `varde_compile` (the Tindr contract, unchanged):
+//!   0 = success, result buffer contains WASM bytes
+//!   1 = compiler error, error buffer contains UTF-8 diagnostic text
+//!   2 = invalid input (too large or not UTF-8)
 
 use super::*;
 use crate::ir::ValType::I32;
@@ -33,7 +51,7 @@ impl<'a> Lowerer<'_, 'a> {
             .ok_or_else(|| {
                 Diagnostic::new(
                     info.span,
-                    "a compiler unit needs a 'kompilere(kilde: String) -> [UInt8]' function",
+                    "a compiler unit needs a 'kompilere(kilde: String) -> Kompileringsresultat' function",
                 )
             })?;
         let function =
@@ -42,14 +60,25 @@ impl<'a> Lowerer<'_, 'a> {
             })?;
         let one_string =
             function.params.len() == 1 && self.prim(function.params[0].ty) == Some(Prim::String);
-        let returns_bytes = matches!(
+        if function.throws {
+            return Err(Diagnostic::new(
+                function.span,
+                "the compiler function 'kompilere' must not be 'throws': report failures with the 'feil' case of 'Kompileringsresultat'",
+            ));
+        }
+        // Either the dedicated enum (verified by structure) or the legacy `[UInt8]`.
+        let abi = self.compiler_abi(function.ret);
+        let returns_legacy_bytes = matches!(
             self.env.types.get(function.ret),
             Ty::Array(e) if self.prim(*e) == Some(Prim::UInt8)
         );
-        if !one_string || !returns_bytes || function.is_async || function.throws {
+        if !one_string || !(abi.is_some() || returns_legacy_bytes) || function.is_async {
             return Err(Diagnostic::new(
                 function.span,
-                "the compiler function must be 'fn kompilere(kilde: String) -> [UInt8]'",
+                "the compiler function 'kompilere' must be 'fn kompilere(kilde: String) -> Kompileringsresultat' (not async), \
+                     with the enum declared exactly as: enum Kompileringsresultat { ok([UInt8]) feil(String) } \
+                     (the legacy '-> [UInt8]' is still accepted)"
+                    .to_string(),
             ));
         }
         let compile_fn = self.instance(compile, HashMap::new());
@@ -95,16 +124,32 @@ impl<'a> Lowerer<'_, 'a> {
             .add_func(b.finish("varde_input_capacity", Some("varde_input_capacity")));
 
         // varde_compile(len): copy the input into a String, run the unit,
-        // pack the resulting bytes, and publish either result or error.
+        // handle Result<[UInt8], String>, and publish either result or error.
         let mut b = FuncBuilder::new(&[I32], &[I32]);
         let p = b.local(I32);
         let s = b.local(I32);
-        let bytes = b.local(I32);
+        let ret = b.local(I32);
         let out = b.local(I32);
-        b.i32(0);
-        b.global_set(error);
+        let is_ok = b.local(I32);
+        let err_msg = b.local(I32);
+        let prev = b.local(I32);
+        b.global_get(result);
+        b.tee(prev);
+        b.if_(|b| {
+            b.get(prev);
+            b.call(self.rt.release);
+        });
         b.i32(0);
         b.global_set(result);
+
+        b.global_get(error);
+        b.tee(prev);
+        b.if_(|b| {
+            b.get(prev);
+            b.call(self.rt.release);
+        });
+        b.i32(0);
+        b.global_set(error);
         b.get(0);
         b.i32(INPUT_CAPACITY);
         b.op(Op::I32GtU);
@@ -151,15 +196,59 @@ impl<'a> Lowerer<'_, 'a> {
         // The unit owns the String passed to it.
         b.get(s);
         b.call(compile_fn);
-        b.set(bytes);
-        b.get(bytes);
-        b.call(self.rt.bytes_pack);
-        b.set(out);
-        b.get(bytes);
-        b.call(self.rt.release);
-        b.get(out);
-        b.global_set(result);
-        b.i32(0);
+        b.set(ret);
+        if let Some(ok_index) = abi {
+            // An enum cell: the case index at HEADER, field 0 of the case at
+            // `case_offset(0)`. Both cases have exactly one field.
+            let payload = case_offset(0);
+            b.get(ret);
+            b.load(Mem::I32, HEADER);
+            b.i32(ok_index as i32);
+            b.op(Op::I32Eq);
+            b.set(is_ok);
+            b.get(is_ok);
+            b.if_else(
+                BlockType::Value(I32),
+                |b| {
+                    // `ok`: `bytes_pack` borrows the array, the enum owns it.
+                    b.get(ret);
+                    b.load(Mem::I32, payload);
+                    b.set(out);
+                    b.get(out);
+                    b.call(self.rt.bytes_pack);
+                    b.set(out);
+                    b.get(out);
+                    b.global_set(result);
+                    b.get(ret);
+                    b.call(self.rt.release);
+                    b.i32(0);
+                },
+                |b| {
+                    // `feil`: keep the text alive past the enum's release.
+                    b.get(ret);
+                    b.load(Mem::I32, payload);
+                    b.set(err_msg);
+                    b.get(err_msg);
+                    b.call(self.rt.retain);
+                    b.get(err_msg);
+                    b.global_set(error);
+                    b.get(ret);
+                    b.call(self.rt.release);
+                    b.i32(1);
+                },
+            );
+        } else {
+            // Legacy [UInt8] return: always success. `bytes_pack` borrows
+            // the array, so the unit's returned value is released here.
+            b.get(ret);
+            b.call(self.rt.bytes_pack);
+            b.set(out);
+            b.get(ret);
+            b.call(self.rt.release);
+            b.get(out);
+            b.global_set(result);
+            b.i32(0);
+        }
         self.m
             .add_func(b.finish("varde_compile", Some("varde_compile")));
 
@@ -194,5 +283,37 @@ impl<'a> Lowerer<'_, 'a> {
             self.m.add_func(b.finish(name, Some(name)));
         }
         Ok(())
+    }
+
+    /// The index of the `ok` case when `ty` is the dedicated
+    /// `Kompileringsresultat` enum, verified by structure: a non-generic enum
+    /// of exactly that name with exactly the cases `ok([UInt8])` and
+    /// `feil(String)` in either order. `None` for anything else, including
+    /// the prelude `Result`.
+    fn compiler_abi(&self, ty: TyId) -> Option<usize> {
+        let Ty::Named(decl, args) = self.env.types.get(ty).clone() else {
+            return None;
+        };
+        let info = self.env.ty_info(decl)?;
+        if info.kind != Kind::Enum
+            || info.name != "Kompileringsresultat"
+            || !args.is_empty()
+            || !info.generics.is_empty()
+            || info.cases.len() != 2
+        {
+            return None;
+        }
+        let one_field = |case: &varde_types::env::CaseInfo| match case.fields.as_slice() {
+            [(_, field)] => Some(*field),
+            _ => None,
+        };
+        let ok = info.cases.iter().position(|c| c.name == "ok")?;
+        let feil = info.cases.iter().position(|c| c.name == "feil")?;
+        let bytes = matches!(
+            self.env.types.get(one_field(&info.cases[ok])?),
+            Ty::Array(e) if self.prim(*e) == Some(Prim::UInt8)
+        );
+        let text = self.prim(one_field(&info.cases[feil])?) == Some(Prim::String);
+        (bytes && text).then_some(ok)
     }
 }

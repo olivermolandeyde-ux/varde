@@ -227,3 +227,45 @@ fn a_source_larger_than_the_buffer_is_refused() {
     let error = String::from_utf8(compiler.bytes_at(ptr, len)).expect("UTF-8 diagnostics");
     assert!(error.contains("larger"), "{error}");
 }
+
+/// V10.1b conformance: the Rust compiler module and a Varde `kompilator`
+/// unit (see `compiler_unit.rs`) must agree on the host-visible ABI, so the
+/// Tindr side can treat them alike: the same capacity, the same statuses for
+/// invalid input, and the same meaning of each status. The two do differ in one respect that
+/// the contract does not promise: the Rust module leaves the other buffer
+/// stale between calls, while the Varde unit clears both on every call.
+/// Hosts must therefore read only the buffer that matches the status.
+#[test]
+#[ignore = "needs the WASI compiler; run via `just selfhost`"]
+fn the_rust_module_agrees_with_the_varde_unit_abi() {
+    let mut compiler = Compiler::load();
+    assert_eq!(compiler.i32("varde_input_capacity"), 4 << 20);
+
+    // Non-UTF-8 input: status 2 and a UTF-8 diagnostic mentioning UTF-8.
+    let input = compiler.i32("varde_input_ptr");
+    compiler
+        .instance
+        .memory_mut()
+        .write(input as usize, &[0xff, 0xfe])
+        .expect("two bytes fit");
+    let status = compiler.call("varde_compile", &[Value::i32(2)])[0]
+        .as_i32()
+        .expect("a status");
+    assert_eq!(status, 2);
+    let (ptr, len) = (
+        compiler.i32("varde_error_ptr"),
+        compiler.i32("varde_error_len"),
+    );
+    let error = String::from_utf8(compiler.bytes_at(ptr, len)).expect("UTF-8 diagnostics");
+    assert!(error.contains("UTF-8"), "{error}");
+
+    // Source error: status 1 and diagnostic text.
+    assert!(compiler.compile("fn main() {\n    let x = \n}\n").is_err());
+    assert!(compiler.i32("varde_error_len") > 0);
+
+    // Success after failure: status 0 and a module.
+    let wasm = compiler
+        .compile("fn main() {\n    print(\"hei\")\n}\n")
+        .expect("valid source builds");
+    assert!(wasm.starts_with(b"\0asm"));
+}

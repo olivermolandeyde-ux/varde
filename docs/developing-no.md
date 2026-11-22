@@ -110,4 +110,4 @@ være ren.
 
 ## V10-status: full selvhosting er ikke implementert
 
-V10 er delt i V10.1–V10.8 (se `docs/analysis/v10-selfhost.md`). Kompilatoren er fortsatt Rust; det finnes ingen Varde-lexer, -parser, -typesjekk eller -kodegenerator ennå. V10.1-infrastrukturen finnes: byte-I/O, `kompilator`-ABI, flerfilspakker, deterministisk symboltabell og et bootstrap-harness-skjelett. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt; den krever V10.2–V10.6. `just bootstrap` finnes ikke og skal ikke påstås før stage2 og stage3 er byte-identiske.
+V10 er delt i V10.1–V10.8 (se `docs/analysis/v10-selfhost.md`). Kompilatoren er fortsatt Rust; det finnes ingen Varde-lexer, -parser, -typesjekk eller -kodegenerator ennå. V10.1-infrastrukturen finnes: byte-I/O, `kompilator`-ABI (returtype `Kompileringsresultat { ok([UInt8]) feil(String) }`, status 0/1/2; `-> [UInt8]` godtas til V10.5, se D78), flerfilspakker, deterministisk symboltabell og et bootstrap-harness-skjelett. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt; den krever V10.2–V10.6. `just bootstrap` finnes ikke og skal ikke påstås før stage2 og stage3 er byte-identiske.
