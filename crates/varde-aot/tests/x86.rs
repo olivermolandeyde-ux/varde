@@ -63,8 +63,11 @@ fn encodes_a_function_that_returns_42() {
     };
     let code = compile(&program, 0).expect("encodes");
     assert_eq!(code.entries, vec![Some(0)]);
-    // `push rbp; mov rbp, rsp`: the prologue.
-    assert_eq!(&code.text[..4], &[0x55, 0x48, 0x89, 0xE5]);
+    // The function starts with its entry thunk; the body follows it. The body
+    // opens with `push rbp; mov rbp, rsp`: the prologue.
+    let body = code.internal[0].expect("the body") as usize;
+    assert!(body > 0, "the thunk comes first");
+    assert_eq!(&code.text[body..body + 4], &[0x55, 0x48, 0x89, 0xE5]);
     // `mov eax, 40` and `mov eax, 2` are `B8 imm32` in 32-bit form.
     assert!(code.text.windows(5).any(|w| w == [0xB8, 40, 0, 0, 0]));
     assert!(code.text.windows(5).any(|w| w == [0xB8, 2, 0, 0, 0]));
@@ -142,11 +145,13 @@ fn encodes_a_call_and_patches_it() {
         functions: vec![caller, callee],
     };
     let code = compile(&program, 0).expect("encodes");
-    let at = code
-        .text
-        .iter()
-        .position(|b| *b == 0xE8)
-        .expect("a call instruction");
+    // The thunk of the caller comes first; the call is in the body.
+    let from = code.internal[0].unwrap() as usize;
+    let at = from
+        + code.text[from..]
+            .iter()
+            .position(|b| *b == 0xE8)
+            .expect("a call instruction");
     let rel = i32::from_le_bytes([
         code.text[at + 1],
         code.text[at + 2],
@@ -154,7 +159,9 @@ fn encodes_a_call_and_patches_it() {
         code.text[at + 4],
     ]);
     let target = at as i64 + 5 + rel as i64;
-    assert_eq!(target as u32, code.entries[1].unwrap());
+    // A direct call bypasses the thunk and enters the body.
+    assert_eq!(target as u32, code.internal[1].unwrap());
+    assert_ne!(code.internal[1], code.entries[1]);
 }
 
 #[test]

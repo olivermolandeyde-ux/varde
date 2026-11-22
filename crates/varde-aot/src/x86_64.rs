@@ -86,8 +86,14 @@ const GROW: i32 = 56;
 #[derive(Debug, Clone, Default)]
 pub struct Code {
     pub text: Vec<u8>,
-    /// Entry offset of each defined function, indexed by module function index.
+    /// External entry offset of each defined function, indexed by module
+    /// function index. This is what a host calls and what an indirect-call
+    /// table holds: the stack-based convention (D66), reached through the
+    /// function's entry thunk.
     pub entries: Vec<Option<u32>>,
+    /// Internal entry offset of each defined function, the one direct calls
+    /// between Varde functions use. It skips the thunk.
+    pub internal: Vec<Option<u32>>,
 }
 
 /// A one-pass assembler with labels, label fixups and call fixups.
@@ -741,13 +747,20 @@ impl Ctx<'_> {
 pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
     let mut asm = Asm::new();
     let mut entries = vec![None; program.functions.len() + imports as usize];
+    let mut internal = entries.clone();
     for fun in &program.functions {
+        // Each function is its entry thunk followed by its body, so the
+        // external entry of the first function is still offset 0.
         entries[fun.index as usize] = Some(asm.text.len() as u32);
+        let body = asm.label();
+        encode_thunk(&mut asm, fun, body);
+        asm.place(body);
+        internal[fun.index as usize] = Some(asm.text.len() as u32);
         encode_function(&mut asm, fun, imports)?;
     }
     asm.resolve();
     for (at, index) in core::mem::take(&mut asm.calls) {
-        let target = entries
+        let target = internal
             .get(index as usize)
             .copied()
             .flatten()
@@ -757,7 +770,15 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
     Ok(Code {
         text: asm.text,
         entries,
+        internal,
     })
+}
+
+/// The external entry of a function: where a host or an indirect-call table
+/// enters. The stack-based convention outside is unchanged (D66): the caller
+/// pushes the arguments, last first, and calls; the thunk forwards to the body.
+fn encode_thunk(asm: &mut Asm, _fun: &Function, body: u32) {
+    asm.jmp_label(body);
 }
 
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
