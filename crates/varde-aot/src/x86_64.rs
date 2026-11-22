@@ -44,6 +44,7 @@ pub const RSI: u8 = 6;
 pub const RDI: u8 = 7;
 pub const R8: u8 = 8;
 pub const R9: u8 = 9;
+pub const R10: u8 = 10;
 pub const RSP: u8 = 4;
 pub const RBP: u8 = 5;
 pub const R11: u8 = 11;
@@ -57,6 +58,14 @@ pub const CALLEE_SAVED: usize = 5;
 /// the first arguments, so any call destroys them; the allocator gives them
 /// only to values no call can destroy (D66, same mechanism as ARM64's D80).
 pub const VOLATILE: usize = 4;
+
+/// The callee-saved homes that System V AMD64 nevertheless lets an ordinary
+/// `extern "C"` function overwrite. The allocator keeps a value in `r10` across
+/// a call, because every Varde callee restores it; a host function or a hook
+/// does not, so the code saves it around every call that leaves the generated
+/// code (D83). The four volatile registers need no such care: no value lives in
+/// them across a call. A unit test checks this list against `INT_MAP`.
+pub const SYSV_CLOBBERED_CALLEE_SAVED: [u8; 1] = [R10];
 
 /// Allocatable integer registers, in `PhysReg` order: the callee-saved ones
 /// first, then the volatile ones. The rest of the file is scratch or fixed:
@@ -1099,9 +1108,17 @@ fn encode_inst(
             asm.test_rr(R11, R11, true);
             let no_hook = asm.label();
             asm.jcc_label(0x4, no_hook);
+            // The hook is a System V function: it may overwrite `r10`, which
+            // holds a live value for the allocator (D83).
+            for r in SYSV_CLOBBERED_CALLEE_SAVED {
+                asm.push_r(r);
+            }
             asm.mov_rr(RSI, delta, false);
             asm.mov_rr(RDI, R15, true);
             asm.call_reg(R11);
+            for r in SYSV_CLOBBERED_CALLEE_SAVED.iter().rev() {
+                asm.pop_r(*r);
+            }
             let done = asm.label();
             asm.jmp_label(done);
             asm.place(no_hook);
@@ -2473,6 +2490,24 @@ mod convention_tests {
             }
         }
         assert_eq!(cases, 1250);
+    }
+
+    #[test]
+    fn the_registers_a_system_v_host_may_clobber_are_exactly_the_saved_ones() {
+        // The System V caller-saved integer registers, by number.
+        let sysv_caller_saved = [0u8, 1, 2, 6, 7, 8, 9, 10, 11];
+        let mut want: Vec<u8> = INT_MAP[..CALLEE_SAVED]
+            .iter()
+            .copied()
+            .filter(|r| sysv_caller_saved.contains(r))
+            .collect();
+        want.sort_unstable();
+        let mut have = SYSV_CLOBBERED_CALLEE_SAVED.to_vec();
+        have.sort_unstable();
+        assert_eq!(
+            have, want,
+            "INT_MAP changed: update the external-call saves"
+        );
     }
 
     #[test]

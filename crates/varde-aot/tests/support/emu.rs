@@ -54,6 +54,13 @@ enum Step {
 /// memory, and the five argument slots from `rsi`/`rdx`/`rcx`/`r8`/`r9`.
 pub type HostFn = fn(&mut [u64], &mut Vec<u8>, &[u64]) -> u64;
 
+/// The general-purpose registers System V AMD64 lets a callee overwrite (other
+/// than `rax`, which carries the result): `rcx`, `rdx`, `rsi`, `rdi`, `r8`-`r11`.
+pub const SYSV_CALLER_SAVED: [usize; 8] = [1, 2, 6, 7, 8, 9, 10, 11];
+
+/// The pattern a host call leaves in the registers it may clobber.
+pub const CLOBBER: u64 = 0xBAD0_C10B_0000_0000;
+
 /// Addresses at or above this one are host functions, not generated code.
 pub const HOST_BASE: u64 = 0x0100_0000_0000;
 
@@ -274,6 +281,18 @@ impl Emu<'_> {
             .ok_or_else(|| format!("no host function {index}"))?;
         let args = [self.r[6], self.r[2], self.r[1], self.r[8], self.r[9]];
         let v = host(&mut self.instance, &mut self.memory, &args);
+        // The host is an ordinary System V function, so it may overwrite every
+        // register the platform ABI calls caller-saved: rax (the result),
+        // rcx, rdx, rsi, rdi, r8-r11 and all of the SSE registers. Only
+        // rbx, rbp, rsp and r12-r15 come back intact. The emulator makes the
+        // clobbering real so that no test passes because a host happened to
+        // leave a register alone.
+        for reg in SYSV_CALLER_SAVED {
+            self.r[reg] = CLOBBER ^ reg as u64;
+        }
+        for (i, x) in self.xmm.iter_mut().enumerate() {
+            *x = CLOBBER ^ (0x100 + i as u64);
+        }
         self.r[0] = v;
         Ok(())
     }
@@ -938,6 +957,34 @@ pub fn run_with_hosts(
     .map(|(r, _)| r)
 }
 
+/// Runs one function through its external entry with some registers preset, and
+/// returns the register file at the final `ret`, so a test can check what the
+/// System V callee-saved registers hold when control comes back to the host.
+pub fn run_and_dump(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    preset: &[(usize, u64)],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+) -> Result<[u64; 16], String> {
+    let mut out = [0u64; 16];
+    let size = memory.len() as u64;
+    run_entry_with(
+        code,
+        func,
+        Entry::External(args),
+        instance,
+        memory,
+        hosts,
+        size,
+        preset,
+        Some(&mut out),
+    )?;
+    Ok(out)
+}
+
 /// How the emulator enters a function.
 pub enum Entry<'a> {
     /// The external, stack-based convention: every argument pushed, last first.
@@ -994,6 +1041,31 @@ fn run_entry(
     hosts: &[HostFn],
     memory_size: u64,
 ) -> Result<(u64, u64), String> {
+    run_entry_with(
+        code,
+        func,
+        entry,
+        instance,
+        memory,
+        hosts,
+        memory_size,
+        &[],
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_entry_with(
+    code: &Code,
+    func: u32,
+    entry: Entry<'_>,
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+    memory_size: u64,
+    preset: &[(usize, u64)],
+    dump: Option<&mut [u64; 16]>,
+) -> Result<(u64, u64), String> {
     let mut emu = Emu {
         r: [0; 16],
         stack: vec![0; STACK],
@@ -1037,6 +1109,11 @@ fn run_entry(
     };
     emu.push(SENTINEL);
     emu.r[15] = 0;
+    for (reg, v) in preset {
+        emu.r[*reg] = *v;
+    }
+    let entry_rsp = emu.r[4];
+    let mut dump = dump;
     emu.rip = table
         .get(func as usize)
         .copied()
@@ -1046,6 +1123,12 @@ fn run_entry(
     // needs a large budget before it is worth calling it a runaway.
     for _ in 0..40_000_000 {
         if emu.exec()? == Step::Done {
+            if let Some(out) = dump.as_deref_mut() {
+                *out = emu.r;
+                // Slot 4 becomes the stack pointer's distance from where the host
+                // left it once the return address is popped: zero when balanced.
+                out[4] = emu.r[4].wrapping_sub(entry_rsp.wrapping_add(8));
+            }
             instance.copy_from_slice(&emu.instance);
             // A grow hook can change the memory's length, so only the bytes
             // that still exist are copied back.
