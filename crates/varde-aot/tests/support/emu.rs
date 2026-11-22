@@ -58,6 +58,17 @@ pub type HostFn = fn(&mut [u64], &mut Vec<u8>, &[u64]) -> u64;
 /// than `rax`, which carries the result): `rcx`, `rdx`, `rsi`, `rdi`, `r8`-`r11`.
 pub const SYSV_CALLER_SAVED: [usize; 8] = [1, 2, 6, 7, 8, 9, 10, 11];
 
+thread_local! {
+    /// `rsp` immediately before each call that left the generated code, on this
+    /// thread, since the last `take_external_calls`.
+    static EXTERNAL_CALLS: std::cell::RefCell<Vec<u64>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Returns and clears the logged `rsp` values of the external calls so far.
+pub fn take_external_calls() -> Vec<u64> {
+    EXTERNAL_CALLS.with(|log| std::mem::take(&mut *log.borrow_mut()))
+}
+
 /// The pattern a host call leaves in the registers it may clobber.
 pub const CLOBBER: u64 = 0xBAD0_C10B_0000_0000;
 
@@ -275,6 +286,19 @@ impl Emu<'_> {
 
     /// Runs a host function and leaves its result in `rax`.
     fn host_call(&mut self, index: u64) -> Result<(), String> {
+        // System V AMD64: `rsp` is a multiple of 16 immediately before a `call`,
+        // so once the return address is pushed it is 8 modulo 16. The emulator
+        // checks this itself, for every call that leaves the generated code, and
+        // fails the run instead of letting a host with aligned SSE stack stores
+        // fault on real hardware (D84). The value is also logged so a test can
+        // tell that calls were checked at all.
+        let before_call = self.r[4].wrapping_add(8);
+        EXTERNAL_CALLS.with(|log| log.borrow_mut().push(before_call));
+        if !before_call.is_multiple_of(16) {
+            return Err(format!(
+                "external call with a misaligned stack: rsp before the call is {before_call:#x} (not a multiple of 16)"
+            ));
+        }
         let host = *self
             .hosts
             .get(index as usize)
@@ -968,10 +992,28 @@ pub fn run_and_dump(
     instance: &mut [u64],
     memory: &mut [u8],
     hosts: &[HostFn],
-) -> Result<[u64; 16], String> {
+) -> Result<([u64; 16], u64), String> {
+    run_dump_skewed(code, func, args, 0, preset, instance, memory, hosts)
+}
+
+/// Like `run_and_dump`, but the host enters with its stack pointer `skew` bytes
+/// lower than the System V-aligned `entry_rsp`: the external stack convention
+/// says nothing about how a host aligns its own call, so the generated code must
+/// not depend on it. Returns the register file and `xmm0`.
+#[allow(clippy::too_many_arguments)]
+pub fn run_dump_skewed(
+    code: &Code,
+    func: u32,
+    args: &[u64],
+    skew: u64,
+    preset: &[(usize, u64)],
+    instance: &mut [u64],
+    memory: &mut [u8],
+    hosts: &[HostFn],
+) -> Result<([u64; 16], u64), String> {
     let mut out = [0u64; 16];
     let size = memory.len() as u64;
-    run_entry_with(
+    let (_, xmm0) = run_entry_with(
         code,
         func,
         Entry::External(args),
@@ -981,8 +1023,9 @@ pub fn run_and_dump(
         size,
         preset,
         Some(&mut out),
+        skew,
     )?;
-    Ok(out)
+    Ok((out, xmm0))
 }
 
 /// How the emulator enters a function.
@@ -1051,6 +1094,7 @@ fn run_entry(
         memory_size,
         &[],
         None,
+        0,
     )
 }
 
@@ -1065,6 +1109,7 @@ fn run_entry_with(
     memory_size: u64,
     preset: &[(usize, u64)],
     dump: Option<&mut [u64; 16]>,
+    skew: u64,
 ) -> Result<(u64, u64), String> {
     let mut emu = Emu {
         r: [0; 16],
@@ -1081,7 +1126,7 @@ fn run_entry_with(
     // The runtime keeps the memory base in word 0 and its size in bytes in
     // word 1; every bounds check reads the latter.
     emu.instance[1] = memory_size;
-    emu.r[4] = (STACK - 64) as u64;
+    emu.r[4] = (STACK - 64) as u64 - skew;
     let table = match entry {
         Entry::External(args) => {
             for v in args.iter().rev() {

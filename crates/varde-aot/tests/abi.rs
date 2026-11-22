@@ -194,9 +194,13 @@ fn a_callers_values_survive_a_callee_that_calls_an_external_function() {
 fn probe(reg_mov: &[u8], read_back: &[u8]) -> u64 {
     let mut text = Vec::new();
     text.extend_from_slice(reg_mov);
+    // The driver enters with `rsp` = 8 mod 16, so one `push` makes the call
+    // System V-aligned (D84).
+    text.push(0x50); // push rax
     text.extend_from_slice(&[0x48, 0xB8]);
     text.extend_from_slice(&HOST_BASE.to_le_bytes());
     text.extend_from_slice(&[0x48, 0xFF, 0xD0]); // call rax, REX.W: a 64-bit address
+    text.push(0x59); // pop rcx
     text.extend_from_slice(read_back);
     text.push(0xC3);
     let code = varde_aot::x86_64::Code {
@@ -260,7 +264,7 @@ fn an_external_entry_returns_the_system_v_callee_saved_registers_intact() {
             } else {
                 host
             }];
-            let regs = run_and_dump(
+            let (regs, _) = run_and_dump(
                 &code,
                 index,
                 &[],
@@ -275,6 +279,486 @@ fn an_external_entry_returns_the_system_v_callee_saved_registers_intact() {
             }
             assert_eq!(regs[15], 0, "the instance register changed");
             assert_eq!(regs[4], 0, "the stack is unbalanced");
+        }
+    }
+}
+
+// ---- stack alignment (D84) ------------------------------------------------
+//
+// System V AMD64 wants `rsp` to be a multiple of 16 immediately before every
+// `call`. The emulator checks that for every call that leaves the generated
+// code (and logs `rsp`), and these tests check the log again on their own.
+
+fn typed_const(ty: ValType, w: i64, dst: u32) -> Inst {
+    let c = match ty {
+        ValType::I32 => Const::I32(w as i32),
+        ValType::I64 => Const::I64(w),
+        _ => Const::F64((w as f64).to_bits()),
+    };
+    Inst {
+        op: Op::Const(c),
+        src: vec![],
+        dst: vec![Reg(dst)],
+        dst_ty: vec![ty],
+    }
+}
+
+fn typed(op: u8, src: &[u32], dst: u32, ty: ValType) -> Inst {
+    Inst {
+        op: Op::Num(op),
+        src: src.iter().map(|r| Reg(*r)).collect(),
+        dst: vec![Reg(dst)],
+        dst_ty: vec![ty],
+    }
+}
+
+fn with_params(
+    index: u32,
+    params: &[ValType],
+    ty: ValType,
+    insts: Vec<Inst>,
+    ret: u32,
+) -> Function {
+    Function {
+        index,
+        ty: FuncType {
+            params: params.to_vec(),
+            results: vec![ty],
+        },
+        entry: 0,
+        blocks: vec![Block {
+            params: (0..params.len() as u32).map(Reg).collect(),
+            param_types: params.to_vec(),
+            insts,
+            term: Terminator::Return(vec![Reg(ret)]),
+        }],
+    }
+}
+
+/// `sum of (position + 1) * parameter` over the parameters of class `ty`,
+/// starting at register `start`. Returns the instructions, the register that
+/// holds the sum and the next free register.
+fn weighted_sum(params: &[ValType], ty: ValType, start: u32) -> (Vec<Inst>, u32, u32) {
+    let (mul, add) = if ty == ValType::F64 {
+        (0xA2, 0xA0)
+    } else {
+        (0x7E, 0x7C)
+    };
+    let mut insts = vec![typed_const(ty, 0, start)];
+    let (mut acc, mut next) = (start, start + 1);
+    for (i, p) in params.iter().enumerate() {
+        if *p != ty {
+            continue;
+        }
+        insts.push(typed_const(ty, i as i64 + 1, next));
+        insts.push(typed(mul, &[i as u32, next], next + 1, ty));
+        insts.push(typed(add, &[acc, next + 1], next + 2, ty));
+        acc = next + 2;
+        next += 3;
+    }
+    (insts, acc, next)
+}
+
+/// A function that makes one external call (a host call or `memory.grow`) with
+/// all its parameters live across it, and returns the weighted sum of its
+/// `ty` parameters (plus the host's answer for `I64` host calls).
+fn with_external_call(index: u32, params: &[ValType], boundary: Boundary, ty: ValType) -> Function {
+    let n = params.len() as u32;
+    let mut insts = vec![
+        typed_const(ValType::I64, 7, n),
+        typed_const(ValType::I64, 9, n + 1),
+        typed_const(I32, 3, n + 2),
+    ];
+    insts.push(match boundary {
+        Boundary::Host => Inst {
+            op: Op::Call(0),
+            src: vec![Reg(n), Reg(n + 1)],
+            dst: vec![Reg(n + 3)],
+            dst_ty: vec![ValType::I64],
+        },
+        Boundary::Grow => Inst {
+            op: Op::MemoryGrow,
+            src: vec![Reg(n + 2)],
+            dst: vec![Reg(n + 3)],
+            dst_ty: vec![I32],
+        },
+    });
+    let (sum, mut acc, next) = weighted_sum(params, ty, n + 4);
+    insts.extend(sum);
+    if ty == ValType::I64 && boundary == Boundary::Host {
+        insts.push(typed(0x7C, &[acc, n + 3], next, ty));
+        acc = next;
+    }
+    with_params(index, params, ty, insts, acc)
+}
+
+/// What the external call of `with_external_call` contributes to an `I64` sum.
+fn external_answer(boundary: Boundary, ty: ValType) -> u64 {
+    if ty == ValType::I64 && boundary == Boundary::Host {
+        7 + 9 + 7
+    } else {
+        0
+    }
+}
+
+fn args_for(params: &[ValType]) -> Vec<u64> {
+    params
+        .iter()
+        .enumerate()
+        .map(|(i, p)| match p {
+            ValType::F64 => (0.5 + 3.0 * i as f64).to_bits(),
+            _ => 0x1_0000_0000 * (i as u64 + 1) + 7 * i as u64 + 1,
+        })
+        .collect()
+}
+
+fn weighted_model(params: &[ValType], args: &[u64], ty: ValType) -> u64 {
+    if ty == ValType::F64 {
+        let mut acc = 0.0f64;
+        for (i, p) in params.iter().enumerate() {
+            if *p == ValType::F64 {
+                acc += (i as f64 + 1.0) * f64::from_bits(args[i]);
+            }
+        }
+        acc.to_bits()
+    } else {
+        let mut acc = 0u64;
+        for (i, p) in params.iter().enumerate() {
+            if *p == ValType::I64 {
+                acc = acc.wrapping_add((i as u64 + 1).wrapping_mul(args[i]));
+            }
+        }
+        acc
+    }
+}
+
+/// Parameter lists with zero, one and many stack-passed arguments, integers,
+/// floats and both.
+fn alignment_signatures() -> Vec<Vec<ValType>> {
+    let (i, f) = (ValType::I64, ValType::F64);
+    vec![
+        vec![],
+        vec![i],
+        vec![f],
+        vec![i; 6],
+        vec![i; 7],
+        vec![f; 7],
+        vec![i; 10],
+        (0..9).map(|k| if k % 2 == 0 { i } else { f }).collect(),
+        (0..14).map(|k| if k % 2 == 0 { i } else { f }).collect(),
+        [vec![i; 9], vec![f; 8]].concat(),
+    ]
+}
+
+struct Setup {
+    code: varde_aot::x86_64::Code,
+    memory: Vec<u8>,
+    instance: Vec<u64>,
+    hosts: [HostFn; 1],
+}
+
+/// Builds a module whose function 0 is the import (for `Host`), and sets the
+/// instance up so that both `Host` calls and `memory.grow` reach the hook.
+fn setup(program: &Program, boundary: Boundary, table_entry: Option<u32>) -> Setup {
+    let code = compile(program, u32::from(boundary == Boundary::Host)).expect("encodes");
+    let mut memory = vec![0u8; 4096];
+    let mut instance = vec![0u64; HEADER + 1];
+    match boundary {
+        Boundary::Grow => instance[GROW] = HOST_BASE,
+        Boundary::Host => {
+            memory[64..72].copy_from_slice(&HOST_BASE.to_le_bytes());
+            instance[HOST_TABLE] = 64;
+        }
+    }
+    if let Some(func) = table_entry {
+        // Slot 0 of the indirect table: type 0 and the external entry.
+        instance[4] = 1024;
+        instance[5] = 1;
+        memory[1024..1032].copy_from_slice(&0u64.to_le_bytes());
+        let at = code.entries[func as usize].expect("code");
+        memory[1032..1040].copy_from_slice(&(at as u64).to_le_bytes());
+    }
+    let hosts: [HostFn; 1] = [if boundary == Boundary::Grow {
+        grow_host
+    } else {
+        host
+    }];
+    Setup {
+        code,
+        memory,
+        instance,
+        hosts,
+    }
+}
+
+/// Runs `func` through its external entry, with the host entering `skew` bytes
+/// off System V alignment, and checks what must hold of any run: every external
+/// call was aligned (the emulator fails the run otherwise, and the log is
+/// checked again here), at least `min_calls` of them happened, the stack and the
+/// System V callee-saved registers are intact. Returns `rax` and `xmm0`.
+fn run_checked(s: &mut Setup, func: u32, args: &[u64], skew: u64, min_calls: usize) -> (u64, u64) {
+    let preset: Vec<(usize, u64)> = [3usize, 5, 12, 13, 14]
+        .iter()
+        .map(|r| (*r, 0xCAFE_0000_0000_0000 | *r as u64))
+        .collect();
+    let _ = take_external_calls();
+    let (regs, xmm0) = run_dump_skewed(
+        &s.code,
+        func,
+        args,
+        skew,
+        &preset,
+        &mut s.instance,
+        &mut s.memory,
+        &s.hosts,
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let calls = take_external_calls();
+    assert!(
+        calls.len() >= min_calls,
+        "only {} external calls",
+        calls.len()
+    );
+    for rsp in &calls {
+        assert_eq!(rsp % 16, 0, "rsp {rsp:#x} before an external call");
+    }
+    for (r, v) in &preset {
+        assert_eq!(regs[*r], *v, "register {r} changed");
+    }
+    assert_eq!(regs[15], 0, "the instance register changed");
+    assert_eq!(regs[4], 0, "the stack is unbalanced");
+    (regs[0], xmm0)
+}
+
+#[test]
+fn external_calls_are_aligned_for_every_argument_count_and_entry_alignment() {
+    let mut runs = 0;
+    for boundary in [Boundary::Host, Boundary::Grow] {
+        for params in alignment_signatures() {
+            for ty in [ValType::I64, ValType::F64] {
+                let index = u32::from(boundary == Boundary::Host);
+                let program = Program {
+                    functions: vec![with_external_call(index, &params, boundary, ty)],
+                };
+                let args = args_for(&params);
+                // A host that keeps System V alignment, and one that does not.
+                for skew in [0u64, 8] {
+                    let mut s = setup(&program, boundary, None);
+                    let (rax, xmm0) = run_checked(&mut s, index, &args, skew, 1);
+                    let want = weighted_model(&params, &args, ty)
+                        .wrapping_add(external_answer(boundary, ty));
+                    let got = if ty == ValType::F64 { xmm0 } else { rax };
+                    assert_eq!(got, want, "{boundary:?} {params:?} {ty:?} skew {skew}");
+                    runs += 1;
+                }
+            }
+        }
+    }
+    assert!(runs >= 80, "{runs}");
+}
+
+#[test]
+fn aligned_calls_survive_internal_calls_with_stack_arguments() {
+    // `outer` forwards its parameters (stack-passed ones included) to `inner`,
+    // which makes the external call, so the alignment at the call must not
+    // depend on how many arguments were pushed on the way.
+    let mut runs = 0;
+    for boundary in [Boundary::Host, Boundary::Grow] {
+        for params in alignment_signatures() {
+            let ty = if params.contains(&ValType::I64) {
+                ValType::I64
+            } else {
+                ValType::F64
+            };
+            let base = u32::from(boundary == Boundary::Host);
+            let inner = with_external_call(base, &params, boundary, ty);
+            let n = params.len() as u32;
+            let outer = with_params(
+                base + 1,
+                &params,
+                ty,
+                vec![Inst {
+                    op: Op::Call(base),
+                    src: (0..n).map(Reg).collect(),
+                    dst: vec![Reg(n)],
+                    dst_ty: vec![ty],
+                }],
+                n,
+            );
+            let program = Program {
+                functions: vec![inner, outer],
+            };
+            let args = args_for(&params);
+            for skew in [0u64, 8] {
+                let mut s = setup(&program, boundary, None);
+                let (rax, xmm0) = run_checked(&mut s, base + 1, &args, skew, 1);
+                let want =
+                    weighted_model(&params, &args, ty).wrapping_add(external_answer(boundary, ty));
+                assert_eq!(
+                    if ty == ValType::F64 { xmm0 } else { rax },
+                    want,
+                    "{params:?}"
+                );
+                runs += 1;
+            }
+        }
+    }
+    assert!(runs >= 40, "{runs}");
+}
+
+#[test]
+fn aligned_calls_survive_indirect_calls() {
+    let mut runs = 0;
+    for boundary in [Boundary::Host, Boundary::Grow] {
+        for params in alignment_signatures() {
+            if params.len() > 6 {
+                continue; // the indirect-call encoder carries at most six values
+            }
+            let ty = if params.contains(&ValType::I64) {
+                ValType::I64
+            } else {
+                ValType::F64
+            };
+            let base = u32::from(boundary == Boundary::Host);
+            let inner = with_external_call(base, &params, boundary, ty);
+            let n = params.len() as u32;
+            let mut insts = vec![typed_const(I32, 0, n + 1)];
+            let mut src: Vec<Reg> = (0..n).map(Reg).collect();
+            src.push(Reg(n + 1));
+            insts.push(Inst {
+                op: Op::CallIndirect { ty: 0, table: 0 },
+                src,
+                dst: vec![Reg(n + 2)],
+                dst_ty: vec![ty],
+            });
+            let mut caller = with_params(base + 1, &params, ty, insts, n + 2);
+            caller.blocks[0].params = (0..n).map(Reg).collect();
+            let program = Program {
+                functions: vec![inner, caller],
+            };
+            let args = args_for(&params);
+            for skew in [0u64, 8] {
+                let mut s = setup(&program, boundary, Some(base));
+                let (rax, xmm0) = run_checked(&mut s, base + 1, &args, skew, 1);
+                let want =
+                    weighted_model(&params, &args, ty).wrapping_add(external_answer(boundary, ty));
+                assert_eq!(
+                    if ty == ValType::F64 { xmm0 } else { rax },
+                    want,
+                    "{params:?}"
+                );
+                runs += 1;
+            }
+        }
+    }
+    assert!(runs >= 16, "{runs}");
+}
+
+/// `f(n) = n == 0 ? host(5, 5) : f(n - 1) + host(n, n)`: an external call at
+/// every level of a recursion.
+fn recursive_program() -> Program {
+    let i64t = ValType::I64;
+    let f = Function {
+        index: 1,
+        ty: FuncType {
+            params: vec![i64t],
+            results: vec![i64t],
+        },
+        entry: 0,
+        blocks: vec![
+            Block {
+                params: vec![Reg(0)],
+                param_types: vec![i64t],
+                insts: vec![],
+                term: Terminator::BrIf {
+                    cond: Reg(0),
+                    target: 1,
+                    args: vec![Reg(0)],
+                    other: 2,
+                },
+            },
+            Block {
+                params: vec![Reg(1)],
+                param_types: vec![i64t],
+                insts: vec![
+                    typed_const(i64t, 1, 2),
+                    typed(0x7D, &[1, 2], 3, i64t),
+                    Inst {
+                        op: Op::Call(1),
+                        src: vec![Reg(3)],
+                        dst: vec![Reg(4)],
+                        dst_ty: vec![i64t],
+                    },
+                    Inst {
+                        op: Op::Call(0),
+                        src: vec![Reg(1), Reg(1)],
+                        dst: vec![Reg(5)],
+                        dst_ty: vec![i64t],
+                    },
+                    typed(0x7C, &[4, 5], 6, i64t),
+                ],
+                term: Terminator::Return(vec![Reg(6)]),
+            },
+            Block {
+                params: vec![],
+                param_types: vec![],
+                insts: vec![
+                    typed_const(i64t, 5, 7),
+                    typed_const(i64t, 5, 8),
+                    Inst {
+                        op: Op::Call(0),
+                        src: vec![Reg(7), Reg(8)],
+                        dst: vec![Reg(9)],
+                        dst_ty: vec![i64t],
+                    },
+                ],
+                term: Terminator::Return(vec![Reg(9)]),
+            },
+        ],
+    };
+    Program { functions: vec![f] }
+}
+
+#[test]
+fn nested_external_calls_in_a_recursion_are_all_aligned() {
+    let program = recursive_program();
+    for depth in [0u64, 1, 2, 3, 6, 9] {
+        for skew in [0u64, 8] {
+            let mut s = setup(&program, Boundary::Host, None);
+            let (rax, _) = run_checked(&mut s, 1, &[depth], skew, depth as usize + 1);
+            let want: u64 = 17 + (1..=depth).map(|n| 2 * n + 7).sum::<u64>();
+            assert_eq!(rax, want, "depth {depth} skew {skew}");
+            // One external call per level, plus the base case.
+        }
+    }
+}
+
+#[test]
+fn the_emulator_rejects_a_misaligned_external_call_on_its_own() {
+    // `call` with and without a `push rax` in front. The first leaves `rsp` a
+    // multiple of 16 (the driver enters with `rsp` = 8 mod 16, as a System V
+    // host would); the second does not. This checks the emulator's validator
+    // without any generated code involved.
+    let mut aligned = vec![0x50, 0x48, 0xB8]; // push rax; mov rax, imm64
+    aligned.extend_from_slice(&HOST_BASE.to_le_bytes());
+    aligned.extend_from_slice(&[0x48, 0xFF, 0xD0, 0x59, 0xC3]); // call rax; pop rcx; ret
+    let mut misaligned = vec![0x48, 0xB8];
+    misaligned.extend_from_slice(&HOST_BASE.to_le_bytes());
+    misaligned.extend_from_slice(&[0x48, 0xFF, 0xD0, 0xC3]);
+    for (text, ok) in [(aligned, true), (misaligned, false)] {
+        let code = varde_aot::x86_64::Code {
+            text,
+            entries: vec![Some(0)],
+            internal: vec![Some(0)],
+        };
+        let mut instance = vec![0u64; HEADER];
+        let mut memory = vec![0u8; 64];
+        let hosts: [HostFn; 1] = [grow_host];
+        let r = run_with_hosts(&code, 0, &[], &mut instance, &mut memory, &hosts);
+        match (ok, r) {
+            (true, Ok(_)) => {}
+            (false, Err(e)) => assert!(e.contains("misaligned"), "{e}"),
+            (ok, r) => panic!("aligned={ok} gave {r:?}"),
         }
     }
 }

@@ -44,10 +44,74 @@ Andre eksterne kroker finnes ikke: instansordene er brukt til tabellen (6), krok
 `just check` exit 0. `just ci` exit 0 (ARM64-benchmark: hash 1,26x, memory 1,31x, recursion 1,34x, mål 2x; ARM64 uendret). `cargo test --release -p varde-aot`: 131 bestått, 0 feilet. `just slow` og `just selfhost` hver for seg exit 0.
 
 ## Gjenstående usikkerhet
-1. **Stakkjustering (målt, ikke rettet).** Ved 127 av 128 eksterne kall i testene er `rsp` ikke justert slik System V krever (`(rsp + 8) % 16 == 0` ved inngang til verten). Varde-koden justerer aldri stakken. En vert med SSE-justerte stakklagringer kan feile. Rettelsen er dynamisk justering ved hvert eksternt kall; en egen, større endring som ikke er gjort her.
+1. **Stakkjustering (målt i D83, rettet i D84, se tillegget nederst).** Ved 127 av 128 eksterne kall i testene er `rsp` ikke justert slik System V krever (`(rsp + 8) % 16 == 0` ved inngang til verten). Varde-koden justerer aldri stakken. En vert med SSE-justerte stakklagringer kan feile. Rettelsen er dynamisk justering ved hvert eksternt kall; en egen, større endring som ikke er gjort her.
 2. **Tindrs inngangskode er ikke sett.** Antakelsene om hvilke registre verten bevarer og hvordan eksporter kalles er den dokumenterte stakkkonvensjonen, ikke Tindrs implementasjon.
 3. Ingen x86-64-måling (D41), og emulatoren sjekker ikke justering eller flagg.
 4. Vertskallets lagring av `rsi, rdi, r8, r9` er overflødig siden D82; ikke fjernet.
 
 ## Filer
 `crates/varde-aot/src/x86_64.rs`, `tests/abi.rs` (ny), `tests/support/emu.rs`, `docs/decisions.md` (D83), `docs/STUBS.md`, `docs/FOR-TINDR.md`, `docs/journal.md`, `docs/STATE.md`, denne rapporten.
+
+## Tillegg: stabeljustering ved eksterne kall (D84)
+
+### Det eksakte brudd
+System V AMD64 krever at `rsp` er et multiplum av 16 umiddelbart før en `call`. Vertskall og `memory.grow`-kroken ble kalt uten at koden justerte stakken; i testene var 127 av 128 eksterne kall feil (alle `Grow`/`Host`-programmene, 8 modulo 16 før kallet). Justeringen ved et eksternt kall bestemmes av to ting Varde ikke styrer:
+1. **Inngangen.** Den eksterne konvensjonen sier ingenting om hvordan verten justerer sitt eget kall. Pusher verten `n` argumenter flytter det `rsp` med `8n`, så paritet avhenger av `n`.
+2. **Rammen.** Etter inngangen kommer `push rbp`, `k` lagrede registre og `sub rsp, size`; vertskallet pusher dessuten fem lagringer og kroken én. Alt er multipler av 8, så justeringen er en fast funksjon av rammens paritet, ikke noe koden tilstreber.
+
+Det ene riktige kallet var kjeden «ytre funksjon kaller indre funksjon som kaller kroken» (`a_callers_values_survive_a_callee_that_calls_an_external_function`): to rammer med motsatt paritet opphevet hverandre. Det er tilfeldighet, ikke egenskap.
+
+### Hvilke grenser berøres
+| Grense | Krever justering? | Før | Nå |
+|---|---|---|---|
+| Vertskall (`Op::Call` til import) | ja (System V-funksjon) | feil | justert (`call_external`) |
+| `memory.grow`-kroken | ja | feil | justert (`call_external`) |
+| `call_indirect` | nei: tabellen holder eksterne Varde-tunker | ingen krav | uendret |
+| Direkte/interne kall | nei | ingen krav | uendret |
+| Tunk → kropp | nei (intern) | ingen krav | uendret |
+| Ekstern inngang (vert → tunk) | ingen krav fra oss; verten kan stå skjevt | uendret | uendret, og uavhengig av justeringen siden hvert eksternt kall justerer selv |
+| Andre eksterne funksjonspekere | finnes ikke: instansordene er tabellen (6), kroken (7) og trap-koden (3) | | |
+
+### Valgt strategi og hvorfor
+Dynamisk justering rett før hvert eksternt kall (D84, alternativ B), i stedet for statisk justering av alle rammer og interne kall (A) eller bare i tunken (C). B er riktig uansett inngangsjustering, uansett midlertidige pushes (`pass_args`, resultater, vertskallets lagringer) og uansett rekursjon, og berører bare de to stedene som kaller ut. A og C ville endret hver sti som rører stakken. Eksterne kall har ingen stakkargumenter (høyst fem registerargumenter), så ingenting må kopieres mens stakken flyttes. `r10`-lagringen rundt kroken (D83) ligger utenfor justeringen: `push r10`, justert kall, `pop r10`.
+
+### Generert kode (hvert eksternt kall; før: `call r11`, 3 byte)
+```
+48 89 E0                 mov rax, rsp          ; det gamle rsp
+48 83 E4 F0              and rsp, -16
+48 83 EC 10              sub rsp, 16           ; plass til det gamle rsp, rsp forblir 16-justert
+48 89 84 24 00000000     mov [rsp], rax
+49 FF D3                 call r11
+48 8B A4 24 00000000     mov rsp, [rsp]        ; tilbake til det gamle rsp
+```
+30 byte i stedet for 3, fem instruksjoner mer. `rax` er fri her (et eksternt kall tar ikke argument i `rax`) og bærer resultatet ut. Ingen annen kode er endret. Ikke målt (D41).
+
+### Emulatoren
+`host_call` krever `(rsp før kallet) % 16 == 0`, feiler kjøringen ellers med en melding om feiljustering, og logger `rsp` per eksternt kall (`take_external_calls`). Valideringen er alltid på. Testene sjekker loggen en gang til selv, slik at de ikke er avhengige av at emulatorens egen feil fanger det.
+
+### Nye tester (`crates/varde-aot/tests/abi.rs`)
+- `external_calls_are_aligned_for_every_argument_count_and_entry_alignment`: 10 signaturer (0, 1, 6, 7 og 10 heltallsargumenter, 7 flyttall, blandet 9, 14 og 17 verdier), begge grensene, heltall og flyttall, og en vert som står rett og en som står 8 byte skjevt.
+- `aligned_calls_survive_internal_calls_with_stack_arguments`: en ytre funksjon videresender parameterne (også stakkargumentene) til en indre som kaller ut.
+- `aligned_calls_survive_indirect_calls`: `call_indirect` til en funksjon som kaller ut.
+- `nested_external_calls_in_a_recursion_are_all_aligned`: et eksternt kall på hvert nivå av en rekursjon (dybde 0–9).
+- `the_emulator_rejects_a_misaligned_external_call_on_its_own`: håndassemblert, uten generert kode.
+- Alle kjøringer sjekker i tillegg stakkbalanse ved retur, `rbx/rbp/r12–r14/r15` intakte (de eldre `r10`-testene fortsetter i `values_live_across_...`), og at minst ett eksternt kall faktisk ble sjekket.
+
+### Bruddsjekker (alle felt av navngitte tester)
+| Brudd | Resultat |
+|---|---|
+| Ingen justering ved vertskall | 6 tester feiler |
+| Ingen justering ved kroken | 5 feiler |
+| `and rsp, -16` fjernet | 6 feiler |
+| Gammelt `rsp` ikke gjenopprettet | 6 feiler (stakken forskyves) |
+| Justeringen fjernet **og** emulatorens egen feil slått av | 5 feiler, inkludert via den uavhengige loggsjekken; sondetesten for emulatoren feiler også |
+Før rettelsen feilet 7 av 9 abi-tester, 3 emu-tester og spesifikasjonskorpuset (grow).
+
+### Resultater (D84)
+`just check` exit 0. `just ci` exit 0 (ARM64-benchmark uendret: hash 1,26x, memory 1,32x, recursion 1,33x, mål 2x). `cargo test --release -p varde-aot`: 136 bestått, 0 feilet. `just slow` og `just selfhost` hver for seg exit 0.
+
+### Gjenstående usikkerhet
+1. Tindrs inngangskode er fortsatt ikke sett; verten kan fortsatt stå vilkårlig ved inngang, men det betyr ikke noe for eksterne kall lenger.
+2. Ingen x86-64-måling (D41). Kostnaden på fem instruksjoner per eksternt kall er ikke målt.
+3. Emulatoren sjekker bare `rsp`-justering, ikke flaggene eller `rax` for variadiske funksjoner; vertskallene er ikke variadiske.
+4. Bevist i emulatoren, ikke mot en ekte vert.

@@ -1115,7 +1115,7 @@ fn encode_inst(
             }
             asm.mov_rr(RSI, delta, false);
             asm.mov_rr(RDI, R15, true);
-            asm.call_reg(R11);
+            call_external(asm, R11);
             for r in SYSV_CLOBBERED_CALLEE_SAVED.iter().rev() {
                 asm.pop_r(*r);
             }
@@ -2098,6 +2098,28 @@ fn encode_call(
     Ok(())
 }
 
+/// Calls the external (System V) function whose address is in `target`, with
+/// `rsp` a multiple of 16 immediately before the `call` as the platform ABI
+/// requires (D84), and puts `rsp` back afterwards. Generated code does not keep
+/// its stack aligned (frames, saved registers and pushed arguments change it by
+/// multiples of 8, and the external entry says nothing about the host's
+/// alignment), so the alignment is made here, at the only places that need it.
+///
+/// The old `rsp` is stored in a slot of the aligned stack, which sits above the
+/// return address and so belongs to this frame, and is reloaded after the call.
+/// `rax` is free here (an external call takes no argument in it) and carries the
+/// callee's result out; the callee's arguments must already be in registers,
+/// because the stack moves.
+fn call_external(asm: &mut Asm, target: u8) {
+    debug_assert!(target != RAX && target != RSP);
+    asm.mov_rr(RAX, RSP, true);
+    asm.alu_imm8(4, RSP, -16, true); // and rsp, -16
+    asm.sub_rsp(16); // room for the old rsp, and `rsp` stays a multiple of 16
+    asm.store_mem(RAX, RSP, 0, true);
+    asm.call_reg(target);
+    asm.load_mem(RSP, RSP, 0, true);
+}
+
 /// An imported function: the instance goes in `rdi` and the arguments in the
 /// next registers, so a host written in Rust or C can be called directly. The
 /// table of host function addresses sits in instance word 6 (D51).
@@ -2132,7 +2154,7 @@ fn encode_host_call(
     asm.mov_rr(RDI, R15, true);
     asm.load_mem(R11, R15, HOST_TABLE, true);
     asm.load_mem(R11, R11, 8 * index as i32, true);
-    asm.call_reg(R11);
+    call_external(asm, R11);
     for r in saved.iter().rev() {
         asm.pop_r(*r);
     }
