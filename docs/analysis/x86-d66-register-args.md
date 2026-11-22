@@ -72,3 +72,26 @@ Alt bevises i emulatoren og i korpuset; ytelse kan ikke måles (D41).
 
 ## 7. Anbefaling
 Start med steg 1 (konvensjon uten nye flyktige registre) etter at spørsmål 5.1 er avklart. Det er en ren, bevisbar endring med liten risiko og fjerner stakkrundturen i kall. Steg 2 og 5 er separate beslutninger.
+
+## 8. Tillegg: den eksterne inngangs-ABI-en (undersøkt, ikke avgjort)
+**Funn i dette repoet (ingen kode endret):**
+- Tindr OS-kilden finnes ikke i arbeidsmappen. `~/Desktop/tindr-os` finnes ikke (repoet er flyttet, se `STATE.md`), og jeg har ikke lett utenfor mappen.
+- Ingen crate utenom `varde-aot` bruker `varde_aot` (`grep` over `crates/` og alle `Cargo.toml`). Det finnes altså ingen ikke-test kode som kaller inn i generert kode.
+- `docs/tindr-api.md` (linje 99) og `docs/FOR-TINDR.md` (0.4) beskriver bare **vertskall ut** av koden (`extern "C" fn(instans, a0..a4)`). Ingen av dem beskriver hvordan en eksport kalles **inn**.
+- Generert kode forutsetter instansen i `r15` (x86-64) og `x28` (ARM64), begge callee-saved i plattform-ABI-en. En vanlig `extern "C"`-kall inn i en eksport kan derfor ikke virke: noe må sette `r15`/`x28` og gjenopprette den etterpå. ARM64-trampolinen i `tests/support/aarch64.rs` gjør nøyaktig det (lagrer `x28`, laster instansen, legger argumentene i registre og på stakken, kaller). Det er testkode, ikke Tindrs.
+- Den eneste kjente x86-64-inngangen er emulatoren (`tests/support/emu.rs::run_registers`): argumenter på stakken, sentinel som returadresse, `r15` en stand-in.
+
+**Konklusjon:** Tindrs faktiske inngang er ukjent, men en wrapper/trampoline av noe slag *må* finnes, siden instansregisteret ikke kan settes av et rent `extern "C"`-kall. Om Tindrs wrapper legger argumenter på stakken eller i registre er ikke vist.
+
+**Hva som trengs fra Tindr (eksakt):** koden som laster en AOT-modul og kaller en eksport (`start`, `render`, `alloc`, `resume`, `ui_event`) på x86-64: (1) selve inngangstrampolinen/asm-stubben eller inline-asm som setter `r15`; (2) hvordan argumenter plasseres (push/registre) og hvordan returadressen/stakken justeres; (3) hvor `rsp`-grensen (instansord 2) settes; (4) hvordan et trap (instansord 3) leses etter retur.
+
+**Anbefalt design (uavhengig av svaret):** hold den nye registerkonvensjonen **intern** i Varde og la hver eksport få en generert **inngangstunk** med den *nåværende* stakkbaserte ABI-en utad:
+- Tunken er en liten funksjon per eksport (eller én per signatur): leser argumentene fra `[rsp+8+8i]`, flytter dem til `rdi, rsi, rdx, rcx, r8, r9` (+ stakk for mer enn seks), og kaller den interne funksjonen.
+- Utad endres ingenting: Tindrs wrapper, emulatoren og alle eksisterende tester er uendret og fungerer som regresjonsnett; `FOR-TINDR.md` trenger ingen ny linje om inngangen.
+- Interne kall går direkte til den interne inngangen, ikke via tunken, så gevinsten av registerargumenter beholdes. Kost: ett ekstra `call` per eksternt kall og noen få byte per eksport; ikke på varm sti.
+- Hvis Tindrs wrapper allerede bruker registre (SysV-lignende), kan tunken droppes og eksportene peke rett på den interne inngangen. Det er en senere forenkling, ikke noe som skal gjettes nå.
+- `Code.entries` må skille «ekstern» og «intern» inngang (to offset per eksport), ellers peker eksisterende drivere på feil adresse.
+
+**Testplan for tunken:** (a) alle emulatortester og korpuset kjører uendret gjennom ekstern inngang, (b) en ny test sjekker at ekstern og intern inngang gir likt resultat for 0–6 og >6 argumenter, blandet heltall/flyttall, og trap, (c) byte-mønster for tunken, (d) mutasjon: feil rekkefølge i tunken må felle en navngitt test.
+
+**Avgjørelse som venter på Oliver:** bekreft Tindrs inngang (filene over), eller godkjenn tunk-designet uten å vente. Steg 1 av D66 starter først etter ett av delene.
