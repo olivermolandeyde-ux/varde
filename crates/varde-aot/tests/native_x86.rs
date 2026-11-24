@@ -49,10 +49,28 @@ const PROT_READ: i32 = 1;
 const PROT_WRITE: i32 = 2;
 const PROT_EXEC: i32 = 4;
 const MAP_PRIVATE: i32 = 2;
-#[cfg(target_os = "macos")]
+#[cfg(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly"
+))]
 const MAP_ANON: i32 = 0x1000;
-#[cfg(not(target_os = "macos"))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
 const MAP_ANON: i32 = 0x20;
+#[cfg(not(any(
+    target_os = "macos",
+    target_os = "ios",
+    target_os = "freebsd",
+    target_os = "openbsd",
+    target_os = "netbsd",
+    target_os = "dragonfly",
+    target_os = "linux",
+    target_os = "android"
+)))]
+compile_error!("native_x86: MAP_ANON is not known for this operating system");
 
 /// Instance words the native host stubs write: calls, and calls whose stack was
 /// not aligned the way System V requires.

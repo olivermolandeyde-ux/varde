@@ -6,26 +6,14 @@
 //! hand-written trampoline that stages up to four arguments the same way the
 //! generated callers do, and passes the target in `x4`.
 
+#[path = "support/exec_mem.rs"]
+mod exec_mem;
+
 use std::ffi::c_void;
 
-unsafe extern "C" {
-    fn mmap(
-        addr: *mut c_void,
-        len: usize,
-        prot: i32,
-        flags: i32,
-        fd: i32,
-        offset: i64,
-    ) -> *mut c_void;
-    fn mprotect(addr: *mut c_void, len: usize, prot: i32) -> i32;
-    fn sys_icache_invalidate(start: *mut c_void, len: usize);
-}
-
-const PROT_READ: i32 = 1;
-const PROT_WRITE: i32 = 2;
-const PROT_EXEC: i32 = 4;
-const MAP_PRIVATE: i32 = 2;
-const MAP_ANON: i32 = 0x1000;
+use crate::exec_mem::{
+    MAP_ANON, MAP_PRIVATE, PROT_EXEC, PROT_READ, PROT_WRITE, flush_icache, mmap, mprotect,
+};
 
 /// The trampoline, one word per instruction. The platform hands it the four
 /// arguments in `x0`..`x3`, the target in `x4` and the instance in `x5`, which
@@ -101,7 +89,7 @@ impl Jit {
                 0,
                 "mprotect failed"
             );
-            sys_icache_invalidate(p, len);
+            flush_icache(p, len);
         }
         Jit {
             ptr: p as *mut u8,

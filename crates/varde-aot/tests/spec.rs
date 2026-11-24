@@ -19,6 +19,8 @@ mod aot_engine;
 #[path = "support/aarch64.rs"]
 #[allow(dead_code)] // only meaningful on an ARM64 machine.
 mod aarch64;
+#[path = "support/exec_mem.rs"]
+mod exec_mem;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};

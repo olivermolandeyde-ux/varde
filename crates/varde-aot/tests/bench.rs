@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 #[path = "support/aarch64.rs"]
 #[allow(dead_code)] // the benchmark uses a subset of the driver.
 mod aarch64;
+#[path = "support/exec_mem.rs"]
+mod exec_mem;
 #[path = "../../varde-wasm/tests/support/wast.rs"]
 mod wast;
 #[path = "../../varde-wasm/tests/support/wat.rs"]
