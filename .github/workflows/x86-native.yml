@@ -1,0 +1,28 @@
+name: Varde Native x86-64 Tests
+
+on:
+  push:
+    branches: [v10]
+  workflow_dispatch:
+
+jobs:
+  native-x86:
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: cde6bd3
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Verify architecture
+        run: |
+          uname -m
+          rustc -vV
+
+      - name: Run native x86-64 tests
+        run: cargo test -p varde-aot --test native_x86 -- --nocapture
+
