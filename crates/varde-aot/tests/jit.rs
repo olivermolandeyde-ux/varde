@@ -165,11 +165,12 @@ impl Drop for Jit {
     }
 }
 
-#[cfg(test)]
+// Both tests execute ARM64 code, so the module only exists on ARM64; on other
+// hosts it would be empty and its `use super::*` unused.
+#[cfg(all(test, target_arch = "aarch64"))]
 mod tests {
     use super::*;
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn executes_a_hand_written_function() {
         // mov x0, #42; ret
@@ -177,7 +178,6 @@ mod tests {
         assert_eq!(jit.call0(), 42);
     }
 
-    #[cfg(target_arch = "aarch64")]
     #[test]
     fn passes_arguments_through_the_trampoline() {
         // add x0, x0, x1; ret -- the trampoline hands the arguments over in the
