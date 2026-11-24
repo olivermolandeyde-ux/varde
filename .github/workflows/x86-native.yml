@@ -13,7 +13,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: cde6bd3
+          ref: v10
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
