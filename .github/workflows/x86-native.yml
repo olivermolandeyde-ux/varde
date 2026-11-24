@@ -1,5 +1,11 @@
 name: Varde Native x86-64 Tests
 
+# Runs on a genuine x86-64 Linux runner (GitHub-hosted ubuntu-24.04). The first
+# job steps are the native ABI harness (D85); the rest is the full regression
+# suite. `just ci` already runs `just check`, `just nostd`, the fuzz smoke test,
+# `just bench`, `just slow`, `just selfhost` and `just x86-static`, so those are
+# not repeated as separate steps.
+
 on:
   push:
     branches: [v10]
@@ -8,6 +14,10 @@ on:
 jobs:
   native-x86:
     runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
 
     steps:
       - name: Checkout
@@ -15,14 +25,61 @@ jobs:
         with:
           ref: v10
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      # The toolchain is pinned in rust-toolchain.toml; install exactly that one.
+      - name: Install Rust (pinned toolchain, components and targets)
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update \
+            -c rustfmt,clippy \
+            -t x86_64-unknown-none,aarch64-unknown-none,wasm32-wasip1
+          rustup default 1.99.1
+
+      # `just x86-static` needs clang (assembles the test stubs) and LLVM's
+      # objdump (decodes the generated code). Put an unversioned llvm-objdump
+      # on PATH, because the test looks for exactly that name first.
+      - name: Install clang and LLVM tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang llvm
+          bin=$(ls -d /usr/lib/llvm-*/bin | sort -V | tail -n 1)
+          echo "$bin" >> "$GITHUB_PATH"
+          "$bin/llvm-objdump" --version | head -n 3
+          clang --version | head -n 1
+
+      - name: Install just
+        uses: extractions/setup-just@v2
 
       - name: Verify architecture
         run: |
           uname -m
+          uname -s
           rustc -vV
+          just --version
+          test "$(uname -m)" = "x86_64"
+          test "$(uname -s)" = "Linux"
+          rustc -vV | grep -q '^host: x86_64-unknown-linux-gnu$'
 
       - name: Run native x86-64 tests
-        run: cargo test -p varde-aot --test native_x86 -- --nocapture
+        run: |
+          set -o pipefail
+          cargo test -p varde-aot --test native_x86 -- --nocapture 2>&1 | tee native.log
+          # All eight must have run natively: no ignored, none failed.
+          grep -q 'test result: ok. 8 passed; 0 failed; 0 ignored' native.log
 
+      - name: Release tests for varde-aot
+        run: cargo test --release -p varde-aot
+
+      # check (fmt, clippy, workspace tests), nostd builds, fuzz, bench, slow,
+      # selfhost and x86-static.
+      - name: just ci
+        run: just ci
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Checks executed on $(uname -m) $(uname -s)"
+            echo "- native x86-64 harness (cargo test -p varde-aot --test native_x86)"
+            echo "- cargo test --release -p varde-aot"
+            echo "- just ci = check, nostd, fuzz, bench, slow, selfhost, x86-static"
+            echo "Status of the steps above is shown per step; a step that did not run is not a pass."
+          } >> "$GITHUB_STEP_SUMMARY"
