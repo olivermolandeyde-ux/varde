@@ -293,6 +293,12 @@ Valg: **B + D**. Hver tabellplass får et fingeravtrykk av fangstoppsettet (`lay
 Følge: en endret closure-kropp i tilstand gir avslag og krever omstart, mens tekstendringer, layoutendringer utenfor closures, endrede hendelsesbehandlere og alle reloads uten closures virker. Fingeravtrykket er bundet til kompilatorversjonen, som er greit fordi sammenligningen skjer mellom to moduler fra samme kjørende kompilator. `transient` bygger på at `vis` ikke kan endre tilstand; en closure som lagres indirekte gjennom et funksjonskall er ikke dekket (se `docs/STUBS.md`).
 Første forsøk la tabellen i et data-segment. Det ble forkastet: heapstarten fastsettes under loweringen, før tabellen finnes, så tabellen havnet inne i heapen og ble overskrevet av første `alloc`. En custom section er build-metadata og kan ikke overskrives.
 
+## D95 – Langsiktig veikart V10–V15 og IDE-plan
+Oliver har bestemt rekkefølgen etter V9: V10 (self-hosting) først, så V11 (modent språk), V12 (utviklerverktøy), V13 (pakkeøkosystem), V14 (avanserte språkfunksjoner og Varde IDE 1.0) og V15 (klar for produksjon). IDE 1.0–4.0 er en egen plan. Begge står i `docs/ROADMAP.md` og `docs/IDE-ROADMAP.md`, på enkelt norsk.
+Vedtatt: rekkefølgen; V11 startes ikke før V10 er ferdig og verifisert; IDE-arbeid startes ikke før V14 og går aldri foran V10; push bare når Oliver ber om det.
+Ikke vedtatt: tekniske krav for V11–V15 og IDE-versjonene. De skrives i `docs/milestones/` før hvert arbeid starter. De åpne spørsmålene står samlet i `docs/ROADMAP.md`.
+`AGENTS.md` peker nå på `docs/ROADMAP.md` i loopen og har en egen del om dokumentasjon (§8).
+
 ## D94 – AST-invariant 8 (spenninneslutning) og dybdegrensen for verdityper
 Spørsmål S7 i `docs/milestones/v10.3.md`: ligger et barns spenn alltid innenfor forelderens i Rust-AST-en?
 Målt i V10.3.1 (`ast_child_spans_are_inside_parent_spans`): 0 unntak i 302 korpusfiler og 16 356 trær med til sammen 1 227 109 noder (korpuset pluss avkorting og sletting av ett token ved opptil 50 tokengrenser per fil).

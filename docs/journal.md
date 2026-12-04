@@ -889,3 +889,15 @@ test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 Ingen av driverne lekker minne (`live == 0`). `just ci` er grønn (exit 0, 5:00 totalt) med 300 000 fuzz-inndata, verste benchmark-kjerne 1,32x Rust, selvhosting og x86-dekoding (263 663 instruksjoner, ingen ugyldige). `just check` er grønn på 176,1 s. Den var 169,7 s før `ast_every_variant_is_dumped` ble lagt til, og 179,0 s etter V10.3.0. Testlisten (`cargo test --workspace -- --list`, også `--ignored`) gikk fra 489 til 510 navn, og ingen er fjernet. `cargo fmt --check` og `clippy -D warnings` er rene.
 
 **Gjenstår.** V10.3.2–V10.3.9. Varde-siden for feillisten (`ERRORS`/`ERR`) kommer med parseren (V10.3.6). Andre `mut`-kall på klassefelt enn de tre innebygde er ikke rettet (STUBS).
+
+## Dokumentasjon: veikart V10–V15 og IDE-plan (D95)
+**Hvorfor.** Oliver ba om at hele den langsiktige planen skal stå i repoet, på et språk alle kan forstå, slik at en ny agent eller utvikler kan fortsette uten tidligere samtaler.
+
+**Gjort.**
+- `docs/ROADMAP.md` er ny. Den beskriver V10–V15 med «hva, hvorfor, mål, ferdig når og etterpå» for hver milepæl, merker alt som vedtatt, planlagt mål eller åpent spørsmål, og har en ordliste og et dokumentkart.
+- `docs/IDE-ROADMAP.md` er ny og beskriver IDE 1.0–4.0.
+- `docs/STATE.md` er skrevet om, så den er lett å lese, med «Ny her?» øverst. Utdaterte linjer i «Husk» er rettet: hvor repoet ligger, at `origin` finnes, at x86-64 er kjørt nativt i 8 tester, og tiden for `just ci`.
+- `AGENTS.md` peker nå på ROADMAP i loopen. Den forbyr push uten at Oliver ber om det, og har fått §8 om dokumentasjon.
+- `README.md`, `docs/milestones/v10.md` (status og V10.3-trinn), §20 i `docs/milestones/v10.3.md` (S6, S7 og S12 er avgjort) og x86-linjen i `docs/STUBS.md` er oppdatert.
+
+Ingen kode er endret, og ingen tekniske krav for V11–V15 er funnet på.

@@ -74,16 +74,21 @@ app Teller {
 
 The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 [docs/journal.md](docs/journal.md) and the per-milestone
-[reports](docs/reports/).
+[reports](docs/reports/). The long-term plan (V10–V15) is in
+[docs/ROADMAP.md](docs/ROADMAP.md) and the IDE plan in
+[docs/IDE-ROADMAP.md](docs/IDE-ROADMAP.md), both in plain Norwegian.
 
 | Milestone | Content | State |
 |---|---|---|
 | V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done and tagged `v0`…`v9` (plus `v8.1`–`v8.5`) |
 | V10 | the compiler itself written in Varde (full self-hosting) | **in progress** on branch `v10` |
+| V11–V15 | mature language, developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); not started before V10 is done |
 
 V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): analysis
 (V10.0), foundation (V10.1a: byte I/O, compiler ABI, multi-file packages) and
-the lexer in Varde (V10.2) are delivered. The parser (V10.3) is not started.
+the lexer in Varde (V10.2) are delivered. The parser (V10.3) is in progress:
+the AST schema, dumpers and invariant checker (V10.3.1) are done and proven
+against the Rust parser; the parser itself is not written yet.
 The V10.1b gate ("a Varde-written compiler builds hello") is **not** met yet.
 Known gaps are listed in `docs/STATE.md` under *Blokkert*.
 
@@ -449,6 +454,6 @@ Varde er programmeringsspråket til operativsystemet Tindr: ett språk for apper
 (UI) og tjenester (backend), kompilert til WebAssembly. Kompilatoren er skrevet
 i Rust, og prosjektet har sin egen WASM-motor og sin egen AOT-kompilator til
 x86-64 og ARM64. Varde 1.0 er tagget `v9`; arbeidet med en kompilator skrevet i
-Varde selv (V10) pågår på grenen `v10` og er ikke ferdig. Nativ x86-64-kjøring
+Varde selv (V10) pågår på grenen `v10` og er ikke ferdig. Hele planen fra V10 til V15 står i `docs/ROADMAP.md`, og IDE-planen i `docs/IDE-ROADMAP.md`. Nativ x86-64-kjøring
 er verifisert på Linux (8 av 8 tester, GitHub Actions); ARM64 er den eneste
 arkitekturen som er tidtatt. Se `docs/STATE.md` og `docs/guide-no.md`.
