@@ -5,6 +5,7 @@ STATUS: CONTINUE
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
 - **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D94 i `docs/decisions.md`. Trinn 3.0 og 3.1 er ferdige. Neste er trinn 3.2. Selve parseren er ikke skrevet ennå.
 - **Sist gjort:**
+  - V10.3.2, første del: oraklene. `crates/varde-cli/tests/support/decimal.rs` (O2, IEEE-vektorer fra definisjonen med bare heltall, og O3, faste verdier) og `crates/varde-cli/tests/numbers_v10_3.rs`. O1 = O2 på 2 592 vektorer, O1 = O3 = O2 på 18 faste verdier, og Rust-lexerens feil er sortert etter start (S8). S8 og S9 er avgjort. Ingen Varde-kode ennå.
   - V10.3.1, commit `1755230`. Skjemalåsen er ført i D86 i `c611a61`.
   - **Varde-filene:** `compiler/ast.varde` er AST-skjemaet, en arena med typede id-er. `compiler/ast_dump.varde` er dumperen og bruker en løkke i stedet for rekursjon. `compiler/ast_check.varde` sjekker invariantene I1–I8.
   - **Testkoden** i `crates/varde-cli/tests/support/` har referansedumperen i Rust, generatoren, korpuset (302 kilder) og sammenligneren.
@@ -19,7 +20,7 @@ STATUS: CONTINUE
   - **Målt:** typede id-er koster 1,30x (S12).
   - **Kjøringer:** `just check` er grønn på 176,1 s, og `just ci` er grønn på 5:00. Testlisten gikk fra 489 til 510, og ingen test ble fjernet.
   - Detaljer og testutskrift står i `docs/journal.md` under «V10.3.1».
-- **Neste steg:** V10.3.2, tall og E0006 (planens §7, §12 og D88). Første konkrete oppgave er `tests/support/decimal.rs`, oraklene O2 og O3. O2 lager IEEE 754-vektorer fra definisjonen med bare heltall, og O3 er faste verdier. Etter det kommer `compiler/numbers.varde` (heltallsverdier og flyttall som bitmønster med `BigNat`, uten `Float`) og så tallpasset med E0006 i `parse_source` og `lex_range`-veien. Akseptansetestene står i planens §12 under V10.3.2.
+- **Neste steg:** V10.3.2, tall og E0006 (planens §7, §12 og D88). Orakelsiden er ferdig (se under). Neste konkrete oppgave er `compiler/numbers.varde`: heltallsverdien som `UInt64` fra skrivemåten (§7.5) og flyttall som IEEE 754-bitmønster med `BigNat` i base 2²⁴ og bare heltall (§7.3), uten `Float`. Den bevises med en Varde-driver mot O1, O2 og O3 (`numbers_int_values_match_rust`, `numbers_float_bits_match_rust`, `numbers_float_bits_match_construction_vectors`, `numbers_golden_ieee_vectors`, `numbers_cover_every_class` og `numbers_use_no_float`). Deretter kommer tallpasset med E0006 i `parse_source` og `lex_range`-veien.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

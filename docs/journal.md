@@ -901,3 +901,34 @@ Ingen av driverne lekker minne (`live == 0`). `just ci` er grønn (exit 0, 5:00 
 - `README.md`, `docs/milestones/v10.md` (status og V10.3-trinn), §20 i `docs/milestones/v10.3.md` (S6, S7 og S12 er avgjort) og x86-linjen i `docs/STUBS.md` er oppdatert.
 
 Ingen kode er endret, og ingen tekniske krav for V11–V15 er funnet på.
+
+## V10.3.2 (del 1) – Orakler for tallverdier
+**Hvorfor.** Varde-parseren skal regne bitmønsteret til hvert flyttall selv, med bare heltall (D88). For å bevise det trengs fasit som ikke er laget med samme metode. Planens §7.6 krever tre uavhengige orakler, og at de stemmer med hverandre før Varde sammenlignes med dem.
+
+**Gjort.**
+- `crates/varde-cli/tests/support/decimal.rs` inneholder to orakler:
+  - **O2** tar et bitmønster `b` og skriver fire tall: den eksakte desimalverdien, midtpunktet mot neste verdi, og to tall like over og like under midtpunktet. Den bruker bare heltall i base 10⁹. Forventet svar følger av avrundingsregelen (nærmeste verdi, og partall ved likhet).
+  - **O3** er en fast liste med kjente verdier.
+- `crates/varde-cli/tests/numbers_v10_3.rs` har tre tester:
+  - `decimal_oracle_matches_rust_std`: O1 = O2;
+  - `golden_values_match_both_oracles`: O1 = O3 = O2;
+  - `rust_lexer_errors_are_sorted_by_start`: avgjør S8.
+
+**Funn.** S9: Rusts `parse::<f64>` gir ∞ ved nøyaktig 2¹⁰²⁴ − 2⁹⁷⁰, slik IEEE krever. Midtpunktet mellom +0 og minste subnormal (2⁻¹⁰⁷⁵) blir +0. Den lengste literalen er 779 byte.
+
+**Bruddsjekker.** To feil ble satt inn i O2 med vilje, og testen fanget begge:
+- «velg alltid `b` ved likhet» feilet på midtpunktet ved `0x1`;
+- «over midtpunktet er lik midtpunktet» feilet på `Above` ved `0x0`.
+Fila ble tilbakestilt (`cmp` er lik).
+
+**Bevis.**
+```text
+running 3 tests
+18 golden values agree (O1 = O3 = O2)
+12327 lexer runs, 774 errors, all sorted by start
+2592 vectors agree (O1 = O2): {"Above": 648, "Below": 648, "Exact": 648, "Midpoint": 648}, 2 overflow, longest literal 779 bytes
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.14s
+```
+`cargo fmt --check` og `clippy -D warnings` er rene.
+
+**Gjenstår.** `compiler/numbers.varde` og Varde-testene mot O1–O3, så tallpasset med E0006.
