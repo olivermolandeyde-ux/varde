@@ -21,7 +21,11 @@ STATUS: CONTINUE
     - Ny `just parser-slow` er lagt til i `just ci`.
     - `just check` er grønn på 4:10; testbinærene bruker 218 s, nær grensen på 240 s i planens §13.
     - V10.3.1 (`1755230`) og veikartet (`a8190cc`) ligger i journalen.
-- **Neste steg:** V10.3.3, parserkjerne, katalog og `lex_range` (planens §12).
+- **Neste steg:**
+  - **Først, før V10.3.3:**
+    1. Kjør `just ci` på nytt med strøm tilkoblet. Den ble ikke fullført for `6c59005`, fordi maskinen var strupet på 4 % batteri, og `cargo test --workspace` gikk over 300 s.
+    2. Gjør `just check` robust etter planens §13. `numbers_varde` bruker 75 s, mest på lexer-med-verdier over hele korpuset. Flytt den fulle korpusdelen til `#[ignore]` i `just parser-slow`, og behold en fast delmengde i `just check`: tallfilene, feilgrensetilfellene, `tests/parse/err` og de syntetiske kildene. Før målingene i en D-beslutning.
+  - **Deretter:** V10.3.3, parserkjerne, katalog og `lex_range` (planens §12).
   - Første konkrete oppgave er `lex_range(source, start, end, norwegian)` i `compiler/lexer.varde` med starttilstanden fra D90. Den bruker `float_values` (D96) og bevises med `lex_range_matches_rust`.
   - Så kommer:
     - E0100–E0128 i `compiler/diagnostics.varde` (`diagnostic_catalogue_matches_rust_catalogue`);
