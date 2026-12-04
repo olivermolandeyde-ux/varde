@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A7 (V10.3.0): closures that mutate `self` of a class, nested
+// three levels deep with `defer`, on the normal path and when an error is
+// thrown from the innermost level (the shape of `nested`/`with`/`list`).
+enum Feil: Error {
+    stopp(Int)
+}
+
+class Samler {
+    var ut: [String] = []
+    var nivå: Int = 0
+
+    fn inni<T>(navn: String, f: () throws -> T) throws -> T {
+        nivå += 1
+        ut.leggTil("inn \(navn) \(nivå)")
+        defer {
+            ut.leggTil("ut \(navn) \(nivå)")
+            nivå -= 1
+        }
+        return try f()
+    }
+
+    fn liste<T>(antall: Int, f: (Int) throws -> T) throws -> [T] {
+        var xs: [T] = []
+        var i = 0
+        while i < antall {
+            xs.leggTil(try f(i))
+            i += 1
+        }
+        return xs
+    }
+
+    fn kjør(stopp: Int) throws -> [Int] {
+        try inni(navn: "a") {
+            try self.inni(navn: "b") {
+                try self.liste(antall: 3) { i in
+                    try self.inni(navn: "c\(i)") {
+                        if i == stopp {
+                            throw Feil.stopp(i)
+                        }
+                        i * 10
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn main() {
+    let s = Samler()
+    do {
+        let xs = try s.kjør(stopp: 99)
+        print("ok \(xs.antall) \(xs[0]) \(xs[1]) \(xs[2]) nivå \(s.nivå)")
+    } catch {
+        print("uventet")
+    }
+    print("\(s.ut.antall)")
+    s.ut.fjernAlle()
+    do {
+        let xs = try s.kjør(stopp: 1)
+        print("uventet \(xs.antall)")
+    } catch .stopp(n) {
+        print("stopp \(n) nivå \(s.nivå)")
+    } catch {
+        print("uventet")
+    }
+    for linje in s.ut {
+        print(linje)
+    }
+}

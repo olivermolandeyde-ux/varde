@@ -801,3 +801,26 @@ Emulatoren sjekker nå selv at `rsp` er et multiplum av 16 før hvert kall ut av
 ## x86-64: nativ kjøring undersøkt (D85)
 Maskinen er en Apple M5 (arm64). Ingen vei til nativ x86-64: Rosetta er ikke installert (og kan ikke installeres uten administrator), ingen x86-mål, ingen Docker/qemu, ingen CI. Derfor: bygd et nativt testverktøy (trampoline og vertsfunksjoner som maskinkode assemblert av LLVM, 8 tester som vises som ignorert her) og et statisk lag der LLVM dekoder alt vi genererer (263 663 instruksjoner, ingen ugyldige; 243 justerte eksterne kall; 118 indirekte). Bruddsjekker: uten justering feiler kallsjekken, en ugyldig byte feiler dekodingen, og en endret stubbkilde feiler byte-sammenligningen. Ingenting er kjørt nativt. Se `docs/reports/x86-native.md`.
 
+
+## V10.3.0 – Grunnlinje, beslutninger og stage0-prober (D86–D91)
+**Hvorfor.** Planen for V10.3 (`docs/milestones/v10.3.md`, revisjon 2) er godkjent av Oliver. Første delsteg skal gjøre om antakelsene om stage0 til tester før parserkoden skrives, og skrive ned beslutningene.
+
+**Gjort.** D86 (arena med typede id-er), D87 (`throws`), D88 (tallverdier med bare heltall, bitmønster i AST-en), D89 (streng differensial), D90 (`lex_range`) og D91 (`Float(String)`/`UInt64(String)` rettes ikke i V10.3, svar på S1) står i `docs/decisions.md`. 22 små programmer i `tests/stage0/` kjøres av `crates/varde-cli/tests/stage0_v10_3.rs` (25 tester) på `varde-wasm` via mock-verten. Programmer som skal trappe, har en `// expect-trap:`-linje; de andre må frigjøre alt (`live == 0`). Fuel-målingene bruker en egen loggvert og leser instansens drivstoff. Ingen parserkode.
+
+**Funn.** Alle B-egenskapene og A1–A11 holder. Nye tall: vanlig rekursjon 9 998/9 999 nivåer, rekursiv opprydding av enumverdier 4 998/4 999, og parserens hjelpekjede `dyp → nested → closure → with → closure` fem rammer per nivå (1 998/1 999). Ett closure-kall er én ramme. En arena med høyde 100 000 og typede id-er frigjøres flatt. `Float(String)` gir feil siste bit også for korte tekster (`"1e-10"`, `"5.2199351819093e1"`, `f64::MAX`), ikke bare lange som STUBS sa. `UInt64(String)` gir `nil` fra 2⁶³. Ordbokoppslag: 4x oppføringer gir 3,76x instruksjoner. `leggTil`: 2x tillegg gir 2,00x. En generert pakke på 12 filer og 8 016 linjer kompileres på 0,32 s. Tolken gjør 16,8 millioner instruksjoner/s i debug (A12 er målt, ikke avgjort). STUBS-linjen om «500–1000 nivåer» var utdatert og er rettet.
+
+**Bruddsjekker.** En endret `.expected` (5050 → 5051), `call_depth_limit_ok` flyttet til 9 999, `recursive_drop_limit_trap` flyttet til 4 998 og en bevisst lekkasje (klasse som peker på seg selv) gir hver sin røde test. Alt ble tilbakestilt.
+
+**Bevis.**
+```text
+running 25 tests
+...
+large package: 8016 lines in 12 files compiled in 0.32 s, 342550 bytes of wasm
+append: 20 000 cost 6366699, 40 000 cost 12730035, ratio 2.00
+dictionary: 400 lookups cost 2266533 (100 entries) and 8514498 (400 entries), ratio 3.76
+throughput: 174490980 instructions in 10.39 s = 16.8 million/s (debug build)
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.40s
+```
+`just check`: grønn, 166,7 s før og 179,0 s etter (stage0-binæren 10,6 s; grensen er 300 s). `just ci`: grønn, 296,8 s, med fuzz (300 000 inndata), benchmark (verste kjerne 1,33x Rust), langsomme tester, selvhosting og x86-dekoding. Testlisten (`cargo test --workspace -- --list`, også `--ignored`) gikk fra 464 til 489 navn; ingen fjernet. `cargo fmt --check`, `clippy -D warnings` og `varde fmt --check tests/stage0/*.varde` er rene.
+
+**Gjenstår.** V10.3.1–V10.3.9. A12 (om differensialen holder tidsbudsjettet) avgjøres først med parseren (S3). Probene er ikke lagt til `varde fmt --check` i `just check` (`justfile` er ikke endret i 3.0).

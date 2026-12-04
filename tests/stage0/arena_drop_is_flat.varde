@@ -1,0 +1,68 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe for D86 (V10.3.0): an arena tree 100 000 levels high, with
+// typed ids and nested enum payloads shaped like the planned AST, is walked
+// iteratively and released without a trap. The same height as a recursive
+// enum traps at 4 999 (recursive_drop_limit_trap.varde).
+struct Span {
+    var start: Int
+    var end: Int
+}
+
+struct ExprId {
+    var node: Int
+}
+
+enum ExprKind {
+    intLit(value: UInt64)
+    binary(op: Int, left: ExprId, right: ExprId)
+    paren(inner: ExprId)
+}
+
+enum NodeKind {
+    exprNode(ExprKind)
+    blockNode(stmts: [ExprId])
+}
+
+struct Node {
+    var span: Span
+    var kind: NodeKind
+}
+
+struct Ast {
+    var nodes: [Node]
+    var root: ExprId?
+}
+
+fn barn(kind: NodeKind) -> ExprId? {
+    match kind {
+        .exprNode(.binary(_, left, _)) => left
+        .exprNode(.paren(inner)) => inner
+        .exprNode(.intLit(_)) => nil
+        .blockNode(_) => nil
+    }
+}
+
+fn main() {
+    var ast = Ast(nodes: [], root: nil)
+    ast.nodes.leggTil(Node(span: Span(start: 0, end: 1), kind: NodeKind.exprNode(ExprKind.intLit(value: 1))))
+    var i = 1
+    while i < 100000 {
+        let kind = if i % 2 == 0 {
+            ExprKind.binary(op: 1, left: ExprId(node: i - 1), right: ExprId(node: 0))
+        } else {
+            ExprKind.paren(inner: ExprId(node: i - 1))
+        }
+        ast.nodes.leggTil(Node(span: Span(start: 0, end: i + 1), kind: NodeKind.exprNode(kind)))
+        i += 1
+    }
+    ast.root = ExprId(node: i - 1)
+    var høyde = 0
+    var neste: ExprId? = ast.root
+    while let id = neste {
+        høyde += 1
+        neste = barn(kind: ast.nodes[id.node].kind)
+    }
+    print("noder \(ast.nodes.antall) høyde \(høyde)")
+    ast = Ast(nodes: [], root: nil)
+    print("frigjort \(ast.nodes.antall)")
+}

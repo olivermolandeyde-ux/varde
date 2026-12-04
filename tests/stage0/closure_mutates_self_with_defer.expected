@@ -1,0 +1,11 @@
+ok 3 0 10 20 nivå 0
+10
+stopp 1 nivå 0
+inn a 1
+inn b 2
+inn c0 3
+ut c0 3
+inn c1 3
+ut c1 3
+ut b 2
+ut a 1

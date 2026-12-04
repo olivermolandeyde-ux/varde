@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A1 (V10.3.0): an array of 100 000 structs, each holding a
+// string and an array, is built and released without deep recursion and
+// without leaks (the runner checks that no object is alive after `main`).
+struct Post {
+    var start: Int
+    var navn: String
+    var barn: [Int]
+}
+
+fn main() {
+    var xs: [Post] = []
+    var i = 0
+    while i < 100000 {
+        xs.leggTil(Post(start: i, navn: "n\(i)", barn: [i, i + 1]))
+        i += 1
+    }
+    print("\(xs.antall) \(xs[99999].navn) \(xs[99999].barn[1])")
+    xs = []
+    print("frigjort \(xs.antall)")
+}

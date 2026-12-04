@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A2 (V10.3.0): `UInt64` arithmetic, comparison, shifts and bit
+// operations are exact over the whole range, also above 2^63 (needed for
+// integer literal values and float bits, D88). Results are compared with
+// literals, so this probe does not depend on printing (see
+// uint64_prints_full_range.varde).
+fn sjekk(navn: String, ok: Bool) {
+    if !ok {
+        print("FEIL \(navn)")
+    }
+}
+
+fn main() {
+    let max: UInt64 = 18446744073709551615
+    let topp: UInt64 = 9223372036854775808
+    let under: UInt64 = 9223372036854775807
+    let en: UInt64 = 1
+    sjekk(navn: "sammenligning", ok: topp > under && max > topp && !(under > topp))
+    sjekk(navn: "pluss", ok: under + en == topp)
+    sjekk(navn: "minus", ok: max - topp == under)
+    sjekk(navn: "gange", ok: UInt64(4294967295) * UInt64(4294967297) == max)
+    sjekk(navn: "dele", ok: max / 16 == 1152921504606846975)
+    sjekk(navn: "rest", ok: max % 16 == 15)
+    sjekk(navn: "dele stor", ok: max / topp == 1 && max % topp == under)
+    sjekk(navn: "venstreskift", ok: en << 63 == topp)
+    sjekk(navn: "høyreskift", ok: max >> 60 == 15 && topp >> 63 == 1)
+    sjekk(navn: "og", ok: max & 4503599627370495 == 4503599627370495)
+    sjekk(navn: "eller", ok: topp | 1 == 9223372036854775809)
+    sjekk(navn: "xor", ok: max ^ topp == under)
+    var akk: UInt64 = 0
+    var i = 0
+    while i < 19 {
+        akk = akk * 10 + 9
+        i += 1
+    }
+    sjekk(navn: "sifferløkke", ok: akk == 9999999999999999999)
+    print("ferdig")
+}

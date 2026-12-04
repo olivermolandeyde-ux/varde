@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B8 (V10.3.0), a known gap (D91): `UInt64(String)` only covers
+// the `Int` range and gives `nil` above 2^63 - 1. The Varde parser computes
+// integer values itself (D88). If this probe changes, update STUBS and D91.
+fn tekst(x: UInt64?) -> String {
+    if let v = x {
+        "\(v)"
+    } else {
+        "nil"
+    }
+}
+
+fn main() {
+    print(tekst(x: UInt64("0")))
+    print(tekst(x: UInt64("9223372036854775807")))
+    print(tekst(x: UInt64("9223372036854775808")))
+    print(tekst(x: UInt64("18446744073709551615")))
+}

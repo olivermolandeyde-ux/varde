@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B2 (V10.3.0): a struct and an enum that hold an array of
+// themselves.
+struct Mappe {
+    var navn: String
+    var barn: [Mappe]
+}
+
+enum Verdi {
+    tall(Int)
+    liste([Verdi])
+}
+
+fn antall(m: Mappe) -> Int {
+    var n = 1
+    for b in m.barn {
+        n += antall(b)
+    }
+    n
+}
+
+fn sumListe(xs: [Verdi]) -> Int {
+    var s = 0
+    for x in xs {
+        s += sum(x)
+    }
+    s
+}
+
+fn sum(v: Verdi) -> Int {
+    match v {
+        .tall(n) => n
+        .liste(xs) => sumListe(xs)
+    }
+}
+
+fn main() {
+    let blad = Mappe(navn: "c", barn: [])
+    let midt = Mappe(navn: "b", barn: [blad, blad])
+    let rot = Mappe(navn: "a", barn: [midt, blad, midt])
+    print("\(antall(rot)) \(rot.barn[0].barn[1].navn)")
+    let v = Verdi.liste([Verdi.tall(1), Verdi.liste([Verdi.tall(2), Verdi.tall(3)]), Verdi.liste([])])
+    print("\(sum(v))")
+}

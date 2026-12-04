@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A3 (V10.3.0): interpolation prints `UInt64` values above 2^63
+// as unsigned decimals (the AST dumper prints integer literal values).
+fn main() {
+    let a: UInt64 = 0
+    let b: UInt64 = 9223372036854775807
+    let c: UInt64 = 9223372036854775808
+    let d: UInt64 = 18446744073709551615
+    let e: UInt64 = 4607182418800017408
+    print("\(a) \(b)")
+    print("\(c)")
+    print("\(d)")
+    print("\(e) \(d - 1)")
+}

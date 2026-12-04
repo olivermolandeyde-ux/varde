@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A11 (V10.3.0): a struct carried in a thrown enum case
+// (`ParseFailure.failed(ParseError)`, D87) is taken out whole by
+// `catch .failed(e)`, including an array and an optional struct field.
+struct Forslag {
+    var start: Int
+    var slutt: Int
+    var erstatning: String
+}
+
+struct ParseError {
+    var code: String
+    var start: Int
+    var end: Int
+    var args: [String]
+    var suggestion: Forslag?
+}
+
+enum ParseFailure: Error {
+    failed(ParseError)
+}
+
+fn sjekk(n: Int) throws -> Int {
+    if n > 2 {
+        let f = Forslag(start: n, slutt: n, erstatning: ")")
+        throw ParseFailure.failed(ParseError(code: "E0100", start: n, end: n + 1, args: ["',' or ')'", "x\(n)"], suggestion: f))
+    }
+    if n > 1 {
+        throw ParseFailure.failed(ParseError(code: "E0108", start: n, end: n, args: [], suggestion: nil))
+    }
+    n
+}
+
+fn forslagTekst(e: ParseError) -> String {
+    if let s = e.suggestion {
+        "\(s.start)..\(s.slutt):\(s.erstatning)"
+    } else {
+        "-"
+    }
+}
+
+fn main() {
+    var feil: [ParseError] = []
+    var i = 0
+    while i < 5 {
+        do {
+            let v = try sjekk(n: i)
+            print("ok \(v)")
+        } catch .failed(e) {
+            feil.leggTil(e)
+        } catch {
+            print("uventet")
+        }
+        i += 1
+    }
+    for e in feil {
+        var args = ""
+        for a in e.args {
+            args += "[\(a)]"
+        }
+        print("\(e.code) \(e.start)..\(e.end) \(e.args.antall)\(args) \(forslagTekst(e: e))")
+    }
+}

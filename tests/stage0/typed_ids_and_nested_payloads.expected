@@ -1,0 +1,10 @@
+0 0..1 int 18446744073709551615
+1 0..2 neg #0
+2 3..6 type Int@3 args 0
+3 3..7 optional #2
+4 8..30 call #1 args 2 x:#1 _:#0  trailing 1 ret 3 body #1
+5 8..31 call #4 args 0  trailing -
+6 8..40 cast #5 as #3 true
+7 0..41 not #6
+attrs 3 4 builtin
+ids 3 3 2

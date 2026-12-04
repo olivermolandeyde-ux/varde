@@ -1,0 +1,106 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A6 (V10.3.0): `match` on `String` with 75 arms (every
+// keyword and Norwegian alias of the Rust lexer) maps each word to its own
+// number and everything else to the wildcard; the parser compares symbols
+// this way (plan section 4.2).
+fn nummer(ord: String) -> Int {
+    match ord {
+        "as" => 1
+        "async" => 2
+        "asynk" => 3
+        "await" => 4
+        "blocking" => 5
+        "blokkerende" => 6
+        "break" => 7
+        "bryt" => 8
+        "catch" => 9
+        "class" => 10
+        "comptime" => 11
+        "const" => 12
+        "continue" => 13
+        "defer" => 14
+        "do" => 15
+        "ellers" => 16
+        "else" => 17
+        "endrer" => 18
+        "enum" => 19
+        "er" => 20
+        "extend" => 21
+        "false" => 22
+        "fang" => 23
+        "fn" => 24
+        "for" => 25
+        "fortsett" => 26
+        "funksjon" => 27
+        "gjør" => 28
+        "guard" => 29
+        "hvis" => 30
+        "if" => 31
+        "import" => 32
+        "importer" => 33
+        "in" => 34
+        "ingen" => 35
+        "is" => 36
+        "kast" => 37
+        "kaster" => 38
+        "klasse" => 39
+        "konstant" => 40
+        "la" => 41
+        "let" => 42
+        "match" => 43
+        "mens" => 44
+        "mut" => 45
+        "nil" => 46
+        "offentlig" => 47
+        "protocol" => 48
+        "protokoll" => 49
+        "prøv" => 50
+        "pub" => 51
+        "return" => 52
+        "returner" => 53
+        "sann" => 54
+        "self" => 55
+        "selv" => 56
+        "som" => 57
+        "static" => 58
+        "statisk" => 59
+        "struct" => 60
+        "struktur" => 61
+        "svak" => 62
+        "throw" => 63
+        "throws" => 64
+        "true" => 65
+        "try" => 66
+        "usann" => 67
+        "utsett" => 68
+        "utvid" => 69
+        "var" => 70
+        "velg" => 71
+        "vent" => 72
+        "vokt" => 73
+        "weak" => 74
+        "while" => 75
+        _ => 0
+    }
+}
+
+fn main() {
+    let ord = ["as", "async", "asynk", "await", "blocking", "blokkerende", "break", "bryt", "catch", "class", "comptime", "const", "continue", "defer", "do", "ellers", "else", "endrer", "enum", "er", "extend", "false", "fang", "fn", "for", "fortsett", "funksjon", "gjør", "guard", "hvis", "if", "import", "importer", "in", "ingen", "is", "kast", "kaster", "klasse", "konstant", "la", "let", "match", "mens", "mut", "nil", "offentlig", "protocol", "protokoll", "prøv", "pub", "return", "returner", "sann", "self", "selv", "som", "static", "statisk", "struct", "struktur", "svak", "throw", "throws", "true", "try", "usann", "utsett", "utvid", "var", "velg", "vent", "vokt", "weak", "while"]
+    let andre = ["", "f", "fns", "Fn", "ifx", "å", "ællers", "matc", "while_", "=>"]
+    var riktige = 0
+    var i = 0
+    while i < ord.antall {
+        if nummer(ord: ord[i]) == i + 1 {
+            riktige += 1
+        }
+        i += 1
+    }
+    var nuller = 0
+    for a in andre {
+        if nummer(ord: a) == 0 {
+            nuller += 1
+        }
+    }
+    print("\(riktige) av \(ord.antall), \(nuller) av \(andre.antall)")
+    print("\(nummer(ord: "fn")) \(nummer(ord: "gjør")) \(nummer(ord: "while"))")
+}

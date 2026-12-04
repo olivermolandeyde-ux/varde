@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B5 (V10.3.0): `varde-wasm` has MAX_FRAMES = 10_000
+// (crates/varde-wasm/src/interp.rs). Plain recursion reaches 9 998 levels;
+// 9 999 is a clean trap, not a host crash. Changes only with a D decision.
+fn dyp(n: Int) -> Int {
+    if n == 0 { return 0 }
+    return 1 + dyp(n - 1)
+}
+
+fn main() {
+    print("start")
+    print("\(dyp(9998))")
+}

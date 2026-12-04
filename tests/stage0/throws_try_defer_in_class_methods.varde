@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B3 (V10.3.0): the shape of the Rust parser's `nested`, `with`
+// and `measured` helpers, written with `throws`, `try`, `defer` and generic
+// throwing closures in class methods. State must be restored on both the
+// normal and the error path, and `measured` must return the inner height
+// while restoring the outer one (Rust: `parser.rs:1373`).
+enum ParseFailure: Error {
+    failed(code: String, start: Int)
+}
+
+class Parser {
+    var depth: Int = 0
+    var ctx: Int = 0
+    var height: Int = 0
+
+    fn nested<T>(f: () throws -> T) throws -> T {
+        if depth >= 4 {
+            throw ParseFailure.failed(code: "E0119", start: depth)
+        }
+        depth += 1
+        defer { depth -= 1 }
+        return try f()
+    }
+
+    fn with<T>(c: Int, f: () throws -> T) throws -> T {
+        let old = ctx
+        ctx = c
+        defer { ctx = old }
+        return try f()
+    }
+
+    fn measured<T>(f: () throws -> T) throws -> (T, Int) {
+        let outer = height
+        height = 0
+        defer { height = outer }
+        let result = try f()
+        return (result, height)
+    }
+
+    fn dyp(n: Int) throws -> Int {
+        return try nested {
+            try self.with(c: n + 10) {
+                if n == 0 { 0 } else { 1 + (try self.dyp(n: n - 1)) }
+            }
+        }
+    }
+}
+
+fn main() {
+    let p = Parser()
+    do {
+        let d = try p.dyp(n: 3)
+        print("dyp 3 = \(d), depth \(p.depth), ctx \(p.ctx)")
+    } catch .failed(code, start) {
+        print("uventet \(code) \(start)")
+    } catch {
+        print("uventet")
+    }
+    do {
+        let d = try p.dyp(n: 10)
+        print("uventet \(d)")
+    } catch .failed(code, start) {
+        print("feil \(code) ved \(start), depth \(p.depth), ctx \(p.ctx)")
+    } catch {
+        print("uventet")
+    }
+    p.height = 7
+    do {
+        let (v, built) = try p.measured {
+            p.height = 3
+            42
+        }
+        print("målt \(v) \(built) ytre \(p.height)")
+    } catch {
+        print("uventet")
+    }
+    do {
+        let (v, built) = try p.measured {
+            p.height = 5
+            try p.dyp(n: 9)
+        }
+        print("uventet \(v) \(built)")
+    } catch .failed(code, start) {
+        print("målt feil \(code) \(start) ytre \(p.height) depth \(p.depth)")
+    } catch {
+        print("uventet")
+    }
+}

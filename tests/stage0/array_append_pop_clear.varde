@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B11 (V10.3.0): `leggTil`, `fjernSiste` and `fjernAlle`, the
+// array operations the arena rollback uses (plan section 5.6). There is no
+// `truncate`; rollback pops one node at a time.
+struct Node {
+    var start: Int
+    var navn: String
+}
+
+fn rullTilbake(nodes: [Node], merke: Int) -> [Node] {
+    var xs = nodes
+    while xs.antall > merke {
+        xs.fjernSiste()
+    }
+    xs
+}
+
+fn main() {
+    var nodes: [Node] = []
+    var i = 0
+    while i < 10 {
+        nodes.leggTil(Node(start: i, navn: "n\(i)"))
+        i += 1
+    }
+    let merke = 4
+    let tilbake = rullTilbake(nodes: nodes, merke: merke)
+    print("\(nodes.antall) \(tilbake.antall) \(tilbake[3].navn)")
+    let siste = nodes.fjernSiste()
+    print("\(siste?.navn ?? "-") \(nodes.antall)")
+    nodes.fjernAlle()
+    print("\(nodes.antall) \(nodes.erTom)")
+    let ingen = nodes.fjernSiste()
+    print("\(ingen?.navn ?? "-")")
+}

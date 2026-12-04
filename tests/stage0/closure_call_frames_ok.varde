@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A8 (V10.3.0): one level of the Rust parser's helper chain
+// (`dyp` -> `nested` -> closure -> `with` -> closure) costs five interpreter
+// frames, so 1 998 levels fit in MAX_FRAMES = 10 000 and 1 999 trap. Each
+// closure call is one frame. Input to the stack budget in the V10.3 plan
+// (section 10.3). Changes only with a D decision.
+enum ParseFailure: Error {
+    failed(code: String)
+}
+
+class Parser {
+    var depth: Int = 0
+    var ctx: Int = 0
+
+    fn nested<T>(f: () throws -> T) throws -> T {
+        depth += 1
+        defer { depth -= 1 }
+        return try f()
+    }
+
+    fn with<T>(c: Int, f: () throws -> T) throws -> T {
+        let old = ctx
+        ctx = c
+        defer { ctx = old }
+        return try f()
+    }
+
+    fn dyp(n: Int) throws -> Int {
+        return try nested {
+            try self.with(c: n) {
+                if n == 0 { 0 } else { 1 + (try self.dyp(n: n - 1)) }
+            }
+        }
+    }
+}
+
+fn main() {
+    print("start")
+    let p = Parser()
+    do {
+        print("\(try p.dyp(n: 1998)) depth \(p.depth)")
+    } catch {
+        print("feil")
+    }
+}

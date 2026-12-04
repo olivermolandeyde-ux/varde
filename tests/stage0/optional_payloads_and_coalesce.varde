@@ -1,0 +1,34 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B4 (V10.3.0): optional and array payloads in enums, bindings in
+// `match`, `??` and `fjernSiste()`.
+enum Slag {
+    a(x: Int, y: Int?, z: [Int])
+    b(s: String, o: Int?)
+    c
+}
+
+struct Post {
+    var start: Int
+    var slutt: Int
+    var slag: Slag
+}
+
+fn main() {
+    var poster: [Post] = []
+    poster.leggTil(Post(start: 0, slutt: 1, slag: Slag.a(x: 1, y: nil, z: [1, 2])))
+    poster.leggTil(Post(start: 1, slutt: 2, slag: Slag.b(s: "x", o: 5)))
+    poster.leggTil(Post(start: 2, slutt: 3, slag: Slag.c))
+    poster.leggTil(Post(start: 3, slutt: 4, slag: Slag.a(x: 7, y: 8, z: [])))
+    for p in poster {
+        match p.slag {
+            .a(x, y, z) => print("a \(x) \(y ?? -1) \(z.antall) \(p.start)..\(p.slutt)")
+            .b(s, o) => print("b \(s) \(o ?? -1)")
+            .c => print("c")
+        }
+    }
+    let siste = poster.fjernSiste()
+    print("\(poster.antall) \(siste?.start ?? -1)")
+    var tom: [Post] = []
+    let ingen = tom.fjernSiste()
+    print("\(ingen?.start ?? -1) \(tom.antall)")
+}

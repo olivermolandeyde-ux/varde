@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B9 (V10.3.0): converting between `Float` and `UInt64` converts
+// the value, not the bit pattern; there is no bit conversion (the runner also
+// checks the prelude). This is why the AST carries float bits computed with
+// integers (D88).
+fn main() {
+    let x = 1.5
+    let n = UInt64(x)
+    print("\(n == 1)")
+    let bits: UInt64 = 4607182418800017408
+    let f = Float(bits)
+    print("\(f == 1.0) \(f > 4.6e18)")
+}

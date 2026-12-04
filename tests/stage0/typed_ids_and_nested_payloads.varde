@@ -1,0 +1,131 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe A4 and A5 (V10.3.0): one-field structs used as typed ids in
+// arrays, fields, optional fields and enum payloads; nested enums in payloads
+// matched with nested patterns; optional structs; arrays of arrays. These are
+// the shapes of the planned AST schema (plan section 5.3).
+struct Span {
+    var start: Int
+    var end: Int
+}
+
+struct ExprId {
+    var node: Int
+}
+
+struct TypeId {
+    var node: Int
+}
+
+struct Ident {
+    var name: String
+    var span: Span
+}
+
+struct Arg {
+    var name: Ident?
+    var value: ExprId
+}
+
+struct Closure {
+    var params: [Ident]
+    var ret: TypeId?
+    var body: ExprId
+}
+
+struct Attr {
+    var name: Ident
+    var args: [Arg]
+}
+
+enum UnOp {
+    neg
+    not
+}
+
+enum ExprKind {
+    intLit(value: UInt64)
+    unary(op: UnOp, operand: ExprId)
+    call(callee: ExprId, args: [Arg], trailing: Closure?)
+    cast(expr: ExprId, ty: TypeId, optional: Bool)
+}
+
+enum TypeExpr {
+    namedType(path: [Ident], args: [TypeId])
+    optionalType(inner: TypeId)
+}
+
+enum NodeKind {
+    exprNode(ExprKind)
+    typeNode(TypeExpr)
+}
+
+struct Node {
+    var span: Span
+    var kind: NodeKind
+}
+
+fn ident(name: String, start: Int) -> Ident {
+    Ident(name: name, span: Span(start: start, end: start + name.antall))
+}
+
+fn beskriv(node: Node) -> String {
+    match node.kind {
+        .exprNode(.intLit(value)) => "int \(value)"
+        .exprNode(.unary(.neg, operand)) => "neg #\(operand.node)"
+        .exprNode(.unary(.not, operand)) => "not #\(operand.node)"
+        .exprNode(.call(callee, args, trailing)) => "call #\(callee.node) args \(args.antall) \(navnTekst(args: args)) trailing \(closureTekst(c: trailing))"
+        .exprNode(.cast(expr, ty, optional)) => "cast #\(expr.node) as #\(ty.node) \(optional)"
+        .typeNode(.namedType(path, args)) => "type \(path[0].name)@\(path[0].span.start) args \(args.antall)"
+        .typeNode(.optionalType(inner)) => "optional #\(inner.node)"
+    }
+}
+
+fn navnTekst(args: [Arg]) -> String {
+    var ut = ""
+    for a in args {
+        ut += "\(a.name?.name ?? "_"):#\(a.value.node) "
+    }
+    ut
+}
+
+fn closureTekst(c: Closure?) -> String {
+    if let k = c {
+        "\(k.params.antall) ret \(k.ret?.node ?? -1) body #\(k.body.node)"
+    } else {
+        "-"
+    }
+}
+
+fn main() {
+    var nodes: [Node] = []
+    nodes.leggTil(Node(span: Span(start: 0, end: 1), kind: NodeKind.exprNode(ExprKind.intLit(value: 18446744073709551615))))
+    nodes.leggTil(Node(span: Span(start: 0, end: 2), kind: NodeKind.exprNode(ExprKind.unary(op: UnOp.neg, operand: ExprId(node: 0)))))
+    nodes.leggTil(Node(span: Span(start: 3, end: 6), kind: NodeKind.typeNode(TypeExpr.namedType(path: [ident(name: "Int", start: 3)], args: []))))
+    nodes.leggTil(Node(span: Span(start: 3, end: 7), kind: NodeKind.typeNode(TypeExpr.optionalType(inner: TypeId(node: 2)))))
+    let args = [Arg(name: ident(name: "x", start: 9), value: ExprId(node: 1)), Arg(name: nil, value: ExprId(node: 0))]
+    let k = Closure(params: [ident(name: "a", start: 20)], ret: TypeId(node: 3), body: ExprId(node: 1))
+    nodes.leggTil(Node(span: Span(start: 8, end: 30), kind: NodeKind.exprNode(ExprKind.call(callee: ExprId(node: 1), args: args, trailing: k))))
+    nodes.leggTil(Node(span: Span(start: 8, end: 31), kind: NodeKind.exprNode(ExprKind.call(callee: ExprId(node: 4), args: [], trailing: nil))))
+    nodes.leggTil(Node(span: Span(start: 8, end: 40), kind: NodeKind.exprNode(ExprKind.cast(expr: ExprId(node: 5), ty: TypeId(node: 3), optional: true))))
+    nodes.leggTil(Node(span: Span(start: 0, end: 41), kind: NodeKind.exprNode(ExprKind.unary(op: UnOp.not, operand: ExprId(node: 6)))))
+    var i = 0
+    for n in nodes {
+        print("\(i) \(n.span.start)..\(n.span.end) \(beskriv(node: n))")
+        i += 1
+    }
+    let attrs: [[Attr]] = [[], [Attr(name: ident(name: "builtin", start: 1), args: args)], [Attr(name: ident(name: "alias", start: 2), args: [])]]
+    var antall = 0
+    for liste in attrs {
+        for a in liste {
+            antall += 1 + a.args.antall
+        }
+    }
+    print("attrs \(attrs.antall) \(antall) \(attrs[1][0].name.name)")
+    var ids: [ExprId] = []
+    var valgfri: ExprId? = nil
+    for n in [5, 3, 1] {
+        ids.leggTil(ExprId(node: n))
+        valgfri = ExprId(node: n * 2)
+    }
+    print("ids \(ids.antall) \(ids[1].node) \(valgfri?.node ?? -1)")
+}

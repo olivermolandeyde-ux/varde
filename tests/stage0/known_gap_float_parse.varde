@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B7 (V10.3.0), a known gap (docs/STUBS.md, D91): `Float(String)`
+// is not correctly rounded, so it disagrees with the literal (which the Rust
+// lexer reads exactly) in the last bit, and an overflowing text gives
+// infinity instead of an error. The Varde parser does not use it (D88). If
+// this probe changes, `Float(String)` was changed: update STUBS and D91.
+fn main() {
+    let a = Float("0.5")!
+    print("0.5 \(a == 0.5)")
+    let b = Float("1e-10")!
+    print("1e-10 \(b == 1e-10)")
+    let c = Float("1.7976931348623157e308")!
+    print("max \(c == 1.7976931348623157e308)")
+    let d = Float("5.2199351819093e1")!
+    print("52.19 \(d == 5.2199351819093e1)")
+    let e = Float("1e309")!
+    print("1e309 over max \(e > 1.7976931348623157e308)")
+}

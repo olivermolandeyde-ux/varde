@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B6 (V10.3.0): releasing a chain of recursive enum values is
+// recursive (about two interpreter frames per level), so 4 998 levels are
+// freed and 4 999 trap. This is why the Varde AST is an arena (D86); compare
+// arena_drop_is_flat.varde. Changes only with a D decision.
+enum Kjede {
+    tom
+    ledd(Int, Kjede)
+}
+
+fn main() {
+    var k = Kjede.tom
+    var i = 0
+    while i < 4998 {
+        k = Kjede.ledd(i, k)
+        i += 1
+    }
+    print("bygd")
+    k = Kjede.tom
+    print("frigjort")
+}

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe B1 (V10.3.0): an enum that contains itself directly, built and
+// taken apart with `match`. The Rust AST is shaped like this; D86 explains why
+// the Varde parser uses an arena anyway.
+enum Uttrykk {
+    tall(Int)
+    sum(Uttrykk, Uttrykk)
+    gange(Uttrykk, Uttrykk)
+    neg(Uttrykk)
+}
+
+fn verdi(u: Uttrykk) -> Int {
+    match u {
+        .tall(n) => n
+        .sum(a, b) => verdi(a) + verdi(b)
+        .gange(a, b) => verdi(a) * verdi(b)
+        .neg(a) => -verdi(a)
+    }
+}
+
+fn tekst(u: Uttrykk) -> String {
+    match u {
+        .tall(n) => "\(n)"
+        .sum(a, b) => "(\(tekst(a)) + \(tekst(b)))"
+        .gange(a, b) => "(\(tekst(a)) * \(tekst(b)))"
+        .neg(a) => "-\(tekst(a))"
+    }
+}
+
+fn main() {
+    let u = Uttrykk.sum(Uttrykk.tall(2), Uttrykk.gange(Uttrykk.tall(3), Uttrykk.neg(Uttrykk.tall(4))))
+    print(tekst(u))
+    print("\(verdi(u))")
+    var kjede = Uttrykk.tall(0)
+    var i = 1
+    while i <= 100 {
+        kjede = Uttrykk.sum(kjede, Uttrykk.tall(i))
+        i += 1
+    }
+    print("\(verdi(kjede))")
+}
