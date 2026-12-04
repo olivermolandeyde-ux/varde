@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: Apache-2.0
+// Stage0 probe (V10.3.1): built-in array methods on a field of a class
+// instance (`self.xs.leggTil`, `fjernSiste`, `fjernAlle`). Stage0 changes
+// the field in place; these cases pin the meaning: arguments that read or
+// change the same field, copies taken before the call, and string elements
+// (the runner also checks that nothing leaks).
+class Liste {
+    var xs: [Int] = []
+    var ord: [String] = []
+
+    fn legg(x: Int) {
+        self.xs.leggTil(x)
+    }
+
+    fn legg_antall() {
+        self.xs.leggTil(self.xs.antall)
+    }
+
+    // Appends 100 and returns the new count.
+    fn legg_hundre() -> Int {
+        self.xs.leggTil(100)
+        self.xs.antall
+    }
+
+    // The argument changes the same field: the field ends up as the value
+    // taken before the arguments plus the argument (the inner append is
+    // replaced), as before V10.3.1.
+    fn legg_med_bivirkning() {
+        self.xs.leggTil(self.legg_hundre())
+    }
+
+    fn tekst() -> String {
+        var ut = ""
+        for x in self.xs {
+            ut += "\(x) "
+        }
+        ut
+    }
+}
+
+fn main() {
+    let l = Liste()
+    l.legg(1)
+    l.legg(2)
+    l.legg_antall()
+    print("a: \(l.tekst())")
+    let kopi = l.xs
+    l.legg(9)
+    print("b: \(l.tekst())kopi \(kopi.antall)")
+    let siste = l.xs.fjernSiste()
+    print("c: \(siste ?? -1) \(l.tekst())kopi \(kopi.antall)")
+    l.legg_med_bivirkning()
+    print("d: \(l.tekst())")
+    l.xs.leggTil(l.xs.antall)
+    print("e: \(l.tekst())")
+    var sum = 0
+    while let x = l.xs.fjernSiste() {
+        sum += x
+    }
+    print("f: \(sum) \(l.xs.antall)")
+    l.ord.leggTil("en")
+    l.ord.leggTil("to" + "!")
+    let ordkopi = l.ord
+    l.ord.fjernAlle()
+    l.ord.leggTil("tre")
+    print("g: \(l.ord.antall) \(l.ord[0]) \(ordkopi.antall) \(ordkopi[1])")
+}

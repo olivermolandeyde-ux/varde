@@ -824,3 +824,68 @@ test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fin
 `just check`: grønn, 166,7 s før og 179,0 s etter (stage0-binæren 10,6 s; grensen er 300 s). `just ci`: grønn, 296,8 s, med fuzz (300 000 inndata), benchmark (verste kjerne 1,33x Rust), langsomme tester, selvhosting og x86-dekoding. Testlisten (`cargo test --workspace -- --list`, også `--ignored`) gikk fra 464 til 489 navn; ingen fjernet. `cargo fmt --check`, `clippy -D warnings` og `varde fmt --check tests/stage0/*.varde` er rene.
 
 **Gjenstår.** V10.3.1–V10.3.9. A12 (om differensialen holder tidsbudsjettet) avgjøres først med parseren (S3). Probene er ikke lagt til `varde fmt --check` i `just check` (`justfile` er ikke endret i 3.0).
+
+## V10.3.1 – AST-skjema, dumpere, invariantsjekk og skjemalås (D92–D94)
+**Hvorfor.** Parseren i Varde skal bygge en AST som V10.4 kan bruke uten omskriving, og differensialen mot Rust (D89) krever et kanonisk dumpformat som Varde og Rust skriver likt. Planen (§5, §8.2–8.4, §12) sier at skjemaet, dumperne og sammenligneren skal være bevist før det finnes parserkode.
+
+**Gjort.** `compiler/ast.varde` er skjemaet: en arena med typede id-er (`ItemId`, `BlockId`, `ExprId`, `PatId`, `TypeId`) og noder bare for de fem Rust-typene som har eget spenn. `compiler/ast_dump.varde` er en iterativ dumper med egen oppgavestakk, og `compiler/ast_check.varde` sjekker invariantene I1–I8 i ett pass nedover. Rust-siden ligger i `crates/varde-cli/tests/support/`:
+- `ast_dump.rs` er referansedumperen. Hver struct destruktureres med alle felt, og ingen match har `_`-armer.
+- `ast_build.rs` gjør et Rust-tre om til Varde-kode som bygger samme arena.
+- `corpus.rs` samler 302 kilder med nedre grenser per gruppe.
+- `compare.rs` er sammenligneren med 11 avviksklasser.
+
+Trekkuniverset (109 varianter, 183 trekk) leses mekanisk fra `ast.rs`, slik at en ny variant i Rust feiler testene til den er dekket.
+
+**Funn.**
+- **D93, stage0.** `self.xs.leggTil(x)` på et klassefelt kopierte hele tabellen ved hvert kall, fordi `take` beholdt feltets referanse. Profilering viste at AST-differensialen brukte 200 s, mest i dumperen. Rettingen er i `varde-ir`: feltet slipper referansen etter at argumentene er evaluert, og resultatet lagres rått tilbake. Den gjelder bare `leggTil`, `fjernSiste` og `fjernAlle` på ikke-svake tabellfelt. Den nye proben `class_field_mutation` gir samme utdata med gammel og ny kompilator. Differensialen tar nå 8,5 s, og `just check` gikk ned fra 179,0 til 169,7 s.
+- **D92, spec.** Dekningstesten fant at `ItemKind::Compiler` manglet både fil i korpuset og produksjon i spec §3. Spec har fått `compiler_decl`, og `tests/parse/ok/compiler_unit.varde` er lagt til.
+- **D94, invariant og nøsting.** Barnets spenn ligger alltid innenfor forelderens i Rust (0 unntak), så dette er nå invariant I8. Den dypeste verdinøstingen er 12 nivåer, ikke 7 som planen anslo.
+- **S12, typede id-er.** De koster 1,30x instruksjoner mot rå `Int` i tolken. Det godtas.
+- **To feil i egen kode, rettet underveis.** Den første innslutningsalgoritmen hoppet over postlinjer og ga 2 602 falske unntak. `ast_check.varde` sendte problemlisten som verdi inn i en hjelper, slik at funnene forsvant, siden tabeller er verdityper.
+
+**Bruddsjekker.** Sammenligneren er testet med mutanter i alle 11 klasser, og hver klasse må ha minst 10. `check_ast` er testet med én korrupsjon per invariant. Med D93-patchen reversert (`git apply -R`) feiler `stage0_class_field_append_is_amortized`: programmet går tom for drivstoff (trap i `fuel_used`) etter 497 s. Med rettingen tilbake består begge klassefelt-testene på 1,85 s.
+
+**Bevis.**
+```text
+universe: 183 features, 109 variants
+deepest value nesting (12): Ast -> Node -> NodeKind -> Item -> ItemKind -> TypeDecl -> Member -> MemberKind -> FnDecl -> GenericParam -> Ident -> Span
+379 names checked in both modes
+corpus covers 183 of 183 features
+88 errors fit their catalogue entry; mutants per class: {MissingError: 79, ExtraError: 302, WrongOrder: 13, WrongSpan: 79, WrongCode: 79, WrongArgument: 32, WrongSuggestion: 79, WrongText: 79, TreeStructure: 512, TreeValue: 302, TreeSpan: 256}
+16356 trees, 1227109 nodes, 0 containment violations
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.61s
+
+corpus: 302 sources [("examples", 22), ("tests/parse/ok", 108), ("tests/parse/err", 75), ("tests/run", 49), ("synthetic", 4), ("spec", 11), ("compiler", 7), ("std", 2), ("templates/app", 1), ("tests/stage0", 23)]
+--- valid
+--- I1
+I1 item id 20 is outside [0, 15)
+--- I2
+I2 node 15 refers to id 16, which is not lower
+I3 node 16 is referenced 0 times
+--- I3-shared
+I3 node 4 is referenced 2 times
+--- I3-orphan
+I3 node 15 is referenced 0 times
+--- I4
+I4 node 16 expects category expr at id 15 but finds type
+--- I5
+I5 error expression 8 at 47..49 is not an error token
+--- I6
+I6 node 16 has span 0..88 outside the source of 87 bytes
+I6 node 15 has span 0..88 outside the source of 87 bytes
+--- I7
+I7 float 15 has the sign bit set
+--- I8
+I8 node 15 has span 5..6 outside its parent 16 at 0..2
+part 0: 38 trees equal  (… del 1–7: 38, 38, 38, 38, 38, 37, 37)
+every-variant: 5696 lines of Varde, compiled in 2.41 s, ran in 11.08 s
+183 of 183 features dumped equal by Varde from 20 covering sources
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.77s
+
+class field: 20 000 cost 10467074, 40 000 cost 20930270, ratio 2.00
+typed ids: 20006399 instructions, raw Int: 15446536, ratio 1.30
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.90s
+```
+Ingen av driverne lekker minne (`live == 0`). `just ci` er grønn (exit 0, 5:00 totalt) med 300 000 fuzz-inndata, verste benchmark-kjerne 1,32x Rust, selvhosting og x86-dekoding (263 663 instruksjoner, ingen ugyldige). `just check` er grønn på 176,1 s. Den var 169,7 s før `ast_every_variant_is_dumped` ble lagt til, og 179,0 s etter V10.3.0. Testlisten (`cargo test --workspace -- --list`, også `--ignored`) gikk fra 489 til 510 navn, og ingen er fjernet. `cargo fmt --check` og `clippy -D warnings` er rene.
+
+**Gjenstår.** V10.3.2–V10.3.9. Varde-siden for feillisten (`ERRORS`/`ERR`) kommer med parseren (V10.3.6). Andre `mut`-kall på klassefelt enn de tre innebygde er ikke rettet (STUBS).

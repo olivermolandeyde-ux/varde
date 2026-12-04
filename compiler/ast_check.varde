@@ -1,0 +1,622 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.3: invariants of an `Ast` arena (plan v10.3 §5.8).
+//
+// `check_ast` returns one line per violation; an empty list means the arena
+// is well formed. Each line starts with the invariant's number:
+//
+//   I1  every id is in [0, nodes.antall)
+//   I2  a child has a lower id than its parent (the arena is built bottom-up)
+//   I3  every node is referenced exactly once and is reachable from `items`
+//   I4  an id points at a node of its own category (an `ExprId` at an expression)
+//   I5  every `errorExpr` has the span of an error token
+//   I6  every span has 0 ≤ start ≤ end ≤ source length
+//   I7  no `floatLit` has the sign bit (bit 63) set
+//   I8  a child node's span lies inside its parent node's span
+//
+// Invariant 9 (the same source gives the same arena) is a property of the
+// parser and is tested by running it twice.
+//
+// The check is iterative: one pass over the nodes from the highest id down.
+// Because children have lower ids (I2), a node's reachability is final when
+// the pass reaches it. Embedded values are read directly; their nesting is
+// bounded by the schema.
+
+enum NodeCategory {
+    itemCategory
+    blockCategory
+    exprCategory
+    patCategory
+    typeCategory
+}
+
+struct NodeRef {
+    var node: Int
+    var category: NodeCategory
+}
+
+// The node references and the embedded spans (identifiers, `return`,
+// `break`, `continue`) of one node, in schema order.
+class RefCollector {
+    var refs: [NodeRef] = []
+    var spans: [Span] = []
+
+    fn item_ref(id: ItemId) {
+        self.refs.leggTil(NodeRef(node: id.node, category: NodeCategory.itemCategory))
+    }
+
+    fn block_ref(id: BlockId) {
+        self.refs.leggTil(NodeRef(node: id.node, category: NodeCategory.blockCategory))
+    }
+
+    fn expr_ref(id: ExprId) {
+        self.refs.leggTil(NodeRef(node: id.node, category: NodeCategory.exprCategory))
+    }
+
+    fn pat_ref(id: PatId) {
+        self.refs.leggTil(NodeRef(node: id.node, category: NodeCategory.patCategory))
+    }
+
+    fn type_ref(id: TypeId) {
+        self.refs.leggTil(NodeRef(node: id.node, category: NodeCategory.typeCategory))
+    }
+
+    fn opt_expr(id: ExprId?) {
+        if let e = id {
+            self.expr_ref(e)
+        }
+    }
+
+    fn opt_type(id: TypeId?) {
+        if let t = id {
+            self.type_ref(t)
+        }
+    }
+
+    fn ident(i: Ident) {
+        self.spans.leggTil(i.span)
+    }
+
+    fn opt_ident(i: Ident?) {
+        if let x = i {
+            self.ident(x)
+        }
+    }
+
+    fn idents(list: [Ident]) {
+        for i in list {
+            self.ident(i)
+        }
+    }
+
+    fn types(list: [TypeId]) {
+        for t in list {
+            self.type_ref(t)
+        }
+    }
+
+    fn exprs(list: [ExprId]) {
+        for e in list {
+            self.expr_ref(e)
+        }
+    }
+
+    fn collect(kind: NodeKind) {
+        match kind {
+            .itemNode(item) => self.item(item)
+            .blockNode(block) => self.block(block)
+            .exprNode(kind) => self.expr(kind)
+            .patNode(kind) => self.pat(kind)
+            .typeNode(kind) => self.ty(kind)
+        }
+    }
+
+    // ---- declarations
+
+    fn attrs(list: [Attr]) {
+        for a in list {
+            self.ident(a.name)
+            self.args(a.args)
+        }
+    }
+
+    fn args(list: [Arg]) {
+        for a in list {
+            self.opt_ident(a.name)
+            self.expr_ref(a.value)
+        }
+    }
+
+    fn item(item: Item) {
+        self.attrs(item.attrs)
+        match item.kind {
+            .fnItem(f) => self.fn_decl(f)
+            .typeItem(t) => self.type_decl(t)
+            .protocolItem(p) => self.protocol_decl(p)
+            .extendItem(e) => self.extend_decl(e)
+            .constItem(c) => self.const_decl(c)
+            .appItem(u) => self.unit_decl(u)
+            .componentItem(u) => self.unit_decl(u)
+            .serviceItem(u) => self.unit_decl(u)
+            .compilerItem(u) => self.unit_decl(u)
+        }
+    }
+
+    fn fn_decl(f: FnDecl) {
+        self.ident(f.name)
+        self.generics(f.generics)
+        self.params(f.params)
+        self.opt_type(f.ret)
+        if let b = f.body {
+            self.block_ref(b)
+        }
+    }
+
+    fn generics(list: [GenericParam]) {
+        for g in list {
+            self.ident(g.name)
+            self.types(g.bounds)
+        }
+    }
+
+    fn params(list: [Param]) {
+        for p in list {
+            self.ident(p.name)
+            self.type_ref(p.ty)
+            self.opt_expr(p.default)
+        }
+    }
+
+    fn type_decl(t: TypeDecl) {
+        self.ident(t.name)
+        self.generics(t.generics)
+        self.types(t.conforms)
+        for c in t.cases {
+            self.ident(c.name)
+            for f in c.fields {
+                self.opt_ident(f.name)
+                self.type_ref(f.ty)
+            }
+        }
+        self.members(t.members)
+    }
+
+    fn protocol_decl(p: ProtocolDecl) {
+        self.ident(p.name)
+        self.generics(p.generics)
+        self.types(p.conforms)
+        for f in p.fns {
+            self.fn_decl(f)
+        }
+        for list in p.fn_attrs {
+            self.attrs(list)
+        }
+    }
+
+    fn extend_decl(e: ExtendDecl) {
+        self.type_ref(e.target)
+        self.types(e.conforms)
+        self.members(e.members)
+    }
+
+    fn const_decl(c: ConstDecl) {
+        self.ident(c.name)
+        self.opt_type(c.ty)
+        self.expr_ref(c.value)
+    }
+
+    fn unit_decl(u: UnitDecl) {
+        self.ident(u.name)
+        self.generics(u.generics)
+        self.params(u.params)
+        self.members(u.members)
+    }
+
+    fn members(list: [Member]) {
+        for m in list {
+            self.attrs(m.attrs)
+            self.member_kind(m.kind)
+        }
+    }
+
+    fn member_kind(kind: MemberKind) {
+        match kind {
+            .fieldMember(f) => self.field(f)
+            .fnMember(f) => self.fn_decl(f)
+            .constMember(c) => self.const_decl(c)
+            .usesMember(name, ty) => self.uses(name, ty)
+            .viewMember(body) => self.block_ref(body)
+            .messageMember(f) => self.fn_decl(f)
+            .restartMember(policy) => self.expr_ref(policy)
+        }
+    }
+
+    fn field(f: Field) {
+        self.ident(f.name)
+        self.opt_type(f.ty)
+        self.opt_expr(f.init)
+    }
+
+    fn uses(name: Ident, ty: TypeId) {
+        self.ident(name)
+        self.type_ref(ty)
+    }
+
+    // ---- types
+
+    fn ty(kind: TypeExpr) {
+        match kind {
+            .namedType(path, args) => self.named_type(path, args)
+            .arrayType(elem) => self.type_ref(elem)
+            .dictType(key, value) => self.two_types(key, value)
+            .tupleType(items) => self.types(items)
+            .fnType(is_async, is_blocking, params, is_throwing, ret) => self.fn_type(params, ret)
+            .optionalType(inner) => self.type_ref(inner)
+        }
+    }
+
+    fn named_type(path: [Ident], args: [TypeId]) {
+        self.idents(path)
+        self.types(args)
+    }
+
+    fn two_types(first: TypeId, second: TypeId) {
+        self.type_ref(first)
+        self.type_ref(second)
+    }
+
+    fn fn_type(params: [TypeId], ret: TypeId) {
+        self.types(params)
+        self.type_ref(ret)
+    }
+
+    // ---- blocks and statements
+
+    fn block(b: Block) {
+        for st in b.stmts {
+            self.stmt(st)
+        }
+    }
+
+    fn stmt(st: Stmt) {
+        match st {
+            .letStmt(mutable, pattern, ty, init) => self.let_stmt(pattern, ty, init)
+            .returnStmt(value, span) => self.return_stmt(value, span)
+            .breakStmt(span) => self.spans.leggTil(span)
+            .continueStmt(span) => self.spans.leggTil(span)
+            .throwStmt(value) => self.expr_ref(value)
+            .whileStmt(conds, body) => self.conds_and_body(conds, body)
+            .forStmt(pattern, seq, body) => self.for_stmt(pattern, seq, body)
+            .guardStmt(conds, body) => self.conds_and_body(conds, body)
+            .deferStmt(body) => self.block_ref(body)
+            .assignStmt(target, op, value) => self.two_exprs(target, value)
+            .exprStmt(expr) => self.expr_ref(expr)
+        }
+    }
+
+    fn let_stmt(pattern: PatId, ty: TypeId?, init: ExprId?) {
+        self.pat_ref(pattern)
+        self.opt_type(ty)
+        self.opt_expr(init)
+    }
+
+    fn return_stmt(value: ExprId?, span: Span) {
+        self.spans.leggTil(span)
+        self.opt_expr(value)
+    }
+
+    fn conds_and_body(conds: [Cond], body: BlockId) {
+        self.conds(conds)
+        self.block_ref(body)
+    }
+
+    fn for_stmt(pattern: PatId, seq: ExprId, body: BlockId) {
+        self.pat_ref(pattern)
+        self.expr_ref(seq)
+        self.block_ref(body)
+    }
+
+    fn conds(list: [Cond]) {
+        for c in list {
+            match c {
+                .letCond(pattern, value) => self.pat_and_expr(pattern, value)
+                .exprCond(expr) => self.expr_ref(expr)
+            }
+        }
+    }
+
+    fn pat_and_expr(pattern: PatId, value: ExprId) {
+        self.pat_ref(pattern)
+        self.expr_ref(value)
+    }
+
+    fn two_exprs(first: ExprId, second: ExprId) {
+        self.expr_ref(first)
+        self.expr_ref(second)
+    }
+
+    // ---- expressions
+
+    fn expr(kind: ExprKind) {
+        match kind {
+            .errorExpr => self.nothing()
+            .intLit(value) => self.nothing()
+            .floatLit(bits) => self.nothing()
+            .strLit(parts) => self.str_parts(parts)
+            .boolLit(value) => self.nothing()
+            .nilLit => self.nothing()
+            .selfRef => self.nothing()
+            .identExpr(name) => self.nothing()
+            .paren(inner) => self.expr_ref(inner)
+            .tupleExpr(items) => self.exprs(items)
+            .arrayExpr(items) => self.exprs(items)
+            .dictExpr(pairs) => self.dict(pairs)
+            .implicitMember(name) => self.ident(name)
+            .unary(op, operand) => self.expr_ref(operand)
+            .binary(op, left, right) => self.two_exprs(left, right)
+            .cast(expr, ty, optional) => self.expr_and_type(expr, ty)
+            .isExpr(expr, ty) => self.expr_and_type(expr, ty)
+            .call(callee, args, trailing) => self.call(callee, args, trailing)
+            .index(base, index) => self.two_exprs(base, index)
+            .member(base, name) => self.expr_and_ident(base, name)
+            .optMember(base, name) => self.expr_and_ident(base, name)
+            .force(inner) => self.expr_ref(inner)
+            .ifExpr(conds, then, els) => self.if_expr(conds, then, els)
+            .blockExpr(block) => self.block_ref(block)
+            .matchExpr(subject, arms) => self.match_expr(subject, arms)
+            .doExpr(body, catches) => self.do_expr(body, catches)
+            .closureExpr(closure) => self.closure(closure)
+        }
+    }
+
+    fn nothing() {
+    }
+
+    fn str_parts(parts: [StrSeg]) {
+        for part in parts {
+            match part {
+                .text(t) => self.nothing()
+                .interp(expr) => self.expr_ref(expr)
+            }
+        }
+    }
+
+    fn dict(pairs: [DictPair]) {
+        for p in pairs {
+            self.expr_ref(p.key)
+            self.expr_ref(p.value)
+        }
+    }
+
+    fn expr_and_type(expr: ExprId, ty: TypeId) {
+        self.expr_ref(expr)
+        self.type_ref(ty)
+    }
+
+    fn expr_and_ident(expr: ExprId, name: Ident) {
+        self.expr_ref(expr)
+        self.ident(name)
+    }
+
+    fn call(callee: ExprId, args: [Arg], trailing: Closure?) {
+        self.expr_ref(callee)
+        self.args(args)
+        if let c = trailing {
+            self.closure(c)
+        }
+    }
+
+    fn if_expr(conds: [Cond], then: BlockId, els: ExprId?) {
+        self.conds(conds)
+        self.block_ref(then)
+        self.opt_expr(els)
+    }
+
+    fn match_expr(subject: ExprId, arms: [Arm]) {
+        self.expr_ref(subject)
+        for arm in arms {
+            for p in arm.patterns {
+                self.pat_ref(p)
+            }
+            self.opt_expr(arm.guard_expr)
+            self.expr_ref(arm.body)
+        }
+    }
+
+    fn do_expr(body: BlockId, catches: [Catch]) {
+        self.block_ref(body)
+        for c in catches {
+            if let p = c.pattern {
+                self.pat_ref(p)
+            }
+            self.block_ref(c.body)
+        }
+    }
+
+    fn closure(c: Closure) {
+        for p in c.params {
+            self.ident(p.name)
+            self.opt_type(p.ty)
+        }
+        self.opt_type(c.ret)
+        self.block_ref(c.body)
+    }
+
+    // ---- patterns
+
+    fn pat(kind: PatternKind) {
+        match kind {
+            .wildcardPat => self.nothing()
+            .literalPat(expr) => self.expr_ref(expr)
+            .rangePat(low, high, inclusive) => self.two_exprs(low, high)
+            .bindPat(name) => self.nothing()
+            .casePat(path, name, args) => self.case_pat(path, name, args)
+            .tuplePat(items) => self.pats(items)
+            .isPat(ty) => self.type_ref(ty)
+        }
+    }
+
+    fn case_pat(path: [Ident], name: Ident, args: [PatArg]) {
+        self.idents(path)
+        self.ident(name)
+        for a in args {
+            self.opt_ident(a.label)
+            self.pat_ref(a.pattern)
+        }
+    }
+
+    fn pats(list: [PatId]) {
+        for p in list {
+            self.pat_ref(p)
+        }
+    }
+}
+
+fn category_number(c: NodeCategory) -> Int {
+    match c {
+        .itemCategory => 0
+        .blockCategory => 1
+        .exprCategory => 2
+        .patCategory => 3
+        .typeCategory => 4
+    }
+}
+
+fn category_name(c: Int) -> String {
+    ["item", "block", "expr", "pattern", "type"][c]
+}
+
+fn node_category(kind: NodeKind) -> Int {
+    match kind {
+        .itemNode(item) => 0
+        .blockNode(block) => 1
+        .exprNode(e) => 2
+        .patNode(p) => 3
+        .typeNode(t) => 4
+    }
+}
+
+fn span_is_valid(span: Span, length: Int) -> Bool {
+    0 <= span.start && span.start <= span.end && span.end <= length
+}
+
+fn span_inside(inner: Span, outer: Span) -> Bool {
+    outer.start <= inner.start && inner.end <= outer.end
+}
+
+fn span_text(span: Span) -> String {
+    "\(span.start)..\(span.end)"
+}
+
+// The violations of invariants I1–I8 in `ast`, for a source of
+// `source_length` bytes whose error tokens have `error_spans`.
+fn check_ast(ast: Ast, source_length: Int, error_spans: [Span]) -> [String] {
+    var problems: [String] = []
+    let count = ast.nodes.antall
+    var references: [Int] = []
+    var reachable: [Bool] = []
+    var k = 0
+    while k < count {
+        references.leggTil(0)
+        reachable.leggTil(false)
+        k += 1
+    }
+    for imp in ast.imports {
+        for i in imp.path {
+            if !span_is_valid(i.span, source_length) {
+                problems.leggTil("I6 import name span \(span_text(i.span)) is outside the source")
+            }
+        }
+        if let a = imp.alias {
+            if !span_is_valid(a.span, source_length) {
+                problems.leggTil("I6 import alias span \(span_text(a.span)) is outside the source")
+            }
+        }
+    }
+    for item in ast.items {
+        let id = item.node
+        if id < 0 || id >= count {
+            problems.leggTil("I1 item id \(id) is outside [0, \(count))")
+        } else {
+            references[id] += 1
+            reachable[id] = true
+            if node_category(ast.nodes[id].kind) != 0 {
+                problems.leggTil("I4 item id \(id) points at category \(category_name(node_category(ast.nodes[id].kind)))")
+            }
+        }
+    }
+    var id = count - 1
+    while id >= 0 {
+        let n = ast.nodes[id]
+        if !span_is_valid(n.span, source_length) {
+            problems.leggTil("I6 node \(id) has span \(span_text(n.span)) outside the source of \(source_length) bytes")
+        }
+        if let p = leaf_problem(n, id, error_spans) {
+            problems.leggTil(p)
+        }
+        let collector = RefCollector()
+        collector.collect(n.kind)
+        for s in collector.spans {
+            if !span_is_valid(s, source_length) {
+                problems.leggTil("I6 node \(id) holds span \(span_text(s)) outside the source")
+            }
+        }
+        for r in collector.refs {
+            let child = r.node
+            let wanted = category_number(r.category)
+            if child < 0 || child >= count {
+                problems.leggTil("I1 node \(id) refers to id \(child) outside [0, \(count))")
+            } else if child >= id {
+                problems.leggTil("I2 node \(id) refers to id \(child), which is not lower")
+            } else {
+                references[child] += 1
+                if reachable[id] {
+                    reachable[child] = true
+                }
+                let c = ast.nodes[child]
+                let actual = node_category(c.kind)
+                if actual != wanted {
+                    problems.leggTil("I4 node \(id) expects category \(category_name(wanted)) at id \(child) but finds \(category_name(actual))")
+                }
+                if !span_inside(c.span, n.span) {
+                    problems.leggTil("I8 node \(child) has span \(span_text(c.span)) outside its parent \(id) at \(span_text(n.span))")
+                }
+            }
+        }
+        id -= 1
+    }
+    var i = 0
+    while i < count {
+        if references[i] != 1 {
+            problems.leggTil("I3 node \(i) is referenced \(references[i]) times")
+        } else if !reachable[i] {
+            problems.leggTil("I3 node \(i) is not reachable from the items")
+        }
+        i += 1
+    }
+    problems
+}
+
+// I5 and I7: the violation of a single expression node, if any.
+fn leaf_problem(n: Node, id: Int, error_spans: [Span]) -> String? {
+    match n.kind {
+        .exprNode(.errorExpr) => error_span_problem(n.span, id, error_spans)
+        .exprNode(.floatLit(bits)) => float_sign_problem(bits, id)
+        _ => nil
+    }
+}
+
+fn error_span_problem(span: Span, id: Int, error_spans: [Span]) -> String? {
+    for e in error_spans {
+        if e.start == span.start && e.end == span.end {
+            return nil
+        }
+    }
+    "I5 error expression \(id) at \(span_text(span)) is not an error token"
+}
+
+fn float_sign_problem(bits: UInt64, id: Int) -> String? {
+    if bits >= 9223372036854775808 {
+        return "I7 float \(id) has the sign bit set"
+    }
+    nil
+}

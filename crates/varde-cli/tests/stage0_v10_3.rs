@@ -33,6 +33,7 @@ const PROBES: &[&str] = &[
     "call_depth_limit_ok",
     "call_depth_limit_trap",
     "catch_extracts_struct_error",
+    "class_field_mutation",
     "closure_call_frames_ok",
     "closure_call_frames_trap",
     "closure_mutates_self_with_defer",
@@ -320,6 +321,38 @@ fn stage0_array_append_pop_clear() {
     probe("array_append_pop_clear");
 }
 
+/// V10.3.1 (§11.2): built-in array methods on a class field keep their
+/// meaning (the output is the same as before the in-place change) and leak
+/// nothing.
+#[test]
+fn stage0_class_field_mutation() {
+    probe("class_field_mutation");
+}
+
+/// V10.3.1 (§11.2): `self.xs.leggTil(x)` and `self.xs.fjernSiste()` on a
+/// field of a class are amortised O(1). Before V10.3.1 the field kept a
+/// second reference during the call, so every call copied the array: 2 000
+/// appends used up 100 million instructions, and the AST dumper's explicit
+/// stack was quadratic.
+#[test]
+fn stage0_class_field_append_is_amortized() {
+    let program = |n: usize| {
+        format!(
+            "class B {{\n    var xs: [Int] = []\n\n    fn fyll(n: Int) {{\n        var i = 0\n        while i < n {{\n            self.xs.leggTil(i)\n            i += 1\n        }}\n    }}\n\n    fn tøm() -> Int {{\n        var sum = 0\n        while let x = self.xs.fjernSiste() {{\n            sum += x\n        }}\n        sum\n    }}\n}}\n\nfn main() {{\n    let b = B()\n    b.fyll(n: {n})\n    print(\"\\(b.xs.antall) \\(b.tøm())\")\n}}\n"
+        )
+    };
+    let (small, small_log) = fuel_used("field_append", &program(20_000));
+    let (large, large_log) = fuel_used("field_append", &program(40_000));
+    assert_eq!(small_log, "20000 199990000\n");
+    assert_eq!(large_log, "40000 799980000\n");
+    let ratio = large as f64 / small as f64;
+    println!("class field: 20 000 cost {small}, 40 000 cost {large}, ratio {ratio:.2}");
+    assert!(
+        ratio < 2.5,
+        "appending to a class field is not amortised O(1): ratio {ratio:.2}"
+    );
+}
+
 /// B12: stage0 compiles `compiler/` as one package of several files, with a
 /// small driver that calls the V10.2 lexer.
 #[test]
@@ -497,5 +530,37 @@ fn stage0_interpreter_throughput() {
         } else {
             "release"
         }
+    );
+}
+
+/// S12 (V10.3.1): the cost of typed ids (`struct ExprId { var node: Int }`)
+/// against raw `Int` ids in the interpreter, on the arena shape the AST
+/// uses: build a chain of 20 000 nodes, then walk it from the top. A
+/// measurement for the plan, not a gate: the assertions only check that
+/// both programs computed the same thing.
+#[test]
+fn stage0_typed_id_cost() {
+    let program = |typed: bool| {
+        let (decl, wrap, unwrap) = if typed {
+            (
+                "struct ExprId {\n    var node: Int\n}\n\n",
+                "ExprId(node: i - 1)",
+                "child.node",
+            )
+        } else {
+            ("", "i - 1", "child")
+        };
+        let id = if typed { "ExprId" } else { "Int" };
+        format!(
+            "{decl}enum Kind {{\n    leaf(value: Int)\n    unary(operand: {id})\n}}\n\nstruct Node {{\n    var start: Int\n    var kind: Kind\n}}\n\n// The next id, or a negative number at the leaf.\nfn next(kind: Kind) -> Int {{\n    match kind {{\n        .leaf(value) => -1 - value\n        .unary(child) => {unwrap}\n    }}\n}}\n\nfn main() {{\n    var nodes: [Node] = [Node(start: 0, kind: Kind.leaf(value: 7))]\n    var i = 1\n    while i < 20000 {{\n        nodes.leggTil(Node(start: i, kind: Kind.unary(operand: {wrap})))\n        i += 1\n    }}\n    var at = nodes.antall - 1\n    var steps = 0\n    while at >= 0 {{\n        at = next(kind: nodes[at].kind)\n        steps += 1\n    }}\n    print(\"\\(steps) \\(at)\")\n}}\n"
+        )
+    };
+    let (raw, raw_log) = fuel_used("ids_raw", &program(false));
+    let (typed, typed_log) = fuel_used("ids_typed", &program(true));
+    assert_eq!(raw_log, "20000 -8\n");
+    assert_eq!(typed_log, raw_log);
+    println!(
+        "typed ids: {typed} instructions, raw Int: {raw}, ratio {:.2}",
+        typed as f64 / raw as f64
     );
 }

@@ -71,7 +71,8 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     path        = ident { "." ident } ;
     item        = { attribute } [ "pub" ]
                   ( fn_decl | struct_decl | class_decl | enum_decl | protocol_decl
-                  | extend_decl | const_decl | app_decl | component_decl | service_decl ) ;
+                  | extend_decl | const_decl | app_decl | component_decl | service_decl
+                  | compiler_decl ) ;
     attribute   = "@" ident [ "(" [ args ] ")" ] ;
 
 ### 3.2 Functions
@@ -107,7 +108,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
 
 `[T]` is an array, `[K: V]` a dictionary, `T?` an optional, `(A, B)` a tuple, `()` the empty tuple (also called `Void`), and `(A) -> B` a function type. A function type with `async`, `blocking` or `throws` must have a result (`-> ()` if nothing).
 
-### 3.4 Apps, components and services
+### 3.4 Apps, components, services and compiler units
 
     app_decl       = "app" ident "{" { ( uses | member | view_block ) sep } "}" ;
     component_decl = ( "component" | "komponent" ) ident [ generics ] "(" [ params ] ")"
@@ -119,6 +120,9 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     message        = ( "message" | "melding" ) ident "(" [ params ] ")"
                      [ "throws" ] [ "->" type ] block ;
     restart        = "restart" expr ;                (* a compile-time constant, §10 *)
+    compiler_decl  = ( "compiler" | "kompilator" ) ident "{" { member sep } "}" ;
+
+A compiler unit (V10.1) is a module with the compiler ABI: it holds ordinary members and must define `fn kompilere(kilde: String)` returning `Kompileringsresultat` (or, until V10.5, `[UInt8]`; D78). `compiler`, `kompilator` and the other unit words are contextual: they are names everywhere else.
 
 ### 3.5 Statements
 

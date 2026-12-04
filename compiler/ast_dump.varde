@@ -1,0 +1,720 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.3: canonical dump of an `Ast` (plan v10.3 §8.2).
+//
+// The text is the same as the Rust reference dumper's
+// (`crates/varde-cli/tests/support/ast_dump.rs`) for the same tree; the
+// differential tests compare the two. It is a test aid: no compiler decision
+// depends on it.
+//
+// The walk is iterative. Nodes wait on an explicit stack, so the dumper
+// uses the same number of frames whatever the height of the tree. Embedded
+// values (parameters, arms, closures) are written directly; their nesting is
+// bounded by the schema, not by the source.
+
+enum DumpTask {
+    dumpText(String)
+    dumpNode(node: Int, depth: Int, label: String)
+}
+
+class AstDumper {
+    var ast: Ast
+    var lines: [String] = []
+    var stack: [DumpTask] = []
+    // The lines and child nodes of the node being expanded, in order.
+    var pending: [DumpTask] = []
+
+    fn run() -> [String] {
+        self.lines.leggTil("FILE norwegian=\(self.ast.norwegian)")
+        var i = 0
+        for imp in self.ast.imports {
+            self.import_line(0, "import[\(i)]", imp)
+            i += 1
+        }
+        i = 0
+        for item in self.ast.items {
+            self.node(0, "item[\(i)]", item.node)
+            i += 1
+        }
+        self.flush()
+        while let task = self.stack.fjernSiste() {
+            match task {
+                .dumpText(text) => self.lines.leggTil(text)
+                .dumpNode(node, depth, label) => self.expand_and_flush(node, depth, label)
+            }
+        }
+        self.lines
+    }
+
+    fn expand_and_flush(node: Int, depth: Int, label: String) {
+        self.expand(node, depth, label)
+        self.flush()
+    }
+
+    // Moves `pending` onto the stack so that its first entry is taken next.
+    fn flush() {
+        var i = self.pending.antall - 1
+        while i >= 0 {
+            self.stack.leggTil(self.pending[i])
+            i -= 1
+        }
+        self.pending.fjernAlle()
+    }
+
+    fn text(depth: Int, label: String, body: String) {
+        self.pending.leggTil(DumpTask.dumpText(dump_indent(depth) + label + ": " + body))
+    }
+
+    fn node(depth: Int, label: String, id: Int) {
+        self.pending.leggTil(DumpTask.dumpNode(node: id, depth: depth, label: label))
+    }
+
+    fn opt_type(depth: Int, label: String, value: TypeId?) {
+        if let t = value {
+            self.node(depth, label, t.node)
+        } else {
+            self.text(depth, label, "-")
+        }
+    }
+
+    fn opt_expr(depth: Int, label: String, value: ExprId?) {
+        if let e = value {
+            self.node(depth, label, e.node)
+        } else {
+            self.text(depth, label, "-")
+        }
+    }
+
+    fn opt_block(depth: Int, label: String, value: BlockId?) {
+        if let b = value {
+            self.node(depth, label, b.node)
+        } else {
+            self.text(depth, label, "-")
+        }
+    }
+
+    fn expand(id: Int, depth: Int, label: String) {
+        let n = self.ast.nodes[id]
+        let s = dump_span(n.span)
+        match n.kind {
+            .itemNode(item) => self.item(depth, label, s, item)
+            .blockNode(block) => self.block(depth, label, s, block)
+            .exprNode(kind) => self.expr(depth, label, s, kind)
+            .patNode(kind) => self.pat(depth, label, s, kind)
+            .typeNode(kind) => self.ty(depth, label, s, kind)
+        }
+    }
+
+    // ---- files and declarations
+
+    fn import_line(depth: Int, label: String, imp: Import) {
+        self.text(depth, label, "Import path=\(dump_idents(imp.path)) alias=\(dump_opt_ident(imp.alias))")
+    }
+
+    fn attr(depth: Int, label: String, a: Attr) {
+        self.text(depth, label, "Attr name=\(dump_ident(a.name))")
+        var i = 0
+        for arg in a.args {
+            self.arg(depth + 1, "arg[\(i)]", arg)
+            i += 1
+        }
+    }
+
+    fn arg(depth: Int, label: String, a: Arg) {
+        self.text(depth, label, "Arg name=\(dump_opt_ident(a.name))")
+        self.node(depth + 1, "value", a.value.node)
+    }
+
+    fn attrs(depth: Int, list: [Attr]) {
+        var i = 0
+        for a in list {
+            self.attr(depth, "attr[\(i)]", a)
+            i += 1
+        }
+    }
+
+    fn item(depth: Int, label: String, s: String, item: Item) {
+        self.text(depth, label, "Item \(s) public=\(item.public)")
+        self.attrs(depth + 1, item.attrs)
+        self.item_kind(depth + 1, "kind", item.kind)
+    }
+
+    fn item_kind(depth: Int, label: String, kind: ItemKind) {
+        match kind {
+            .fnItem(f) => self.fn_decl(depth, label, "Fn", f)
+            .typeItem(t) => self.type_decl(depth, label, t)
+            .protocolItem(p) => self.protocol_decl(depth, label, p)
+            .extendItem(e) => self.extend_decl(depth, label, e)
+            .constItem(c) => self.const_decl(depth, label, c)
+            .appItem(u) => self.unit_decl(depth, label, "App", u)
+            .componentItem(u) => self.unit_decl(depth, label, "Component", u)
+            .serviceItem(u) => self.unit_decl(depth, label, "Service", u)
+            .compilerItem(u) => self.unit_decl(depth, label, "Compiler", u)
+        }
+    }
+
+    fn fn_decl(depth: Int, label: String, tag: String, f: FnDecl) {
+        let m = f.mods
+        self.text(depth, label, "\(tag) is_async=\(m.is_async) blocking=\(m.is_blocking) mutating=\(m.is_mutating) is_static=\(m.is_static) comptime=\(m.is_comptime) name=\(dump_ident(f.name)) throws=\(f.is_throwing)")
+        self.generics(depth + 1, f.generics)
+        self.params(depth + 1, f.params)
+        self.opt_type(depth + 1, "ret", f.ret)
+        self.opt_block(depth + 1, "body", f.body)
+    }
+
+    fn generics(depth: Int, list: [GenericParam]) {
+        var i = 0
+        for g in list {
+            self.text(depth, "generic[\(i)]", "GenericParam name=\(dump_ident(g.name))")
+            var j = 0
+            for b in g.bounds {
+                self.node(depth + 1, "bound[\(j)]", b.node)
+                j += 1
+            }
+            i += 1
+        }
+    }
+
+    fn params(depth: Int, list: [Param]) {
+        var i = 0
+        for p in list {
+            self.text(depth, "param[\(i)]", "Param name=\(dump_ident(p.name))")
+            self.node(depth + 1, "ty", p.ty.node)
+            self.opt_expr(depth + 1, "default", p.default)
+            i += 1
+        }
+    }
+
+    fn conforms(depth: Int, list: [TypeId]) {
+        var i = 0
+        for c in list {
+            self.node(depth, "conform[\(i)]", c.node)
+            i += 1
+        }
+    }
+
+    fn members(depth: Int, list: [Member]) {
+        var i = 0
+        for m in list {
+            self.member(depth, "member[\(i)]", m)
+            i += 1
+        }
+    }
+
+    fn type_decl(depth: Int, label: String, t: TypeDecl) {
+        self.text(depth, label, "Type kind=\(dump_type_kind(t.kind)) name=\(dump_ident(t.name))")
+        self.generics(depth + 1, t.generics)
+        self.conforms(depth + 1, t.conforms)
+        var i = 0
+        for c in t.cases {
+            self.text(depth + 1, "case[\(i)]", "Case name=\(dump_ident(c.name))")
+            var j = 0
+            for f in c.fields {
+                self.text(depth + 2, "field[\(j)]", "CaseField name=\(dump_opt_ident(f.name))")
+                self.node(depth + 3, "ty", f.ty.node)
+                j += 1
+            }
+            i += 1
+        }
+        self.members(depth + 1, t.members)
+    }
+
+    fn protocol_decl(depth: Int, label: String, p: ProtocolDecl) {
+        self.text(depth, label, "Protocol name=\(dump_ident(p.name))")
+        self.generics(depth + 1, p.generics)
+        self.conforms(depth + 1, p.conforms)
+        var i = 0
+        for f in p.fns {
+            self.fn_decl(depth + 1, "fn[\(i)]", "Fn", f)
+            i += 1
+        }
+        i = 0
+        for list in p.fn_attrs {
+            self.text(depth + 1, "fn_attrs[\(i)]", "Attrs")
+            self.attrs(depth + 2, list)
+            i += 1
+        }
+    }
+
+    fn extend_decl(depth: Int, label: String, e: ExtendDecl) {
+        self.text(depth, label, "Extend")
+        self.node(depth + 1, "target", e.target.node)
+        self.conforms(depth + 1, e.conforms)
+        self.members(depth + 1, e.members)
+    }
+
+    fn const_decl(depth: Int, label: String, c: ConstDecl) {
+        self.text(depth, label, "Const name=\(dump_ident(c.name))")
+        self.opt_type(depth + 1, "ty", c.ty)
+        self.node(depth + 1, "value", c.value.node)
+    }
+
+    fn unit_decl(depth: Int, label: String, tag: String, u: UnitDecl) {
+        self.text(depth, label, "\(tag) name=\(dump_ident(u.name))")
+        self.generics(depth + 1, u.generics)
+        self.params(depth + 1, u.params)
+        self.members(depth + 1, u.members)
+    }
+
+    fn member(depth: Int, label: String, m: Member) {
+        self.text(depth, label, "Member public=\(m.public)")
+        self.attrs(depth + 1, m.attrs)
+        self.member_kind(depth + 1, "kind", m.kind)
+    }
+
+    fn member_kind(depth: Int, label: String, kind: MemberKind) {
+        match kind {
+            .fieldMember(f) => self.field(depth, label, f)
+            .fnMember(f) => self.fn_decl(depth, label, "Fn", f)
+            .constMember(c) => self.const_decl(depth, label, c)
+            .usesMember(name, ty) => self.uses(depth, label, name, ty)
+            .viewMember(body) => self.one_child(depth, label, "View", "body", body.node)
+            .messageMember(f) => self.fn_decl(depth, label, "Message", f)
+            .restartMember(policy) => self.one_child(depth, label, "Restart", "policy", policy.node)
+        }
+    }
+
+    fn field(depth: Int, label: String, f: Field) {
+        self.text(depth, label, "Field weak=\(f.is_weak) mutable=\(f.mutable) name=\(dump_ident(f.name))")
+        self.opt_type(depth + 1, "ty", f.ty)
+        self.opt_expr(depth + 1, "init", f.init)
+    }
+
+    fn uses(depth: Int, label: String, name: Ident, ty: TypeId) {
+        self.text(depth, label, "Uses name=\(dump_ident(name))")
+        self.node(depth + 1, "ty", ty.node)
+    }
+
+    // A line `body` followed by one child node.
+    fn one_child(depth: Int, label: String, body: String, child_label: String, child: Int) {
+        self.text(depth, label, body)
+        self.node(depth + 1, child_label, child)
+    }
+
+    fn two_children(depth: Int, label: String, body: String, first_label: String, first: Int, second_label: String, second: Int) {
+        self.text(depth, label, body)
+        self.node(depth + 1, first_label, first)
+        self.node(depth + 1, second_label, second)
+    }
+
+    fn type_list(depth: Int, name: String, list: [TypeId]) {
+        var i = 0
+        for t in list {
+            self.node(depth, "\(name)[\(i)]", t.node)
+            i += 1
+        }
+    }
+
+    fn expr_list(depth: Int, name: String, list: [ExprId]) {
+        var i = 0
+        for e in list {
+            self.node(depth, "\(name)[\(i)]", e.node)
+            i += 1
+        }
+    }
+
+    // ---- types
+
+    fn ty(depth: Int, label: String, s: String, kind: TypeExpr) {
+        match kind {
+            .namedType(path, args) => self.named_type(depth, label, s, path, args)
+            .arrayType(elem) => self.one_child(depth, label, "Type.Array \(s)", "elem", elem.node)
+            .dictType(key, value) => self.two_children(depth, label, "Type.Dict \(s)", "key", key.node, "value", value.node)
+            .tupleType(items) => self.type_items(depth, label, "Type.Tuple \(s)", items)
+            .fnType(is_async, is_blocking, params, is_throwing, ret) => self.fn_type(depth, label, s, is_async, is_blocking, params, is_throwing, ret)
+            .optionalType(inner) => self.one_child(depth, label, "Type.Optional \(s)", "inner", inner.node)
+        }
+    }
+
+    fn named_type(depth: Int, label: String, s: String, path: [Ident], args: [TypeId]) {
+        self.text(depth, label, "Type.Named \(s) path=\(dump_idents(path))")
+        self.type_list(depth + 1, "arg", args)
+    }
+
+    fn type_items(depth: Int, label: String, body: String, items: [TypeId]) {
+        self.text(depth, label, body)
+        self.type_list(depth + 1, "item", items)
+    }
+
+    fn fn_type(depth: Int, label: String, s: String, is_async: Bool, is_blocking: Bool, params: [TypeId], is_throwing: Bool, ret: TypeId) {
+        self.text(depth, label, "Type.Fn \(s) is_async=\(is_async) blocking=\(is_blocking) throws=\(is_throwing)")
+        self.type_list(depth + 1, "param", params)
+        self.node(depth + 1, "ret", ret.node)
+    }
+
+    // ---- blocks and statements
+
+    fn block(depth: Int, label: String, s: String, b: Block) {
+        self.text(depth, label, "Block \(s)")
+        var i = 0
+        for st in b.stmts {
+            self.stmt(depth + 1, "stmt[\(i)]", st)
+            i += 1
+        }
+    }
+
+    fn stmt(depth: Int, label: String, st: Stmt) {
+        match st {
+            .letStmt(mutable, pattern, ty, init) => self.let_stmt(depth, label, mutable, pattern, ty, init)
+            .returnStmt(value, span) => self.return_stmt(depth, label, value, span)
+            .breakStmt(span) => self.text(depth, label, "Stmt.Break \(dump_span(span))")
+            .continueStmt(span) => self.text(depth, label, "Stmt.Continue \(dump_span(span))")
+            .throwStmt(value) => self.one_child(depth, label, "Stmt.Throw", "value", value.node)
+            .whileStmt(conds, body) => self.conds_and_body(depth, label, "Stmt.While", conds, body)
+            .forStmt(pattern, seq, body) => self.for_stmt(depth, label, pattern, seq, body)
+            .guardStmt(conds, body) => self.conds_and_body(depth, label, "Stmt.Guard", conds, body)
+            .deferStmt(body) => self.one_child(depth, label, "Stmt.Defer", "body", body.node)
+            .assignStmt(target, op, value) => self.two_children(depth, label, "Stmt.Assign op=\(dump_assign_op(op))", "target", target.node, "value", value.node)
+            .exprStmt(expr) => self.one_child(depth, label, "Stmt.Expr", "expr", expr.node)
+        }
+    }
+
+    fn let_stmt(depth: Int, label: String, mutable: Bool, pattern: PatId, ty: TypeId?, init: ExprId?) {
+        self.text(depth, label, "Stmt.Let mutable=\(mutable)")
+        self.node(depth + 1, "pattern", pattern.node)
+        self.opt_type(depth + 1, "ty", ty)
+        self.opt_expr(depth + 1, "init", init)
+    }
+
+    fn return_stmt(depth: Int, label: String, value: ExprId?, span: Span) {
+        self.text(depth, label, "Stmt.Return \(dump_span(span))")
+        self.opt_expr(depth + 1, "value", value)
+    }
+
+    fn for_stmt(depth: Int, label: String, pattern: PatId, seq: ExprId, body: BlockId) {
+        self.text(depth, label, "Stmt.For")
+        self.node(depth + 1, "pattern", pattern.node)
+        self.node(depth + 1, "seq", seq.node)
+        self.node(depth + 1, "body", body.node)
+    }
+
+    fn conds_and_body(depth: Int, label: String, body_text: String, conds: [Cond], body: BlockId) {
+        self.text(depth, label, body_text)
+        self.conds(depth + 1, conds)
+        self.node(depth + 1, "body", body.node)
+    }
+
+    fn conds(depth: Int, list: [Cond]) {
+        var i = 0
+        for c in list {
+            match c {
+                .letCond(pattern, value) => self.two_children(depth, "cond[\(i)]", "Cond.Let", "pattern", pattern.node, "value", value.node)
+                .exprCond(expr) => self.one_child(depth, "cond[\(i)]", "Cond.Expr", "expr", expr.node)
+            }
+            i += 1
+        }
+    }
+
+    // ---- expressions
+
+    fn expr(depth: Int, label: String, s: String, kind: ExprKind) {
+        match kind {
+            .errorExpr => self.text(depth, label, "Expr.Error \(s)")
+            .intLit(value) => self.text(depth, label, "Expr.Int \(s) value=\(value)")
+            .floatLit(bits) => self.text(depth, label, "Expr.Float \(s) bits=\(dump_bits(bits))")
+            .strLit(parts) => self.str_lit(depth, label, s, parts)
+            .boolLit(value) => self.text(depth, label, "Expr.Bool \(s) value=\(value)")
+            .nilLit => self.text(depth, label, "Expr.Nil \(s)")
+            .selfRef => self.text(depth, label, "Expr.SelfRef \(s)")
+            .identExpr(name) => self.text(depth, label, "Expr.Ident \(s) name=\(dump_quote(name))")
+            .paren(inner) => self.one_child(depth, label, "Expr.Paren \(s)", "inner", inner.node)
+            .tupleExpr(items) => self.expr_items(depth, label, "Expr.Tuple \(s)", items)
+            .arrayExpr(items) => self.expr_items(depth, label, "Expr.Array \(s)", items)
+            .dictExpr(pairs) => self.dict(depth, label, s, pairs)
+            .implicitMember(name) => self.text(depth, label, "Expr.ImplicitMember \(s) name=\(dump_ident(name))")
+            .unary(op, operand) => self.one_child(depth, label, "Expr.Unary \(s) op=\(dump_un_op(op))", "operand", operand.node)
+            .binary(op, left, right) => self.two_children(depth, label, "Expr.Binary \(s) op=\(dump_bin_op(op))", "left", left.node, "right", right.node)
+            .cast(expr, ty, optional) => self.two_children(depth, label, "Expr.Cast \(s) optional=\(optional)", "expr", expr.node, "ty", ty.node)
+            .isExpr(expr, ty) => self.two_children(depth, label, "Expr.Is \(s)", "expr", expr.node, "ty", ty.node)
+            .call(callee, args, trailing) => self.call(depth, label, s, callee, args, trailing)
+            .index(base, index) => self.two_children(depth, label, "Expr.Index \(s)", "base", base.node, "index", index.node)
+            .member(base, name) => self.one_child(depth, label, "Expr.Member \(s) name=\(dump_ident(name))", "base", base.node)
+            .optMember(base, name) => self.one_child(depth, label, "Expr.OptMember \(s) name=\(dump_ident(name))", "base", base.node)
+            .force(inner) => self.one_child(depth, label, "Expr.Force \(s)", "inner", inner.node)
+            .ifExpr(conds, then, els) => self.if_expr(depth, label, s, conds, then, els)
+            .blockExpr(block) => self.one_child(depth, label, "Expr.Block \(s)", "block", block.node)
+            .matchExpr(subject, arms) => self.match_expr(depth, label, s, subject, arms)
+            .doExpr(body, catches) => self.do_expr(depth, label, s, body, catches)
+            .closureExpr(closure) => self.closure_expr(depth, label, s, closure)
+        }
+    }
+
+    fn str_lit(depth: Int, label: String, s: String, parts: [StrSeg]) {
+        self.text(depth, label, "Expr.Str \(s)")
+        var i = 0
+        for part in parts {
+            match part {
+                .text(t) => self.text(depth + 1, "part[\(i)]", "Text \(dump_quote(t))")
+                .interp(expr) => self.one_child(depth + 1, "part[\(i)]", "Interp", "expr", expr.node)
+            }
+            i += 1
+        }
+    }
+
+    fn expr_items(depth: Int, label: String, body: String, items: [ExprId]) {
+        self.text(depth, label, body)
+        self.expr_list(depth + 1, "item", items)
+    }
+
+    fn dict(depth: Int, label: String, s: String, pairs: [DictPair]) {
+        self.text(depth, label, "Expr.Dict \(s)")
+        var i = 0
+        for p in pairs {
+            self.two_children(depth + 1, "pair[\(i)]", "Pair", "key", p.key.node, "value", p.value.node)
+            i += 1
+        }
+    }
+
+    fn call(depth: Int, label: String, s: String, callee: ExprId, args: [Arg], trailing: Closure?) {
+        self.text(depth, label, "Expr.Call \(s)")
+        self.node(depth + 1, "callee", callee.node)
+        var i = 0
+        for a in args {
+            self.arg(depth + 1, "arg[\(i)]", a)
+            i += 1
+        }
+        if let c = trailing {
+            self.closure(depth + 1, "trailing", c)
+        } else {
+            self.text(depth + 1, "trailing", "-")
+        }
+    }
+
+    fn if_expr(depth: Int, label: String, s: String, conds: [Cond], then: BlockId, els: ExprId?) {
+        self.text(depth, label, "Expr.If \(s)")
+        self.conds(depth + 1, conds)
+        self.node(depth + 1, "then", then.node)
+        self.opt_expr(depth + 1, "els", els)
+    }
+
+    fn match_expr(depth: Int, label: String, s: String, subject: ExprId, arms: [Arm]) {
+        self.text(depth, label, "Expr.Match \(s)")
+        self.node(depth + 1, "subject", subject.node)
+        var i = 0
+        for arm in arms {
+            self.text(depth + 1, "arm[\(i)]", "Arm")
+            var j = 0
+            for p in arm.patterns {
+                self.node(depth + 2, "pattern[\(j)]", p.node)
+                j += 1
+            }
+            self.opt_expr(depth + 2, "guard", arm.guard_expr)
+            self.node(depth + 2, "body", arm.body.node)
+            i += 1
+        }
+    }
+
+    fn do_expr(depth: Int, label: String, s: String, body: BlockId, catches: [Catch]) {
+        self.text(depth, label, "Expr.Do \(s)")
+        self.node(depth + 1, "body", body.node)
+        var i = 0
+        for c in catches {
+            self.text(depth + 1, "catch[\(i)]", "Catch")
+            if let p = c.pattern {
+                self.node(depth + 2, "pattern", p.node)
+            } else {
+                self.text(depth + 2, "pattern", "-")
+            }
+            self.node(depth + 2, "body", c.body.node)
+            i += 1
+        }
+    }
+
+    fn closure_expr(depth: Int, label: String, s: String, c: Closure) {
+        self.text(depth, label, "Expr.Closure \(s)")
+        self.closure(depth + 1, "closure", c)
+    }
+
+    fn closure(depth: Int, label: String, c: Closure) {
+        self.text(depth, label, "Closure")
+        var i = 0
+        for p in c.params {
+            self.text(depth + 1, "param[\(i)]", "ClosureParam name=\(dump_ident(p.name))")
+            self.opt_type(depth + 2, "ty", p.ty)
+            i += 1
+        }
+        self.opt_type(depth + 1, "ret", c.ret)
+        self.node(depth + 1, "body", c.body.node)
+    }
+
+    // ---- patterns
+
+    fn pat(depth: Int, label: String, s: String, kind: PatternKind) {
+        match kind {
+            .wildcardPat => self.text(depth, label, "Pat.Wildcard \(s)")
+            .literalPat(expr) => self.one_child(depth, label, "Pat.Literal \(s)", "expr", expr.node)
+            .rangePat(low, high, inclusive) => self.two_children(depth, label, "Pat.Range \(s) inclusive=\(inclusive)", "low", low.node, "high", high.node)
+            .bindPat(name) => self.text(depth, label, "Pat.Bind \(s) name=\(dump_quote(name))")
+            .casePat(path, name, args) => self.case_pat(depth, label, s, path, name, args)
+            .tuplePat(items) => self.pat_items(depth, label, s, items)
+            .isPat(ty) => self.one_child(depth, label, "Pat.Is \(s)", "ty", ty.node)
+        }
+    }
+
+    fn case_pat(depth: Int, label: String, s: String, path: [Ident], name: Ident, args: [PatArg]) {
+        self.text(depth, label, "Pat.Case \(s) path=\(dump_idents(path)) name=\(dump_ident(name))")
+        var i = 0
+        for a in args {
+            self.one_child(depth + 1, "arg[\(i)]", "PatArg label=\(dump_opt_ident(a.label))", "pattern", a.pattern.node)
+            i += 1
+        }
+    }
+
+    fn pat_items(depth: Int, label: String, s: String, items: [PatId]) {
+        self.text(depth, label, "Pat.Tuple \(s)")
+        var i = 0
+        for p in items {
+            self.node(depth + 1, "item[\(i)]", p.node)
+            i += 1
+        }
+    }
+}
+
+// The dump of `ast`, one entry per line, without line breaks.
+fn dump_ast(ast: Ast) -> [String] {
+    let dumper = AstDumper(ast: ast)
+    dumper.run()
+}
+
+fn dump_indent(depth: Int) -> String {
+    "  ".gjentatt(ganger: depth)
+}
+
+fn dump_span(span: Span) -> String {
+    "@\(span.start)..\(span.end)"
+}
+
+fn dump_ident(i: Ident) -> String {
+    dump_quote(i.name) + dump_span(i.span)
+}
+
+fn dump_opt_ident(i: Ident?) -> String {
+    if let x = i {
+        dump_ident(x)
+    } else {
+        "-"
+    }
+}
+
+fn dump_idents(list: [Ident]) -> String {
+    var parts: [String] = []
+    for i in list {
+        parts.leggTil(dump_ident(i))
+    }
+    "[" + parts.sammen(skille: ",") + "]"
+}
+
+// `"text"` with `\\`, `\"`, and `\u{X}` for bytes below 0x20 and 0x7F.
+fn dump_quote(text: String) -> String {
+    let bytes = text.bytes
+    var plain = true
+    for b in bytes {
+        if b < 32 || b == 127 || b == 34 || b == 92 {
+            plain = false
+        }
+    }
+    if plain {
+        return "\"" + text + "\""
+    }
+    var out: [UInt8] = [34]
+    for b in bytes {
+        if b == 92 || b == 34 {
+            out.leggTil(92)
+            out.leggTil(b)
+        } else if b < 32 || b == 127 {
+            for c in "\\u{\(dump_hex_upper(b as Int))}".bytes {
+                out.leggTil(c)
+            }
+        } else {
+            out.leggTil(b)
+        }
+    }
+    out.leggTil(34)
+    String.fraBytes(out)!
+}
+
+// Uppercase hexadecimal without leading zeros (`n` ≥ 0).
+fn dump_hex_upper(n: Int) -> String {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    if n < 16 {
+        return digits[n]
+    }
+    dump_hex_upper(n / 16) + digits[n % 16]
+}
+
+// `0x` and sixteen uppercase hexadecimal digits.
+fn dump_bits(bits: UInt64) -> String {
+    let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "A", "B", "C", "D", "E", "F"]
+    var reversed: [String] = []
+    var x = bits
+    var i = 0
+    while i < 16 {
+        reversed.leggTil(digits[(x % 16) as Int])
+        x = x / 16
+        i += 1
+    }
+    var out = "0x"
+    var j = 15
+    while j >= 0 {
+        out += reversed[j]
+        j -= 1
+    }
+    out
+}
+
+fn dump_type_kind(kind: TypeKind) -> String {
+    match kind {
+        .structKind => "Struct"
+        .classKind => "Class"
+        .enumKind => "Enum"
+    }
+}
+
+fn dump_assign_op(op: AssignOp) -> String {
+    match op {
+        .set => "Set"
+        .add => "Add"
+        .sub => "Sub"
+        .mul => "Mul"
+        .div => "Div"
+        .rem => "Rem"
+    }
+}
+
+fn dump_un_op(op: UnOp) -> String {
+    match op {
+        .neg => "Neg"
+        .not => "Not"
+        .bitNot => "BitNot"
+        .awaitOp => "Await"
+        .tryOp => "Try"
+        .tryOpt => "TryOpt"
+        .tryForce => "TryForce"
+        .comptimeOp => "Comptime"
+    }
+}
+
+fn dump_bin_op(op: BinOp) -> String {
+    match op {
+        .coalesce => "Coalesce"
+        .or => "Or"
+        .and => "And"
+        .eq => "Eq"
+        .ne => "Ne"
+        .lt => "Lt"
+        .le => "Le"
+        .gt => "Gt"
+        .ge => "Ge"
+        .rangeExcl => "RangeExcl"
+        .rangeIncl => "RangeIncl"
+        .bitOr => "BitOr"
+        .bitXor => "BitXor"
+        .bitAnd => "BitAnd"
+        .shl => "Shl"
+        .shr => "Shr"
+        .add => "Add"
+        .sub => "Sub"
+        .mul => "Mul"
+        .div => "Div"
+        .rem => "Rem"
+    }
+}

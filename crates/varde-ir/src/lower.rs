@@ -6359,6 +6359,28 @@ impl<'a> Lowerer<'_, 'a> {
         };
         f.trailing = trailing;
         self.arguments(f, &info.params, info.file, &subst, args, lead);
+        // A built-in array method that mutates a field of a class instance
+        // (`self.items.leggTil(x)`): `take` copied the field's reference, so
+        // the block has two owners and `arr_reserve` would copy the whole
+        // array on every call. The arguments are evaluated now, and the
+        // built-in runs no Varde code, so the field gives up its reference
+        // here and the result is stored back raw below. The field ends up as
+        // before: the method applied to the value taken. (V10.3.1, stage0
+        // probe `stage0_class_field_append_is_amortized`.)
+        let steal = info.builtin
+            && !dynamic
+            && matches!(info.name.as_str(), "leggTil" | "fjernSiste" | "fjernAlle")
+            && self_ty.is_some_and(|st| self.arr_elem(st).is_some())
+            && matches!(
+                &place,
+                Some(Place::Field { unique: false, slot, .. })
+                    if !slot.weak && slot.repr == Repr::Ptr
+            );
+        if steal && let Some(Place::Field { parent, slot, .. }) = &place {
+            f.b.get(*parent);
+            f.b.load(Mem::I32, slot.offset);
+            f.b.call(self.rt.release);
+        }
         if dynamic {
             let fid = self.dispatcher(id);
             f.b.call(fid);
@@ -6383,7 +6405,11 @@ impl<'a> Lowerer<'_, 'a> {
             if let Some(vt) = self.repr(st).val() {
                 let v = f.b.local(vt);
                 f.b.set(v);
-                self.put(f, &p, v, false);
+                if steal {
+                    self.put_raw(f, &p, v);
+                } else {
+                    self.put(f, &p, v, false);
+                }
             }
             self.end_place(f, &p);
         }

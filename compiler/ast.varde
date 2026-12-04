@@ -1,0 +1,382 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.3: the syntax tree of the Varde parser, stored as an arena (D86).
+//
+// The schema mirrors `varde_syntax::ast` one to one (plan v10.3 §5.3 and
+// §5.4). The five Rust types with their own span (`Item`, `Block`, `Expr`,
+// `Pattern`, `Type`) are nodes in `Ast.nodes`; everything else is an
+// embedded value that refers to nodes by typed id. No embedded value
+// contains itself, directly or through other values, so dropping an `Ast` is
+// a loop over `nodes` whatever the height of the tree.
+//
+// Field names are Rust's. Names that are Varde keywords get the prefix
+// `is_` (booleans) or a category suffix (enum cases); `ast_names_are_not_keywords`
+// checks this mechanically. `Span` is the lexer's: a half-open byte range in
+// one source file.
+//
+// Ids are numbered bottom-up: a node is appended when its last child is
+// done, so every child has a lower id than its parent (`ast_check.varde`).
+
+// ---- ids: each indexes `Ast.nodes`
+
+struct ItemId {
+    var node: Int
+}
+
+struct BlockId {
+    var node: Int
+}
+
+struct ExprId {
+    var node: Int
+}
+
+struct PatId {
+    var node: Int
+}
+
+struct TypeId {
+    var node: Int
+}
+
+struct Ident {
+    var name: String
+    var span: Span
+}
+
+// Rust `File` has no span, so there is no root node.
+struct Ast {
+    var norwegian: Bool
+    var imports: [Import]
+    var items: [ItemId]
+    var nodes: [Node]
+}
+
+struct Node {
+    var span: Span
+    var kind: NodeKind
+}
+
+enum NodeKind {
+    itemNode(Item)
+    blockNode(Block)
+    exprNode(ExprKind)
+    patNode(PatternKind)
+    typeNode(TypeExpr)
+}
+
+// ---- files and declarations
+
+struct Import {
+    var path: [Ident]
+    var alias: Ident?
+}
+
+struct Attr {
+    var name: Ident
+    var args: [Arg]
+}
+
+struct Item {
+    var attrs: [Attr]
+    var public: Bool
+    var kind: ItemKind
+}
+
+enum ItemKind {
+    fnItem(FnDecl)
+    typeItem(TypeDecl)
+    protocolItem(ProtocolDecl)
+    extendItem(ExtendDecl)
+    constItem(ConstDecl)
+    appItem(UnitDecl)
+    componentItem(UnitDecl)
+    serviceItem(UnitDecl)
+    compilerItem(UnitDecl)
+}
+
+struct FnMods {
+    var is_async: Bool
+    var is_blocking: Bool
+    var is_mutating: Bool
+    var is_static: Bool
+    var is_comptime: Bool
+}
+
+// A function, a protocol requirement (no body) or a message handler.
+struct FnDecl {
+    var mods: FnMods
+    var name: Ident
+    var generics: [GenericParam]
+    var params: [Param]
+    var is_throwing: Bool
+    var ret: TypeId?
+    var body: BlockId?
+}
+
+struct GenericParam {
+    var name: Ident
+    var bounds: [TypeId]
+}
+
+struct Param {
+    var name: Ident
+    var ty: TypeId
+    var default: ExprId?
+}
+
+enum TypeKind {
+    structKind
+    classKind
+    enumKind
+}
+
+struct TypeDecl {
+    var kind: TypeKind
+    var name: Ident
+    var generics: [GenericParam]
+    var conforms: [TypeId]
+    // Only enums have cases.
+    var cases: [Case]
+    var members: [Member]
+}
+
+struct Case {
+    var name: Ident
+    var fields: [CaseField]
+}
+
+struct CaseField {
+    var name: Ident?
+    var ty: TypeId
+}
+
+struct ProtocolDecl {
+    var name: Ident
+    var generics: [GenericParam]
+    var conforms: [TypeId]
+    var fns: [FnDecl]
+    // The attributes of each function in `fns`, in the same order.
+    var fn_attrs: [[Attr]]
+}
+
+struct ExtendDecl {
+    var target: TypeId
+    var conforms: [TypeId]
+    var members: [Member]
+}
+
+struct ConstDecl {
+    var name: Ident
+    var ty: TypeId?
+    var value: ExprId
+}
+
+// An `app`, `component`, `service` or compiler unit. Only components have
+// generics and parameters.
+struct UnitDecl {
+    var name: Ident
+    var generics: [GenericParam]
+    var params: [Param]
+    var members: [Member]
+}
+
+struct Member {
+    var attrs: [Attr]
+    var public: Bool
+    var kind: MemberKind
+}
+
+enum MemberKind {
+    fieldMember(Field)
+    fnMember(FnDecl)
+    constMember(ConstDecl)
+    usesMember(name: Ident, ty: TypeId)
+    viewMember(body: BlockId)
+    messageMember(FnDecl)
+    restartMember(policy: ExprId)
+}
+
+struct Field {
+    var is_weak: Bool
+    var mutable: Bool
+    var name: Ident
+    var ty: TypeId?
+    var init: ExprId?
+}
+
+// ---- types (Rust `Type { kind: TypeExpr, span }`)
+
+enum TypeExpr {
+    namedType(path: [Ident], args: [TypeId])
+    arrayType(elem: TypeId)
+    dictType(key: TypeId, value: TypeId)
+    tupleType(items: [TypeId])
+    fnType(is_async: Bool, is_blocking: Bool, params: [TypeId], is_throwing: Bool, ret: TypeId)
+    optionalType(inner: TypeId)
+}
+
+// ---- blocks and statements (Rust `Block { stmts, span }`)
+
+struct Block {
+    var stmts: [Stmt]
+}
+
+enum Stmt {
+    letStmt(mutable: Bool, pattern: PatId, ty: TypeId?, init: ExprId?)
+    returnStmt(value: ExprId?, span: Span)
+    breakStmt(span: Span)
+    continueStmt(span: Span)
+    throwStmt(value: ExprId)
+    whileStmt(conds: [Cond], body: BlockId)
+    forStmt(pattern: PatId, seq: ExprId, body: BlockId)
+    guardStmt(conds: [Cond], body: BlockId)
+    deferStmt(body: BlockId)
+    assignStmt(target: ExprId, op: AssignOp, value: ExprId)
+    exprStmt(expr: ExprId)
+}
+
+enum AssignOp {
+    set
+    add
+    sub
+    mul
+    div
+    rem
+}
+
+enum Cond {
+    letCond(pattern: PatId, value: ExprId)
+    exprCond(expr: ExprId)
+}
+
+// ---- expressions (Rust `Expr { kind: ExprKind, span }`)
+
+enum ExprKind {
+    // Placeholder for text the lexer could not read (only after a lexer error).
+    errorExpr
+    intLit(value: UInt64)
+    // IEEE 754 binary64 bits; always finite and never negative (D88).
+    floatLit(bits: UInt64)
+    strLit(parts: [StrSeg])
+    boolLit(value: Bool)
+    nilLit
+    selfRef
+    identExpr(name: String)
+    paren(inner: ExprId)
+    tupleExpr(items: [ExprId])
+    arrayExpr(items: [ExprId])
+    dictExpr(pairs: [DictPair])
+    // `.name` where the type comes from context.
+    implicitMember(name: Ident)
+    unary(op: UnOp, operand: ExprId)
+    binary(op: BinOp, left: ExprId, right: ExprId)
+    cast(expr: ExprId, ty: TypeId, optional: Bool)
+    isExpr(expr: ExprId, ty: TypeId)
+    call(callee: ExprId, args: [Arg], trailing: Closure?)
+    index(base: ExprId, index: ExprId)
+    // `a.name`, or `a.0` for tuple fields.
+    member(base: ExprId, name: Ident)
+    // `a?.name`
+    optMember(base: ExprId, name: Ident)
+    // `a!`
+    force(inner: ExprId)
+    ifExpr(conds: [Cond], then: BlockId, els: ExprId?)
+    blockExpr(block: BlockId)
+    matchExpr(subject: ExprId, arms: [Arm])
+    doExpr(body: BlockId, catches: [Catch])
+    closureExpr(closure: Closure)
+}
+
+// Rust `StrPart`; the lexer already uses that name.
+enum StrSeg {
+    text(String)
+    interp(expr: ExprId)
+}
+
+// Rust `(Expr, Expr)` in `ExprKind::Dict`.
+struct DictPair {
+    var key: ExprId
+    var value: ExprId
+}
+
+enum UnOp {
+    neg
+    not
+    bitNot
+    awaitOp
+    tryOp
+    tryOpt
+    tryForce
+    comptimeOp
+}
+
+enum BinOp {
+    coalesce
+    or
+    and
+    eq
+    ne
+    lt
+    le
+    gt
+    ge
+    rangeExcl
+    rangeIncl
+    bitOr
+    bitXor
+    bitAnd
+    shl
+    shr
+    add
+    sub
+    mul
+    div
+    rem
+}
+
+struct Arg {
+    var name: Ident?
+    var value: ExprId
+}
+
+struct Closure {
+    var params: [ClosureParam]
+    var ret: TypeId?
+    var body: BlockId
+}
+
+struct ClosureParam {
+    var name: Ident
+    var ty: TypeId?
+}
+
+struct Arm {
+    var patterns: [PatId]
+    var guard_expr: ExprId?
+    var body: ExprId
+}
+
+// Rust `(Option<Pattern>, Block)` in `ExprKind::Do`.
+struct Catch {
+    var pattern: PatId?
+    var body: BlockId
+}
+
+// ---- patterns (Rust `Pattern { kind: PatternKind, span }`)
+
+enum PatternKind {
+    wildcardPat
+    // A number, string, `true`, `false` or `nil`; `-1` is `unary(neg, ...)`.
+    literalPat(expr: ExprId)
+    rangePat(low: ExprId, high: ExprId, inclusive: Bool)
+    bindPat(name: String)
+    // `.name(args)` or `Type.name(args)`
+    casePat(path: [Ident], name: Ident, args: [PatArg])
+    tuplePat(items: [PatId])
+    isPat(ty: TypeId)
+}
+
+struct PatArg {
+    var label: Ident?
+    var pattern: PatId
+}
