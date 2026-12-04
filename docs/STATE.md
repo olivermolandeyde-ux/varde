@@ -3,24 +3,31 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D94 i `docs/decisions.md`. Trinn 3.0 og 3.1 er ferdige. Neste er trinn 3.2. Selve parseren er ikke skrevet ennå.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D97 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige, og trinn 3.3 er neste. Selve parseren er ikke skrevet ennå.
 - **Sist gjort:**
-  - V10.3.2, første del: oraklene. `crates/varde-cli/tests/support/decimal.rs` (O2, IEEE-vektorer fra definisjonen med bare heltall, og O3, faste verdier) og `crates/varde-cli/tests/numbers_v10_3.rs`. O1 = O2 på 2 592 vektorer, O1 = O3 = O2 på 18 faste verdier, og Rust-lexerens feil er sortert etter start (S8). S8 og S9 er avgjort. Ingen Varde-kode ennå.
-  - V10.3.1, commit `1755230`. Skjemalåsen er ført i D86 i `c611a61`.
-  - **Varde-filene:** `compiler/ast.varde` er AST-skjemaet, en arena med typede id-er. `compiler/ast_dump.varde` er dumperen og bruker en løkke i stedet for rekursjon. `compiler/ast_check.varde` sjekker invariantene I1–I8.
-  - **Testkoden** i `crates/varde-cli/tests/support/` har referansedumperen i Rust, generatoren, korpuset (302 kilder) og sammenligneren.
-  - **Bevist:**
-    - 302 av 302 trær dumpes likt i Rust og Varde;
-    - 183 av 183 trekk fra `ast.rs` er dekket og dumpes likt;
-    - spenninneslutning gjelder i 16 356 trær (D94);
-    - sammenligneren fanger alle 11 avviksklasser;
-    - hver invariant avviser sin korrupsjon.
-  - **Rettet i stage0 (D93):** tabellmetoder på klassefelt kopierte hele tabellen.
-  - **Spec:** §3 har fått `compiler_decl` (D92).
-  - **Målt:** typede id-er koster 1,30x (S12).
-  - **Kjøringer:** `just check` er grønn på 176,1 s, og `just ci` er grønn på 5:00. Testlisten gikk fra 489 til 510, og ingen test ble fjernet.
-  - Detaljer og testutskrift står i `docs/journal.md` under «V10.3.1».
-- **Neste steg:** V10.3.2, tall og E0006 (planens §7, §12 og D88). Orakelsiden er ferdig (se under). Neste konkrete oppgave er `compiler/numbers.varde`: heltallsverdien som `UInt64` fra skrivemåten (§7.5) og flyttall som IEEE 754-bitmønster med `BigNat` i base 2²⁴ og bare heltall (§7.3), uten `Float`. Den bevises med en Varde-driver mot O1, O2 og O3 (`numbers_int_values_match_rust`, `numbers_float_bits_match_rust`, `numbers_float_bits_match_construction_vectors`, `numbers_golden_ieee_vectors`, `numbers_cover_every_class` og `numbers_use_no_float`). Deretter kommer tallpasset med E0006 i `parse_source` og `lex_range`-veien.
+  - V10.3.2, tallverdier og E0006. `compiler/numbers.varde` gjør skrivemåten om til en verdi med bare heltall, ikke `Float` (D88):
+    - heltall blir `UInt64`;
+    - flyttall blir IEEE 754-bitmønster, regnet eksakt med `BigNat` i base 2²⁴ og Knuths algoritme D, med avrunding til nærmeste og partall ved likhet;
+    - for store flyttall gir overflyt.
+  - `lex_values` gir E0006 inne i lexerløkka, slik Rust gjør (D96).
+  - V10.2-lexerens egen E0126 er fjernet, så lexeren er lik Rusts `lex_all` (D97).
+  - **Bevist (`numbers_v10_3`, `numbers_varde`):**
+    - O1 = O2 = O3, og Varde er lik alle tre: 2 592 konstruerte vektorer, 5 172 Rust-literaler og 22 faste verdier;
+    - 100 000 tilfeldige literaler i `just parser-slow`;
+    - 1 216 heltall og 403 divisjoner;
+    - alle klasser i §7.2 er dekket;
+    - lexeren med verdier er lik `lex_all` på hele korpuset, tallfilene og feilgrensetilfellene.
+  - **Kjøringer:**
+    - Ny `just parser-slow` er lagt til i `just ci`.
+    - `just check` er grønn på 4:10; testbinærene bruker 218 s, nær grensen på 240 s i planens §13.
+    - V10.3.1 (`1755230`) og veikartet (`a8190cc`) ligger i journalen.
+- **Neste steg:** V10.3.3, parserkjerne, katalog og `lex_range` (planens §12).
+  - Første konkrete oppgave er `lex_range(source, start, end, norwegian)` i `compiler/lexer.varde` med starttilstanden fra D90. Den bruker `float_values` (D96) og bevises med `lex_range_matches_rust`.
+  - Så kommer:
+    - E0100–E0128 i `compiler/diagnostics.varde` (`diagnostic_catalogue_matches_rust_catalogue`);
+    - `edit_distance` (`edit_distance_matches_rust`);
+    - `compiler/parser_core.varde` med `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt.
+  - Tidsbudsjettet i `just check` er nesten brukt opp. Neste store Varde-test må deles slik §13 sier: en fast delmengde i `just check`, og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

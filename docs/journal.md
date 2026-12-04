@@ -932,3 +932,48 @@ test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 `cargo fmt --check` og `clippy -D warnings` er rene.
 
 **Gjenstår.** `compiler/numbers.varde` og Varde-testene mot O1–O3, så tallpasset med E0006.
+
+## V10.3.2 (del 2) – `numbers.varde`, E0006 i lexeren og feilgrensen (D96, D97)
+**Hvorfor.** Parseren skal eie verdien til hvert tall (D77, D88). Verdien skal regnes i Varde med bare heltall og være bit for bit lik Rust, også ved feil.
+
+**Gjort.**
+- `compiler/numbers.varde`:
+  - `int_value` gir `UInt64` for desimal, `0x`, `0b` og `0o`.
+  - `float_value` gir `bits(UInt64)` eller `overflow`. Algoritmen er planens §7.3 med to forbedringer som ble målt:
+    - limbvis divisjon (Knuths algoritme D) i stedet for divisjon bit for bit;
+    - 10ᵏ = 5ᵏ·2ᵏ, der 2ᵏ legges i den binære eksponenten.
+  - Faktorer opp til 2³⁸ (11 sifre eller 5¹⁶ om gangen) holder alle produkter under 2⁶².
+- `Lexer.float_values` og `lex_values` (D96). `lex` er uendret.
+- V10.2-lexerens egen E0126 er fjernet (D97), med regresjonstilfellet `synthetic/error_limit` i `lexer_varde`.
+- `support/varde_driver.rs` er delt mellom `ast_varde` og `numbers_varde`. Det er flyttet kode, ikke endret oppførsel.
+- `just parser-slow` er lagt til i `just ci`.
+
+**Funn.**
+1. Et tallpass etter lexeren gir feil antall feil når en fil har mer enn 50 feil, fordi Rust teller E0006 med i grensen. Derfor kom D96.
+2. V10.2-lexeren la til E0126 selv, og det gjør ikke Rusts `lex_all`. Ingen fil i V10.2-korpuset hadde over 50 feil. Derfor kom D97.
+3. Første versjon var riktig, men brukte 74 s per del. Etter de to forbedringene brukte den 14,7 s, med samme resultater.
+
+**Bruddsjekker.** Tre bevisste feil ble satt inn i `numbers.varde`, og alle ble fanget:
+- **M1:** likhet runder aldri opp. De faste verdiene (`19 0x…1` mot `0x…2`) og konstruksjonsdel 1 fanget den. Konstruksjonsdel 0 har ingen midtpunkter, fordi indeksen er 4p+1, og fanget den derfor ikke. Det er derfor flere deler kjøres.
+- **M2:** tilbakeleggingen i divisjonen er fjernet. `numbers_nat_divide_is_exact` fanget den.
+- **M3:** dobbel avrunding for subnormale tall. De faste verdiene fanget den.
+
+I tillegg feilet `synthetic/error_limit` med den gamle E0126-oppførselen. Alle filer ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+cases per class: {"largest finite": 8, "normal": 7229, "overflow": 272, "smallest subnormal": 9, "subnormal": 98, "transition": 10, "underflow": 154, "zero": 6}
+numbers_float_bits_match_construction_vectors_0..5: 432 of 2592 literals equal (each)
+numbers_float_bits_match_rust_0..5: 862 of 5172 literals equal (each)
+22 golden values equal
+1216 integer literals equal
+403 divisions exact, including the add-back case
+lexer part 0..5: 56 sources equal (each)
+Rust stops after the 51st error (E0006); without it, the next § is the 51st
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 67.79s
+lexer_varde: test result: ok. 1 passed (36.03 s); lexer_v10_2: test result: ok. 6 passed (45.07 s)
+just parser-slow: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 25 filtered out; finished in 107.98s
+```
+`just check` er grønn på 4:10. Testbinærene bruker til sammen 218 s, og `numbers_varde` står for 74,7 s av dem. Det er nær planens grense på 240 s (§13). Neste store Varde-test må derfor deles: en fast delmengde i `just check`, og resten i `just parser-slow`. `just ci` ble **ikke** fullført. Under kjøringen gikk maskinen på batteri med 4 % igjen og var sterkt strupet (load 73, 81 % CPU mot 321 % ellers). Da gikk `cargo test --workspace` over grensen på 300 s, og `just ci` stoppet med signal 14 i `numbers_varde`. Det er ikke en testfeil, men det viser at budsjettet i `just check` ikke tåler en tregere maskin. Steget committes med grønn `just check` og grønn `just parser-slow`. `just ci` må kjøres på nytt med strøm tilkoblet.
+
+**Gjenstår.** V10.3.3–V10.3.9. Tokenet bærer fortsatt skrivemåten, så parseren regner verdien på nytt (STUBS). `lex_range` mangler.

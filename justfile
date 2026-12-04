@@ -35,6 +35,10 @@ bench:
 slow:
     {{t}} 600 cargo test --release -q -p varde-cli --test host_examples -- --ignored
 
+# V10.3 parser and number tests too large for `just check` (plan v10.3 §13).
+parser-slow:
+    {{t}} 1200 cargo test -q -p varde-cli --test numbers_varde -- --ignored
+
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
     cargo build -q -p varde-selfhost --release --target wasm32-wasip1
@@ -52,4 +56,4 @@ x86-native:
     {{t}} 300 cargo test -p varde-aot --test native_x86 -- --nocapture
 
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
-ci: test fuzz bench slow selfhost x86-static
+ci: test fuzz bench slow parser-slow selfhost x86-static

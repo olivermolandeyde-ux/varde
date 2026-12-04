@@ -1,0 +1,373 @@
+// SPDX-License-Identifier: Apache-2.0
+// Values of number literals (plan v10.3 §7, D88).
+//
+// The lexer keeps the spelling of a number (D77); this file turns it into a
+// value. Integers become a `UInt64`. Floats become the IEEE 754 binary64 bit
+// pattern of the nearest representable value (ties to even), or overflow,
+// which is error E0006. Only integer arithmetic is used: no `Float` anywhere.
+//
+// A float is computed exactly with natural numbers in base 2^24 (`[Int]`,
+// least significant limb first, no leading zero limbs; zero is `[]`).
+// A limb times a factor below 2^38, plus a carry, stays below 2^62, so no
+// step can overflow `Int`.
+
+// ---- integers (plan §7.5)
+
+// The value of an integer literal spelling: decimal digits, or `0x`, `0b` or
+// `0o` and digits. The lexer has already checked that it fits in 64 bits
+// (E0008), so no step here can overflow.
+fn int_value(spelling: String) -> UInt64 {
+    let bytes = spelling.bytes
+    var radix: UInt64 = 10
+    var i = 0
+    if bytes.antall > 2 && bytes[0] == 48 {
+        if bytes[1] == 120 {
+            radix = 16
+            i = 2
+        } else if bytes[1] == 98 {
+            radix = 2
+            i = 2
+        } else if bytes[1] == 111 {
+            radix = 8
+            i = 2
+        }
+    }
+    var value: UInt64 = 0
+    while i < bytes.antall {
+        value = value * radix + UInt64(num_digit(bytes[i] as Int))
+        i += 1
+    }
+    value
+}
+
+// The value of one digit byte, `0`–`9`, `a`–`f` or `A`–`F`.
+fn num_digit(b: Int) -> Int {
+    if b >= 48 && b <= 57 {
+        return b - 48
+    }
+    if b >= 97 {
+        return b - 87
+    }
+    b - 55
+}
+
+// ---- floats (plan §7.2 and §7.3)
+
+// The value of a float literal: its bits, or overflow (E0006).
+enum FloatValue {
+    bits(UInt64)
+    overflow
+}
+
+// Limb base, half of it, and the largest power of five below 2^38
+// (the bound for a factor in `nat_mul_add`).
+const NUM_BASE = 16777216
+const NUM_HALF = 8388608
+const NUM_FIVE16 = 152587890625
+
+// Exponent digits saturate here, so a huge exponent never overflows `Int`.
+const NUM_EXP_LIMIT = 1000000000000
+
+// The bits of a float literal spelling: `digits [. digits] [e [+|-] digits]`
+// (the lexer's form, without `_`).
+fn float_value(spelling: String) -> FloatValue {
+    let bytes = spelling.bytes
+    var digits: [Int] = []
+    var fraction = 0
+    var i = 0
+    var seen_dot = false
+    while i < bytes.antall && bytes[i] != 101 && bytes[i] != 69 {
+        let b = bytes[i] as Int
+        if b == 46 {
+            seen_dot = true
+        } else {
+            if digits.antall > 0 || b != 48 {
+                digits.leggTil(b - 48)
+            }
+            if seen_dot {
+                fraction += 1
+            }
+        }
+        i += 1
+    }
+    var exponent = 0
+    if i < bytes.antall {
+        i += 1
+        var negative = false
+        if bytes[i] == 45 {
+            negative = true
+            i += 1
+        } else if bytes[i] == 43 {
+            i += 1
+        }
+        while i < bytes.antall {
+            if exponent < NUM_EXP_LIMIT {
+                exponent = exponent * 10 + (bytes[i] as Int - 48)
+            }
+            i += 1
+        }
+        if negative {
+            exponent = 0 - exponent
+        }
+    }
+    // Value: digits · 10^e, with trailing zeros moved into the exponent.
+    var e = exponent - fraction
+    while digits.antall > 0 && digits[digits.antall - 1] == 0 {
+        digits.fjernSiste()
+        e += 1
+    }
+    let n = digits.antall
+    if n == 0 {
+        return FloatValue.bits(0)
+    }
+    // 10^(n-1+e) <= x < 10^(n+e): decide the far ranges without bignums.
+    if n + e > 309 {
+        return FloatValue.overflow
+    }
+    if n + e < -324 {
+        return FloatValue.bits(0)
+    }
+    // 10^e = 5^e · 2^e: the power of two goes into the binary exponent.
+    let d = nat_from_digits(digits)
+    if e >= 0 {
+        return num_round(nat_mul_pow5(d, e), [1], e)
+    }
+    num_round(d, nat_mul_pow5([1], 0 - e), e)
+}
+
+// Whether a float literal spelling is above the largest finite value
+// (E0006).
+fn float_overflows(spelling: String) -> Bool {
+    match float_value(spelling) {
+        .overflow => true
+        _ => false
+    }
+}
+
+// Rounds the positive rational (a / b) · 2^e2 to binary64 (plan §7.3,
+// steps 3–5).
+fn num_round(a: [Int], b: [Int], e2: Int) -> FloatValue {
+    // Choose s with 2^53 < (a/b)·2^s < 2^55, then q = floor((a/b)·2^s).
+    let s = 54 - nat_bit_length(a) + nat_bit_length(b)
+    var num = a
+    var den = b
+    if s >= 0 {
+        num = nat_shift_left(a, s)
+    } else {
+        den = nat_shift_left(b, 0 - s)
+    }
+    let (q0, rest) = nat_divide(num, den)
+    var q = q0
+    var sticky = rest
+    // The value is q · 2^-t, up to the bits below q.
+    var t = s - e2
+    if q >= 18014398509481984 {
+        // q has 55 bits: keep 54, and the dropped bit joins the sticky bit.
+        sticky = sticky || (q & 1) == 1
+        q = q >> 1
+        t -= 1
+    }
+    // Subnormal range: round once, at the quantum 2^-1074 (plan §7.2).
+    if t > 1075 {
+        let shift = t - 1075
+        if shift >= 60 {
+            sticky = sticky || q != 0
+            q = 0
+        } else {
+            sticky = sticky || (q & ((1 << shift) - 1)) != 0
+            q = q >> shift
+        }
+        t = 1075
+    }
+    // q = 53 bits of significand and a round bit; ties go to even.
+    var m = q >> 1
+    if (q & 1) == 1 && (sticky || (m & 1) == 1) {
+        m += 1
+    }
+    if m == 9007199254740992 {
+        m = 4503599627370496
+        t -= 1
+    }
+    if m < 4503599627370496 {
+        // Subnormal (or zero): the bits are the significand.
+        return FloatValue.bits(UInt64(m))
+    }
+    let field = 1076 - t
+    if field >= 2047 {
+        return FloatValue.overflow
+    }
+    FloatValue.bits(UInt64(field) * UInt64(4503599627370496) + UInt64(m - 4503599627370496))
+}
+
+// ---- natural numbers in base 2^24
+
+// The number with the given decimal digits (most significant first).
+fn nat_from_digits(digits: [Int]) -> [Int] {
+    var out: [Int] = []
+    var i = 0
+    while i < digits.antall {
+        var chunk = 0
+        var scale = 1
+        var k = 0
+        while k < 11 && i < digits.antall {
+            chunk = chunk * 10 + digits[i]
+            scale = scale * 10
+            i += 1
+            k += 1
+        }
+        out = nat_mul_add(out, scale, chunk)
+    }
+    out
+}
+
+// a · 5^k
+fn nat_mul_pow5(a: [Int], k: Int) -> [Int] {
+    var out = a
+    var left = k
+    while left >= 16 {
+        out = nat_mul_add(out, NUM_FIVE16, 0)
+        left -= 16
+    }
+    var scale = 1
+    while left > 0 {
+        scale = scale * 5
+        left -= 1
+    }
+    nat_mul_add(out, scale, 0)
+}
+
+// a · f + c, for 0 <= f, c < 2^38.
+fn nat_mul_add(a: [Int], f: Int, c: Int) -> [Int] {
+    var out: [Int] = []
+    var carry = c
+    for limb in a {
+        let v = limb * f + carry
+        out.leggTil(v % NUM_BASE)
+        carry = v / NUM_BASE
+    }
+    while carry > 0 {
+        out.leggTil(carry % NUM_BASE)
+        carry = carry / NUM_BASE
+    }
+    out
+}
+
+// The number of bits of a (0 for zero).
+fn nat_bit_length(a: [Int]) -> Int {
+    if a.antall == 0 {
+        return 0
+    }
+    var top = a[a.antall - 1]
+    var bits = (a.antall - 1) * 24
+    while top > 0 {
+        bits += 1
+        top = top >> 1
+    }
+    bits
+}
+
+// a · 2^k
+fn nat_shift_left(a: [Int], k: Int) -> [Int] {
+    if a.antall == 0 {
+        return a
+    }
+    var out: [Int] = []
+    var z = 0
+    while z < k / 24 {
+        out.leggTil(0)
+        z += 1
+    }
+    let bits = k % 24
+    var carry = 0
+    for limb in a {
+        let v = (limb << bits) + carry
+        out.leggTil(v % NUM_BASE)
+        carry = v / NUM_BASE
+    }
+    if carry > 0 {
+        out.leggTil(carry)
+    }
+    out
+}
+
+// (floor(a / b), a mod b != 0) for b != 0 and a quotient below 2^62, by
+// long division in base 2^24 (Knuth's algorithm D): one estimated
+// quotient limb per step, corrected at most twice by the top limbs and once
+// by adding the divisor back.
+fn nat_divide(a: [Int], b: [Int]) -> (Int, Bool) {
+    let n = b.antall
+    if a.antall < n {
+        return (0, a.antall > 0)
+    }
+    // Normalize: the divisor's top limb gets its highest bit set.
+    var shift = 0
+    var top = b[n - 1]
+    while top < NUM_HALF {
+        top = top << 1
+        shift += 1
+    }
+    let v = nat_shift_left(b, shift)
+    var u = nat_shift_left(a, shift)
+    while u.antall < a.antall + 1 {
+        u.leggTil(0)
+    }
+    var q = 0
+    var j = a.antall - n
+    while j >= 0 {
+        let num = u[j + n] * NUM_BASE + u[j + n - 1]
+        var qhat = num / v[n - 1]
+        var rhat = num % v[n - 1]
+        var adjusting = true
+        while adjusting {
+            if qhat >= NUM_BASE || (n >= 2 && qhat * v[n - 2] > rhat * NUM_BASE + u[j + n - 2]) {
+                qhat -= 1
+                rhat += v[n - 1]
+                adjusting = rhat < NUM_BASE
+            } else {
+                adjusting = false
+            }
+        }
+        // u[j ..= j + n] -= qhat · v
+        var carry = 0
+        var borrow = 0
+        var i = 0
+        while i < n {
+            let p = qhat * v[i] + carry
+            carry = p / NUM_BASE
+            var d = u[i + j] - p % NUM_BASE - borrow
+            if d < 0 {
+                d += NUM_BASE
+                borrow = 1
+            } else {
+                borrow = 0
+            }
+            u[i + j] = d
+            i += 1
+        }
+        let last = u[j + n] - carry - borrow
+        if last < 0 {
+            // qhat was one too large: add v back and drop the final carry.
+            qhat -= 1
+            var c = 0
+            var k = 0
+            while k < n {
+                let sum = u[k + j] + v[k] + c
+                u[k + j] = sum % NUM_BASE
+                c = sum / NUM_BASE
+                k += 1
+            }
+            u[j + n] = (last + NUM_BASE + c) % NUM_BASE
+        } else {
+            u[j + n] = last
+        }
+        q = q * NUM_BASE + qhat
+        j -= 1
+    }
+    var rest = false
+    for limb in u {
+        if limb != 0 {
+            rest = true
+        }
+    }
+    (q, rest)
+}

@@ -62,6 +62,9 @@ class Lexer {
     var comments: [Span] = []
     var nl: Bool = false
     var space: Bool = false
+    // Off in `lex` (the V10.2 contract): float literals keep their
+    // spelling only. On in `lex_values` (D96).
+    var float_values: Bool = false
 
     fn run() -> Lexed {
         self.bytes = self.source.bytes
@@ -120,15 +123,8 @@ class Lexer {
             self.nl = false
             self.space = false
         }
-        if self.errors.antall > 50 {
-            let at = self.end
-            self.errors.leggTil(LexError(
-                code: "E0126",
-                start: at,
-                end: at,
-                detail: ""
-            ))
-        }
+        // Like Rust's `lex_all`, the lexer only stops; E0126 ("too many
+        // errors") belongs to the parser's merge of all errors (M4, D97).
         self.tokens.leggTil(Token(
             kind: TokenKind.slutt,
             start: self.end,
@@ -330,6 +326,17 @@ class Lexer {
         }
         let spelling = prefix + digits
         if is_float {
+            // As in Rust, an overflowing float is an error inside the lexer
+            // loop, so it counts toward the error limit above (D96).
+            if self.float_values && float_overflows(spelling) {
+                self.add_error(
+                    "E0006",
+                    start,
+                    self.pos,
+                    ""
+                )
+                return TokenKind.feil
+            }
             TokenKind.flyttall(spelling)
         } else {
             TokenKind.heltall(spelling)
@@ -997,6 +1004,15 @@ class Lexer {
 
 fn lex(source: String) -> Lexed {
     let lexer = Lexer(source: source)
+    lexer.run()
+}
+
+// `lex` with float values checked (D88, D96): a float literal above the
+// largest finite value is error E0006 and an error token, as in Rust's
+// `lex_all`. The parser uses this; `lex` stays the V10.2 contract.
+fn lex_values(source: String) -> Lexed {
+    let lexer = Lexer(source: source)
+    lexer.float_values = true
     lexer.run()
 }
 

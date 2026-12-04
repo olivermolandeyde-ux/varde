@@ -75,6 +75,12 @@ fn corpus() -> Vec<(String, String)> {
     ] {
         found.push((name.to_string(), source.to_string()));
     }
+    // Over 50 errors: the lexer stops after the 51st, like Rust's
+    // `lex_all`, and reports nothing more (D97, V10.3.2).
+    found.push((
+        "synthetic/error_limit".to_string(),
+        format!("{}x § y", "§ ".repeat(55)),
+    ));
     found
 }
 
