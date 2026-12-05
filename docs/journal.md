@@ -1015,3 +1015,37 @@ exit=0
 Målinger (maskinen på strøm, batteriet 7–12 % og ladende): testbinærene i `just check` bruker til sammen 201 s (var 218 s). `numbers_varde` gikk fra 74,7 s til 34,9 s; `lex_range` kom til med 12,5 s. `just ci` er grønn på 9:38, lenger enn tidligere 5:00 fordi `just parser-slow` nå tar 242 s. Testlisten er 537 navn og 39 ignorerte. Ingen navn er fjernet: av de eksisterende testfilene er bare `numbers_varde.rs` endret, og alle dens gamle navn finnes fortsatt (sammenlignet mot `HEAD`). `cargo fmt --check` og `clippy -D warnings` er rene. Dette er også den nye kjøringen av `just ci` som manglet for `6c59005`.
 
 **Gjenstår i V10.3.3.** E0100–E0128 i `compiler/diagnostics.varde` (`diagnostic_catalogue_matches_rust_catalogue`), `edit_distance` (`edit_distance_matches_rust`, ≥ 10 000 par) og `compiler/parser_core.varde` (`record`, `merge_errors` M1–M4, tilbakerulling, commit-punkt).
+
+## V10.3.3 (del 2) – feilkatalogen E0100–E0128 i Varde
+**Hvorfor.** Parseren i Varde skal gi de samme feilmeldingene som Rust, på engelsk og norsk, med flere argumenter per melding (planens §6). V10.2-katalogen var en håndskrevet kopi som bare dekket lexerkodene.
+
+**Gjort.**
+- `compiler/diagnostics.varde` har nå én tabell, `catalogue()`, med de 43 kodene Varde deler med Rusts `varde_syntax::messages`: E0001–E0014 og E0100–E0128. Den har også de 33 E0100-frasene (`expected_phrases()`).
+- `message_text(code, lang, args)` fyller `{}` i malen med argumentene i rekkefølge, og et argument som mangler blir tomt, som i Rusts `lookup`. På norsk oversettes delen etter «expected» i E0100 gjennom frasetabellen. Siterte symboler (`',' or ')'`) får «eller», og ellers står delen urørt, som i Rusts `phrase`.
+- `diagnostic_text` (V10.2) slår opp i den samme tabellen, så lexerkodene ikke lenger står to steder i Varde. Kodene E0020–E0026 (kildekonvolutten) finnes bare i Varde og er uendret.
+- Ny test `diagnostic_catalogue_matches_rust_catalogue` i `parser_core_varde.rs`:
+  - Tabellen er lik Rusts `catalogue()` for de 43 kodene, i samme rekkefølge, med samme engelske og norske mal. Det er ingen ekstra koder i Varde.
+  - Alle 29 parserkodene E0100–E0128 finnes.
+  - Frasene leses fra `messages.rs`, fordi Rusts frasetabell er privat. Hver frase bevises med Rusts offentlige `lookup`.
+  - 134 ferdige meldinger: hver kode med og uten argumenter (æøå, emoji, kombinerende tegn), hver frase, siterte symboler, fraser som ikke oversettes, og E0122 med en frasetekst (bare E0100 oversetter). De sammenlignes mot Rusts `lookup`.
+- Den gamle testen `diagnostic_catalogue_has_both_languages` er uendret og grønn.
+
+**Funn.** «expected a type» leses av Rust som E0110, ikke E0100, fordi den mer spesifikke malen står først. Teksten er den samme. Parseren må lagre koden Rusts `lookup` gir, og testen teller slike tilfeller (1).
+
+**Bruddsjekker.** Fire bevisste feil i `diagnostics.varde`, alle fanget:
+- **M1:** lengdekravet for siterte symboler er fjernet;
+- **M2:** argumentet oversettes for alle koder, ikke bare E0100;
+- **M3:** et manglende argument blir «?» i stedet for tomt;
+- **M4:** symbollister får «or» på norsk.
+Fila ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+43 codes, 33 phrases and 134 messages equal (1 E0100 messages read as a more specific code)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 1.68s
+timeout 1200 just check  511.67s user 3.88s system 277% cpu 3:05.69 total
+exit=0
+```
+Testbinærene i `just check` bruker 183 s (grensen er 240 s). Det er én ny test og ingen fjernede. `varde fmt --check`, `cargo fmt --check` og `clippy -D warnings` er rene (del av `just check`).
+
+**Gjenstår i V10.3.3.** `edit_distance` (`edit_distance_matches_rust`, ≥ 10 000 par) og `compiler/parser_core.varde` (`record`, `merge_errors` M1–M4, tilbakerulling, commit-punkt).

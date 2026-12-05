@@ -3,19 +3,17 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D98 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige. Trinn 3.3 pågår: `lex_range` er ferdig, og resten av trinnet står under «Neste steg». Selve parseren er ikke skrevet ennå.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D98 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige. Trinn 3.3 pågår: `lex_range` og feilkatalogen er ferdige, og resten av trinnet står under «Neste steg». Selve parseren er ikke skrevet ennå.
 - **Sist gjort:**
-  - **Tidsbudsjettet (D98):** lexer-med-verdier-testen er delt. En fast delmengde kjører i `just check`, og resten av korpuset i `just parser-slow`. Testbinærene i `just check` bruker nå 201 s (var 218 s; grensen er 240 s).
-  - **`lex_range` (V10.3.3, del 1):** `compiler/lexer.varde` kan nå lese et utsnitt av en fil, slik Rusts `lex_range` gjør for interpolasjoner (`"\(…)"`). Starttilstanden følger D90.
-  - **Bevist:** `lex_range_matches_rust` i `crates/varde-cli/tests/parser_core_varde.rs` gir likt svar i Varde og Rust på 1 022 områder: alle interpolasjoner i korpuset (også nøstede), syntetiske tilfeller og tilfeldige utsnitt. To bevisste feil ble fanget.
-  - **Kjøringer:** `just check` er grønn på 3:28. `just ci` er grønn på 9:38; den tar lenger tid enn før fordi `just parser-slow` nå kjører hele korpuset (242 s). Dette er også den nye kjøringen som manglet for V10.3.2. Detaljer og testutskrift står i `docs/journal.md`.
+  - **Feilkatalogen (V10.3.3, del 2):** `compiler/diagnostics.varde` har alle feilkodene parseren kan gi (E0100–E0128), pluss lexerkodene, på engelsk og norsk, med flere argumenter per melding. `diagnostic_catalogue_matches_rust_catalogue` beviser at tabellen er lik Rusts, kode for kode. Fire bevisste feil ble fanget.
+  - **`lex_range` (V10.3.3, del 1):** lexeren kan lese et utsnitt av en fil, slik Rust gjør for interpolasjoner. Den er lik Rust på 1 022 utsnitt.
+  - **Tidsbudsjettet (D98):** den store lexertesten er delt mellom `just check` og `just parser-slow`.
+  - **Kjøringer:** `just check` er grønn på 3:06, og testbinærene bruker 183 s av 240 s. `just ci` var grønn på 9:38 ved forrige steg (`1770fda`). Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **Neste konkrete oppgave:** feilkatalogen E0100–E0128 i `compiler/diagnostics.varde`, bevist med `diagnostic_catalogue_matches_rust_catalogue` (planens §12, V10.3.3). Legg testen i `crates/varde-cli/tests/parser_core_varde.rs`.
-  - Så, i samme trinn:
-    - `edit_distance` i Varde (`edit_distance_matches_rust`, ≥ 10 000 par med æøå, kombinerende tegn og emoji);
-    - `compiler/parser_core.varde` med `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt, med enhetstester.
+  - **Neste konkrete oppgave:** `edit_distance` i Varde, bevist med `edit_distance_matches_rust` (planens §12, V10.3.3). Den skal bruke Optimal String Alignment over Unicode-tegn, ikke bytes (planens §6), og sammenlignes med Rusts offentlige `varde_syntax::edit_distance` på ≥ 10 000 par: nøkkelord × navn fra korpuset × tilfeldige ord, med æøå, kombinerende tegn og emoji. Legg funksjonen der planen sier (§6, «Porteres ordrett»), og testen i `crates/varde-cli/tests/parser_core_varde.rs`.
+  - Så `compiler/parser_core.varde` med `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt, med enhetstester. Da er V10.3.3 ferdig.
   - Deretter V10.3.4 (uttrykk, typer, mønstre, blokker og setninger).
-  - Tidsbudsjettet: `just check` har 39 s igjen til grensen på 240 s. Neste store Varde-test må deles som i D98: en fast delmengde i `just check` og resten i `just parser-slow`.
+  - Tidsbudsjettet: neste store Varde-test må deles som i D98 hvis `just check` nærmer seg 240 s.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

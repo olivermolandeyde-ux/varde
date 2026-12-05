@@ -314,3 +314,199 @@ fn lex_range_cases_cover_the_plan() {
         all.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// The diagnostic catalogue (plan §6): every code Varde shares with Rust's
+// `varde_syntax::messages`, the 33 phrases of E0100, and finished messages
+// with their arguments, in both languages.
+
+/// Rust's source of the catalogue: the phrase table of E0100 is private,
+/// so it is read from the file and then checked against `lookup`.
+const MESSAGES_RS: &str = include_str!("../../varde-syntax/src/messages.rs");
+
+/// The codes Varde shares with Rust: the lexer's and the parser's.
+fn shared_code(code: &str) -> bool {
+    let n: u32 = code[1..].parse().unwrap();
+    (1..=14).contains(&n) || (100..=128).contains(&n)
+}
+
+fn rust_entries() -> Vec<(&'static str, &'static str, &'static str)> {
+    varde_syntax::messages::catalogue()
+        .filter(|(c, _, _)| shared_code(c))
+        .collect()
+}
+
+/// The string literals of a Rust source fragment, unescaped (the table
+/// only uses `\\` and `\"`).
+fn rust_literals(fragment: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = fragment.chars();
+    while let Some(c) = chars.next() {
+        if c != '"' {
+            continue;
+        }
+        let mut s = String::new();
+        while let Some(c) = chars.next() {
+            match c {
+                '"' => break,
+                '\\' => s.push(chars.next().unwrap()),
+                c => s.push(c),
+            }
+        }
+        out.push(s);
+    }
+    out
+}
+
+/// The E0100 phrases, read from `messages.rs` and proved with `lookup`.
+fn rust_phrases() -> Vec<(String, String)> {
+    let start = MESSAGES_RS.find("const PHRASES").unwrap();
+    let end = start + MESSAGES_RS[start..].find("];").unwrap();
+    let lits = rust_literals(&MESSAGES_RS[start..end]);
+    assert_eq!(lits.len() % 2, 0);
+    let phrases: Vec<(String, String)> = lits
+        .chunks(2)
+        .map(|p| (p[0].clone(), p[1].clone()))
+        .collect();
+    for (en, no) in &phrases {
+        let e = varde_syntax::messages::lookup(&format!("expected {en}"));
+        assert!(e.complete, "{en}");
+        assert_eq!(e.norwegian, format!("forventet {no}"), "{en}");
+    }
+    phrases
+}
+
+/// `template` with each `{}` replaced by the next argument (empty when
+/// missing), as the parser's `format!` calls produce them.
+fn rust_fill(template: &str, args: &[&str]) -> String {
+    let mut out = String::new();
+    for (i, part) in template.split("{}").enumerate() {
+        if i > 0 {
+            out.push_str(args.get(i - 1).copied().unwrap_or(""));
+        }
+        out.push_str(part);
+    }
+    out
+}
+
+fn hex(text: &str) -> String {
+    text.bytes().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Finished messages: each code without and with arguments, every phrase,
+/// quoted symbols, a phrase that does not translate, and non-ASCII text.
+fn message_cases(phrases: &[(String, String)]) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    for (code, english, _) in rust_entries() {
+        let n = english.matches("{}").count();
+        out.push((code.to_string(), vec![]));
+        let args: Vec<String> = ["æøå", "😀 e\u{301}", "let"]
+            .iter()
+            .cycle()
+            .take(n.max(1))
+            .map(|s| s.to_string())
+            .collect();
+        out.push((code.to_string(), args));
+    }
+    for (en, _) in phrases {
+        out.push(("E0100".to_string(), vec![en.clone()]));
+    }
+    for arg in [
+        "')'",
+        "',' or ')'",
+        "',' or ']' or '}'",
+        "'a'",
+        "''",
+        "')' or ']",
+        "a banana",
+        "a type or ')'",
+        "",
+        "' or '",
+        "'' or ')'",
+    ] {
+        out.push(("E0100".to_string(), vec![arg.to_string()]));
+    }
+    out.push((
+        "E0123".to_string(),
+        vec!["funksjon".to_string(), "funksjonen".to_string()],
+    ));
+    out.push(("E0122".to_string(), vec!["hvis".to_string()]));
+    // Only E0100 translates its part.
+    out.push(("E0122".to_string(), vec!["a type".to_string()]));
+    out.push(("E0001".to_string(), vec!["{}".to_string()]));
+    out
+}
+
+#[test]
+fn diagnostic_catalogue_matches_rust_catalogue() {
+    let entries = rust_entries();
+    let phrases = rust_phrases();
+    let parser_codes: Vec<&str> = entries
+        .iter()
+        .map(|(c, _, _)| *c)
+        .filter(|c| c.starts_with("E01"))
+        .collect();
+    assert_eq!(entries.len(), 43, "14 lexer codes and 29 parser codes");
+    assert_eq!(parser_codes.len(), 29);
+    for n in 100..=128 {
+        assert!(parser_codes.contains(&format!("E0{n}").as_str()), "E0{n}");
+    }
+    assert_eq!(phrases.len(), 33);
+
+    let cases = message_cases(&phrases);
+    let mut main = String::from(
+        "// SPDX-License-Identifier: Apache-2.0\nfn main() {\n    for e in catalogue() {\n        print(\"C|\\(e.code)|\\(hex(e.english))|\\(hex(e.norwegian))\")\n    }\n    for p in expected_phrases() {\n        print(\"P|\\(hex(p.english))|\\(hex(p.norwegian))\")\n    }\n",
+    );
+    let mut expected = String::new();
+    for (code, en, no) in &entries {
+        expected.push_str(&format!("C|{code}|{}|{}\n", hex(en), hex(no)));
+    }
+    for (en, no) in &phrases {
+        expected.push_str(&format!("P|{}|{}\n", hex(en), hex(no)));
+    }
+    let mut captured = 0;
+    for (code, args) in &cases {
+        let list: Vec<String> = args.iter().map(|a| lex_dump::source_literal(a)).collect();
+        main.push_str(&format!(
+            "    print(\"M|{code}|\\(hex(message_text(\"{code}\", \"en\", [{0}])))|\\(hex(message_text(\"{code}\", \"no\", [{0}])))\")\n",
+            list.join(", ")
+        ));
+        let template = entries.iter().find(|(c, _, _)| c == code).unwrap().1;
+        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+        let english = rust_fill(template, &arg_refs);
+        let entry = varde_syntax::messages::lookup(&english);
+        // A more specific entry may claim the message (E0100 with "a type"
+        // reads as E0110); the Norwegian text is the same, and the parser
+        // stores the code Rust's lookup gives.
+        if entry.code != code.as_str() {
+            assert_eq!(code, "E0100", "{english} is {}", entry.code);
+            captured += 1;
+        }
+        expected.push_str(&format!(
+            "M|{code}|{}|{}\n",
+            hex(&english),
+            hex(&entry.norwegian)
+        ));
+    }
+    main.push_str("}\n");
+    let actual = varde_driver::run("catalogue", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "catalogue: first difference at line {}\n  Varde: {}\n  Rust:  {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>")
+        );
+    }
+    println!(
+        "{} codes, {} phrases and {} messages equal ({captured} E0100 messages read as a more specific code)",
+        entries.len(),
+        phrases.len(),
+        cases.len()
+    );
+}

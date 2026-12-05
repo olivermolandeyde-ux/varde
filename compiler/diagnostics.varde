@@ -1,9 +1,27 @@
 // SPDX-License-Identifier: Apache-2.0
 // V10.2: one catalogue for every lexer and source-envelope diagnostic.
+// V10.3.3: the parser codes E0100-E0128 and the phrases of E0100, with
+// several arguments per message.
 //
-// The lexer stores a stable code and a small detail (for example the
-// character in E0001), never a finished localized sentence. That keeps
-// English and Norwegian in step and makes the codes testable.
+// The lexer and the parser store a stable code and the parts that vary
+// (for example the character in E0001), never a finished localized
+// sentence. That keeps English and Norwegian in step and makes the codes
+// testable. The templates are the ones of Rust's `varde_syntax::messages`,
+// and `diagnostic_catalogue_matches_rust_catalogue` keeps them equal.
+
+// One code with its English and Norwegian template; `{}` stands for a part
+// that varies, filled in order.
+struct CatalogueEntry {
+    var code: String
+    var english: String
+    var norwegian: String
+}
+
+// What may follow "expected" in E0100, in both languages.
+struct ExpectedPhrase {
+    var english: String
+    var norwegian: String
+}
 
 fn error_text(error: LexError, lang: String) -> String {
     diagnostic_text(error.code, lang, error.detail)
@@ -24,97 +42,10 @@ fn diagnostic_dump(code: String, detail: String) {
 
 fn diagnostic_text(code: String, lang: String, detail: String) -> String {
     let norwegian = is_norwegian(lang)
-    if code == "E0001" {
-        if norwegian {
-            "uventet tegn '\(detail)'"
-        } else {
-            "unexpected character '\(detail)'"
-        }
-    } else if code == "E0002" {
-        if norwegian {
-            "kommentaren lukkes aldri; legg til '*/'"
-        } else {
-            "comment is never closed; add '*/'"
-        }
-    } else if code == "E0003" {
-        if norwegian {
-            "et '#'-direktiv må stå på første linje i fila, og det kan bare være ett"
-        } else {
-            "a '#' directive must be the first line of the file, and there can be only one"
-        }
-    } else if code == "E0004" {
-        if norwegian {
-            "ukjent direktiv; skriv '#språk norsk' eller '#lang en'"
-        } else {
-            "unknown directive; write '#språk norsk' or '#lang en'"
-        }
-    } else if code == "E0005" {
-        if norwegian {
-            "et tall kan ikke ha en bokstav rett etter seg"
-        } else {
-            "a number cannot be followed directly by a letter"
-        }
-    } else if code == "E0006" {
-        if norwegian {
-            "tallet er for stort for en Float"
-        } else {
-            "number is too large for a Float"
-        }
-    } else if code == "E0007" {
-        if norwegian {
-            "forventet sifre etter tallprefikset"
-        } else {
-            "expected digits after the number prefix"
-        }
-    } else if code == "E0008" {
-        if norwegian {
-            "tallet er for stort for et 64-bits heltall"
-        } else {
-            "number is too large for a 64-bit integer"
-        }
-    } else if code == "E0009" {
-        if norwegian {
-            "strenger er nøstet for dypt"
-        } else {
-            "strings are nested too deeply"
-        }
-    } else if code == "E0010" {
-        if norwegian {
-            "strengen mangler avsluttende anførselstegn (\")"
-        } else {
-            "string is missing its closing quote (\")"
-        }
-    } else if code == "E0011" {
-        if norwegian {
-            "ugyldig \\u{...}; skriv et Unicode-kodepunkt i hex, som \\u{1F600}"
-        } else {
-            "bad \\u{...} escape; write a Unicode code point in hex, like \\u{1F600}"
-        }
-    } else if code == "E0012" {
-        if norwegian {
-            "ukjent escape-tegn i strengen; bruk \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} eller \\(...)"
-        } else {
-            "unknown escape in string; use \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} or \\(...)"
-        }
-    } else if code == "E0013" {
-        if norwegian {
-            "interpolasjonen lukkes aldri; legg til ')'"
-        } else {
-            "interpolation is never closed; add ')'"
-        }
-    } else if code == "E0014" {
-        if norwegian {
-            "løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring"
-        } else {
-            "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring"
-        }
-    } else if code == "E0126" {
-        if norwegian {
-            "for mange feil; stopper etter 50"
-        } else {
-            "too many errors; stopping after 50"
-        }
-    } else if code == "E0020" {
+    if let entry = find_entry(code) {
+        return fill(template(entry, norwegian), [detail])
+    }
+    if code == "E0020" {
         if norwegian {
             "ugyldig kildekonvolutt; forventet 'VARDESRC/1'"
         } else {
@@ -163,4 +94,223 @@ fn diagnostic_text(code: String, lang: String, detail: String) -> String {
             "unknown diagnostic code '\(code)'"
         }
     }
+}
+
+// The text of `code` with its varying parts. In E0100 the part after
+// "expected" is translated through the phrase table (`expected_phrase`).
+fn message_text(code: String, lang: String, args: [String]) -> String {
+    let norwegian = is_norwegian(lang)
+    if let entry = find_entry(code) {
+        var parts: [String] = []
+        for arg in args {
+            var part = arg
+            if norwegian && code == "E0100" {
+                if let translated = expected_phrase(arg) {
+                    part = translated
+                }
+            }
+            parts.leggTil(part)
+        }
+        return fill(template(entry, norwegian), parts)
+    }
+    var detail = ""
+    if args.antall > 0 {
+        detail = args[0]
+    }
+    diagnostic_text(code, lang, detail)
+}
+
+fn template(entry: CatalogueEntry, norwegian: Bool) -> String {
+    if norwegian {
+        entry.norwegian
+    } else {
+        entry.english
+    }
+}
+
+fn find_entry(code: String) -> CatalogueEntry? {
+    for entry in catalogue() {
+        if entry.code == code {
+            return entry
+        }
+    }
+    nil
+}
+
+// Replaces each `{}` of `template` with the next argument; a missing
+// argument is empty, as in Rust's `messages::lookup`.
+fn fill(template: String, args: [String]) -> String {
+    let bytes = template.bytes
+    var out = ""
+    var piece: [UInt8] = []
+    var next = 0
+    var i = 0
+    while i < bytes.antall {
+        if bytes[i] == 123 && i + 1 < bytes.antall && bytes[i + 1] == 125 {
+            out += String.fraBytes(piece)!
+            piece = []
+            if next < args.antall {
+                out += args[next]
+            }
+            next += 1
+            i += 2
+        } else {
+            piece.leggTil(bytes[i])
+            i += 1
+        }
+    }
+    out + String.fraBytes(piece)!
+}
+
+// The Norwegian of what follows "expected": a table phrase, or quoted
+// symbols such as `')'` and `',' or ']'`, which read the same in both
+// languages apart from "or". Nothing if neither fits.
+fn expected_phrase(english: String) -> String? {
+    for phrase in expected_phrases() {
+        if phrase.english == english {
+            return phrase.norwegian
+        }
+    }
+    let parts = split_on(english, " or ")
+    for part in parts {
+        let b = part.bytes
+        if b.antall < 3 || b[0] != 39 || b[b.antall - 1] != 39 {
+            return nil
+        }
+    }
+    var out = ""
+    var i = 0
+    while i < parts.antall {
+        if i > 0 {
+            out += " eller "
+        }
+        out += parts[i]
+        i += 1
+    }
+    out
+}
+
+// `text` split at every `separator`, from the left, without overlap.
+fn split_on(text: String, separator: String) -> [String] {
+    let bytes = text.bytes
+    let sep = separator.bytes
+    var out: [String] = []
+    var piece: [UInt8] = []
+    var i = 0
+    while i < bytes.antall {
+        var hit = i + sep.antall <= bytes.antall
+        var k = 0
+        while hit && k < sep.antall {
+            if bytes[i + k] != sep[k] {
+                hit = false
+            }
+            k += 1
+        }
+        if hit {
+            out.leggTil(String.fraBytes(piece)!)
+            piece = []
+            i += sep.antall
+        } else {
+            piece.leggTil(bytes[i])
+            i += 1
+        }
+    }
+    out.leggTil(String.fraBytes(piece)!)
+    out
+}
+
+fn catalogue_entry(code: String, english: String, norwegian: String) -> CatalogueEntry {
+    CatalogueEntry(code: code, english: english, norwegian: norwegian)
+}
+
+fn expected_phrase_entry(english: String, norwegian: String) -> ExpectedPhrase {
+    ExpectedPhrase(english: english, norwegian: norwegian)
+}
+
+// Every code Varde shares with Rust's catalogue: the lexer codes
+// E0001-E0014 and the parser codes E0100-E0128, in Rust's order.
+fn catalogue() -> [CatalogueEntry] {
+    [
+        catalogue_entry("E0001", "unexpected character '{}'", "uventet tegn '{}'"),
+        catalogue_entry("E0002", "comment is never closed; add '*/'", "kommentaren lukkes aldri; legg til '*/'"),
+        catalogue_entry("E0003", "a '#' directive must be the first line of the file, and there can be only one", "et '#'-direktiv må stå på første linje i fila, og det kan bare være ett"),
+        catalogue_entry("E0004", "unknown directive; write '#språk norsk' or '#lang en'", "ukjent direktiv; skriv '#språk norsk' eller '#lang en'"),
+        catalogue_entry("E0005", "a number cannot be followed directly by a letter", "et tall kan ikke ha en bokstav rett etter seg"),
+        catalogue_entry("E0006", "number is too large for a Float", "tallet er for stort for en Float"),
+        catalogue_entry("E0007", "expected digits after the number prefix", "forventet sifre etter tallprefikset"),
+        catalogue_entry("E0008", "number is too large for a 64-bit integer", "tallet er for stort for et 64-bits heltall"),
+        catalogue_entry("E0009", "strings are nested too deeply", "strenger er nøstet for dypt"),
+        catalogue_entry("E0010", "string is missing its closing quote (\")", "strengen mangler avsluttende anførselstegn (\")"),
+        catalogue_entry("E0011", "bad \\u{...} escape; write a Unicode code point in hex, like \\u{1F600}", "ugyldig \\u{...}; skriv et Unicode-kodepunkt i hex, som \\u{1F600}"),
+        catalogue_entry("E0012", "unknown escape in string; use \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} or \\(...)", "ukjent escape-tegn i strengen; bruk \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} eller \\(...)"),
+        catalogue_entry("E0013", "interpolation is never closed; add ')'", "interpolasjonen lukkes aldri; legg til ')'"),
+        catalogue_entry("E0014", "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring", "løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring"),
+        catalogue_entry("E0101", "code is nested too deeply (limit 100)", "koden er nøstet for dypt (grense 100)"),
+        catalogue_entry("E0102", "expression is too long or too deeply nested (limit 1000); split it up", "uttrykket er for langt eller for dypt nøstet (grense 1000); del det opp"),
+        catalogue_entry("E0103", "too many '?' on one type (limit 8)", "for mange '?' på én type (grense 8)"),
+        catalogue_entry("E0104", "this modifier is written twice", "denne modifikatoren står to ganger"),
+        catalogue_entry("E0105", "comparison and range operators cannot be chained; use '&&' or parentheses", "sammenlignings- og områdeoperatorer kan ikke kjedes; bruk '&&' eller parenteser"),
+        catalogue_entry("E0106", "expected a line break or ';' before this", "forventet linjeskift eller ';' før dette"),
+        catalogue_entry("E0107", "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator", "forventet en deklarasjon: fn, struct, class, enum, protocol, extend, const, app, komponent, tjeneste eller kompilator"),
+        catalogue_entry("E0108", "expected an expression", "forventet et uttrykk"),
+        catalogue_entry("E0109", "expected a statement or '}'", "forventet en setning eller '}'"),
+        catalogue_entry("E0110", "expected a type", "forventet en type"),
+        catalogue_entry("E0111", "expected a pattern", "forventet et mønster"),
+        catalogue_entry("E0112", "expected a member (let, var, fn, const, ...) or '}'", "forventet et medlem (let, var, fn, const, ...) eller '}'"),
+        catalogue_entry("E0113", "expected ')' to end the interpolation", "forventet ')' for å avslutte interpolasjonen"),
+        catalogue_entry("E0114", "expected '->' and a result type", "forventet '->' og en resultattype"),
+        catalogue_entry("E0115", "expected 'in' after the loop variable", "forventet 'in' etter løkkevariabelen"),
+        catalogue_entry("E0116", "expected 'var' or 'let' after 'weak'", "forventet 'var' eller 'let' etter 'weak'"),
+        catalogue_entry("E0117", "expected '{' to start the function body", "forventet '{' for å starte funksjonskroppen"),
+        catalogue_entry("E0118", "expected a function requirement ('fn ...') or '}'", "forventet et funksjonskrav ('fn ...') eller '}'"),
+        catalogue_entry("E0119", "expected a number", "forventet et tall"),
+        catalogue_entry("E0120", "expected a type parameter name between '<' and '>'", "forventet navn på en typeparameter mellom '<' og '>'"),
+        catalogue_entry("E0121", "expected 'if'", "forventet 'if'"),
+        catalogue_entry("E0122", "'{}' is a Norwegian keyword, but this file is in English mode", "'{}' er et norsk nøkkelord, men denne fila er i engelsk modus"),
+        catalogue_entry("E0123", "unknown word '{}'; did you mean '{}'?", "ukjent ord '{}'; mente du '{}'?"),
+        catalogue_entry("E0124", "'=' assigns; to compare two values use '=='", "'=' tilordner; bruk '==' for å sammenligne to verdier"),
+        catalogue_entry("E0125", "this '{' is never closed; add '}' before the next declaration", "denne '{' lukkes aldri; legg til '}' før neste deklarasjon"),
+        catalogue_entry("E0127", "expected ':' between the name and its type", "forventet ':' mellom navnet og typen"),
+        catalogue_entry("E0128", "enum cases are written without 'case'", "tilfeller i en enum skrives uten 'case'"),
+        catalogue_entry("E0126", "too many errors; stopping after 50", "for mange feil; stopper etter 50"),
+        catalogue_entry("E0100", "expected {}", "forventet {}")
+    ]
+}
+
+fn expected_phrases() -> [ExpectedPhrase] {
+    [
+        expected_phrase_entry("'(' after the function name", "'(' etter funksjonsnavnet"),
+        expected_phrase_entry("'(' to start the component's parameters", "'(' for å starte komponentens parametre"),
+        expected_phrase_entry("'(' to start the parameter types of a function type", "'(' for å starte parametertypene i en funksjonstype"),
+        expected_phrase_entry("':' and a handle type after the name", "':' og en håndtak-type etter navnet"),
+        expected_phrase_entry("':' and a type after the parameter name", "':' og en type etter parameternavnet"),
+        expected_phrase_entry("':' between key and value", "':' mellom nøkkel og verdi"),
+        expected_phrase_entry("'=' after the pattern in 'let'", "'=' etter mønsteret i 'let'"),
+        expected_phrase_entry("'=' and a value; a constant must have a value", "'=' og en verdi; en konstant må ha en verdi"),
+        expected_phrase_entry("'=>' after the pattern", "'=>' etter mønsteret"),
+        expected_phrase_entry("'else' after the guard condition", "'else' etter betingelsen i guard"),
+        expected_phrase_entry("'{' after the value to match on", "'{' etter verdien det skal velges på"),
+        expected_phrase_entry("'{' to start the body", "'{' for å starte kroppen"),
+        expected_phrase_entry("'{' to start the protocol body", "'{' for å starte protokollkroppen"),
+        expected_phrase_entry("a case name", "et navn på et tilfelle"),
+        expected_phrase_entry("a case name after '.'", "et navn på et tilfelle etter '.'"),
+        expected_phrase_entry("a constant name after 'const'", "et konstantnavn etter 'const'"),
+        expected_phrase_entry("a field name", "et feltnavn"),
+        expected_phrase_entry("a function name", "et funksjonsnavn"),
+        expected_phrase_entry("a function name after 'fn'", "et funksjonsnavn etter 'fn'"),
+        expected_phrase_entry("a handle type name", "et navn på en håndtak-type"),
+        expected_phrase_entry("a message name", "et meldingsnavn"),
+        expected_phrase_entry("a module name", "et modulnavn"),
+        expected_phrase_entry("a module name after 'import'", "et modulnavn etter 'import'"),
+        expected_phrase_entry("a name", "et navn"),
+        expected_phrase_entry("a name after '.'", "et navn etter '.'"),
+        expected_phrase_entry("a name after 'as'", "et navn etter 'as'"),
+        expected_phrase_entry("a parameter name", "et parameternavn"),
+        expected_phrase_entry("a protocol name", "et protokollnavn"),
+        expected_phrase_entry("a type", "en type"),
+        expected_phrase_entry("a type name", "et typenavn"),
+        expected_phrase_entry("a type parameter name", "et navn på en typeparameter"),
+        expected_phrase_entry("a type: i32, i64, f64 or a handle", "en type: i32, i64, f64 eller et håndtak"),
+        expected_phrase_entry("an attribute name after '@'", "et attributtnavn etter '@'")
+    ]
 }
