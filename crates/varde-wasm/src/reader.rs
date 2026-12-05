@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Bounds-checked reading of the binary format (D36).
 
 use crate::{Error, ErrorKind};

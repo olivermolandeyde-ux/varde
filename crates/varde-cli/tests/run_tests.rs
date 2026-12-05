@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Compile-and-run tests: every `tests/run/*.varde` is compiled, run on the
 //! mock host, and its log compared with the `.expected` file beside it.
 

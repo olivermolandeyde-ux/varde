@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The x86-64 emulator from `support/emu.rs`, plus the instruction tests.
 
 #[path = "support/emu.rs"]

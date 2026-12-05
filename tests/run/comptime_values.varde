@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // comptime values and types as values (computed where used until V5).
 struct Punkt {
     let x: Int

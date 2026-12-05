@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! `varde fmt`: reprints the tokens of a file with fixed rules for spaces
 //! and indentation, keeping the author's line breaks and every comment
 //! (docs/decisions.md D17).

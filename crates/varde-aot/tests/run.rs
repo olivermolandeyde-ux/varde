@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V7 task 7: the run tests on AOT-compiled code.
 //!
 //! Each `tests/run/*.varde` is compiled to WASM, lowered, compiled to machine

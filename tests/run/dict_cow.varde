@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Dictionaries are values: a copy never sees a later change (V4 review F1).
 struct Lager {
     var antall: [String: Int] = [:]

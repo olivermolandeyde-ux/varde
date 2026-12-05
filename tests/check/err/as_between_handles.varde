@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: capabilities, casts
 // error: a 'Dir' can never be a 'Files'; 'as?' and 'is' test protocol values and numbers
 // at: 1:26

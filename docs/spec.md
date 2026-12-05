@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # The Varde Language Specification
 
 Version 0.1 (milestone V1). This document is the source of truth for the language. Where the compiler and this text disagree, one of them has a bug.

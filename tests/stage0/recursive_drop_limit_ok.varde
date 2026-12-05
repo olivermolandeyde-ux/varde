@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B6 (V10.3.0): releasing a chain of recursive enum values is
 // recursive (about two interpreter frames per level), so 4 998 levels are
 // freed and 4 999 trap. This is why the Varde AST is an arena (D86); compare

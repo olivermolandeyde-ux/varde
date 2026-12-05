@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Blocking work lives in services, never in UI code.
 blocking fn tellPrimtall(grense: Int) -> Int {
     var antall = 0

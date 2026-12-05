@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Int into Int?? wraps twice: nil and Some(nil) differ (found by the
 // parser fuzzer, which also compiles and runs what parses).
 fn første(grense: Int, tall: [Int]) -> Int?? {

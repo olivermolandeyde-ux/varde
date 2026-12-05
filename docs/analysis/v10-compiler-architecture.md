@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # V10.2–V10.5 – arkitektur for den Varde-skrevne kompilatoren
 
 **Status: arkitekturarbeid, ikke implementasjon.** Dette dokumentet beskriver hvordan

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The format of messages between an app and a service (D32): one
 //! encoding function and one decoding function per type, made on first use.
 //! Everything is a `String` of bytes; both sides know the types, so nothing

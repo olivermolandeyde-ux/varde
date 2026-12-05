@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: names
 fn første(a: [Int]) -> Int { a[0] }
 fn f() -> Int { første([1]) }

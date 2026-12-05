@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: primary
 // error: number is too large for a 64-bit integer
 // at: 1:10

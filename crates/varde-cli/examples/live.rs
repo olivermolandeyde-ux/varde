@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Debugging aid: prints the log and the live count of a program.
 fn main() {
     let src = std::fs::read_to_string(std::env::args().nth(1).expect("file")).expect("read");

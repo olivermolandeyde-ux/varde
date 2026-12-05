@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Dead-store elimination over the block graph (V10 follow-up to D60/D61).
 //!
 //! The front end writes every local back to its canonical register at the end

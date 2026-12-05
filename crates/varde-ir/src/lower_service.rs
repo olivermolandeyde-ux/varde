@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Services and the messages to them (D32): the service module with its
 //! mailbox, the call of a message from another module, and how thrown
 //! errors travel.

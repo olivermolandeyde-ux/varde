@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V5: apps draw a UI tree on the mock host and react to events.
 
 use varde_host_mock::host::App;

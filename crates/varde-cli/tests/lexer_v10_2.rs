@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.2 integration tests for the Varde-written lexer, SourceMap and
 //! diagnostic catalogue. The Varde code is compiled by stage0 and run on
 //! `varde-wasm` through the mock host; Rust only builds the driver and checks
@@ -61,7 +61,8 @@ fn hex(text: &str) -> String {
 fn run_main(body: &str, fuel: u64) -> String {
     let package = temp_package();
     copy_compiler(&package);
-    let main = format!("// SPDX-License-Identifier: Apache-2.0\nfn main() {{\n{body}\n}}\n");
+    let main =
+        format!("// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {{\n{body}\n}}\n");
     std::fs::write(package.join("main.varde"), main).expect("write driver");
     let wasm = varde_cli::package::compile(&package, None).unwrap_or_else(|errors| {
         panic!(

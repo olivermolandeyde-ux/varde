@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Varde – veikart fra V10 til V15
 
 Dette dokumentet er den langsiktige planen for Varde. Det er skrevet slik at alle kan

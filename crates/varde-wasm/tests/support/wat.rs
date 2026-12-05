@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A text-format (WAT) assembler for the specification tests: enough of the
 //! MVP to build the modules in `WebAssembly/spec/test/core`. Anything outside
 //! it returns an error, and the test runner counts that as skipped rather than

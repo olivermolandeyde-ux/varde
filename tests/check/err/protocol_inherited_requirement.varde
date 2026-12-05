@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: protocols
 // error: 'K' says it conforms to 'Form', but has no function 'navn'
 // at: 7:1

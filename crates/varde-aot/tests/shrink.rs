@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Caller-saved registers and shrink-wrapping (D80).
 //!
 //! Three kinds of test, because the optimisation can go wrong in three ways:

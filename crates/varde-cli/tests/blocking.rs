@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Goal 3: no blocking calls in UI code. Blocking is a compile error
 //! everywhere except blocking functions and service code.
 

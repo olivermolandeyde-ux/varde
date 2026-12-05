@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Builds one IR function: locals, nested blocks and branch depths.
 
 use crate::ir::{BlockType, Func, FuncId, GlobalId, Instr, Mem, Op, ValType};

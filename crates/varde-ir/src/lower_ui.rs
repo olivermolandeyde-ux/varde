@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Units that talk to the host (docs/milestones/v5.md): choosing the unit
 //! to compile, host imports, handles, and apps with their views (D29, D30).
 

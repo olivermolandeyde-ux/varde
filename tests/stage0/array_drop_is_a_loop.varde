@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A1 (V10.3.0): an array of 100 000 structs, each holding a
 // string and an array, is built and released without deep recursion and
 // without leaks (the runner checks that no object is alive after `main`).

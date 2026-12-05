@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Debugging aid: `dump_ir FILE [opt|run|run-opt]` prints the IR of
 //! `main`, or runs the module built without (or with) the optimiser.
 fn main() {

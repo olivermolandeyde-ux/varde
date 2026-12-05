@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Varde runtime support shared by the compiler, the host mock and Tindr.
 //!
 //! Holds the ABI constants of contract 0.8 (see `docs/tindr-api.md`).

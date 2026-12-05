@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.3.2: number values (plan v10.3 §7 and §12, D88).
 //!
 //! This file holds the Rust-side checks: the oracles agree with each other

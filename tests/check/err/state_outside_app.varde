@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: apps
 // error: '@tilstand' is only for the fields of an app or a component
 // at: 2:19

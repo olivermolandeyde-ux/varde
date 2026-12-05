@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe for D86 (V10.3.0): an arena tree 100 000 levels high, with
 // typed ids and nested enum payloads shaped like the planned AST, is walked
 // iteratively and released without a trap. The same height as a recursive

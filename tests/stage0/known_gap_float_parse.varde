@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B7 (V10.3.0), a known gap (docs/STUBS.md, D91): `Float(String)`
 // is not correctly rounded, so it disagrees with the literal (which the Rust
 // lexer reads exactly) in the last bit, and an overflowing text gives

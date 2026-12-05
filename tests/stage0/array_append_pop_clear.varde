@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B11 (V10.3.0): `leggTil`, `fjernSiste` and `fjernAlle`, the
 // array operations the arena rollback uses (plan section 5.6). There is no
 // `truncate`; rollback pops one node at a time.

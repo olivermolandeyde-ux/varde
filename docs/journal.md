@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Journal
 
 ## 2026-11-14 – V0 Grunnmur
@@ -1133,3 +1133,21 @@ exit=0
 Testbinærene i `just check` bruker 190 s (grensen er 240 s). `just ci` kjørte fuzz med 300 000 inndata, benchmark, `parser-slow`, selvhosting og x86-dekoding, alt grønt. Testlisten er 542 navn og 39 ignorerte. Det er 5 nye vanlige navn siden V10.3.3 del 1 (537), og ingen er fjernet.
 
 **V10.3.3 er ferdig.** Alle akseptansetestene i planens §12 er grønne: `lex_range_matches_rust`, `diagnostic_catalogue_matches_rust_catalogue`, `edit_distance_matches_rust`, enhetstestene for `record`, M1–M4, tilbakerulling og commit-punkt, og V10.2-testene er uendret og grønne.
+
+## Lisensen er VTL 1.0 (D100)
+**Hvorfor.** Oliver byttet `LICENSE` til VTL 1.0, en proprietær lisens felles for Varde og Tindr OS, «for å gjøre den mer egnet for produktene». Resten av repoet sa fortsatt Apache-2.0: `AGENTS.md` §6, `README.md`, `Cargo.toml` og SPDX-linjen i hver fil.
+
+**Gjort.**
+- SPDX-linjen er byttet til `LicenseRef-VTL-1.0` i 828 sporede filer. Kode og innhold er ellers uendret; to testfiler er formatert på nytt av `cargo fmt` fordi strenglitteralene ble lengre.
+- `Cargo.toml` har `license = "LicenseRef-VTL-1.0"`.
+- `AGENTS.md` §6, `README.md` §12, `docs/third-party.md` og `docs/FOR-TINDR.md` er oppdatert.
+- D100 forklarer unntakene: `tests/spec/` (tredjepart, Apache-2.0), taggene `v0`–`v9` (forblir Apache-2.0, VTL §26.2) og app-malen `templates/app/` (Apache-2.0, så nye apper ikke starter med Vardes lisenslinje).
+- Selve lisensteksten er ikke endret. D100 nevner en mulig skrivefeil i kontaktadressen.
+
+**Bevis.**
+```text
+timeout 1200 just check  552.22s user 31.58s system 241% cpu 4:01.58 total
+exit=0
+timeout 3000 just ci  1674.50s user 11.85s system 375% cpu 7:28.95 total
+exit=0
+```

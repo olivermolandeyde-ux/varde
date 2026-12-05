@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8: hot reload swaps the view code and keeps the app's state.
 
 use varde_host_mock::host::{App, Handle};

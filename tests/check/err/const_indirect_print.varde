@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: comptime
 // error: 'comptime' code cannot call 'p': it prints, starts tasks, uses a handle, or may block or wait
 // at: 5:11

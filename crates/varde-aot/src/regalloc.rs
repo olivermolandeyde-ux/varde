@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Register allocation (V7 task 2, D42).
 //!
 //! Every virtual register gets a machine register or a frame slot. Liveness is

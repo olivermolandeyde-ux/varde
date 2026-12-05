@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // The core of the standard library, available in every file without import.
 // Functions marked @builtin are implemented by the compiler and runtime
 // (V4/V5); their bodies here are empty. @alias gives the second spelling of

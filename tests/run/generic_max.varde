@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // One generic function, used for three types.
 fn største<T: Comparable>(xs: [T]) -> T {
     var best = xs[0]

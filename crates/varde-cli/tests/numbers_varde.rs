@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.3.2: `compiler/numbers.varde` against the oracles (plan v10.3 §7.6).
 //!
 //! A generated Varde driver gets only the literal spellings (as string
@@ -72,7 +72,7 @@ fn rust_int(literal: &str) -> u64 {
 /// Runs `float_value` on every literal and returns one result line each.
 fn varde_floats(tag: &str, literals: &[String]) -> Vec<String> {
     let mut main = String::from(
-        "// SPDX-License-Identifier: Apache-2.0
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0
 fn vis(i: Int, s: String) {
     match float_value(s) {
         .bits(b) => print(\"\\(i) \\(dump_bits(b))\")
@@ -423,7 +423,7 @@ fn numbers_int_values_match_rust() {
         literals.push(format!("0b{v:b}"));
         literals.push(format!("0o{v:o}"));
     }
-    let mut main = String::from("// SPDX-License-Identifier: Apache-2.0\nfn main() {\n");
+    let mut main = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n");
     for (i, l) in literals.iter().enumerate() {
         main.push_str(&format!(
             "    print(\"{i} \\(int_value({}))\")\n",
@@ -545,7 +545,7 @@ fn numbers_nat_divide_is_exact() {
         assert_eq!(a / b, u128::from(*q));
         assert_eq!(a % b != 0, *rest);
     }
-    let mut main = String::from("// SPDX-License-Identifier: Apache-2.0\nfn main() {\n");
+    let mut main = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n");
     for (i, (a, b, _, _)) in cases.iter().enumerate() {
         main.push_str(&format!(
             "    let (q{i}, r{i}) = nat_divide({}, {})\n    print(\"{i} \\(q{i}) \\(r{i})\")\n",

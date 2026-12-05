@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe (V10.3.1): built-in array methods on a field of a class
 // instance (`self.xs.leggTil`, `fjernSiste`, `fjernAlle`). Stage0 changes
 // the field in place; these cases pin the meaning: arguments that read or

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The mock host of docs/tindr-api.md for apps and services (D33): the UI
 //! is a text tree the test reads and presses, handles are numbers checked
 //! on every call. Apps and services run on `varde-wasm`, Varde's own engine.

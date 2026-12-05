@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Every suggested fix must actually fix the code.
 
 use varde_syntax::{Lang, parse, parse_all};

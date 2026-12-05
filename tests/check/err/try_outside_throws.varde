@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: errors
 // error: 'try' needs a function marked 'throws' or a surrounding 'do' with 'catch'; or use 'try?'
 // at: 2:17

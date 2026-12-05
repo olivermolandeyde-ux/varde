@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.3.3: the parser core in Varde against Rust (plan v10.3 §12).
 //!
 //! `lex_range` (D90) is compared with Rust's public `lex_range` on every
@@ -455,7 +455,7 @@ fn diagnostic_catalogue_matches_rust_catalogue() {
 
     let cases = message_cases(&phrases);
     let mut main = String::from(
-        "// SPDX-License-Identifier: Apache-2.0\nfn main() {\n    for e in catalogue() {\n        print(\"C|\\(e.code)|\\(hex(e.english))|\\(hex(e.norwegian))\")\n    }\n    for p in expected_phrases() {\n        print(\"P|\\(hex(p.english))|\\(hex(p.norwegian))\")\n    }\n",
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    for e in catalogue() {\n        print(\"C|\\(e.code)|\\(hex(e.english))|\\(hex(e.norwegian))\")\n    }\n    for p in expected_phrases() {\n        print(\"P|\\(hex(p.english))|\\(hex(p.norwegian))\")\n    }\n",
     );
     let mut expected = String::new();
     for (code, en, no) in &entries {
@@ -648,7 +648,7 @@ fn edit_distance_matches_rust() {
             .join(", ")
     };
     let main = format!(
-        "// SPDX-License-Identifier: Apache-2.0\nfn main() {{\n    let left = [{}]\n    let right = [{}]\n    for a in left {{\n        var line = \"\"\n        for b in right {{\n            line += \" \\(edit_distance(a, b))\"\n        }}\n        print(line)\n    }}\n}}\n",
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {{\n    let left = [{}]\n    let right = [{}]\n    for a in left {{\n        var line = \"\"\n        for b in right {{\n            line += \" \\(edit_distance(a, b))\"\n        }}\n        print(line)\n    }}\n}}\n",
         list(&left),
         list(&right)
     );
@@ -855,7 +855,7 @@ fn merge_errors_matches_rust_merge() {
         .collect();
     let mut state = 0x4E26_E000_u64;
     let mut main = String::from(
-        "// SPDX-License-Identifier: Apache-2.0\nfn vis(errors: [ParseError]) {\n    for e in errors {\n        var args = \"\"\n        var first = true\n        for a in e.args {\n            if !first {\n                args += \",\"\n            }\n            args += hex(a)\n            first = false\n        }\n        var line = \"E|\\(e.code)|\\(e.start)|\\(e.end)|\\(args)\"\n        if let s = e.suggestion {\n            line += \"|SUG:\\(s.start):\\(s.end):\\(hex(s.replacement))\"\n        }\n        print(line)\n    }\n    print(\"--\")\n}\n\nfn main() {\n",
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn vis(errors: [ParseError]) {\n    for e in errors {\n        var args = \"\"\n        var first = true\n        for a in e.args {\n            if !first {\n                args += \",\"\n            }\n            args += hex(a)\n            first = false\n        }\n        var line = \"E|\\(e.code)|\\(e.start)|\\(e.end)|\\(args)\"\n        if let s = e.suggestion {\n            line += \"|SUG:\\(s.start):\\(s.end):\\(hex(s.replacement))\"\n        }\n        print(line)\n    }\n    print(\"--\")\n}\n\nfn main() {\n",
     );
     let mut expected = String::new();
     let (mut cases, mut dropped, mut cut, mut ties) = (0, 0, 0, 0);
@@ -921,7 +921,7 @@ fn line_index_matches_rust_line_col() {
         "#språk norsk\nla x = \"æ\"\n",
     ];
     let mut main = String::from(
-        "// SPDX-License-Identifier: Apache-2.0\nfn lines(s: String) {\n    let starts = line_starts_of(s)\n    var line = \"\"\n    var at = 0\n    while at <= s.bytes.antall + 2 {\n        line += \" \\(line_index(starts, s.bytes.antall, at))\"\n        at += 1\n    }\n    print(line)\n}\n\nfn main() {\n",
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn lines(s: String) {\n    let starts = line_starts_of(s)\n    var line = \"\"\n    var at = 0\n    while at <= s.bytes.antall + 2 {\n        line += \" \\(line_index(starts, s.bytes.antall, at))\"\n        at += 1\n    }\n    print(line)\n}\n\nfn main() {\n",
     );
     let mut expected = String::new();
     for src in sources {
@@ -941,7 +941,7 @@ fn line_index_matches_rust_line_col() {
 /// committed ones.
 #[test]
 fn parser_core_record_and_rollback() {
-    let main = r#"// SPDX-License-Identifier: Apache-2.0
+    let main = r#"// SPDX-License-Identifier: LicenseRef-VTL-1.0
 fn feil(start: Int) -> ParseError {
     ParseError(code: "E0108", start: start, end: start + 1, args: [], suggestion: nil)
 }

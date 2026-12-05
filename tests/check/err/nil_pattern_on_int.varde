@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: patterns
 // error: 'nil' only matches an optional value; this is 'Int'
 // at: 3:13

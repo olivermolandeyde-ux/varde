@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! `.tindrapp` packages: the manifest built from `uses` lines, the container
 //! and the lock file (V8, D63).
 

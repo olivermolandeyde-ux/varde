@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A reader for the `.wast` syntax of the specification tests: comments,
 //! strings with escapes, atoms and S-expressions. No third-party parser.
 

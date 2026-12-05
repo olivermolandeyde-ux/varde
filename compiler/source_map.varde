@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.2: owned source files, the VARDESRC/1 envelope, and source locations.
 //
 // A SourceMap owns every String it contains. Varde Strings are reference

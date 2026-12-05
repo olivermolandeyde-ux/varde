@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! x86-64 code generation (V7, D43–D44).
 //!
 //! One text section holds every function; calls are relative and patched once

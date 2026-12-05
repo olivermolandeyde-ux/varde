@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V7 task 3: the x86-64 encoder, tested on hand-built IR.
 //!
 //! Varde's own output pulls in the runtime helpers, which touch memory, so the

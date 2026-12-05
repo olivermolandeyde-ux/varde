@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: generics
 // error: wrong number of type arguments for 'Optional': expected 1, found 2
 // at: 1:9

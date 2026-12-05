@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Reference counting frees everything (goal 4), except strong cycles,
 //! which `weak` breaks (spec §6).
 

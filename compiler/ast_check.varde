@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.3: invariants of an `Ast` arena (plan v10.3 §5.8).
 //
 // `check_ast` returns one line per violation; an empty list means the arena

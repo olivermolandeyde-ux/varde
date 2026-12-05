@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V6 task 6: every runtime failure is a trap, never a panic, and each
 //! reason is the one the specification names.
 

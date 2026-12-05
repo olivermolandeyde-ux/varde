@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-VTL-1.0
 # Machine-code stubs for the native x86-64 ABI tests (D85).
 #
 # They are assembled by LLVM, not by our own encoder, and checked in as bytes

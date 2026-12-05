@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8 hardening: an instance can own its module bytes, so a host does not
 //! have to leak a copy to outlive the call that passed them in.
 

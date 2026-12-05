@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: scaffold for the stage0 → stage1 → stage2 → stage3 bootstrap.
 //!
 //! Stage0 is the Rust compiler in this repository. It can compile a Varde

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B1 (V10.3.0): an enum that contains itself directly, built and
 // taken apart with `match`. The Rust AST is shaped like this; D86 explains why
 // the Varde parser uses an arena anyway.

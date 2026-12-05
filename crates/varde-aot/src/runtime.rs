@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Instance layout for AOT-compiled modules (V7 task 7, D48).
 //!
 //! Both backends read what they share with the runtime from one table of

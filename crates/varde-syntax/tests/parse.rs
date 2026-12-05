@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 use varde_syntax::*;
 
 /// Message and 1-based line:column of the error `src` must produce.

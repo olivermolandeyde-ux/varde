@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! D83: values that live across an external call must survive it.
 //!
 //! The internal Varde convention keeps `rbx`, `r10`, `r12`-`r14` across calls.

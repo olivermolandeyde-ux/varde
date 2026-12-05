@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Runs a generated Varde test driver together with `compiler/*.varde`.
 //!
 //! The driver is written to a temporary package as `main.varde` next to a

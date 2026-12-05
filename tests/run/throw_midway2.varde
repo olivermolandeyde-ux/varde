@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // A throw in the middle of an expression frees everything built so far:
 // method receivers and arguments, field assignments, comparisons,
 // closure calls, enum cases, indexing, protocol values (V4 review 2).

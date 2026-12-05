@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! What the code generator refuses: it must say so, never emit wrong code.
 
 fn errors(src: &str) -> Vec<String> {

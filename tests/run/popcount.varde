@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Bits of a UInt64.
 fn ener(n: UInt64) -> Int {
     var x = n

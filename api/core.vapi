@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Tindr host contract. Format: see crates/varde-syntax/src/vapi.rs.
 contract 0.8
 module tindr

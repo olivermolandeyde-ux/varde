@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Varde
 
 Varde is a programming language for apps and system services on **Tindr**, an
@@ -441,10 +441,17 @@ loudly, and a failure on a real CPU is exactly what it is for.
 
 ## 12. License
 
-Apache License 2.0; the full text is in [LICENSE](LICENSE). Source files carry
-`SPDX-License-Identifier: Apache-2.0`. The WebAssembly spec test files in
-`tests/spec/` are data under Apache-2.0 as well (see
-[docs/third-party.md](docs/third-party.md)).
+Varde is proprietary software under VTL 1.0, one license for Varde and Tindr OS;
+the full text is in [LICENSE](LICENSE). Source files carry
+`SPDX-License-Identifier: LicenseRef-VTL-1.0`.
+
+- Releases published before the change (the tags `v0` to `v9`) were released under
+  Apache License 2.0 and stay under it (VTL section 26.2).
+- The WebAssembly spec test files in `tests/spec/` are third-party data under
+  Apache-2.0 (see [docs/third-party.md](docs/third-party.md)).
+- The app template in `templates/app/` stays under Apache-2.0, so an app started
+  from it carries no restrictions from the template (D100 in
+  [docs/decisions.md](docs/decisions.md)).
 
 ---
 

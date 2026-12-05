@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The IR: WebAssembly's structure (blocks, loops, locals, loads, stores,
 //! calls) with named functions and globals, so the lowering and the
 //! optimisations can work on it before it is encoded (D21–D23).

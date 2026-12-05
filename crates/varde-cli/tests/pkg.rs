@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8: `varde pkg`, the manifest, the `.tindrapp` container and the lock.
 
 use std::process::Command;

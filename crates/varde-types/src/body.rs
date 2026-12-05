@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Checks function bodies, field initialisers, constants and view blocks.
 //!
 //! Checking is bidirectional: `expr` gets the type the context expects (if

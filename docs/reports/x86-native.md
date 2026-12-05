@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Rapport: nativ x86-64-verifisering (D85)
 
 **Kort svar: de 8 nativtestene er kjørt på ekte x86-64 Linux-maskinvare (GitHub Actions) og alle 8 ble bestått.** Utviklingsmaskinen (Apple M5, arm64) kan ikke kjøre x86-64, så der vises de som *ignorert*. Rapporten skiller tre typer bevis, og de må ikke blandes:

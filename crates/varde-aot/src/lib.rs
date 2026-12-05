@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Ahead-of-time compilation for WebAssembly (V7, D41–D42).
 //!
 //! The first stage turns a validated module into a control-flow graph of

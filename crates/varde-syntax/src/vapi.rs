@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Parser for `.vapi` files, the machine-readable host contract
 //! (docs/tindr-api.md). The format:
 //!

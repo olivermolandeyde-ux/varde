@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Rapport: AOT, sakte sti og x86-64 (D81)
 
 Utgangspunkt `527ca8e`. Undersøkelsen og designet står i `docs/analysis/aot-slow-path-and-x86.md`; beslutningen er D81. Alt er målt på ARM64 på denne maskinen.

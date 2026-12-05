@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1b: a `kompilator` unit exposes the V9 memory ABI around a dedicated
 //! `Kompileringsresultat` enum (decision D78).
 //!

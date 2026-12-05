@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Varde IDE – veikart fra 1.0 til 4.0
 
 En **IDE** (integrert utviklingsmiljø) er ett program der man gjør alt arbeidet med

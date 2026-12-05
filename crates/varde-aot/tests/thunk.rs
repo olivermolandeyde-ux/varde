@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! D66: the x86-64 external entry thunk and the internal entry.
 //!
 //! The external convention is the documented stack-based one: the caller pushes

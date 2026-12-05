@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Rapport V10.0 – analyse av full selvhosting
 
 Denne rapporten er en analyse, ikke en ferdig milepæl. Den erklærer ikke self-hosting. V9-taggen er urørt, og ingen kompilatorlogikk er flyttet til Varde.

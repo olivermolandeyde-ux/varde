@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A fake Tindr host for tests: implements the host contract on the
 //! development machine and records what the app did.
 //!

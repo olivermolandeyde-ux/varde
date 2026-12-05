@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // defer in a loop runs at the end of every round, also on continue and break.
 fn main() {
     for i in 0..<4 {

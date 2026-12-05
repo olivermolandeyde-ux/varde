@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Table-driven type checker tests: every file in `tests/check/ok` must
 //! check without errors; every file in `tests/check/err` must give the
 //! error named in its header. Header lines as in `tests/parse`:

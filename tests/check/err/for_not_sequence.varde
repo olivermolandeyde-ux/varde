@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: loops
 // error: 'Int' cannot be used in a 'for' loop; it is not a sequence
 // at: 2:14

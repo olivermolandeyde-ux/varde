@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # AOT: caller-saved registre og shrink-wrapping (D80)
 
 Dette dokumentet er designet som ble skrevet **før** registerfordeleren ble endret. Det bygger på evidens, ikke på forklaringen fra D79.

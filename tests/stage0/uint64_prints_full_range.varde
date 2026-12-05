@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A3 (V10.3.0): interpolation prints `UInt64` values above 2^63
 // as unsigned decimals (the AST dumper prints integer literal values).
 fn main() {

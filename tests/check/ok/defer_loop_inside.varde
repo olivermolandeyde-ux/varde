@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: statements
 // A loop inside a defer may break; a closure inside may return.
 fn f() {

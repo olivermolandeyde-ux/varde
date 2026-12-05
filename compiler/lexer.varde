@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.2: the first compiler component written in Varde.
 //
 // This file is a library. It does not define an entry point; the test

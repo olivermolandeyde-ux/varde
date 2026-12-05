@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Loops inside loops start over every round.
 fn main() {
     for i in 0..<2 {

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Ranges and guards in match.
 fn kategori(alder: Int) -> String {
     match alder {

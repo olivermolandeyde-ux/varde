@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Semantic checks for Varde: name resolution, types, capabilities,
 //! blocking and exhaustiveness (docs/spec.md).
 

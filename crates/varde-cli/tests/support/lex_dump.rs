@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Canonical token dumps with number values, for the Varde lexer tests of
 //! V10.3 (`lex_values`, `lex_range`), and the matching Varde driver code.
 //!
@@ -108,7 +108,7 @@ pub fn source_literal(text: &str) -> String {
     out
 }
 
-pub const VALUE_DRIVER: &str = "// SPDX-License-Identifier: Apache-2.0
+pub const VALUE_DRIVER: &str = "// SPDX-License-Identifier: LicenseRef-VTL-1.0
 fn verdi_dump(lexed: Lexed) {
     print(\"NORWEGIAN=\\(if lexed.norwegian { 1 } else { 0 })\")
     for e in lexed.errors {

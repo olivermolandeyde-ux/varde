@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V5: services take messages from apps through gates, crash, and restart.
 
 use varde_host_mock::host::{App, Handle, Restart, World};

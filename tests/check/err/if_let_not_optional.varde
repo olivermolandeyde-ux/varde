@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: optionals
 // error: 'if let' and 'guard let' need an optional value; this is 'Int'
 // at: 2:16

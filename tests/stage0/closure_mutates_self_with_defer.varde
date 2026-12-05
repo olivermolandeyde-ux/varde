@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A7 (V10.3.0): closures that mutate `self` of a class, nested
 // three levels deep with `defer`, on the normal path and when an error is
 // thrown from the innermost level (the shape of `nested`/`with`/`list`).

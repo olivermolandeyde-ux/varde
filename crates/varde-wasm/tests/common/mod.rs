@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A tiny WebAssembly module builder for the validator and interpreter
 //! tests: just enough sections to write the cases by hand.
 #![allow(dead_code)]

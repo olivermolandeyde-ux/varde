@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // A throw half way through an expression frees what was already built
 // (V4 review F2); the run tests check that nothing is left alive.
 enum E: Error {

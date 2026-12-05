@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V6 task 11: mutated modules never panic the engine, and whatever it
 //! accepts runs the same way twice. Fuel stops endless loops (see
 //! `interp::an_endless_loop_runs_out_of_fuel`).

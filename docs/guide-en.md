@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Varde – language guide
 
 Varde is the application language of Tindr. It compiles to WebAssembly and is

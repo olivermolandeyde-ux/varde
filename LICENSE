@@ -1,202 +1,625 @@
+                                              VTL 1.0                                               
 
-                                 Apache License
-                           Version 2.0, January 2004
-                        http://www.apache.org/licenses/
+                         PROPRIETARY SOFTWARE · END USER LICENSE AGREEMENT                          
 
-   TERMS AND CONDITIONS FOR USE, REPRODUCTION, AND DISTRIBUTION
+                                     One license. Two products.                                     
 
-   1. Definitions.
+                                          Varde · Tindr OS                                          
 
-      "License" shall mean the terms and conditions for use, reproduction,
-      and distribution as defined by Sections 1 through 9 of this document.
+            ════════════════════════════════════════════════════════════════════════════            
 
-      "Licensor" shall mean the copyright owner or entity authorized by
-      the copyright owner that is granting the License.
+                                  Effective date: 5 December 2026                                   
+                                 Rights holder: Oliver Moland Eyde                                  
+                                       Governing law: Norway                                        
+             Official website: tindr.konfidensiell.no (https://tindr.konfidensiell.no)              
+                            Licensing contact: support@konfindesiell.no                             
 
-      "Legal Entity" shall mean the union of the acting entity and all
-      other entities that control, are controlled by, or are under common
-      control with that entity. For the purposes of this definition,
-      "control" means (i) the power, direct or indirect, to cause the
-      direction or management of such entity, whether by contract or
-      otherwise, or (ii) ownership of fifty percent (50%) or more of the
-      outstanding shares, or (iii) beneficial ownership of such entity.
+            ────────────────────────────────────────────────────────────────────────────            
 
-      "You" (or "Your") shall mean an individual or Legal Entity
-      exercising permissions granted by this License.
+                                          LICENSE OVERVIEW                                          
+            ────────────────────────────────────────────────────────────────────────────            
 
-      "Source" form shall mean the preferred form for making modifications,
-      including but not limited to software source code, documentation
-      source, and configuration files.
+           VTL 1.0 is a proprietary license for official releases of Varde and Tindr OS.            
+            It permits free use under the conditions below. It does not grant a general             
+             right to redistribute, fork, or publish modified versions of the Software.             
+             Applications independently created with Varde may be distributed and sold,             
+                    subject to this Agreement and applicable third-party rights.                    
 
-      "Object" form shall mean any form resulting from mechanical
-      transformation or translation of a Source form, including but
-      not limited to compiled object code, generated documentation,
-      and conversions to other media types.
+                                              CONTENTS                                              
+            ────────────────────────────────────────────────────────────────────────────            
 
-      "Work" shall mean the work of authorship, whether in Source or
-      Object form, made available under the License, as indicated by a
-      copyright notice that is included in or attached to the work
-      (an example is provided in the Appendix below).
+                              01   Introduction                                          
+            		      02   Definitions                                          
+                              03   License Grant                                         
+                              04   Permitted Use                                         
+                              05   Free Use                                            
+                              06   Restrictions On Redistribution                                 
+                              07   Restrictions On Forks And Derivative Versions                         
+                              08   Source Code And Software Modification                             
+                              09   Intellectual Property Rights                                  
+                              10   Names, Trademarks, And Branding                                
+                              11   Independent Applications And Commercial Development                      
+                              12   Third-Party Software And Components                              
+                              13   Contributions                                         
+                              14   Updates And New Versions                                    
+                              15   Security And Responsible Use                                  
+                              16   Privacy And Data                                        
+                              17   Termination                                          
+                              18   Disclaimer Of Warranty                                     
+                              19   Limitation Of Liability                                    
+                              20   Special Permissions And Commercial Licensing                          
+                              21   Changes To This Agreement                                   
+                              22   Governing Law And Jurisdiction                                 
+                              23   Severability                                          
+                              24   Entire Agreement                                        
+                              25   Contact And Licensing Requests                                 
+                              26   Final Terms                                          
 
-      "Derivative Works" shall mean any work, whether in Source or Object
-      form, that is based on (or derived from) the Work and for which the
-      editorial revisions, annotations, elaborations, or other modifications
-      represent, as a whole, an original work of authorship. For the purposes
-      of this License, Derivative Works shall not include works that remain
-      separable from, or merely link (or bind by name) to the interfaces of,
-      the Work and Derivative Works thereof.
 
-      "Contribution" shall mean any work of authorship, including
-      the original version of the Work and any modifications or additions
-      to that Work or Derivative Works thereof, that is intentionally
-      submitted to Licensor for inclusion in the Work by the copyright owner
-      or by an individual or Legal Entity authorized to submit on behalf of
-      the copyright owner. For the purposes of this definition, "submitted"
-      means any form of electronic, verbal, or written communication sent
-      to the Licensor or its representatives, including but not limited to
-      communication on electronic mailing lists, source code control systems,
-      and issue tracking systems that are managed by, or on behalf of, the
-      Licensor for the purpose of discussing and improving the Work, but
-      excluding communication that is conspicuously marked or otherwise
-      designated in writing by the copyright owner as "Not a Contribution."
+                                          1. INTRODUCTION                                           
+            ────────────────────────────────────────────────────────────────────────────            
 
-      "Contributor" shall mean Licensor and any individual or Legal Entity
-      on behalf of whom a Contribution has been received by Licensor and
-      subsequently incorporated within the Work.
+               This End User License Agreement ("Agreement" or "License") governs the               
+                 download, installation, access to, and use of Varde and Tindr OS.                  
 
-   2. Grant of Copyright License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      copyright license to reproduce, prepare Derivative Works of,
-      publicly display, publicly perform, sublicense, and distribute the
-      Work and such Derivative Works in Source or Object form.
+            Varde and Tindr OS are proprietary software products made available free of             
+                    charge for permitted use under the terms of this Agreement.                     
 
-   3. Grant of Patent License. Subject to the terms and conditions of
-      this License, each Contributor hereby grants to You a perpetual,
-      worldwide, non-exclusive, no-charge, royalty-free, irrevocable
-      (except as stated in this section) patent license to make, have made,
-      use, offer to sell, sell, import, and otherwise transfer the Work,
-      where such license applies only to those patent claims licensable
-      by such Contributor that are necessarily infringed by their
-      Contribution(s) alone or by combination of their Contribution(s)
-      with the Work to which such Contribution(s) was submitted. If You
-      institute patent litigation against any entity (including a
-      cross-claim or counterclaim in a lawsuit) alleging that the Work
-      or a Contribution incorporated within the Work constitutes direct
-      or contributory patent infringement, then any patent licenses
-      granted to You under this License for that Work shall terminate
-      as of the date such litigation is filed.
+             This Agreement is intended to protect the intellectual property, software,             
+           technology, names, branding, and official identity of Varde and Tindr OS while           
+                   allowing Users to use the Software for its intended purposes.                    
 
-   4. Redistribution. You may reproduce and distribute copies of the
-      Work or Derivative Works thereof in any medium, with or without
-      modifications, and in Source or Object form, provided that You
-      meet the following conditions:
+             By downloading, installing, accessing, or using Software distributed under             
+              this Agreement, the User agrees to its terms to the extent permitted by               
+                                          applicable law.                                           
 
-      (a) You must give any other recipients of the Work or
-          Derivative Works a copy of this License; and
+            ════════════════════════════════════════════════════════════════════════════            
 
-      (b) You must cause any modified files to carry prominent notices
-          stating that You changed the files; and
+                                           2. DEFINITIONS                                           
+            ────────────────────────────────────────────────────────────────────────────            
 
-      (c) You must retain, in the Source form of any Derivative Works
-          that You distribute, all copyright, patent, trademark, and
-          attribution notices from the Source form of the Work,
-          excluding those notices that do not pertain to any part of
-          the Derivative Works; and
+                                For the purposes of this Agreement:                                 
 
-      (d) If the Work includes a "NOTICE" text file as part of its
-          distribution, then any Derivative Works that You distribute must
-          include a readable copy of the attribution notices contained
-          within such NOTICE file, excluding those notices that do not
-          pertain to any part of the Derivative Works, in at least one
-          of the following places: within a NOTICE text file distributed
-          as part of the Derivative Works; within the Source form or
-          documentation, if provided along with the Derivative Works; or,
-          within a display generated by the Derivative Works, if and
-          wherever such third-party notices normally appear. The contents
-          of the NOTICE file are for informational purposes only and
-          do not modify the License. You may add Your own attribution
-          notices within Derivative Works that You distribute, alongside
-          or as an addendum to the NOTICE text from the Work, provided
-          that such additional attribution notices cannot be construed
-          as modifying the License.
+                2.1. "Software" means Varde, Tindr OS, and their respective official                
+            components, modules, libraries, tools, interfaces, documentation, and other             
+                       materials expressly distributed under this Agreement.                        
 
-      You may add Your own copyright statement to Your modifications and
-      may provide additional or different license terms and conditions
-      for use, reproduction, or distribution of Your modifications, or
-      for any such Derivative Works as a whole, provided Your use,
-      reproduction, and distribution of the Work otherwise complies with
-      the conditions stated in this License.
+           2.2. "Rights Holder" means Oliver Moland Eyde, or any successor or authorized            
+           rights holder who lawfully acquires the relevant intellectual property rights.           
 
-   5. Submission of Contributions. Unless You explicitly state otherwise,
-      any Contribution intentionally submitted for inclusion in the Work
-      by You to the Licensor shall be under the terms and conditions of
-      this License, without any additional terms or conditions.
-      Notwithstanding the above, nothing herein shall supersede or modify
-      the terms of any separate license agreement you may have executed
-      with Licensor regarding such Contributions.
+           2.3. "User" means any individual, organization, company, institution, or other           
+                                     entity using the Software.                                     
 
-   6. Trademarks. This License does not grant permission to use the trade
-      names, trademarks, service marks, or product names of the Licensor,
-      except as required for reasonable and customary use in describing the
-      origin of the Work and reproducing the content of the NOTICE file.
+           2.4. "Official Version" means a version of the Software released or authorized           
+                                       by the Rights Holder.                                        
 
-   7. Disclaimer of Warranty. Unless required by applicable law or
-      agreed to in writing, Licensor provides the Work (and each
-      Contributor provides its Contributions) on an "AS IS" BASIS,
-      WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or
-      implied, including, without limitation, any warranties or conditions
-      of TITLE, NON-INFRINGEMENT, MERCHANTABILITY, or FITNESS FOR A
-      PARTICULAR PURPOSE. You are solely responsible for determining the
-      appropriateness of using or redistributing the Work and assume any
-      risks associated with Your exercise of permissions under this License.
+              2.5. "Official Distribution" means an authorized download, installation               
+                      package, update, or other distribution of the Software.                       
 
-   8. Limitation of Liability. In no event and under no legal theory,
-      whether in tort (including negligence), contract, or otherwise,
-      unless required by applicable law (such as deliberate and grossly
-      negligent acts) or agreed to in writing, shall any Contributor be
-      liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
-      Work (including but not limited to damages for loss of goodwill,
-      work stoppage, computer failure or malfunction, or any and all
-      other commercial damages or losses), even if such Contributor
-      has been advised of the possibility of such damages.
+             2.6. "Derivative Version" means a modified, adapted, or otherwise derived              
+                                  version of the Software itself.                                   
 
-   9. Accepting Warranty or Additional Liability. While redistributing
-      the Work or Derivative Works thereof, You may choose to offer,
-      and charge a fee for, acceptance of support, warranty, indemnity,
-      or other liability obligations and/or rights consistent with this
-      License. However, in accepting such obligations, You may act only
-      on Your own behalf and on Your sole responsibility, not on behalf
-      of any other Contributor, and only if You agree to indemnify,
-      defend, and hold each Contributor harmless for any liability
-      incurred by, or claims asserted against, such Contributor by reason
-      of your accepting any such warranty or additional liability.
+             2.7. "Redistribution" means making the Software or copies of the Software              
+           available to another person or entity, whether free of charge or for payment.            
 
-   END OF TERMS AND CONDITIONS
+              2.8. "Independent Application" means a separate application, program, or              
+           software product created using Varde that is not itself a copy or unauthorized           
+                                        derivative of Varde.                                        
 
-   APPENDIX: How to apply the Apache License to your work.
+            2.9. "Written Permission" means explicit authorization granted by the Rights            
+                     Holder or an authorized representative in a written form.                      
 
-      To apply the Apache License to your work, attach the following
-      boilerplate notice, with the fields enclosed by brackets "[]"
-      replaced with your own identifying information. (Don't include
-      the brackets!)  The text should be enclosed in the appropriate
-      comment syntax for the file format. We also recommend that a
-      file or class name and description of purpose be included on the
-      same "printed page" as the copyright notice for easier
-      identification within third-party archives.
+            ════════════════════════════════════════════════════════════════════════════            
 
-   Copyright [yyyy] [name of copyright owner]
+                                          3. LICENSE GRANT                                          
+            ────────────────────────────────────────────────────────────────────────────            
 
-   Licensed under the Apache License, Version 2.0 (the "License");
-   you may not use this file except in compliance with the License.
-   You may obtain a copy of the License at
+            3.1. Subject to this Agreement, the Rights Holder grants the User a limited,            
+            non-exclusive, worldwide, non-transferable, and non-sublicensable license to            
+                   download, install, and use Official Versions of the Software.                    
 
-       http://www.apache.org/licenses/LICENSE-2.0
+             3.2. The Software is provided free of charge for permitted use under this              
+                                             Agreement.                                             
 
-   Unless required by applicable law or agreed to in writing, software
-   distributed under the License is distributed on an "AS IS" BASIS,
-   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-   See the License for the specific language governing permissions and
-   limitations under the License.
+           3.3. The User does not need individual permission to download, install, or use           
+                                     an Official Distribution.                                      
+
+            3.4. The license granted under this Agreement does not transfer ownership of            
+                   the Software or any intellectual property rights to the User.                    
+
+            3.5. No rights are granted except those expressly provided in this Agreement            
+                              or required by applicable mandatory law.                              
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                          4. PERMITTED USE                                          
+            ────────────────────────────────────────────────────────────────────────────            
+
+                                         4.1. The User may:                                         
+
+                    a. Download Official Distributions from authorized sources.                     
+                       b. Install and use the Software on compatible devices.                       
+              c. Run Varde and use its intended development and programming features.               
+                          d. Use Varde to create Independent Applications.                          
+             e. Publish, distribute, license, and sell Independent Applications created             
+                                            using Varde.                                            
+             f. Install and use Tindr OS for personal, educational, organizational, and             
+                                        commercial purposes.                                        
+            g. Make technical copies necessary for ordinary installation and operation,             
+                                     subject to applicable law.                                     
+
+            4.2. Independent Applications created using Varde remain the responsibility             
+              and property of their respective lawful creators, subject to third-party              
+                               rights and other applicable licenses.                                
+
+            4.3. This Agreement does not automatically apply to Independent Applications            
+                           merely because Varde was used to develop them.                           
+
+             4.4. The User must not represent an Independent Application as an official             
+                          Varde or Tindr OS product without authorization.                          
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                            5. FREE USE                                             
+            ────────────────────────────────────────────────────────────────────────────            
+
+             5.1. The Rights Holder makes Official Distributions of Varde and Tindr OS              
+                        available free of charge for ordinary permitted use.                        
+
+            5.2. No purchase or subscription is required to use an Official Distribution            
+               unless a separate product or service is expressly identified as paid.                
+
+            5.3. The Rights Holder may offer optional paid services, support, commercial            
+                           agreements, or special permissions separately.                           
+
+            5.4. A User's permission to use the Software does not automatically include             
+                      access to paid services or separately licensed products.                      
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                 6. RESTRICTIONS ON REDISTRIBUTION                                  
+            ────────────────────────────────────────────────────────────────────────────            
+
+             6.1. The User is not granted a general right to redistribute the Software.             
+
+                     6.2. Without prior Written Permission, the User must not:                      
+
+                a. Publish or upload copies of the Software for others to download.                 
+               b. Distribute the Software through unofficial websites, repositories,                
+                         file-sharing services, or distribution platforms.                          
+            c. Sell, rent, lease, sublicense, or commercially redistribute the Software.            
+                  d. Provide unauthorized copies of the Software to third parties.                  
+               e. Create unofficial installation packages containing the Software for               
+                                           distribution.                                            
+                 f. Mirror or host an Official Distribution without authorization.                  
+
+            6.3. These restrictions apply whether the proposed redistribution is free or            
+                                            commercial.                                             
+
+               6.4. These restrictions do not prohibit technical copies necessary for               
+           permitted installation, execution, operation, or backup, or any other copying            
+                               that applicable mandatory law permits.                               
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                          7. RESTRICTIONS ON FORKS AND DERIVATIVE VERSIONS                          
+            ────────────────────────────────────────────────────────────────────────────            
+
+           7.1. This Agreement does not grant permission to create or distribute forks or           
+                                Derivative Versions of the Software.                                
+
+                     7.2. Without prior Written Permission, the User must not:                      
+
+                         a. Create or publish a fork of Varde or Tindr OS.                          
+                b. Create or publish an unofficial modified version of the Software.                
+                c. Develop or distribute a rebranded version based on the Software.                 
+                    d. Create an unofficial distribution based on the Software.                     
+              e. Modify and redistribute protected Software components as independent               
+                                             products.                                              
+                       f. Present a modified version as an Official Version.                        
+
+           7.3. Any authorization to create or distribute a fork, Derivative Version, or            
+                     custom distribution must be granted separately in writing.                     
+
+            7.4. Such authorization may be subject to fees, royalties, restrictions, and            
+                                 additional contractual conditions.                                 
+
+            7.5. Nothing in this section prohibits independent software development that            
+                does not infringe the intellectual property rights in the Software.                 
+
+            7.6. This section does not override rights that cannot legally be restricted            
+                                       under applicable law.                                        
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                              8. SOURCE CODE AND SOFTWARE MODIFICATION                              
+            ────────────────────────────────────────────────────────────────────────────            
+
+            8.1. The Software is proprietary. The Rights Holder is not required by this             
+                    Agreement to publish or provide the Software's source code.                     
+
+             8.2. The User is not granted a general right to access, obtain, modify, or             
+                                   redistribute the source code.                                    
+
+             8.3. The User must not create modified or adapted versions of the Software             
+             except where expressly authorized or required by applicable mandatory law.             
+
+            8.4. Nothing in this Agreement removes statutory rights that apply to lawful            
+              Users of computer programs, including rights under applicable Norwegian               
+                                           copyright law.                                           
+
+             8.5. Any source code made available separately by the Rights Holder may be             
+                            governed by its own specific license terms.                             
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                  9. INTELLECTUAL PROPERTY RIGHTS                                   
+            ────────────────────────────────────────────────────────────────────────────            
+
+            9.1. The Software and all associated intellectual property rights remain the            
+                        property of their respective lawful rights holders.                         
+
+                                   9.2. Such rights may include:                                    
+
+                                           a. Copyright.                                            
+                            b. Software architecture and implementation.                            
+                                  c. Source code and object code.                                   
+                             d. Documentation and technical materials.                              
+                                  e. Designs and visual elements.                                   
+                          f. Patents and patent rights, where applicable.                           
+                      g. Trade secrets and confidential technical information.                      
+
+               9.3. Downloading, installing, or using the Software does not transfer                
+                                   ownership of any such rights.                                    
+
+           9.4. The User must not remove or obscure copyright notices, ownership notices,           
+                                 or other legally required notices.                                 
+
+           9.5. Nothing in this Agreement claims ownership of third-party materials that            
+                               are included under separate licenses.                                
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                10. NAMES, TRADEMARKS, AND BRANDING                                 
+            ────────────────────────────────────────────────────────────────────────────            
+
+              10.1. The names "Varde" and "Tindr OS", together with associated logos,               
+             designs, visual identities, and branding materials, are reserved for their             
+                                 respective lawful rights holders.                                  
+
+             10.2. This Agreement does not grant the User a general right to use those              
+                         names, logos, or branding materials commercially.                          
+
+                            10.3. Without permission, the User must not:                            
+
+                      a. Present an unofficial version as an Official Version.                      
+              b. Use branding in a manner likely to mislead Users about the origin or               
+                                       approval of a product.                                       
+              c. Create confusingly similar branding for an unauthorized distribution.              
+                   d. Claim to represent or officially operate Varde or Tindr OS.                   
+
+                 10.4. Factual references to Varde or Tindr OS for identification,                  
+                   compatibility, or discussion are not automatically prohibited.                   
+
+           10.5. Separate trademark rights, where applicable, are governed by applicable            
+                                           trademark law.                                           
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                      11. INDEPENDENT APPLICATIONS AND COMMERCIAL DEVELOPMENT                       
+            ────────────────────────────────────────────────────────────────────────────            
+
+           11.1. The User may use Varde to create Independent Applications for personal,            
+                        educational, organizational, or commercial purposes.                        
+
+            11.2. The User may sell, license, publish, and distribute those Independent             
+                                           Applications.                                            
+
+           11.3. The User retains the rights they lawfully hold in their own independent            
+                                               work.                                                
+
+            11.4. The User is responsible for ensuring that Independent Applications do             
+              not unlawfully include or redistribute Varde or other protected Software              
+                                            components.                                             
+
+                11.5. The Rights Holder does not automatically acquire ownership of                 
+                                   applications created by Users.                                   
+
+           11.6. Any separate runtime, library, or component included with an Independent           
+                    Application remains subject to its applicable license terms.                    
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                              12. THIRD-PARTY SOFTWARE AND COMPONENTS                               
+            ────────────────────────────────────────────────────────────────────────────            
+
+               12.1. The Software may include or interact with third-party software,                
+                               libraries, tools, or other materials.                                
+
+                12.2. Such materials may be governed by separate third-party license                
+                                            agreements.                                             
+
+            12.3. This Agreement does not replace or override valid third-party license             
+                                               terms.                                               
+
+              12.4. Where a third-party license grants rights that conflict with this               
+           Agreement, the third-party license governs the relevant third-party component            
+                                   to the extent of the conflict.                                   
+
+              12.5. The Rights Holder must respect applicable third-party licenses and              
+                                     attribution requirements.                                      
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                         13. CONTRIBUTIONS                                          
+            ────────────────────────────────────────────────────────────────────────────            
+
+            13.1. Contributions to Varde or Tindr OS must be submitted through a process            
+                                  authorized by the Rights Holder.                                  
+
+           13.2. Submission of code, documentation, suggestions, or other materials does            
+                     not automatically transfer ownership to the Rights Holder.                     
+
+           13.3. The Rights Holder may require a separate written contribution agreement            
+                          before accepting or incorporating contributions.                          
+
+           13.4. Contributors must have the necessary rights to submit the materials they           
+                                              provide.                                              
+
+               13.5. No contribution may be incorporated in violation of third-party                
+                                   ownership or licensing rights.                                   
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                    14. UPDATES AND NEW VERSIONS                                    
+            ────────────────────────────────────────────────────────────────────────────            
+
+            14.1. The Rights Holder may release updates, patches, improvements, and new             
+                                     versions of the Software.                                      
+
+               14.2. The Rights Holder is not obligated to provide updates, technical               
+                   support, or continued availability of any particular version.                    
+
+           14.3. Each Official Distribution must identify the applicable license version.           
+
+           14.4. New releases may be distributed under a newer version of this Agreement.           
+
+           14.5. A new license version does not automatically change the terms governing            
+             an earlier release that was already distributed under a different license.             
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                  15. SECURITY AND RESPONSIBLE USE                                  
+            ────────────────────────────────────────────────────────────────────────────            
+
+              15.1. The User must use the Software in compliance with applicable law.               
+
+              15.2. The User must not use the Software to conduct unauthorized access,              
+            distribute malware, interfere with systems, or violate the rights of others.            
+
+              15.3. Security vulnerabilities should be reported responsibly through an              
+                          official contact channel where one is available.                          
+
+            15.4. The User must not falsely claim that an unofficial version is secure,             
+                            verified, or approved by the Rights Holder.                             
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                        16. PRIVACY AND DATA                                        
+            ────────────────────────────────────────────────────────────────────────────            
+
+               16.1. This Agreement does not, by itself, authorize the collection or                
+                                    processing of personal data.                                    
+
+           16.2. Any personal data collected through the Software or associated services            
+                   must be processed in accordance with applicable privacy laws.                    
+
+           16.3. If the Software includes telemetry, accounts, online services, or other            
+            data-processing functionality, relevant privacy information must be provided            
+                                     separately where required.                                     
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                          17. TERMINATION                                           
+            ────────────────────────────────────────────────────────────────────────────            
+
+             17.1. The license granted under this Agreement remains effective while the             
+                                   User complies with its terms.                                    
+
+              17.2. The Rights Holder may terminate the license if the User materially              
+                        breaches this Agreement, subject to applicable law.                         
+
+           17.3. Where appropriate, the User may be given written notice and a reasonable           
+                                 opportunity to remedy the breach.                                  
+
+           17.4. Upon valid termination, the User must stop using the Software and remove           
+                   copies that the User is no longer legally entitled to retain.                    
+
+               17.5. Termination does not remove rights that applicable mandatory law               
+                                        requires to survive.                                        
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                     18. DISCLAIMER OF WARRANTY                                     
+            ────────────────────────────────────────────────────────────────────────────            
+
+              18.1. To the maximum extent permitted by applicable law, the Software is              
+                                provided "AS IS" and "AS AVAILABLE".                                
+
+                18.2. The Rights Holder does not guarantee that the Software will be                
+               uninterrupted, error-free, secure, or compatible with every device or                
+                                            environment.                                            
+
+           18.3. The Rights Holder does not guarantee that every defect will be corrected           
+                              or that updates will always be provided.                              
+
+            18.4. Nothing in this Agreement excludes warranties or consumer rights that             
+                                    cannot legally be excluded.                                     
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                    19. LIMITATION OF LIABILITY                                     
+            ────────────────────────────────────────────────────────────────────────────            
+
+             19.1. To the maximum extent permitted by applicable law, the Rights Holder             
+           shall not be liable for indirect or consequential losses arising from the use            
+                               of, or inability to use, the Software.                               
+
+           19.2. Such losses may include loss of profits, loss of business opportunities,           
+                       loss of data, or interruption of business operations.                        
+
+              19.3. Nothing in this Agreement excludes or limits liability where such               
+                      exclusion or limitation is prohibited by mandatory law.                       
+
+              19.4. Nothing in this Agreement limits liability for matters that cannot              
+                              legally be limited under Norwegian law.                               
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                          20. SPECIAL PERMISSIONS AND COMMERCIAL LICENSING                          
+            ────────────────────────────────────────────────────────────────────────────            
+
+            20.1. The Rights Holder may grant written exceptions to restrictions in this            
+                                             Agreement.                                             
+
+                      20.2. Special permissions may include authorization to:                       
+
+                                   a. Create or maintain a fork.                                    
+                                  b. Modify or adapt the Software.                                  
+                                  c. Create a custom distribution.                                  
+                                   d. Redistribute the Software.                                    
+                    e. Include specified Software components in another product.                    
+                        f. Use the Software under separate commercial terms.                        
+
+               20.3. The Rights Holder may determine the conditions and fees for such               
+                                            permissions.                                            
+
+              20.4. Any fee must be communicated and agreed upon before the permission              
+                                         becomes effective.                                         
+
+              20.5. No special permission is granted merely because a request has been              
+                                      submitted or discussed.                                       
+
+                 20.6. A permission granted to one person or organization does not                  
+                                  automatically extend to another.                                  
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                   21. CHANGES TO THIS AGREEMENT                                    
+            ────────────────────────────────────────────────────────────────────────────            
+
+              21.1. The Rights Holder may publish revised versions of this Agreement.               
+
+               21.2. Each Official Distribution must identify the applicable version.               
+
+                 21.3. Revised terms apply to new releases where expressly stated.                  
+
+             21.4. A revised Agreement does not automatically impose new obligations on             
+                                     Users of earlier releases.                                     
+
+             21.5. Any changes to an existing contractual relationship must be made in              
+                                  accordance with applicable law.                                   
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                 22. GOVERNING LAW AND JURISDICTION                                 
+            ────────────────────────────────────────────────────────────────────────────            
+
+            22.1. This Agreement shall be governed by and interpreted in accordance with            
+                                        the laws of Norway.                                         
+
+           22.2. Disputes arising out of or relating to this Agreement shall be submitted           
+                                 to the competent courts of Norway.                                 
+
+           22.3. Mandatory rules concerning consumer protection, jurisdiction, and other            
+                            non-waivable legal rights remain applicable.                            
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                          23. SEVERABILITY                                          
+            ────────────────────────────────────────────────────────────────────────────            
+
+              23.1. If any provision of this Agreement is found invalid, unlawful, or               
+            unenforceable, the remaining provisions shall remain effective to the extent            
+                                         permitted by law.                                          
+
+             23.2. The invalid provision shall be interpreted or limited to the extent              
+                            necessary to make it lawful where possible.                             
+
+            23.3. If it cannot be made lawful, it shall be severed from this Agreement.             
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                        24. ENTIRE AGREEMENT                                        
+            ────────────────────────────────────────────────────────────────────────────            
+
+           24.1. This Agreement constitutes the agreement governing the User's permitted            
+              use of the Software, together with any applicable third-party terms and               
+                                    separate written agreements.                                    
+
+                   24.2. Any additional permission must be documented in writing.                   
+
+           24.3. If a separate written agreement expressly conflicts with this Agreement,           
+              the separate agreement shall prevail for the specific subject matter it               
+                                              covers.                                               
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                 25. CONTACT AND LICENSING REQUESTS                                 
+            ────────────────────────────────────────────────────────────────────────────            
+
+           Requests for special permissions, redistribution rights, commercial licensing,           
+                             or other exceptions must be submitted to:                              
+
+                                 Rights Holder: Oliver Moland Eyde                                  
+                                  Email: support@konfindesiell.no                                   
+                  Website: tindr.konfidensiell.no (https://tindr.konfidensiell.no)                  
+
+              The Rights Holder may approve, reject, or negotiate licensing requests,               
+                                     subject to applicable law.                                     
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                          26. FINAL TERMS                                           
+            ────────────────────────────────────────────────────────────────────────────            
+
+             26.1. This Agreement applies only to Official Distributions that expressly             
+                            identify VTL 1.0 as their governing license.                            
+
+           26.2. Earlier releases distributed under Apache License 2.0 remain subject to            
+                            Apache License 2.0 and its applicable terms.                            
+
+             26.3. This Agreement does not claim to revoke, replace, or restrict rights             
+               previously granted under Apache License 2.0 or another valid license.                
+
+               26.4. This Agreement does not apply retroactively to software versions               
+                                distributed under earlier licenses.                                 
+
+             26.5. If a provision of this Agreement conflicts with mandatory applicable             
+                law, the mandatory law shall prevail to the extent of the conflict.                 
+
+            ────────────────────────────────────────────────────────────────────────────            
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                     COPYRIGHT & LICENSE NOTICE                                     
+            ────────────────────────────────────────────────────────────────────────────            
+
+                                  Varde & Tindr License · VTL 1.0                                   
+
+            Copyright © 2026 Oliver Moland Eyde. All rights reserved, except for rights             
+             expressly granted under this Agreement or applicable third-party licenses.             
+
+                       Varde and Tindr OS are proprietary software products.                        
+
+            Unauthorized redistribution, creation of derivative distributions, and other            
+           uses not permitted by this Agreement are prohibited to the extent permitted by           
+                                          applicable law.                                           
+
+             Official website: tindr.konfidensiell.no (https://tindr.konfidensiell.no)              
+                                 Contact: support@konfindesiell.no                                  
+
+            ════════════════════════════════════════════════════════════════════════════            
+
+                                          END OF AGREEMENT                                          
+            ════════════════════════════════════════════════════════════════════════════            

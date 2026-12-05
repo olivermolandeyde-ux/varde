@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B9 (V10.3.0): converting between `Float` and `UInt64` converts
 // the value, not the bit pattern; there is no bit conversion (the runner also
 // checks the prelude). This is why the AST carries float bits computed with

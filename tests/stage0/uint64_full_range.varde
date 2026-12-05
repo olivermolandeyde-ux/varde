@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A2 (V10.3.0): `UInt64` arithmetic, comparison, shifts and bit
 // operations are exact over the whole range, also above 2^63 (needed for
 // integer literal values and float bits, D88). Results are compared with

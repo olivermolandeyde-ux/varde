@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The mock host must enforce the contract, not just the compiler.
 
 /// A module whose `main` calls `log_write(1, 16, 3)` on "hei" at address

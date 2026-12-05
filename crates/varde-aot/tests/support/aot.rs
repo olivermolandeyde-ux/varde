@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! One module compiled for x86-64 and run in the emulator (D41), with the
 //! instance layout of D48. Shared by the corpus driver and the fuzzer, so
 //! both prove the same code on the same runner.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Compares two canonical parse dumps (plan v10.3 §8.3 and §8.4).
 //!
 //! Pass or fail is decided only by exact text equality. When the dumps

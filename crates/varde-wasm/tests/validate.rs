@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V6: the validator accepts every module the compiler makes and rejects
 //! the classic mistakes, each with the instruction where it happened.
 

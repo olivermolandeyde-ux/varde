@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: comptime
 fn fak(n: Int) -> Int { if n <= 1 { 1 } else { n * fak(n - 1) } }
 const T = comptime fak(5)

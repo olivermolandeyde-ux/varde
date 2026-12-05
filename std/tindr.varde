@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // The Tindr part of the standard library: the UI toolkit and the
 // capability handles of the host contract (docs/tindr-api.md). Every
 // handle type in api/*.vapi has a @handle class here with the same name;

@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # AOT: sakte sti, målt kostnad per operasjon, og x86-64 (D81)
 
 Utgangspunkt: commit `527ca8e` (D80). Dette er undersøkelsen og designet som ble skrevet før koden ble endret, med målingene som styrte hva som ble gjort.

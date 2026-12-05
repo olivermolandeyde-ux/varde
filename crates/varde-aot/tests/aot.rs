@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V7 task 1: every program Varde compiles lowers to basic blocks, and the
 //! graph has the invariants the backends rely on.
 

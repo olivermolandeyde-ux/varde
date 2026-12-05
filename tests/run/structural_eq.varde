@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Float32 literals, == and < on user types, .some(x) as an expression
 // (V4 review 2).
 struct P: Equatable {

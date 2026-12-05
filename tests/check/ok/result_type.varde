@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: errors, enums
 fn f(a: Int) -> Result<Int, String> {
     if a > 0 { .ok(a) } else { .err("neg") }

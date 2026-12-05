@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # x86-64: argumenter i registre (D66), plan
 
 Dette er en **plan**. Ingen kode er endret. Den bygger på `crates/varde-aot/src/x86_64.rs` slik den står i `e1d76eb`, og på analysen i `aot-slow-path-and-x86.md`.

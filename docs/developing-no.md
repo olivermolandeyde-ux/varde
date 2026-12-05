@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Utvikling av Varde
 
 Denne siden er for dem som endrer kompilatoren, motoren eller vertskontrakten.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B4 (V10.3.0): optional and array payloads in enums, bindings in
 // `match`, `??` and `fjernSiste()`.
 enum Slag {

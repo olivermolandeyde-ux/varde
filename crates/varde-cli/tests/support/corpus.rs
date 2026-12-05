@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The V10.3 parser corpus (plan v10.3 §8.6).
 //!
 //! The base corpus is the same set of sources as the V10.2 lexer test:

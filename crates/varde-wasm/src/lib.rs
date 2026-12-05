@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A WebAssembly engine in Varde's own code (V6, `docs/milestones/v6.md`).
 //!
 //! `no_std` + `alloc`, no dependencies: this crate goes into Tindr. The

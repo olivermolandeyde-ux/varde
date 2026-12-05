@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Recursion, also mutual.
 fn fib(n: Int) -> Int {
     if n < 2 { n } else { fib(n: n - 1) + fib(n: n - 2) }

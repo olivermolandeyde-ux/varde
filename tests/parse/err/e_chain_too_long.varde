@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: expr
 // error: expression is too long or too deeply nested (limit 1000); split it up
 fn f() {

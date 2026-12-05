@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V1 acceptance tests: the examples and the specification agree with the
 //! parser.
 
@@ -59,7 +59,7 @@ fn teller_is_the_agents_example() {
     // The licence line comes first; everything after it is the example
     // from AGENTS.md character for character.
     let code = teller
-        .strip_prefix("// SPDX-License-Identifier: Apache-2.0\n")
+        .strip_prefix("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n")
         .expect("01_teller.varde starts with its SPDX line");
     assert_eq!(code, agents_example());
     let file = varde_syntax::parse(&teller).unwrap();

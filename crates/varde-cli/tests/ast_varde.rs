@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.3.1: the Varde AST dumper and invariant checker, proven before the
 //! parser exists (plan v10.3 §8.2 and §12).
 //!
@@ -60,7 +60,7 @@ fn driver(sources: &[corpus::Source]) -> (String, String) {
     corpus::big_stack({
         let sources = sources.to_vec();
         move || {
-            let mut main = String::from("// SPDX-License-Identifier: Apache-2.0\n");
+            let mut main = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n");
             main.push_str(ast_build::PRELUDE);
             main.push_str(
                 "
@@ -308,7 +308,7 @@ fn ast_check_rejects_corrupted_arenas() {
         "the base has an error expression"
     );
     let len = src.len();
-    let mut main = String::from("// SPDX-License-Identifier: Apache-2.0\n");
+    let mut main = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n");
     main.push_str(ast_build::PRELUDE);
     main.push_str(&corpus::big_stack(move || {
         let (file, _) = varde_syntax::parse_all(CORRUPTION_BASE);

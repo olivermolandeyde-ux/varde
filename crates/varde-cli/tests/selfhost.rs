@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V9: the compiler, compiled to `wasm32-wasip1`, runs on Varde's own engine
 //! (`varde-wasm`) and builds Varde programs there.
 //!

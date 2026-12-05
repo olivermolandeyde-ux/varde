@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.2: the Varde lexer is compared with the Rust lexer by compiling a
 //! small Varde driver with stage0 and running it on `varde-wasm`.
 //!
@@ -105,7 +105,7 @@ fn varde_string(text: &str) -> String {
 }
 
 fn driver(cases: &[(String, String)]) -> String {
-    let mut out = String::from("// SPDX-License-Identifier: Apache-2.0\nfn main() {\n");
+    let mut out = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n");
     for (name, source) in cases {
         out.push_str(&format!(
             "    print(\"--- {}\")\n    dump(lex({}))\n",

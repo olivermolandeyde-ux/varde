@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: a package is several `.varde` files with checked dependencies.
 
 use std::path::{Path, PathBuf};

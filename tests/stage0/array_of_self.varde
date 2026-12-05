@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B2 (V10.3.0): a struct and an enum that hold an array of
 // themselves.
 struct Mappe {

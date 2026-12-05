@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: structs
 // error: 'lag' is static; call it on the type: P.lag()
 // at: 5:16

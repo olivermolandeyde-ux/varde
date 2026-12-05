@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: names
 // error: module 'geometri.former' not found; only 'tindr' and 'varde' modules exist until packages arrive (V8)
 // at: 1:8

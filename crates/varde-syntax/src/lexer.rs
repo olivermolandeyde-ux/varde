@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Turns source text into tokens (docs/spec.md, section 2).
 
 use crate::{Diagnostic, Span};

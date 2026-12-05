@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.3: the syntax tree of the Varde parser, stored as an arena (D86).
 //
 // The schema mirrors `varde_syntax::ast` one to one (plan v10.3 §5.3 and

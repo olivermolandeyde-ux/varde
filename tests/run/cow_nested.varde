@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // A list inside a struct is copied on write, not shared.
 struct Liste {
     var tall: [Int]

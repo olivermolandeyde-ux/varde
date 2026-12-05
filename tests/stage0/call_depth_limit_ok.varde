@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe B5 (V10.3.0): `varde-wasm` has MAX_FRAMES = 10_000
 // (crates/varde-wasm/src/interp.rs). Plain recursion reaches 9 998 levels;
 // 9 999 is a clean trap, not a host crash. Changes only with a D decision.

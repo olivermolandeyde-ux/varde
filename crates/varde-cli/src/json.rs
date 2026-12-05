@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! A small JSON reader and writer, so the language server needs no
 //! dependencies (V8, D62).
 //!

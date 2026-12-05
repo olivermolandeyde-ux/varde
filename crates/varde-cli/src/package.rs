@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: the first multi-file package foundation.
 //!
 //! A package is a directory of `.varde` files. Files are discovered in a

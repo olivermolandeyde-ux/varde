@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: service_decl, message, restart, uses
 tjeneste Lager {
     uses logg: Log

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: async
 // error: there is nothing to await here; 'await' is for calls to async functions
 // at: 2:23

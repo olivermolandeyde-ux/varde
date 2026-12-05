@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V6: the interpreter runs every `tests/run` program and reproduces its
 //! expected log, and it stops on traps and on an empty fuel tank.
 

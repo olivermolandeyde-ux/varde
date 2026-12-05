@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The official WebAssembly specification tests, read and assembled by our
 //! own code (no third-party parser). The corpus in `tests/spec/` comes from
 //! `WebAssembly/spec/test/core` (Apache-2.0, see `tests/spec/LICENSE.spec`).

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: raw byte reads and the UTF-8 boundary between bytes and String.
 
 use varde_host_mock::host::{App, Handle};

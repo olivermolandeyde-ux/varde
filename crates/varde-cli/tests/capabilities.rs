@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Goal 1: capabilities are types. Code without a handle cannot reach
 //! files, the network, the camera, the microphone or the clock.
 

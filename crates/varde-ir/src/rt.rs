@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The runtime every compiled module carries (docs/decisions.md D23):
 //! allocation, reference counting, strings and number formatting, written
 //! as IR. Runtime helpers *borrow* their arguments and return owned (+1)

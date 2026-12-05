@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: app_decl, view_block, args, closure
 app Teller {
     @tilstand var antall = 0

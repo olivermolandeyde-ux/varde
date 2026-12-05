@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Dead-store elimination in the block graph (`src/dce.rs`): what it removes
 //! and what it must keep. Behaviour is covered by the specification corpus and
 //! the fuzz tests, which run every function through the pass.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Table-driven parser tests: every file in `tests/parse/ok` must parse
 //! without errors and format; every file in `tests/parse/err` must give the
 //! error named in its header. Header lines:

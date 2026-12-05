@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V5: the UI and service examples (13-17) run against the mock host.
 
 use varde_host_mock::host::{App, Handle, Restart, World};

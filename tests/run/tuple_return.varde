@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Returning and taking apart tuples.
 fn minmaks(tall: [Int]) -> (Int, Int) {
     var lo = tall[0]

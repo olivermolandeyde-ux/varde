@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Arrays, dictionaries and ranges.
 fn main() {
     var tall = [5, 3, 8, 1]

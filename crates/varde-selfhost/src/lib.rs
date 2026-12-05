@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V9: the Varde compiler as a WebAssembly module that Tindr runs on
 //! `varde-wasm`.
 //!

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: enum_decl, case, case_field
 enum Form {
     sirkel(radius: Float)

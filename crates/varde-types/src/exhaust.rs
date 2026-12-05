@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Does a `match` cover every value? (docs/spec.md §4)
 //!
 //! Patterns are reduced to constructors and wildcards, and a value no row

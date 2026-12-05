@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: structs
 // error: 'len' is not static; call it on a value of the type
 // at: 5:19

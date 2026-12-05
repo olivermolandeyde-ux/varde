@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The Varde language server (V8, D62).
 //!
 //! It speaks JSON-RPC over stdin/stdout with `Content-Length` framing, keeps

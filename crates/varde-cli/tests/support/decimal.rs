@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Oracles for float literals (plan v10.3 §7.6) that do not use
 //! `str::parse::<f64>`.
 //!

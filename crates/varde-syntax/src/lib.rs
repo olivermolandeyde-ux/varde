@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Lexer, syntax tree and parser for Varde (docs/spec.md, sections 2 and 3).
 
 mod ast;

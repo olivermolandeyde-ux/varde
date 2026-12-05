@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Types and the table that interns them (docs/spec.md, section 4).
 //!
 //! Every type is stored once and named by a `TyId`, so comparing two types

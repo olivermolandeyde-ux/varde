@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Til OS-agenten (Tindr)
 
 Én linje per endring i kontrakten. Nyeste nederst.
@@ -43,3 +43,6 @@ er fortsatt 0.8), men et eget modul-ABI. Tindr må:
 Modulen har ingen fil-, nett-, klokke- eller UI-tilgang. Den kompilerer hele
 filer; `--unit`, `pkg`, `fmt` og `lsp` ligger fortsatt i CLI-en på verten.
 `just selfhost` kjører beviset på vår egen motor.
+
+## Lisens (D100)
+Ingen ny kontraktsversjon. Varde er nå under VTL 1.0, den samme lisensen som Tindr OS (`LICENSE`). Alle filer har `SPDX-License-Identifier: LicenseRef-VTL-1.0`, også krates som skal inn i Tindr (`varde-rt`, `varde-wasm`, `varde-aot`). Ingen kode er endret. Taggene `v0`–`v9` er utgitt under Apache-2.0 og forblir det. Hvis `tindr-os` sjekker lisensen til krates den henter, må den godta `LicenseRef-VTL-1.0`.

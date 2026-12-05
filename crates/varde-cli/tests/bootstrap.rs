@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: the harness must not pretend that a bootstrap stage exists.
 
 use std::path::PathBuf;

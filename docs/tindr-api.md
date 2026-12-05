@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Kontrakten mellom Varde og Tindr
 
 **Versjon 0.8.** Alt i kontrakten er implementert i mock-verten (`varde-host-mock`). Endringene fra 0.3 er hodet på AOT-instansen (nederst i dokumentet): vertskalltabellen (0.4), vekstkroken (0.5), `render`-eksporten for hot reload (0.6), callback-nummer bundet til bildet sitt (0.7) og en egen 32-bit bildeparameter (0.8). Hver endring får nytt versjonsnummer og en linje i `docs/FOR-TINDR.md`.

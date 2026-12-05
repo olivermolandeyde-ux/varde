@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: services
 // error: 'x' is private to the service 'T'; from outside, only its messages can be used
 // at: 6:7

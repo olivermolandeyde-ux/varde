@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Compile-speed benchmark for goal 6: 100 000 lines in under 5 s.
 //! Ignored by default; `just bench` runs it in release mode.
 

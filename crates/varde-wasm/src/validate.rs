@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Validation (D38): a module that does not validate is never run.
 //!
 //! Function bodies are checked with the specification's algorithm: an

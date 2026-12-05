@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Shrink-wrapping as an early-exit fast path (D80).
 //!
 //! A recursive function usually starts with a test whose one side returns

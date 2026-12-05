@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Deterministic fuzzing of the whole front end (see docs/decisions.md D2).
 //! Properties: the compiler never panics, and whatever it accepts is a valid
 //! module that the host can instantiate. `VARDE_FUZZ_ITERS` sets the count.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: enums
 // error: enum values are made from their cases, like R.case or .case
 // at: 2:15

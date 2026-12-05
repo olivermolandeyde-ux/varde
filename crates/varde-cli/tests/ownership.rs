@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8 hardening: the mock host owns its module bytes, and reloading does
 //! not leave the old copy behind. The allocator counter sees the whole
 //! test process, so this file holds exactly one test.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Arithmetic that does not fit traps instead of wrapping (spec §4, D25).
 
 fn run(body: &str) -> Result<String, String> {

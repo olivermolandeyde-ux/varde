@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A11 (V10.3.0): a struct carried in a thrown enum case
 // (`ParseFailure.failed(ParseError)`, D87) is taken out whole by
 // `catch .failed(e)`, including an array and an optional struct field.

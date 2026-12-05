@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Beslutninger
 
 ## D1 – WASM-runtime som testverktøy i V0–V5
@@ -20,7 +20,7 @@ Maskinen er ARM64 macOS, og `qemu-user` finnes ikke på macOS. Avgjøres i V7. K
 Låst til Rust 1.99.1, samme som `tindr-os`, slik at krates som flyttes dit bygger likt.
 
 ## D6 – Hvor SPDX-linja står
-Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Markdown har den som HTML-kommentar på første linje (i `STATE.md` på siste linje, fordi første linje er låst av loopen). Unntak: `AGENTS.md` (skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`.
+Alle kildefiler og konfigurasjonsfiler (`.rs`, `.toml`, `.varde`, `.vapi`, `justfile`) har SPDX-linje. Markdown har den som HTML-kommentar på første linje (i `STATE.md` på siste linje, fordi første linje er låst av loopen). Unntak: `AGENTS.md` (skal være ordrett), fasitfiler (`.expected`, innholdet er testdata) og `Cargo.lock` (generert). Repoet som helhet er Apache-2.0 via `LICENSE`. (Lisensen er endret av D100; regelen om SPDX-linjer står.)
 
 ## D7 – Språk i spesifikasjonen
 `docs/spec.md` skrives på engelsk fordi den ligger tett på koden og leses av verktøy og agenter. Norsk språkguide og utviklerdokumentasjon på begge språk kommer i V9. Kontrakten (`docs/tindr-api.md`) er på norsk fordi OS-agenten leser den sammen med `FOR-TINDR.md`.
@@ -292,6 +292,13 @@ Valg: **B + D**. Hver tabellplass får et fingeravtrykk av fangstoppsettet (`lay
 (A) alene er ikke nok: en closure-blokk har ett headerord, som må være tabellindeksen for at `call_indirect` skal virke, og en ID kan ikke avgjøre om en redigert kropp er samme closure. (C) krever å finne closure-blokkene i en utypet heap uten allokeringsliste eller tag, altså en endring av minnelayouten med høy risiko, og den løser ikke hvilken ny plass en redigert closure skal peke på. (D) alene ville tatt bort V8.1-evnen til å beholde closures ved reload.
 Følge: en endret closure-kropp i tilstand gir avslag og krever omstart, mens tekstendringer, layoutendringer utenfor closures, endrede hendelsesbehandlere og alle reloads uten closures virker. Fingeravtrykket er bundet til kompilatorversjonen, som er greit fordi sammenligningen skjer mellom to moduler fra samme kjørende kompilator. `transient` bygger på at `vis` ikke kan endre tilstand; en closure som lagres indirekte gjennom et funksjonskall er ikke dekket (se `docs/STUBS.md`).
 Første forsøk la tabellen i et data-segment. Det ble forkastet: heapstarten fastsettes under loweringen, før tabellen finnes, så tabellen havnet inne i heapen og ble overskrevet av første `alloc`. En custom section er build-metadata og kan ikke overskrives.
+
+## D100 – Lisensen er VTL 1.0
+Oliver har byttet `LICENSE` til VTL 1.0 (5. desember 2026), en proprietær lisens felles for Varde og Tindr OS, «for å gjøre den mer egnet for produktene». Det er vedtatt av ham; denne beslutningen gjør resten av repoet likt.
+- SPDX-linjen i alle sporede filer er `SPDX-License-Identifier: LicenseRef-VTL-1.0` (`LicenseRef-` er SPDX-formen for en lisens som ikke står på SPDX-lista). `Cargo.toml` har `license = "LicenseRef-VTL-1.0"`. `AGENTS.md` §6 og `README.md` sier det samme.
+- Unntak: `tests/spec/` er tredjepartsdata under Apache-2.0 (VTL §12 sier at tredjepartslisenser gjelder for sine deler). Taggene `v0`–`v9` er utgitt under Apache-2.0 og forblir det (VTL §26.2); historikken skrives ikke om. Journalen og rapportene beskriver fortiden og er ikke endret utover sin egen SPDX-linje.
+- **App-malen** (`templates/app/`): alternativer: (a) VTL også her, (b) beholde Apache-2.0, (c) ingen lisenslinje. Valg: **(b)**. Malen kopieres inn i brukerens eget prosjekt, og VTL sier at apper laget med Varde kan distribueres og selges. Med VTL-linjen ville hver ny app starte med en lisenslinje som ikke gjelder brukerens egen kode; (c) bryter regelen om SPDX-linje i hver fil (D6). Oliver kan overstyre dette.
+- Merknad til Oliver: kontaktadressen i `LICENSE` er skrevet `support@konfindesiell.no` (tre steder), mens nettstedet er `tindr.konfidensiell.no`. Teksten er ikke endret, fordi lisensen er hans.
 
 ## D99 – Varde-lexeren gir E0010 samme forslag som Rust
 Funn (V10.3.3): Rust-lexeren legger et forslag på E0010 («string is missing its closing quote»): sett inn `"` der skanningen stoppet, altså ved linjeskiftet eller slutten av området (`lexer.rs`, `end_of_line`). V10.2-lexeren i Varde hadde ikke noe forslag, fordi `LexError` bare har kode, spenn og én detalj. Lexer-differensialene sammenlignet ikke forslag, så hullet var usynlig. Parseren skal gi hele feillisten med forslag (planens §8), også for lexerfeil (M1) og for første feil i `lex_range` (som blir en parserfeil).

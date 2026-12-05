@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Turns a Rust syntax tree into Varde code that builds the same arena
 //! (plan v10.3 §8.2, "Dumperen bevises før parseren").
 //!

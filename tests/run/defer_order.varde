@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // defer runs at the end of its block, last first, also on return.
 fn rekkefølge() {
     defer { print("tre") }

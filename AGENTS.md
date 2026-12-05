@@ -57,7 +57,7 @@ Mål for syntaksen (må kompilere og kjøre til slutt):
 - Krates som skal inn i Tindr (`varde-wasm`, `varde-aot`, `varde-rt`), skal være `no_std` + `alloc`, uten avhengigheter utenom Tindrs regler, og bygge for `x86_64-unknown-none` og `aarch64-unknown-none`.
 
 ## 6. Faste beslutninger
-- Lisens Apache-2.0, SPDX-linje i hver fil. Cargo-workspace, `just`, låst verktøykjede i `rust-toolchain.toml`.
+- Lisens VTL 1.0 (proprietær, felles for Varde og Tindr OS, se `LICENSE` og D100), SPDX-linje `LicenseRef-VTL-1.0` i hver fil. Tredjepartsfiler og app-malen (`templates/app/`) beholder Apache-2.0. Cargo-workspace, `just`, låst verktøykjede i `rust-toolchain.toml`.
 - Kode, kommentarer og commits på engelsk. Rapporter, `STATE.md` og `FOR-TINDR.md` på norsk bokmål.
 - Git: gren per milepæl, små commits, tagg `vN`. Push aldri uten at Oliver uttrykkelig ber om det. Aldri force-push, aldri omskriving av historikk.
 - Originalitet: ikke kopier kode fra andre kompilatorer eller WASM-motorer (rustc, Swift, wasmtime, wasmer, V8 osv.). Les spesifikasjoner, ikke kildekode. En WASM-runtime på verten er lov kun som testverktøy i V0–V5. Alt tredjeparts føres i `docs/third-party.md` med lisens.

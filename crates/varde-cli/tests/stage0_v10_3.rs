@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Stage0 probes for V10.3.0 (`docs/milestones/v10.3.md`, sections 2.4 and 11).
 //!
 //! Each program in `tests/stage0/` is compiled by stage0 and run on
@@ -183,7 +183,7 @@ fn every_probe_file_is_run() {
                 );
                 let src = read(&path);
                 assert!(
-                    src.starts_with("// SPDX-License-Identifier: Apache-2.0\n"),
+                    src.starts_with("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n"),
                     "{stem}.varde has no SPDX line"
                 );
                 on_disk.push(stem);
@@ -369,7 +369,7 @@ fn stage0_compiles_compiler_package() {
     assert!(files >= 4, "compiler/ has only {files} files");
     std::fs::write(
         package.join("main.varde"),
-        "// SPDX-License-Identifier: Apache-2.0\nfn main() {\n    let lexed = lex(\"let x = 1\")\n    print(\"\\(lexed.tokens.antall) \\(lexed.errors.antall)\")\n}\n",
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    let lexed = lex(\"let x = 1\")\n    print(\"\\(lexed.tokens.antall) \\(lexed.errors.antall)\")\n}\n",
     )
     .expect("driver");
     let wasm = varde_cli::package::compile(&package, None)
@@ -435,7 +435,7 @@ fn stage0_compiles_large_package() {
     let package = temp_package("large");
     let mut lines = 0;
     for file in 0..12 {
-        let mut src = String::from("// SPDX-License-Identifier: Apache-2.0\n");
+        let mut src = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n");
         src.push_str(&format!(
             "enum Slag{file} {{\n    tall(Int)\n    navn(String)\n    par(a: Int, b: Int?)\n    tom\n}}\n\n"
         ));
@@ -460,8 +460,9 @@ fn stage0_compiles_large_package() {
         lines += src.lines().count();
         std::fs::write(package.join(format!("del{file}.varde")), src).expect("write");
     }
-    let mut main =
-        String::from("// SPDX-License-Identifier: Apache-2.0\nfn main() {\n    var sum = 0\n");
+    let mut main = String::from(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    var sum = 0\n",
+    );
     for file in 0..12 {
         main.push_str(&format!("    sum += kjør{file}()\n"));
     }

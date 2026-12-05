@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Rapport: AOT med caller-saved registre og shrink-wrapping (D80)
 
 Designet står i `docs/analysis/aot-shrink-wrap.md`, beslutningen i D80. Alt under er målt på denne maskinen (Apple Silicon, ARM64 nativt). x86-64 er ikke målt (D41) og er uendret.

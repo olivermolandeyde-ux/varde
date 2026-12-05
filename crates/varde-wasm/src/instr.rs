@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Instructions (D37): one enum with immediates already decoded. The 128
 //! numeric operations (0x45–0xC4) share one form; the validator gives them
 //! their types and the interpreter their behaviour.

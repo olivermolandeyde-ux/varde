@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # V10-analyse – full selvhosting
 
 **Konklusjon: full selvhosting er ikke oppnådd, og V10 kan ikke fullføres i én milepæl.** I dag finnes ingen kompilatorlogikk i Varde. Kompilatoren er ca. 28 200 linjer Rust (frontend, IR, backend og driver), og V9 beviser bare at den Rust-bygde kompilatoren kjører på `varde-wasm`. V10 deles derfor i V10.1–V10.8 med en avhengighetsrekkefølge og navngitte akseptansetester. V10.1-infrastrukturen er levert, men V10.1-akseptansen er blokkert av V10.2–V10.5 (D76); V9-taggen er urørt.

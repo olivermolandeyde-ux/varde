@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The catalogue of diagnostics: a stable code and a Norwegian text for
 //! every English message the compiler can produce.
 //!

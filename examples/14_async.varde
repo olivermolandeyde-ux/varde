@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // async/await and tasks.
 async fn hent(nett: Net, adresse: String) throws -> String {
     let svar = try await nett.hent(adresse)

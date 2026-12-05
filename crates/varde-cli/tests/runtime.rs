@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! The runtime that every compiled module carries, tested on its own: a
 //! module built directly in IR calls the runtime functions and prints.
 

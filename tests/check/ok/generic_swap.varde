@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: generics
 fn bytt<A, B>(p: (A, B)) -> (B, A) { (p.1, p.0) }
 fn f() -> (String, Int) { bytt((1, "en")) }

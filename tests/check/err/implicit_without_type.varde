@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: enums
 // error: cannot tell which type '.nord' belongs to; write the type name first
 // at: 2:14

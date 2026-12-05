@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! `match` must cover every value, and the error names what is missing.
 
 fn first_error(src: &str) -> String {

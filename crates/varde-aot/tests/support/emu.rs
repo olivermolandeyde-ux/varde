@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! D41: an x86-64 emulator for the subset the encoder emits.
 //!
 //! It lives in the tests, is written against the manual rather than against

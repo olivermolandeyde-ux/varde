@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V7 task 8: the official specification corpus on AOT-compiled code.
 //!
 //! The corpus in `tests/spec/` is the same one `varde-wasm` runs against the

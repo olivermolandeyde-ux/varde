@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Rapport: x86-64 ABI-revisjon etter D66/D82 (D83)
 
 Avgrenset revisjon, ikke en milepæl. Ingen x86-64-tid er målt (D41). Tindrs egen inngangskode er fortsatt ikke sett; alt under er bevist i emulatoren (som nå modellerer System V), ikke på maskinvare.

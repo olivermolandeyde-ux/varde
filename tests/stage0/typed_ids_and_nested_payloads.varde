@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A4 and A5 (V10.3.0): one-field structs used as typed ids in
 // arrays, fields, optional fields and enum payloads; nested enums in payloads
 // matched with nested patterns; optional structs; arrays of arrays. These are

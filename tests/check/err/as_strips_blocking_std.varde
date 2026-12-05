@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: blocking, casts
 // error: a 'blocking (Int) -> ()' can never be a '(Int) -> ()'; 'as?' and 'is' test protocol values and numbers
 // at: 6:24

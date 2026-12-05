@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: protocols
 // error: 'areal' in 'K' does not match the requirement in 'Form': expected '() -> Float', found '() -> Int'
 // at: 5:8

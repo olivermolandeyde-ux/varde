@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.1: Varde can write raw bytes, which a compiler needs for WASM output.
 
 use varde_host_mock::host::{App, Handle};

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: constants
 // error: the value of 'B' is not known here: it depends on itself or comes later; give it a type: const B: Type = ...
 // at: 1:11

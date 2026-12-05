@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8: completion, definition and diagnostics through a real `varde lsp`.
 
 use std::io::Write;

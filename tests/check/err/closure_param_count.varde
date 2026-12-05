@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: closures
 // error: wrong number of closure parameters: expected 1, found 2
 // at: 2:19

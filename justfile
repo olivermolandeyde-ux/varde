@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: Apache-2.0
+# SPDX-License-Identifier: LicenseRef-VTL-1.0
 # Every recipe that runs tests is wrapped in a timeout (seconds).
 t := "perl -e 'alarm shift; exec @ARGV or die' "
 

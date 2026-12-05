@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // Stage0 probe A6 (V10.3.0): `match` on `String` with 75 arms (every
 // keyword and Norwegian alias of the Rust lexer) maps each word to its own
 // number and everything else to the wildcard; the parser compares symbols

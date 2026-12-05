@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V8.5: reload must compare the shape of globals and imports, not only
 //! their counts. These modules are built with the compiler's own IR and
 //! encoder, because Varde source cannot produce two apps with the same

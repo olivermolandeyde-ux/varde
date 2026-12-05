@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Hand-built IR programs for the x86-64 ABI tests (D83, D84, D85). The emulator
 //! tests (`abi.rs`) and the native tests (`native_x86.rs`) build the same
 //! programs and compare against the same models.

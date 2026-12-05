@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Encodes a `varde_ir::Module` as a WebAssembly binary module.
 //! Written from the WebAssembly Core Specification, binary format chapter.
 

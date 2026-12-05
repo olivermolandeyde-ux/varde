@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Executable memory for the tests that run generated code natively.
 //!
 //! Shared by the ARM64 drivers (`jit.rs`, `run.rs` and `support/aarch64.rs`).

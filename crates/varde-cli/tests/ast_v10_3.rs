@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! V10.3.1: Rust-side checks of the AST schema, the canonical dump and the
 //! corpus (plan v10.3 §5.2, §5.9 and §12). The Varde-side proofs are in
 //! `ast_varde.rs`.

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! An interpreter for validated modules: values, memory, tables, globals,
 //! function calls (with our own call stack, never the host's), traps and fuel.
 //!

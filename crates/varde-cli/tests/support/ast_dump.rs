@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Canonical dump of a Rust syntax tree and its errors (plan v10.3 §8.2).
 //!
 //! The Varde dumper (`compiler/ast_dump.varde`) must produce the same text

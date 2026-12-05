@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Lowers a type-checked program to the IR (docs/milestones/v4.md).
 //!
 //! Ownership follows D22: every expression leaves an owned (+1) value; the

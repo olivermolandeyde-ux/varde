@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! Optimisations on the IR (docs/milestones/v4.md, task 13): constant
 //! folding, inlining of small functions and removal of dead code. Each
 //! pass keeps the program's behaviour: folding never removes a trap, and

@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: protocols, generics
 // error: protocol 'P' cannot conform to itself
 // at: 1:1

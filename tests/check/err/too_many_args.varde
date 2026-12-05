@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: functions
 // error: too many arguments for 'g': it takes 1
 // at: 3:10

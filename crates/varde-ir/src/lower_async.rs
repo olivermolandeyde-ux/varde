@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
 //! `async` (D31): tasks, the scheduler, `await`, and async functions as
 //! state machines whose locals live in a frame on the heap.
 //!
