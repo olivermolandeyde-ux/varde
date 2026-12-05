@@ -16,13 +16,15 @@ mod corpus;
 #[allow(dead_code)] // the tests use a subset of the oracle helpers.
 #[path = "support/decimal.rs"]
 mod decimal;
+#[path = "support/lex_dump.rs"]
+mod lex_dump;
 #[path = "support/varde_driver.rs"]
 mod varde_driver;
 
 use std::collections::BTreeMap;
 
 use decimal::Expect;
-use varde_syntax::{StrPiece, TokenKind};
+use varde_syntax::TokenKind;
 
 /// Fuel for one driver run: a test budget, not a limit of the code tested.
 const FUEL: u64 = 200_000_000_000;
@@ -590,119 +592,29 @@ fn numbers_use_no_float() {
 
 // ---- the lexer with values (plan §7.4, D96)
 
-/// The canonical token dump of Rust's `lex_all`, with number values:
-/// integers in decimal, floats as their bits.
-fn rust_value_dump(src: &str) -> String {
-    let hex = |text: &str| -> String { text.bytes().map(|b| format!("{b:02x}")).collect() };
-    let (lexed, errors) = varde_syntax::lex_all(src);
-    let mut out = format!("NORWEGIAN={}\n", u8::from(lexed.norwegian));
-    for e in errors {
-        out.push_str(&format!(
-            "ERR|{}|{}|{}|{}\n",
-            e.code(),
-            e.span.start,
-            e.span.end,
-            hex(&e.message)
-        ));
-    }
-    for c in &lexed.comments {
-        out.push_str(&format!("CMT|{}|{}\n", c.start, c.end));
-    }
-    for t in &lexed.tokens {
-        let kind = match &t.kind {
-            TokenKind::Ident(s) => format!("N:{}", hex(s)),
-            TokenKind::Int(v) => format!("I:{v}"),
-            TokenKind::Float(f) => format!("F:0x{:016X}", f.to_bits()),
-            TokenKind::Sym(s) => format!("P:{}", hex(s)),
-            TokenKind::Str(parts) => {
-                let mut s = String::from("S");
-                for p in parts {
-                    match p {
-                        StrPiece::Text(text) => s.push_str(&format!("|T:{}", hex(text))),
-                        StrPiece::Interp(span) => {
-                            s.push_str(&format!("|X:{}:{}", span.start, span.end))
-                        }
-                    }
-                }
-                s
-            }
-            TokenKind::Error => "E".to_string(),
-            TokenKind::Eof => "Z".to_string(),
-        };
-        out.push_str(&format!(
-            "TOK|{kind}|{}|{}|{}|{}\n",
-            t.span.start,
-            t.span.end,
-            u8::from(t.nl_before),
-            u8::from(t.space_before)
-        ));
-    }
-    out
-}
-
-/// A Varde string literal for arbitrary source text.
-fn source_literal(text: &str) -> String {
-    let mut out = String::from("\"");
-    for c in text.chars() {
-        match c {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            '\0' => out.push_str("\\0"),
-            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{{{:X}}}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
-}
-
-const VALUE_DRIVER: &str = "// SPDX-License-Identifier: Apache-2.0
-fn verdi_dump(lexed: Lexed) {
-    print(\"NORWEGIAN=\\(if lexed.norwegian { 1 } else { 0 })\")
-    for e in lexed.errors {
-        print(\"ERR|\\(e.code)|\\(e.start)|\\(e.end)|\\(hex(error_text(e, \"en\")))\")
-    }
-    for c in lexed.comments {
-        print(\"CMT|\\(c.start)|\\(c.end)\")
-    }
-    for t in lexed.tokens {
-        print(\"TOK|\\(verdi(t.kind))|\\(t.start)|\\(t.end)|\\(if t.nl_before { 1 } else { 0 })|\\(if t.space_before { 1 } else { 0 })\")
-    }
-}
-
-fn verdi(kind: TokenKind) -> String {
-    match kind {
-        .heltall(s) => \"I:\\(int_value(s))\"
-        .flyttall(s) => \"F:\\(flyt(s))\"
-        _ => token_dump(kind)
-    }
-}
-
-fn flyt(s: String) -> String {
-    match float_value(s) {
-        .bits(b) => dump_bits(b)
-        .overflow => \"OVERFLOW\"
-    }
-}
-
-";
+/// Corpus groups whose lexer check runs in `just check`; the rest of the
+/// corpus runs in `just parser-slow` (plan §13, D98).
+const FAST_GROUPS: &[&str] = &["tests/parse/err", "synthetic"];
 
 /// Sources for the lexer test: the full corpus, number files built from
 /// the oracle lists (every fifth literal), and the error-limit cases of
-/// D96.
-fn lexer_sources() -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = corpus::full()
+/// D96. Each source is `(name, text, fast)`: `fast` sources run in
+/// `just check`, the others in `just parser-slow`.
+fn lexer_sources() -> Vec<(String, String, bool)> {
+    let mut out: Vec<(String, String, bool)> = corpus::full()
         .into_iter()
-        .map(|s| (s.name, s.text))
+        .map(|s| {
+            let fast = FAST_GROUPS.contains(&s.group);
+            (s.name, s.text, fast)
+        })
         .collect();
     let mut literals: Vec<String> = golden_cases().into_iter().map(|(l, _)| l).collect();
     literals.extend(construction_cases().into_iter().step_by(5).map(|(l, _)| l));
     literals.extend(rust_cases().into_iter().step_by(5).map(|(l, _)| l));
     for (k, chunk) in literals.chunks(60).enumerate() {
-        out.push((format!("numbers/{k}"), chunk.join("\n")));
+        // Every fifth number file (from the first, which holds the golden
+        // values) runs in `just check`; the others in `just parser-slow`.
+        out.push((format!("numbers/{k}"), chunk.join("\n"), k % 5 == 0));
     }
     let unknown = |n: usize| "§ ".repeat(n);
     for (name, text) in [
@@ -723,20 +635,26 @@ fn lexer_sources() -> Vec<(String, String)> {
             "1e999abc 1.5e400 2e-999".to_string(),
         ),
     ] {
-        out.push((name.to_string(), text));
+        out.push((name.to_string(), text, true));
     }
     out
 }
 
-fn check_lexer_part(k: usize) {
-    let sources = part(&lexer_sources(), k);
-    let mut main = String::from(VALUE_DRIVER);
+/// Part `k` of the fast or the slow sources.
+fn check_lexer_part(k: usize, fast: bool) {
+    let selected: Vec<(String, String)> = lexer_sources()
+        .into_iter()
+        .filter(|(_, _, f)| *f == fast)
+        .map(|(n, t, _)| (n, t))
+        .collect();
+    let sources = part(&selected, k);
+    let mut main = String::from(lex_dump::VALUE_DRIVER);
     main.push_str("fn main() {\n");
     for (name, text) in &sources {
         main.push_str(&format!(
             "    print(\"--- {}\")\n    verdi_dump(lex_values({}))\n",
             name.replace('"', ""),
-            source_literal(text)
+            lex_dump::source_literal(text)
         ));
     }
     main.push_str("}\n");
@@ -744,7 +662,7 @@ fn check_lexer_part(k: usize) {
     let mut expected = String::new();
     for (name, text) in &sources {
         expected.push_str(&format!("--- {}\n", name.replace('"', "")));
-        expected.push_str(&rust_value_dump(text));
+        expected.push_str(&lex_dump::rust_value_dump(text));
     }
     if actual != expected {
         let (a, e): (Vec<&str>, Vec<&str>) = (actual.lines().collect(), expected.lines().collect());
@@ -770,10 +688,25 @@ fn check_lexer_part(k: usize) {
 macro_rules! lexer_parts {
     ($($name:ident = $k:expr;)*) => {
         $(
-            /// `lexer_with_number_pass_matches_rust_lex_all`, one part.
+            /// `lexer_with_number_pass_matches_rust_lex_all`, one part of
+            /// the fixed subset that runs in `just check` (D98).
             #[test]
             fn $name() {
-                check_lexer_part($k);
+                check_lexer_part($k, true);
+            }
+        )*
+    };
+}
+
+macro_rules! slow_lexer_parts {
+    ($($name:ident = $k:expr;)*) => {
+        $(
+            /// `lexer_with_number_pass_matches_rust_lex_all`, one part of
+            /// the rest of the corpus (D98).
+            #[test]
+            #[ignore = "rest of the corpus: run by `just parser-slow` (in `just ci`)"]
+            fn $name() {
+                check_lexer_part($k, false);
             }
         )*
     };
@@ -786,6 +719,54 @@ lexer_parts! {
     lexer_with_number_pass_matches_rust_lex_all_3 = 3;
     lexer_with_number_pass_matches_rust_lex_all_4 = 4;
     lexer_with_number_pass_matches_rust_lex_all_5 = 5;
+}
+
+slow_lexer_parts! {
+    lexer_with_number_pass_matches_rust_lex_all_rest_0 = 0;
+    lexer_with_number_pass_matches_rust_lex_all_rest_1 = 1;
+    lexer_with_number_pass_matches_rust_lex_all_rest_2 = 2;
+    lexer_with_number_pass_matches_rust_lex_all_rest_3 = 3;
+    lexer_with_number_pass_matches_rust_lex_all_rest_4 = 4;
+    lexer_with_number_pass_matches_rust_lex_all_rest_5 = 5;
+}
+
+/// D98: the fast subset and the rest together are every lexer source,
+/// and the fast subset holds every error file, synthetic source and
+/// error-limit case, and every fifth number file.
+#[test]
+fn lexer_sources_are_split_without_loss() {
+    let all = lexer_sources();
+    let fast = all.iter().filter(|(_, _, f)| *f).count();
+    let slow = all.len() - fast;
+    let corpus = corpus::full();
+    let err = corpus
+        .iter()
+        .filter(|s| s.group == "tests/parse/err")
+        .count();
+    let synthetic = corpus.iter().filter(|s| s.group == "synthetic").count();
+    let numbers = all
+        .iter()
+        .filter(|(n, _, _)| n.starts_with("numbers/"))
+        .count();
+    let fast_numbers = all
+        .iter()
+        .filter(|(n, _, f)| n.starts_with("numbers/") && *f)
+        .count();
+    let limit = all
+        .iter()
+        .filter(|(n, _, f)| n.starts_with("limit/") && *f)
+        .count();
+    assert_eq!(fast, err + synthetic + fast_numbers + limit);
+    assert_eq!(
+        slow,
+        corpus.len() - err - synthetic + numbers - fast_numbers
+    );
+    assert_eq!(fast_numbers, numbers.div_ceil(5));
+    assert!(err >= 75 && synthetic >= 4 && numbers > 0 && limit == 6);
+    println!(
+        "{} lexer sources: {fast} in just check ({err} err, {synthetic} synthetic, {fast_numbers} of {numbers} number files, {limit} limit), {slow} in just parser-slow",
+        all.len()
+    );
 }
 
 /// D96: the error-limit cases differ from what a pass after the lexer would

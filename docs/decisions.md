@@ -293,6 +293,17 @@ Valg: **B + D**. Hver tabellplass får et fingeravtrykk av fangstoppsettet (`lay
 Følge: en endret closure-kropp i tilstand gir avslag og krever omstart, mens tekstendringer, layoutendringer utenfor closures, endrede hendelsesbehandlere og alle reloads uten closures virker. Fingeravtrykket er bundet til kompilatorversjonen, som er greit fordi sammenligningen skjer mellom to moduler fra samme kjørende kompilator. `transient` bygger på at `vis` ikke kan endre tilstand; en closure som lagres indirekte gjennom et funksjonskall er ikke dekket (se `docs/STUBS.md`).
 Første forsøk la tabellen i et data-segment. Det ble forkastet: heapstarten fastsettes under loweringen, før tabellen finnes, så tabellen havnet inne i heapen og ble overskrevet av første `alloc`. En custom section er build-metadata og kan ikke overskrives.
 
+## D98 – Lexer-med-verdier deles: fast delmengde i `just check`, resten i `just parser-slow`
+Funn (V10.3.2): `just check` var grønn på 4:10, men testbinærene brukte 218 s, nær planens grense på 240 s (§13). `numbers_varde` sto for 74,7 s, mest på `lexer_with_number_pass_matches_rust_lex_all` over hele korpuset (6 deler med 56 kilder hver). På en strupet maskin gikk `cargo test --workspace` over 300 s, og `just ci` stoppet.
+Alternativer: (a) beholde alt i `just check` og heve grensen, (b) dele testen etter §13: en fast, deterministisk delmengde i `just check` og resten som `#[ignore]` i `just parser-slow`, (c) færre kilder totalt.
+Valg: **(b)**. (a) endrer en grense i planen for å få grønt, og (c) reduserer dekningen. Med (b) kjører `just ci` fortsatt hele korpuset.
+- `just check` (delene `lexer_with_number_pass_matches_rust_lex_all_0..5`) tar alle kilder fra gruppene `tests/parse/err` og `synthetic`, hver femte tallfil (fra den første, som har de faste verdiene) og alle seks feilgrensetilfellene.
+- `just parser-slow` (de nye delene `…_rest_0..5`, `#[ignore]`) tar alle andre kilder.
+- Hver kilde har ett flagg (rask eller treg), så de to delmengdene er disjunkte og til sammen hele listen. `lexer_sources_are_split_without_loss` teller i tillegg at den raske delmengden er nøyaktig err-filene, de syntetiske kildene, hver femte tallfil og de seks grensetilfellene, og at den trege er alt annet.
+- Ingen testnavn er fjernet. De gamle navnene finnes fortsatt og kjører nå den raske delmengden; sju nye navn er lagt til.
+- Den samme regelen brukes for `lex_range_matches_rust` (V10.3.3): den tar 12 s og ligger helt i `just check`, til budsjettet krever en deling.
+Målinger: se journalen (V10.3.3, del 1).
+
 ## D97 – Varde-lexeren legger ikke til E0126; det gjør parserens sammenslåing
 Funn (V10.3.2): når en fil har mer enn 50 feil, la V10.2-lexeren (`compiler/lexer.varde`) selv til E0126 («too many errors; stopping after 50») ved filens slutt. Rusts `lex_all` gjør ikke det. Den stopper bare, og E0126 legges til av `parse_marked` (M4) etter at lexer- og parserfeil er slått sammen, med spennet til feil nr. 51. V10.2-differensialen så aldri forskjellen, fordi ingen fil i korpuset hadde mer enn 50 feil.
 Alternativer: (a) beholde E0126 i lexeren og fjerne den i parserens sammenslåing, (b) fjerne den fra lexeren, slik at lexeren er lik `lex_all` og M4 gjør som i Rust.

@@ -3,35 +3,19 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D97 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige, og trinn 3.3 er neste. Selve parseren er ikke skrevet ennå.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D98 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige. Trinn 3.3 pågår: `lex_range` er ferdig, og resten av trinnet står under «Neste steg». Selve parseren er ikke skrevet ennå.
 - **Sist gjort:**
-  - V10.3.2, tallverdier og E0006. `compiler/numbers.varde` gjør skrivemåten om til en verdi med bare heltall, ikke `Float` (D88):
-    - heltall blir `UInt64`;
-    - flyttall blir IEEE 754-bitmønster, regnet eksakt med `BigNat` i base 2²⁴ og Knuths algoritme D, med avrunding til nærmeste og partall ved likhet;
-    - for store flyttall gir overflyt.
-  - `lex_values` gir E0006 inne i lexerløkka, slik Rust gjør (D96).
-  - V10.2-lexerens egen E0126 er fjernet, så lexeren er lik Rusts `lex_all` (D97).
-  - **Bevist (`numbers_v10_3`, `numbers_varde`):**
-    - O1 = O2 = O3, og Varde er lik alle tre: 2 592 konstruerte vektorer, 5 172 Rust-literaler og 22 faste verdier;
-    - 100 000 tilfeldige literaler i `just parser-slow`;
-    - 1 216 heltall og 403 divisjoner;
-    - alle klasser i §7.2 er dekket;
-    - lexeren med verdier er lik `lex_all` på hele korpuset, tallfilene og feilgrensetilfellene.
-  - **Kjøringer:**
-    - Ny `just parser-slow` er lagt til i `just ci`.
-    - `just check` er grønn på 4:10; testbinærene bruker 218 s, nær grensen på 240 s i planens §13.
-    - V10.3.1 (`1755230`) og veikartet (`a8190cc`) ligger i journalen.
+  - **Tidsbudsjettet (D98):** lexer-med-verdier-testen er delt. En fast delmengde kjører i `just check`, og resten av korpuset i `just parser-slow`. Testbinærene i `just check` bruker nå 201 s (var 218 s; grensen er 240 s).
+  - **`lex_range` (V10.3.3, del 1):** `compiler/lexer.varde` kan nå lese et utsnitt av en fil, slik Rusts `lex_range` gjør for interpolasjoner (`"\(…)"`). Starttilstanden følger D90.
+  - **Bevist:** `lex_range_matches_rust` i `crates/varde-cli/tests/parser_core_varde.rs` gir likt svar i Varde og Rust på 1 022 områder: alle interpolasjoner i korpuset (også nøstede), syntetiske tilfeller og tilfeldige utsnitt. To bevisste feil ble fanget.
+  - **Kjøringer:** `just check` er grønn på 3:28. `just ci` er grønn på 9:38; den tar lenger tid enn før fordi `just parser-slow` nå kjører hele korpuset (242 s). Dette er også den nye kjøringen som manglet for V10.3.2. Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **Først, før V10.3.3:**
-    1. Kjør `just ci` på nytt med strøm tilkoblet. Den ble ikke fullført for `6c59005`, fordi maskinen var strupet på 4 % batteri, og `cargo test --workspace` gikk over 300 s.
-    2. Gjør `just check` robust etter planens §13. `numbers_varde` bruker 75 s, mest på lexer-med-verdier over hele korpuset. Flytt den fulle korpusdelen til `#[ignore]` i `just parser-slow`, og behold en fast delmengde i `just check`: tallfilene, feilgrensetilfellene, `tests/parse/err` og de syntetiske kildene. Før målingene i en D-beslutning.
-  - **Deretter:** V10.3.3, parserkjerne, katalog og `lex_range` (planens §12).
-  - Første konkrete oppgave er `lex_range(source, start, end, norwegian)` i `compiler/lexer.varde` med starttilstanden fra D90. Den bruker `float_values` (D96) og bevises med `lex_range_matches_rust`.
-  - Så kommer:
-    - E0100–E0128 i `compiler/diagnostics.varde` (`diagnostic_catalogue_matches_rust_catalogue`);
-    - `edit_distance` (`edit_distance_matches_rust`);
-    - `compiler/parser_core.varde` med `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt.
-  - Tidsbudsjettet i `just check` er nesten brukt opp. Neste store Varde-test må deles slik §13 sier: en fast delmengde i `just check`, og resten i `just parser-slow`.
+  - **Neste konkrete oppgave:** feilkatalogen E0100–E0128 i `compiler/diagnostics.varde`, bevist med `diagnostic_catalogue_matches_rust_catalogue` (planens §12, V10.3.3). Legg testen i `crates/varde-cli/tests/parser_core_varde.rs`.
+  - Så, i samme trinn:
+    - `edit_distance` i Varde (`edit_distance_matches_rust`, ≥ 10 000 par med æøå, kombinerende tegn og emoji);
+    - `compiler/parser_core.varde` med `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt, med enhetstester.
+  - Deretter V10.3.4 (uttrykk, typer, mønstre, blokker og setninger).
+  - Tidsbudsjettet: `just check` har 39 s igjen til grensen på 240 s. Neste store Varde-test må deles som i D98: en fast delmengde i `just check` og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk
@@ -40,7 +24,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). **Push aldri uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 5 minutter og `just check` ca. 3 minutter; kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 10 minutter og `just check` ca. 3,5 minutter; kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

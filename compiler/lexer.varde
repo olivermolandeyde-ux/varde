@@ -67,9 +67,18 @@ class Lexer {
     var float_values: Bool = false
 
     fn run() -> Lexed {
+        self.run_range(0, self.source.bytes.antall)
+    }
+
+    // Lexes `source[start..end]` with spans relative to the whole source,
+    // from the start state of Rust's `lex_range_all` (D90): no directive
+    // seen, no string nesting, no newline or space before the first token,
+    // and a byte order mark skipped only at the start of the file.
+    fn run_range(start: Int, end: Int) -> Lexed {
         self.bytes = self.source.bytes
-        self.end = self.bytes.antall
-        if self.end >= 3 && self.bytes[0] == 0xEF && self.bytes[1] == 0xBB && self.bytes[2] == 0xBF {
+        self.pos = start
+        self.end = end
+        if start == 0 && self.end >= 3 && self.bytes[0] == 0xEF && self.bytes[1] == 0xBB && self.bytes[2] == 0xBF {
             self.pos = 3
         }
         while self.pos < self.end {
@@ -1014,6 +1023,16 @@ fn lex_values(source: String) -> Lexed {
     let lexer = Lexer(source: source)
     lexer.float_values = true
     lexer.run()
+}
+
+// Lexes the byte range `start..end` of `source` (an interpolation), with
+// spans relative to all of `source` and float values checked (D90, D96).
+// Like Rust's `lex_range`, the caller uses only the first error, if any.
+fn lex_range(source: String, start: Int, end: Int, norwegian: Bool) -> Lexed {
+    let lexer = Lexer(source: source)
+    lexer.float_values = true
+    lexer.norwegian = norwegian
+    lexer.run_range(start, end)
 }
 
 // Canonical, ASCII-only form used by the differential test. It is a test

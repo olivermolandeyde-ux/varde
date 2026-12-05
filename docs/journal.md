@@ -977,3 +977,41 @@ just parser-slow: test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 2
 `just check` er grønn på 4:10. Testbinærene bruker til sammen 218 s, og `numbers_varde` står for 74,7 s av dem. Det er nær planens grense på 240 s (§13). Neste store Varde-test må derfor deles: en fast delmengde i `just check`, og resten i `just parser-slow`. `just ci` ble **ikke** fullført. Under kjøringen gikk maskinen på batteri med 4 % igjen og var sterkt strupet (load 73, 81 % CPU mot 321 % ellers). Da gikk `cargo test --workspace` over grensen på 300 s, og `just ci` stoppet med signal 14 i `numbers_varde`. Det er ikke en testfeil, men det viser at budsjettet i `just check` ikke tåler en tregere maskin. Steget committes med grønn `just check` og grønn `just parser-slow`. `just ci` må kjøres på nytt med strøm tilkoblet.
 
 **Gjenstår.** V10.3.3–V10.3.9. Tokenet bærer fortsatt skrivemåten, så parseren regner verdien på nytt (STUBS). `lex_range` mangler.
+
+## V10.3.3 (del 1) – tidsbudsjettet i `just check` (D98) og `lex_range` (D90)
+**Hvorfor.** `just check` brukte 218 s av 240 s (§13), og `just ci` stoppet på en strupet maskin. Parseren i Varde trenger `lex_range` for å lese interpolasjoner (`"\(…)"`) slik Rust gjør.
+
+**Gjort.**
+- D98: `lexer_with_number_pass_matches_rust_lex_all` er delt. `just check` kjører err-filene, de syntetiske kildene, hver femte tallfil og de seks feilgrensetilfellene (delene `_0..5`). Resten av korpuset kjører i `just parser-slow` (nye `_rest_0..5`, `#[ignore]`). `lexer_sources_are_split_without_loss` teller delingen. Dumphjelperne er flyttet til `tests/support/lex_dump.rs`, uten endret oppførsel.
+- `compiler/lexer.varde`: `run` kaller nå `run_range(0, slutt)`. `run_range(start, end)` har starttilstanden fra D90: BOM hoppes over bare når `start == 0`, og `Eof` står på `end`. `lex_range(source, start, end, norwegian)` bruker `float_values` (D96).
+- `crates/varde-cli/tests/parser_core_varde.rs` (ny): `lex_range_matches_rust_0..3` sammenligner Varde med Rusts offentlige `lex_range` (første feil alene, ellers alle tokens, kommentarer og spenn med verdier). Tilfellene er:
+  - hver interpolasjon i korpuset, også nøstede (samlet rekursivt med Rusts `lex_range`);
+  - syntetiske interpolasjoner: flyttall som flyter over, ukjent tegn, blokkommentar, nøstede strenger, norsk modus, flerbytetegn og emoji, tom interpolasjon, bokstav etter tall;
+  - direkte områder for det som ikke kan stå i en interpolasjon på én linje: linjekommentar til slutten og inne i en linjekommentar, `#språk`-direktiv fra filstart og fra en senere linje, uavsluttet streng, og BOM (start 0, start 3, start 7 og BOM midt i fila);
+  - tilfeldige token-til-token-områder fra hver tiende korpusfil, i begge moduser.
+- `lex_range_cases_cover_the_plan` sjekker at alle syntetiske tilfeller gir et område, at nøstede interpolasjoner finnes og at både feil og suksess er med.
+
+**Funn.** Tre syntetiske interpolasjoner (linjekommentar, direktiv, uavsluttet indre streng) ga ingen interpolasjon i det hele tatt: en streng kan ikke krysse en linje, og den ytre skanneren parer anførselstegnene. Dekningstesten fanget det, og tilfellene ble gjort om til direkte områder. Ingen av dem ble fjernet.
+
+**Bruddsjekker.** To bevisste feil i `run_range`, begge fanget:
+- **M1:** BOM hoppes over uansett `start`. Først ble den *ikke* fanget, fordi ingen BOM-sak startet etter byte 3. Saken `later_in_bom_file` (start 7) ble lagt til og fanger den (`Varde: TOK|P:6c6574|3|6` mot `Rust: TOK|N:61|7|8`).
+- **M2:** `end` ignoreres (lexer til filslutt). Fanget i alle fire deler (E0010 der Rust er ferdig).
+`compiler/lexer.varde` ble tilbakestilt fra kopi etterpå.
+
+**Bevis.**
+```text
+1022 ranges: 3 nested interpolations, 9 with an error
+lex_range part 0: 256 ranges equal (104 sources)
+lex_range part 1: 256 ranges equal (104 sources)
+lex_range part 2: 255 ranges equal (99 sources)
+lex_range part 3: 255 ranges equal (103 sources)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 12.46s
+just parser-slow (rest-delene + stort tallvolum): test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 241.87s
+timeout 1200 just check  583.43s user 5.43s system 282% cpu 3:28.38 total
+exit=0
+timeout 3000 just ci  2393.19s user 29.34s system 419% cpu 9:37.64 total
+exit=0
+```
+Målinger (maskinen på strøm, batteriet 7–12 % og ladende): testbinærene i `just check` bruker til sammen 201 s (var 218 s). `numbers_varde` gikk fra 74,7 s til 34,9 s; `lex_range` kom til med 12,5 s. `just ci` er grønn på 9:38, lenger enn tidligere 5:00 fordi `just parser-slow` nå tar 242 s. Testlisten er 537 navn og 39 ignorerte. Ingen navn er fjernet: av de eksisterende testfilene er bare `numbers_varde.rs` endret, og alle dens gamle navn finnes fortsatt (sammenlignet mot `HEAD`). `cargo fmt --check` og `clippy -D warnings` er rene. Dette er også den nye kjøringen av `just ci` som manglet for `6c59005`.
+
+**Gjenstår i V10.3.3.** E0100–E0128 i `compiler/diagnostics.varde` (`diagnostic_catalogue_matches_rust_catalogue`), `edit_distance` (`edit_distance_matches_rust`, ≥ 10 000 par) og `compiler/parser_core.varde` (`record`, `merge_errors` M1–M4, tilbakerulling, commit-punkt).
