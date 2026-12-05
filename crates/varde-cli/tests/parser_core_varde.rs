@@ -1199,3 +1199,261 @@ fn main() {{
     );
     assert_eq!(varde_driver::run("cursor", &main, FUEL), expected);
 }
+
+/// Rust's first error of a parse, in the dump form, or "ok".
+fn rust_first_error(src: &str) -> String {
+    let (_, errors) = varde_syntax::parse_all(src);
+    match errors.first() {
+        None => "ok\n".to_string(),
+        Some(e) => {
+            let suggestion = e.suggestion.as_ref().map_or(String::new(), |s| {
+                format!(
+                    "|SUG:{}:{}:{}",
+                    s.span.start,
+                    s.span.end,
+                    hex(&s.replacement)
+                )
+            });
+            format!(
+                "{}|{}|{}|{}{suggestion}\n",
+                e.code(),
+                e.span.start,
+                e.span.end,
+                hex(&e.message)
+            )
+        }
+    }
+}
+
+/// Varde code printing a caught `ParseFailure` like `rust_first_error`.
+const ERROR_LINE_DRIVER: &str = r#"// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn feil_linje(e: ParseError) {
+    var line = "\(e.code)|\(e.start)|\(e.end)|\(hex(message_text(e.code, "en", e.args)))"
+    if let s = e.suggestion {
+        line += "|SUG:\(s.start):\(s.end):\(hex(s.replacement))"
+    }
+    print(line)
+}
+
+fn parser_at(src: String, pos: Int) -> Parser {
+    let lexed = lex_values(src)
+    let p = Parser(source: src, tokens: lexed.tokens, norwegian: lexed.norwegian)
+    p.pos = pos
+    p
+}
+"#;
+
+/// The index of the token that starts at byte `at`.
+fn token_at(src: &str, at: usize) -> usize {
+    let (lexed, _) = varde_syntax::lex_all(src);
+    lexed
+        .tokens
+        .iter()
+        .position(|t| t.span.start == at)
+        .unwrap_or_else(|| panic!("no token at {at} in {src:?}"))
+}
+
+/// The keyword tables of the Varde lexer are Rust's, in Rust's order (the
+/// parser's `keyword_hint` takes the first closest keyword).
+#[test]
+fn keyword_tables_match_rust() {
+    let block = |name: &str| {
+        let start = LEXER_RS.find(name).unwrap();
+        let end = start + LEXER_RS[start..].find("];").unwrap();
+        rust_literals(&LEXER_RS[start..end])
+    };
+    let mut expected = String::new();
+    for w in block("const KEYWORDS") {
+        expected.push_str(&format!("K|{w}\n"));
+    }
+    for pair in block("const NORWEGIAN").chunks(2) {
+        expected.push_str(&format!("N|{}|{}\n", pair[0], pair[1]));
+    }
+    let main = "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    for k in english_keywords() {\n        print(\"K|\\(k)\")\n    }\n    for pair in norwegian_aliases() {\n        print(\"N|\\(pair[0])|\\(pair[1])\")\n    }\n}\n";
+    assert_eq!(varde_driver::run("keyword_tables", main, FUEL), expected);
+}
+
+/// `sep` and `keyword_hint` give Rust's first error for a statement
+/// `PREV NEXT` on one line of a function body: keywords, one-edit
+/// variants, Norwegian aliases, contextual words, random and corpus names
+/// before a name, and fixed pairs whose first part ends an expression in
+/// other ways.
+#[test]
+fn sep_and_keyword_hint_match_rust() {
+    let keywords = keyword_words();
+    let mut words: Vec<String> = keywords.clone();
+    words.extend(keyword_variants(&keywords));
+    words.extend(random_words(0x5E9_0001, 40));
+    words.extend(
+        [
+            "app",
+            "vis",
+            "view",
+            "component",
+            "komponent",
+            "service",
+            "tjeneste",
+            "message",
+            "melding",
+            "uses",
+            "restart",
+            "case",
+            "ab",
+            "abc",
+            "whiel",
+            "retrun",
+            "funksjn",
+        ]
+        .map(String::from),
+    );
+    words.extend(corpus_names(40).into_iter().take(30));
+    let mut cases: Vec<(String, String, bool)> = Vec::new();
+    for (k, w) in words.iter().enumerate() {
+        cases.push((w.clone(), "x".to_string(), false));
+        // Norwegian mode for every fourth word: the hint depends on it.
+        if k % 4 == 0 {
+            cases.push((w.clone(), "x".to_string(), true));
+        }
+    }
+    for (prev, next) in [
+        ("1", "x"),
+        ("1.5", "let"),
+        ("\"s\"", "return"),
+        ("true", "if"),
+        ("nil", "while"),
+        ("self", "try"),
+        ("(a)", "b"),
+        ("[a]", "await"),
+        ("a", ")"),
+        ("a", "]"),
+        ("a", "1"),
+        ("a", "\"t\""),
+        ("a", "self"),
+        ("retrun", "1"),
+        ("hvis", "x"),
+        ("a", "match"),
+        ("a", "do"),
+        ("a", "guard"),
+        ("a", "defer"),
+        ("a", "throw"),
+        ("a", "for"),
+        ("a", "var"),
+        ("a", "break"),
+        ("a", "continue"),
+    ] {
+        cases.push((prev.to_string(), next.to_string(), false));
+    }
+    let mut main = String::from(ERROR_LINE_DRIVER);
+    main.push_str("\nfn sjekk(src: String, pos: Int) {\n    let p = parser_at(src, pos)\n    do {\n        try p.sep(true)\n        print(\"ok\")\n    } catch .failed(e) {\n        feil_linje(e)\n    } catch {\n        print(\"uventet\")\n    }\n}\n\nfn main() {\n");
+    let mut expected = String::new();
+    let (mut hints, mut semis, mut used) = (0, 0, 0);
+    for (prev, next, norwegian) in &cases {
+        let head = if *norwegian {
+            "#språk norsk\nfunksjon f() {\n    "
+        } else {
+            "fn f() {\n    "
+        };
+        let src = format!("{head}{prev} {next}\n}}\n");
+        // Only statements whose first part is one expression the lexer
+        // reads without errors, and whose first error is at that line.
+        let (lexed, lex_errors) = varde_syntax::lex_all(&src);
+        let at = head.len() + prev.len() + 1;
+        if !lex_errors.is_empty() || !lexed.tokens.iter().any(|t| t.span.start == at) {
+            continue;
+        }
+        // Rust reaches `sep` only if the first part is an expression: its
+        // first error is then at the next token, or a hint for the name.
+        let first = rust_first_error(&src);
+        let hint = first.starts_with("E0122") || first.starts_with("E0123");
+        if !hint && !first.starts_with(&format!("E0106|{at}|")) {
+            continue;
+        }
+        used += 1;
+        hints += usize::from(hint);
+        semis += usize::from(first.contains(&format!("|SUG:{}:{}:3b", at - 1, at - 1)));
+        main.push_str(&format!(
+            "    sjekk({}, {})\n",
+            lex_dump::source_literal(&src),
+            token_at(&src, at)
+        ));
+        expected.push_str(&first);
+    }
+    main.push_str("}\n");
+    let actual = varde_driver::run("sep", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "sep: line {}\n  Varde: {}\n  Rust:  {}\n  driver: {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>"),
+            main.lines()
+                .filter(|l| l.starts_with("    sjekk("))
+                .nth(i)
+                .unwrap_or("?")
+        );
+    }
+    assert!(hints > 0 && semis > 0);
+    println!("{used} statements equal ({hints} keyword hints, {semis} with ';' suggested)");
+}
+
+/// `list` gives Rust's result for the generic parameters of a function,
+/// `fn f<LIST>() {}`, where every item is a plain name: success, or the
+/// first error with its suggestion.
+#[test]
+fn list_matches_rust() {
+    let lists = [
+        "A", "A, B", "A,", "A B", "A B C", "A =", "A = B", "A )", "A ]", "A }", "A 1", "A 1.5",
+        "A \"s\"", "A ;", "A -", "A !", "A .", "A (", "A [", "A self", "A true", "A nil", "A if",
+        "A,,", "A, ,", "A\nB", "A,\nB", "A\n,B", "A, B\n", "1", "A, 2", "æ, ø", "A 😀",
+    ];
+    let mut sources: Vec<String> = lists
+        .iter()
+        .map(|l| format!("fn f<{l}>() {{}}\n"))
+        .collect();
+    sources.extend(["fn f<A", "fn f<A B", "fn f<A,", "fn f<A\n"].map(String::from));
+    let mut main = String::from(ERROR_LINE_DRIVER);
+    main.push_str("\nfn sjekk(src: String, pos: Int) {\n    let p = parser_at(src, pos)\n    do {\n        let items = try p.list(\">\") {\n            try p.ident(\"a type parameter name\")\n        }\n        if items.antall < 0 {\n            print(\"umulig\")\n        }\n        print(\"ok\")\n    } catch .failed(e) {\n        feil_linje(e)\n    } catch {\n        print(\"uventet\")\n    }\n}\n\nfn main() {\n");
+    let mut expected = String::new();
+    let (mut suggested, mut used) = (0, 0);
+    for src in &sources {
+        let (_, lex_errors) = varde_syntax::lex_all(src);
+        if !lex_errors.is_empty() {
+            continue;
+        }
+        let first = rust_first_error(src);
+        used += 1;
+        suggested += usize::from(first.contains("|SUG:"));
+        main.push_str(&format!(
+            "    sjekk({}, {})\n",
+            lex_dump::source_literal(src),
+            token_at(src, "fn f<".len())
+        ));
+        expected.push_str(&first);
+    }
+    main.push_str("}\n");
+    let actual = varde_driver::run("list", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "list: line {}\n  Varde: {}\n  Rust:  {}\n  driver: {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>"),
+            main.lines()
+                .filter(|l| l.starts_with("    sjekk("))
+                .nth(i)
+                .unwrap_or("?")
+        );
+    }
+    assert!(suggested > 5);
+    println!("{used} lists equal ({suggested} with a suggestion)");
+}

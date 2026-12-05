@@ -702,14 +702,7 @@ class Lexer {
     }
 
     fn english_keyword(text: String) -> String {
-        let words = [
-            "as", "async", "await", "blocking", "break", "catch", "class", "comptime",
-            "const", "continue", "defer", "do", "else", "enum", "extend", "false", "fn",
-            "for", "guard", "if", "import", "in", "is", "let", "match", "mut", "nil",
-            "protocol", "pub", "return", "self", "static", "struct", "throw", "throws",
-            "true", "try", "var", "weak", "while"
-        ]
-        for w in words {
+        for w in english_keywords() {
             if text == w {
                 return w
             }
@@ -718,19 +711,7 @@ class Lexer {
     }
 
     fn norwegian_keyword(text: String) -> String {
-        let words = [
-            ["funksjon", "fn"], ["la", "let"], ["hvis", "if"], ["ellers", "else"],
-            ["mens", "while"], ["returner", "return"], ["bryt", "break"],
-            ["fortsett", "continue"], ["velg", "match"], ["struktur", "struct"],
-            ["klasse", "class"], ["protokoll", "protocol"], ["utvid", "extend"],
-            ["importer", "import"], ["offentlig", "pub"], ["selv", "self"],
-            ["sann", "true"], ["usann", "false"], ["ingen", "nil"], ["asynk", "async"],
-            ["vent", "await"], ["kaster", "throws"], ["kast", "throw"], ["prøv", "try"],
-            ["fang", "catch"], ["gjør", "do"], ["vokt", "guard"], ["utsett", "defer"],
-            ["som", "as"], ["er", "is"], ["blokkerende", "blocking"], ["svak", "weak"],
-            ["konstant", "const"], ["endrer", "mut"], ["statisk", "static"]
-        ]
-        for pair in words {
+        for pair in norwegian_aliases() {
             if text == pair[0] {
                 return pair[1]
             }
@@ -1013,6 +994,35 @@ class Lexer {
             detail: detail
         ))
     }
+}
+
+// The reserved words in Rust's order (`lexer.rs`, `KEYWORDS`); the parser
+// looks for the closest one in this order (`keyword_hint`).
+fn english_keywords() -> [String] {
+    [
+        "as", "async", "await", "blocking", "break", "catch", "class", "comptime",
+        "const", "continue", "defer", "do", "else", "enum", "extend", "false", "fn",
+        "for", "guard", "if", "import", "in", "is", "let", "match", "mut", "nil",
+        "protocol", "pub", "return", "self", "static", "struct", "throw", "throws",
+        "true", "try", "var", "weak", "while"
+    ]
+}
+
+// The Norwegian aliases with their English keyword, in Rust's order
+// (`lexer.rs`, `NORWEGIAN`).
+fn norwegian_aliases() -> [[String]] {
+    [
+        ["funksjon", "fn"], ["la", "let"], ["hvis", "if"], ["ellers", "else"],
+        ["mens", "while"], ["returner", "return"], ["bryt", "break"],
+        ["fortsett", "continue"], ["velg", "match"], ["struktur", "struct"],
+        ["klasse", "class"], ["protokoll", "protocol"], ["utvid", "extend"],
+        ["importer", "import"], ["offentlig", "pub"], ["selv", "self"],
+        ["sann", "true"], ["usann", "false"], ["ingen", "nil"], ["asynk", "async"],
+        ["vent", "await"], ["kaster", "throws"], ["kast", "throw"], ["prøv", "try"],
+        ["fang", "catch"], ["gjør", "do"], ["vokt", "guard"], ["utsett", "defer"],
+        ["som", "as"], ["er", "is"], ["blokkerende", "blocking"], ["svak", "weak"],
+        ["konstant", "const"], ["endrer", "mut"], ["statisk", "static"]
+    ]
 }
 
 fn lex(source: String) -> Lexed {

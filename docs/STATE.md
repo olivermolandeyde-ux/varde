@@ -14,8 +14,12 @@ STATUS: CONTINUE
   - **Funn underveis (D99):** Rust-lexeren foreslår å sette inn `"` når en streng ikke lukkes, og det manglet i Varde-lexeren. Det er rettet, og forslaget sammenlignes nå på hele korpuset.
   - **Kjøringer:** `just check` er grønn på 3:13, og testbinærene bruker 190 s av 240 s. `just ci` er grønn på 8:46. Testlisten er 542 navn og 39 ignorerte, og ingen er fjernet. Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **V10.3.4 pågår.** Del 1 er ferdig: markøren (`peek`, `bump`, `expect` osv.), grensene (`nested`, `with`, `grow`, `measured`, `keep`) og `lookup_message`, som gir en engelsk melding samme kode som Rust. Alt ligger i `compiler/parser_core.varde` og `compiler/diagnostics.varde` og er testet (se journalen).
-  - **Neste konkrete oppgave:** `list` og `sep` i `Parser`, portert én-til-én fra `crates/varde-syntax/src/parser.rs`, med forslagene deres (`,`, lukkeparentes, `;` og `=`→`==`-hintet, planens §6). Rust lager forslag med `Diagnostic::suggest`; i Varde settes `ParseError.suggestion`. Test som i `parser_core_cursor_and_limits`, med spenn fra Rusts lexer.
+  - **V10.3.4 pågår.** Del 1 og 2 er ferdige og testet mot Rust:
+    - markøren (`peek`, `bump`, `expect` osv.) og grensene (`nested`, `with`, `grow`, `measured`, `keep`);
+    - `lookup_message`, som gir en engelsk melding samme kode som Rust;
+    - `sep`, `list` og `keyword_hint`, med forslagene sine.
+    Alt ligger i `compiler/parser_core.varde`; se journalen.
+  - **Neste konkrete oppgave:** begynn på `compiler/parser_expr.varde` med typene, Rusts `ty` (`parser.rs`, fra linje 1043): navn, sti, generiske argumenter, `?`, tupler, funksjonstyper, `[T]` og `[K: V]`. Hver type blir en `typeNode` i arenaen (`add_node`), der Rust bygger `Type`. Test mot Rusts `parse_all` på `const`-deklarasjoner. `const` hentes fram fra 3.5 slik planen sier, med en AST-dump på begge sider (`ast_dump.varde` og Rusts dumper fra V10.3.1).
   - Så `compiler/parser_expr.varde`: uttrykk, typer, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
   - Akseptanse for V10.3.4:
     - `parse_body_corpus_matches_rust`: et syntetisk korpus på minst 600 linjer med bare `const`-deklarasjoner, som dekker hver uttrykks-, mønster- og typevariant og hver presedensgrense, med og uten feil;

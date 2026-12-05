@@ -1188,3 +1188,39 @@ exit=0
 Testbinærene i `just check` bruker 196 s (grensen er 240 s). Det er tre nye tester og ingen fjernede.
 
 **Gjenstår i V10.3.4.** `list` og `sep`, så `compiler/parser_expr.varde` (uttrykk, typer, mønstre, blokker og setninger) og akseptansetestene i planens §12.
+
+## V10.3.4 (del 2) – `sep`, `list` og `keyword_hint`
+**Hvorfor.** Nesten alle grammatikkreglene bruker `list` (lister med komma) og `sep` (slutten av en setning). De lager også forslagene brukeren ser: `,`, lukkeparentes, `;`, `==` for `=` og «mente du …?».
+
+**Gjort.**
+- `compiler/parser_core.varde`, i `Parser`: `sep`, `keyword_hint`, `list` og `previous_index`. Alle er portert én-til-én fra Rust. Forslag settes i `ParseError.suggestion`.
+- `compiler/lexer.varde`: nøkkelordlista og de norske aliasene er flyttet ut av `Lexer` til `english_keywords()` og `norwegian_aliases()`, slik at parseren kan bruke dem. Lexeren oppfører seg likt (V10.2-testene er grønne).
+- Nye tester i `parser_core_varde.rs`:
+  - `keyword_tables_match_rust`: tabellene er like Rusts, i samme rekkefølge. Rekkefølgen betyr noe, fordi `keyword_hint` velger det første nærmeste nøkkelordet.
+  - `sep_and_keyword_hint_match_rust`: setningen `FØRST NESTE` i en funksjonskropp. Varde kaller `sep` ved `NESTE` og sammenlignes med Rusts første feil (kode, spenn, tekst, forslag). Ordene er nøkkelord, varianter med én feil, norske alias, kontekstuelle ord, tilfeldige ord, navn fra korpuset og faste par. Testen bruker bare tilfeller der Rust faktisk kommer til `sep`.
+  - `list_matches_rust`: generiske parametre `fn f<LISTE>() {}` med bare navn, 36 lister, mot Rusts resultat.
+
+**Bruddsjekker.** Seks bevisste feil, alle fanget til slutt:
+- siste i stedet for første nærmeste nøkkelord;
+- grense 2 også for korte ord;
+- ingen `;`-forslag;
+- aldri `,`-forslag;
+- ingen `==`-hint;
+- `vis` fjernet fra de kontekstuelle ordene.
+
+Ikke alle ble fanget med en gang:
+- `==`-hintet ble ikke fanget i første runde, fordi `A =>` leses som symbolet `=>`. Tilfellet `A = B` er lagt til.
+- Å fjerne `case` fra de kontekstuelle ordene kan ikke observeres: av de kontekstuelle ordene er det bare `vis` (avstand 1 til `is`) som ligger innenfor grensen til et nøkkelord. Bruddet ble derfor gjort med `vis`, og det ble fanget.
+
+Filen ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+230 statements equal (88 keyword hints, 137 with ';' suggested)
+35 lists equal (19 with a suggestion)
+timeout 1200 just check  577.02s user 3.57s system 295% cpu 3:16.59 total
+exit=0
+```
+(Listetesten har nå 36 lister etter at `A = B` ble lagt til.) Testbinærene i `just check` bruker 194 s (grensen er 240 s). Det er tre nye tester og ingen fjernede.
+
+**Gjenstår i V10.3.4.** `compiler/parser_expr.varde` (uttrykk, typer, mønstre, blokker og setninger) og akseptansetestene i planens §12.

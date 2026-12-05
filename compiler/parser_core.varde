@@ -125,6 +125,15 @@ fn lex_parse_error(error: LexError) -> ParseError {
 const MAX_DEPTH = 100
 const MAX_HEIGHT = 1000
 
+fn one_of(text: String, words: [String]) -> Bool {
+    for w in words {
+        if w == text {
+            return true
+        }
+    }
+    false
+}
+
 fn is_sym(token: Token, sym: String) -> Bool {
     match token.kind {
         .symbol(s) => s == sym
@@ -338,6 +347,146 @@ class Parser {
             at = 0
         }
         tokens[at].start
+    }
+
+    // ---- separators, lists and hints
+
+    // Rust's `sep`: what may end a statement or a member. Otherwise the
+    // error is a keyword hint for the name just read, or "expected a line
+    // break or ';' before this", with `;` suggested when a statement ended
+    // and another starts on the same line.
+    fn sep(statement: Bool) throws {
+        if eat(";") || at("}") || at_eof() || peek().nl_before {
+            return
+        }
+        let prev = tokens[previous_index()]
+        match prev.kind {
+            .navn(word) => {
+                if let hint = keyword_hint(word, Span(start: prev.start, end: prev.end)) {
+                    throw ParseFailure.failed(hint)
+                }
+            }
+            _ => {}
+        }
+        let next = peek()
+        var d = error_at(Span(start: next.start, end: next.end), "expected a line break or ';' before this")
+        let ends = match prev.kind {
+            .navn(_) => true
+            .heltall(_) => true
+            .flyttall(_) => true
+            .streng(_) => true
+            .symbol(s) => one_of(s, [")", "]", "}", "self", "true", "false", "nil"])
+            _ => false
+        }
+        let starts = match next.kind {
+            .navn(_) => true
+            .heltall(_) => true
+            .flyttall(_) => true
+            .streng(_) => true
+            .symbol(s) => one_of(s, ["let", "var", "return", "break", "continue", "throw", "while", "for", "guard", "defer", "if", "match", "do", "self", "await", "try"])
+            _ => false
+        }
+        if statement && ends && starts {
+            d.suggestion = Suggestion(start: prev.end, end: prev.end, replacement: ";")
+        }
+        throw ParseFailure.failed(d)
+    }
+
+    // Rust's `pos.saturating_sub(1)`.
+    fn previous_index() -> Int {
+        if pos > 0 {
+            pos - 1
+        } else {
+            0
+        }
+    }
+
+    // Rust's `keyword_hint`: an error for a name that looks like a
+    // Norwegian keyword in an English file, or like a mistyped keyword.
+    fn keyword_hint(word: String, span: Span) -> ParseError? {
+        if !norwegian {
+            for pair in norwegian_aliases() {
+                if pair[0] == word {
+                    var d = error_at(span, "'\(word)' is a Norwegian keyword, but this file is in English mode")
+                    d.suggestion = Suggestion(start: span.start, end: span.end, replacement: pair[1])
+                    return d
+                }
+            }
+        }
+        // Contextual words are real words, just in the wrong place. Very
+        // short names are one edit away from many keywords; no guess.
+        let length = scalar_values(word).antall
+        if length < 3 || one_of(word, ["app", "vis", "view", "component", "komponent", "service", "tjeneste", "message", "melding", "uses", "restart", "case"]) {
+            return nil
+        }
+        var limit = 2
+        if length <= 4 {
+            limit = 1
+        }
+        // The first keyword with the smallest distance, as Rust's
+        // `min_by_key`.
+        var best = ""
+        var distance = -1
+        for k in english_keywords() {
+            let d = edit_distance(word, k)
+            if distance < 0 || d < distance {
+                best = k
+                distance = d
+            }
+        }
+        if distance > 0 && distance <= limit {
+            var d = error_at(span, "unknown word '\(word)'; did you mean '\(best)'?")
+            d.suggestion = Suggestion(start: span.start, end: span.end, replacement: best)
+            return d
+        }
+        nil
+    }
+
+    // Rust's `list`: items separated by commas up to `close`, which is
+    // consumed; a trailing comma is allowed. When `close` is missing, the
+    // error suggests a fix: `==` for `=`, `close` on a new line or before
+    // another closer or the end, `,` before a value on the same line.
+    fn list<T>(close: String, item: () throws -> T) throws -> [T] {
+        return try with(Ctx.paren()) {
+            var items: [T] = []
+            while !self.at(close) {
+                items.leggTil(try item())
+                if !self.eat(",") {
+                    break
+                }
+            }
+            if !self.eat(close) {
+                let next = self.peek()
+                let span = Span(start: next.start, end: next.end)
+                let closer = is_sym(next, ")") || is_sym(next, "]") || is_sym(next, "}") || is_sym(next, ">")
+                if is_sym(next, "=") {
+                    var d = self.error_at(span, "'=' assigns; to compare two values use '=='")
+                    d.suggestion = Suggestion(start: span.start, end: span.end, replacement: "==")
+                    throw ParseFailure.failed(d)
+                }
+                let value_follows = match next.kind {
+                    .navn(_) => true
+                    .heltall(_) => true
+                    .flyttall(_) => true
+                    .streng(_) => true
+                    .symbol(s) => one_of(s, ["(", "[", ".", "-", "!", "self", "true", "false", "nil"])
+                    _ => false
+                }
+                var fix = ""
+                if next.nl_before || closer || self.at_eof() {
+                    fix = close
+                } else if value_follows {
+                    fix = ","
+                }
+                let at = self.tokens[self.previous_index()].end
+                var d = self.error_at(span, "expected ',' or '\(close)'")
+                if fix != "" {
+                    d.suggestion = Suggestion(start: at, end: at, replacement: fix)
+                }
+                throw ParseFailure.failed(d)
+            }
+            items
+        }
     }
 
     // ---- limits and context (Rust's `nested`, `with`, `grow`, `measured`,
