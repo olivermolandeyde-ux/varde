@@ -1006,3 +1006,196 @@ fn main() {
     );
     assert_eq!(varde_driver::run("record", main, FUEL), expected);
 }
+
+// ---------------------------------------------------------------------------
+// V10.3.4 groundwork: from an English message to its code, the cursor and
+// the limits.
+
+const PARSER_RS: &str = include_str!("../../varde-syntax/src/parser.rs");
+
+/// `lookup_message` gives the code Rust's `messages::lookup` gives, and
+/// parts that render to Rust's Norwegian text. Messages: every string
+/// literal of the Rust parser, alone and after "expected " (how `expect`
+/// and `ident` build theirs), every catalogue template filled, and some
+/// that fit nothing.
+#[test]
+fn lookup_message_matches_rust_lookup() {
+    let mut messages: Vec<String> = Vec::new();
+    for literal in rust_literals(PARSER_RS) {
+        messages.push(format!("expected {literal}"));
+        messages.push(literal);
+    }
+    for (_, english, _) in rust_entries() {
+        messages.push(rust_fill(english, &["æ", "b😀"]));
+    }
+    messages.extend(
+        [
+            "",
+            "expected ",
+            "unknown word 'a'; did you mean 'b'?x",
+            "unexpected character ''''",
+        ]
+        .map(String::from),
+    );
+    messages.sort();
+    messages.dedup();
+    let mut main = String::from(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn vis(message: String) {\n    let (code, args) = lookup_message(message)\n    if code == \"E0000\" {\n        print(code)\n    } else {\n        print(\"\\(code)|\\(hex(message_text(code, \"en\", args)))|\\(hex(message_text(code, \"no\", args)))\")\n    }\n}\n\nfn main() {\n",
+    );
+    let mut expected = String::new();
+    let mut codes = std::collections::BTreeSet::new();
+    for m in &messages {
+        main.push_str(&format!("    vis({})\n", lex_dump::source_literal(m)));
+        let e = varde_syntax::messages::lookup(m);
+        codes.insert(e.code);
+        if e.code == varde_syntax::messages::UNKNOWN {
+            expected.push_str("E0000\n");
+        } else {
+            expected.push_str(&format!("{}|{}|{}\n", e.code, hex(m), hex(&e.norwegian)));
+        }
+    }
+    main.push_str("}\n");
+    let actual = varde_driver::run("lookup_message", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "lookup_message: {:?}\n  Varde: {}\n  Rust:  {}",
+            messages.get(i),
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>")
+        );
+    }
+    // Every parser code the catalogue has is reached by some message.
+    for n in 100..=128 {
+        let code = format!("E0{n}");
+        assert!(codes.contains(code.as_str()), "{code} not reached");
+    }
+    println!("{} messages equal ({} codes)", messages.len(), codes.len());
+}
+
+/// `word_at` looks at the first byte of a symbol's text: every keyword and
+/// Norwegian alias must start with an ASCII letter.
+#[test]
+fn keywords_start_with_ascii_letters() {
+    for w in keyword_words() {
+        assert!(w.as_bytes()[0].is_ascii_alphabetic(), "{w}");
+    }
+}
+
+/// The cursor helpers and the limits, step by step, with spans taken from
+/// Rust's lexer for the same text.
+#[test]
+fn parser_core_cursor_and_limits() {
+    // The text ends in blank lines, so the end token lies after the
+    // place `here` reports at the end.
+    let src = "f(a, b) if\n  .x\n\n";
+    let (lexed, _) = varde_syntax::lex_all(src);
+    let t = &lexed.tokens;
+    let main = format!(
+        r#"// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn dyp(p: Parser, n: Int) throws -> Int {{
+    return try p.nested {{
+        if n == 0 {{ 0 }} else {{ 1 + (try dyp(p, n - 1)) }}
+    }}
+}}
+
+fn main() {{
+    let src = {src_lit}
+    let p = Parser(source: src, tokens: lex_values(src).tokens, norwegian: false)
+    print("at_ident \(p.at_ident()) word_at0 \(p.word_at(0)) start \(p.start())")
+    let f = p.bump()
+    print("bump \(f.start) at( \(p.at("(")) eat[ \(p.eat("[")) eat( \(p.eat("("))")
+    do {{
+        let s = try p.expect(")", "')'")
+        print("uventet \(s.start)")
+    }} catch .failed(e) {{
+        print("expect \(e.code) \(e.start) \(e.end) \(hex(message_text(e.code, "no", e.args)))")
+    }} catch {{
+        print("uventet")
+    }}
+    let a = try! p.ident("a name")
+    print("ident \(a.name) \(a.span.start) \(a.span.end) last_start \(p.last_start()) span_from \(p.span_from(0).end)")
+    p.eat(",")
+    p.bump()
+    p.bump()
+    print("word_at0 \(p.word_at(0)) word_at1 \(p.word_at(1)) word_at2 \(p.word_at(2)) nl \(p.nl())")
+    p.bump()
+    print("nl \(p.nl()) at_word x \(p.at_word("x"))")
+    p.bump()
+    print("at_eof \(p.at_eof())")
+    p.bump()
+    p.bump()
+    let h = p.here()
+    print("here \(h.start) \(h.end) peek_at9 \(p.peek_at(9).start) pos \(p.pos)")
+    do {{
+        let _ = try p.ident("a name")
+    }} catch .failed(e) {{
+        print("ident at end \(e.code) \(e.start) \(hex(message_text(e.code, "en", e.args)))")
+    }} catch {{
+        print("uventet")
+    }}
+
+    print("depth 100: \(try! dyp(p, 99)) depth \(p.depth)")
+    do {{
+        let _ = try dyp(p, 100)
+    }} catch .failed(e) {{
+        print("depth 101: \(e.code) depth \(p.depth)")
+    }} catch {{
+        print("uventet")
+    }}
+    do {{
+        let _ = try p.with(Ctx.paren()) {{
+            print("inside nl \(p.ctx.ignore_nl)")
+            try p.expect("?", "'?'")
+        }}
+    }} catch .failed(e) {{
+        print("with \(e.code) restored \(p.ctx.ignore_nl)")
+    }} catch {{
+        print("uventet")
+    }}
+    p.height = 7
+    let (v, built) = try! p.measured {{
+        try p.grow(3)
+        p.keep(2)
+        42
+    }}
+    print("measured \(v) \(built) outer \(p.height)")
+    do {{
+        let _ = try p.measured {{
+            try p.grow(1000)
+            try p.grow(1)
+            0
+        }}
+    }} catch .failed(e) {{
+        print("grow \(e.code) outer \(p.height)")
+    }} catch {{
+        print("uventet")
+    }}
+    p.keep(3)
+    p.keep(9)
+    print("keep \(p.height)")
+}}
+"#,
+        src_lit = lex_dump::source_literal(src)
+    );
+    let no = |m: &str| hex(&varde_syntax::messages::lookup(m).norwegian);
+    let end = t[t.len() - 2].span.end;
+    let expected = format!(
+        "at_ident true word_at0 true start 0\nbump 0 at( true eat[ false eat( true\nexpect E0100 {} {} {}\nident a {} {} last_start {} span_from {}\nword_at0 true word_at1 false word_at2 true nl false\nnl true at_word x false\nat_eof false\nhere {end} {end} peek_at9 {} pos {}\nident at end E0100 {end} {}\ndepth 100: 99 depth 0\ndepth 101: E0101 depth 0\ninside nl true\nwith E0100 restored false\nmeasured 42 3 outer 7\ngrow E0102 outer 7\nkeep 9\n",
+        t[2].span.start,
+        t[2].span.end,
+        no("expected ')'"),
+        t[2].span.start,
+        t[2].span.end,
+        t[2].span.start,
+        t[2].span.end,
+        t[t.len() - 1].span.start,
+        t.len() - 1,
+        hex("expected a name"),
+    );
+    assert_eq!(varde_driver::run("cursor", &main, FUEL), expected);
+}

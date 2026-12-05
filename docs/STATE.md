@@ -14,13 +14,14 @@ STATUS: CONTINUE
   - **Funn underveis (D99):** Rust-lexeren foreslår å sette inn `"` når en streng ikke lukkes, og det manglet i Varde-lexeren. Det er rettet, og forslaget sammenlignes nå på hele korpuset.
   - **Kjøringer:** `just check` er grønn på 3:13, og testbinærene bruker 190 s av 240 s. `just ci` er grønn på 8:46. Testlisten er 542 navn og 39 ignorerte, og ingen er fjernet. Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **Neste konkrete oppgave:** start V10.3.4 med markørfunksjonene i `Parser` (`compiler/parser_core.varde`): `peek`, `peek_at`, `bump`, `at`/`eat`/`expect`, `here`, `span_from` og `last_start`. De porteres én-til-én fra `crates/varde-syntax/src/parser.rs` (planens §4.2). Deretter `nested`, `with`, `measured`/`grow`/`keep` (grensene 100 og 1000).
+  - **V10.3.4 pågår.** Del 1 er ferdig: markøren (`peek`, `bump`, `expect` osv.), grensene (`nested`, `with`, `grow`, `measured`, `keep`) og `lookup_message`, som gir en engelsk melding samme kode som Rust. Alt ligger i `compiler/parser_core.varde` og `compiler/diagnostics.varde` og er testet (se journalen).
+  - **Neste konkrete oppgave:** `list` og `sep` i `Parser`, portert én-til-én fra `crates/varde-syntax/src/parser.rs`, med forslagene deres (`,`, lukkeparentes, `;` og `=`→`==`-hintet, planens §6). Rust lager forslag med `Diagnostic::suggest`; i Varde settes `ParseError.suggestion`. Test som i `parser_core_cursor_and_limits`, med spenn fra Rusts lexer.
   - Så `compiler/parser_expr.varde`: uttrykk, typer, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
   - Akseptanse for V10.3.4:
     - `parse_body_corpus_matches_rust`: et syntetisk korpus på minst 600 linjer med bare `const`-deklarasjoner, som dekker hver uttrykks-, mønster- og typevariant og hver presedensgrense, med og uten feil;
     - `float_overflow_in_interpolation_is_a_parse_error`;
     - `ast_variants_covered_by_corpus` utvidet til dette korpuset.
-  - Tidsbudsjettet: `just check` har omtrent 50 s igjen. Korpusdifferensialen må deles etter D98 fra starten: en fast delmengde i `just check` og resten i `just parser-slow`.
+  - Tidsbudsjettet: `just check` bruker 196 s av 240 s. Korpusdifferensialen må deles etter D98 fra starten: en fast delmengde i `just check` og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

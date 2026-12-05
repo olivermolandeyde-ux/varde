@@ -121,6 +121,17 @@ fn lex_parse_error(error: LexError) -> ParseError {
 
 // ---- context
 
+// Rust's `MAX_DEPTH` and `MAX_HEIGHT`.
+const MAX_DEPTH = 100
+const MAX_HEIGHT = 1000
+
+fn is_sym(token: Token, sym: String) -> Bool {
+    match token.kind {
+        .symbol(s) => s == sym
+        _ => false
+    }
+}
+
 // What the surrounding syntax allows an expression to do (Rust's `Ctx`).
 struct Ctx {
     // A `{` starts a body here, not a trailing closure (conditions).
@@ -179,6 +190,197 @@ class Parser {
         if self.errors.antall > MAX_ERRORS {
             self.gave_up = true
             self.pos = self.tokens.antall - 1
+        }
+    }
+
+    // ---- the cursor (Rust's token helpers)
+
+    fn peek() -> Token {
+        // The token list always ends with the end token, and `bump` never
+        // passes it.
+        tokens[pos]
+    }
+
+    fn peek_at(n: Int) -> Token {
+        var at = pos + n
+        if at > tokens.antall - 1 {
+            at = tokens.antall - 1
+        }
+        tokens[at]
+    }
+
+    fn at(sym: String) -> Bool {
+        is_sym(peek(), sym)
+    }
+
+    // The token `n` ahead is a name or a reserved word (both may follow
+    // `.`). A reserved word is a symbol token whose text starts with a
+    // letter; every keyword and Norwegian alias starts with an ASCII
+    // letter (`keywords_start_with_ascii_letters` checks it), so the
+    // first byte decides, as `char::is_alphabetic` does in Rust.
+    fn word_at(n: Int) -> Bool {
+        let token = peek_at(n)
+        match token.kind {
+            .navn(_) => true
+            .symbol(_) => {
+                let b = source.bytes[token.start] as Int
+                (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            }
+            _ => false
+        }
+    }
+
+    fn at_ident() -> Bool {
+        match peek().kind {
+            .navn(_) => true
+            _ => false
+        }
+    }
+
+    // The next token is the contextual word `word`.
+    fn at_word(word: String) -> Bool {
+        match peek().kind {
+            .navn(w) => w == word
+            _ => false
+        }
+    }
+
+    fn at_eof() -> Bool {
+        match peek().kind {
+            .slutt => true
+            _ => false
+        }
+    }
+
+    // A line break before the next token ends the current expression.
+    fn nl() -> Bool {
+        peek().nl_before && !ctx.ignore_nl
+    }
+
+    fn bump() -> Token {
+        let token = tokens[pos]
+        if !at_eof() {
+            pos += 1
+        }
+        token
+    }
+
+    fn eat(sym: String) -> Bool {
+        let hit = at(sym)
+        if hit {
+            pos += 1
+        }
+        hit
+    }
+
+    // Where an error at the cursor is reported. At the end of the file that
+    // is just after the last token, not on an empty line below it.
+    fn here() -> Span {
+        let token = peek()
+        if at_eof() && pos > 0 {
+            let end = tokens[pos - 1].end
+            return Span(start: end, end: end)
+        }
+        Span(start: token.start, end: token.end)
+    }
+
+    // Rust's `error`: an English message at the cursor, with the code and
+    // parts the catalogue gives it (`lookup_message`).
+    fn error(message: String) -> ParseError {
+        error_at(here(), message)
+    }
+
+    fn error_at(span: Span, message: String) -> ParseError {
+        let (code, args) = lookup_message(message)
+        ParseError(code: code, start: span.start, end: span.end, args: args, suggestion: nil)
+    }
+
+    fn expect(sym: String, what: String) throws -> Span {
+        if at(sym) {
+            let token = bump()
+            return Span(start: token.start, end: token.end)
+        }
+        throw ParseFailure.failed(error("expected \(what)"))
+    }
+
+    fn ident(what: String) throws -> Ident {
+        let token = peek()
+        match token.kind {
+            .navn(name) => {
+                pos += 1
+                return Ident(name: name, span: Span(start: token.start, end: token.end))
+            }
+            _ => {}
+        }
+        throw ParseFailure.failed(error("expected \(what)"))
+    }
+
+    fn start() -> Int {
+        peek().start
+    }
+
+    // Span from `start` to the end of the last consumed token.
+    fn span_from(start: Int) -> Span {
+        var end = start
+        if pos > 0 {
+            end = tokens[pos - 1].end
+        }
+        if end < start {
+            end = start
+        }
+        Span(start: start, end: end)
+    }
+
+    // Start offset of the token just consumed.
+    fn last_start() -> Int {
+        var at = pos - 1
+        if at < 0 {
+            at = 0
+        }
+        tokens[at].start
+    }
+
+    // ---- limits and context (Rust's `nested`, `with`, `grow`, `measured`,
+    // `keep`); saved state comes back on return and on throw (D87)
+
+    fn nested<T>(f: () throws -> T) throws -> T {
+        if depth >= MAX_DEPTH {
+            throw ParseFailure.failed(error("code is nested too deeply (limit 100)"))
+        }
+        depth += 1
+        defer { depth -= 1 }
+        return try f()
+    }
+
+    fn with<T>(inner: Ctx, f: () throws -> T) throws -> T {
+        let saved = ctx
+        ctx = inner
+        defer { ctx = saved }
+        return try f()
+    }
+
+    // Adds `levels` to the height of the expression being built and refuses
+    // trees too tall for the recursive passes that follow.
+    fn grow(levels: Int) throws {
+        height += levels
+        if height > MAX_HEIGHT {
+            throw ParseFailure.failed(error("expression is too long or too deeply nested (limit 1000); split it up"))
+        }
+    }
+
+    // Runs `f` with a fresh height and returns the height it built.
+    fn measured<T>(f: () throws -> T) throws -> (T, Int) {
+        let outer = height
+        height = 0
+        defer { height = outer }
+        let result = try f()
+        return (result, height)
+    }
+
+    // Records a finished subtree of height `built` next to its siblings.
+    fn keep(built: Int) {
+        if built > height {
+            height = built
         }
     }
 

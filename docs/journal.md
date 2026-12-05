@@ -1151,3 +1151,40 @@ exit=0
 timeout 3000 just ci  1674.50s user 11.85s system 375% cpu 7:28.95 total
 exit=0
 ```
+
+## V10.3.4 (del 1) – markøren, grensene og koden til en melding
+**Hvorfor.** Grammatikken i V10.3.4 bygger på Rust-parserens små hjelpefunksjoner. De må finnes i Varde og oppføre seg likt før uttrykk og setninger kan porteres én-til-én (planens §4.2).
+
+**Gjort.**
+- `compiler/parser_core.varde`, i `Parser`:
+  - markøren: `peek`, `peek_at`, `at`, `word_at`, `at_ident`, `at_word`, `at_eof`, `nl`, `bump`, `eat`, `here`, `expect`, `ident`, `start`, `span_from` og `last_start`;
+  - feil: `error(message)` og `error_at(span, message)`;
+  - grensene: `nested` (100), `with`, `grow`, `measured` og `keep` (1000). Lagret tilstand gjenopprettes med `defer`, også når en feil kastes (D87).
+- `compiler/diagnostics.varde`: `lookup_message` og `fit_template`, en port av Rusts `messages::lookup` og `fit`.
+
+**Funn.** Rust lager en parserfeil som en engelsk melding og finner koden etterpå. `expect("{", "'{' to start the function body")` blir derfor E0117, ikke E0100. Varde gjør det samme, slik at koden alltid blir lik.
+
+Første versjon av `lookup_message` brukte 30 s på 352 meldinger, fordi hver mal ble delt opp før prefikset ble sjekket. Nå sjekkes prefikset først, og testen tar 5,4 s.
+
+**Nye tester** i `parser_core_varde.rs`:
+- `lookup_message_matches_rust_lookup`: 352 meldinger mot Rusts `lookup`, med samme kode og samme engelske og norske tekst. Meldingene er alle strenglitteraler i `parser.rs`, alene og med «expected » foran, alle fylte maler, og meldinger som ikke passer noen mal. Alle 29 parserkodene nås.
+- `keywords_start_with_ascii_letters`: grunnlaget for `word_at`.
+- `parser_core_cursor_and_limits`: markøren steg for steg, med spenn fra Rusts lexer. Testen dekker også grensene 100 og 1000 og gjenopprettingen etter kast.
+
+**Bruddsjekker.** Fire bevisste feil:
+- midterste del av malen må slutte meldingen;
+- dybdegrensen én for høy;
+- `here` overser slutten av fila;
+- `measured` gir ytre høyde.
+Tre ble fanget med en gang. `here` ble først ikke fanget, fordi testkilden sluttet rett etter siste token. Kilden slutter nå med blanke linjer, og da fanges feilen. Filene ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+352 messages equal (44 codes)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 5.54s
+timeout 1200 just check  551.19s user 3.67s system 280% cpu 3:18.11 total
+exit=0
+```
+Testbinærene i `just check` bruker 196 s (grensen er 240 s). Det er tre nye tester og ingen fjernede.
+
+**Gjenstår i V10.3.4.** `list` og `sep`, så `compiler/parser_expr.varde` (uttrykk, typer, mønstre, blokker og setninger) og akseptansetestene i planens §12.

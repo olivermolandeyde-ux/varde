@@ -323,3 +323,86 @@ fn expected_phrases() -> [ExpectedPhrase] {
         expected_phrase_entry("an attribute name after '@'", "et attributtnavn etter '@'")
     ]
 }
+
+// ---- from an English message to its code (Rust's `messages::lookup`)
+
+// The code and the varying parts of an English message: the first entry
+// whose template fits, in the catalogue's order (specific entries before
+// E0100, which is last). A message that fits nothing gets E0000 and
+// itself as its one part.
+fn lookup_message(message: String) -> (String, [String]) {
+    for entry in catalogue() {
+        if let args = fit_template(entry.english, message) {
+            return (entry.code, args)
+        }
+    }
+    ("E0000", [message])
+}
+
+// The parts of `message` that fill the `{}` of `template`, if it fits. As
+// in Rust's `fit`: every literal piece but the last is found from the
+// left; the last must end the message.
+fn fit_template(template: String, message: String) -> [String]? {
+    let text = message.bytes
+    // Most templates already differ in the text before the first `{}`;
+    // that is checked before the template is split.
+    let t = template.bytes
+    var k = 0
+    while k < t.antall && !(t[k] == 123 && k + 1 < t.antall && t[k + 1] == 125) {
+        if k >= text.antall || text[k] != t[k] {
+            return nil
+        }
+        k += 1
+    }
+    if k == t.antall && text.antall != k {
+        return nil
+    }
+    let pieces = split_on(template, "{}")
+    let first = pieces[0].bytes
+    var rest = first.antall
+    var args: [String] = []
+    var i = 1
+    while i < pieces.antall {
+        let piece = pieces[i].bytes
+        var at = -1
+        if i + 1 == pieces.antall {
+            let from = text.antall - piece.antall
+            if from >= rest && bytes_at(text, from, piece) {
+                at = from
+            }
+        } else {
+            var k = rest
+            while at < 0 && k + piece.antall <= text.antall {
+                if bytes_at(text, k, piece) {
+                    at = k
+                }
+                k += 1
+            }
+        }
+        if at < 0 {
+            return nil
+        }
+        args.leggTil(bytes_string(bytes_slice(text, rest, at)))
+        rest = at + piece.antall
+        i += 1
+    }
+    if rest != text.antall {
+        return nil
+    }
+    args
+}
+
+// `piece` occurs in `text` at byte `at`.
+fn bytes_at(text: [UInt8], at: Int, piece: [UInt8]) -> Bool {
+    if at < 0 || at + piece.antall > text.antall {
+        return false
+    }
+    var k = 0
+    while k < piece.antall {
+        if text[at + k] != piece[k] {
+            return false
+        }
+        k += 1
+    }
+    true
+}
