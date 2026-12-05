@@ -91,3 +91,200 @@ fn edit_distance(left: String, right: String) -> Int {
     }
     above[b.antall]
 }
+
+// ---- errors (plan §6, D87)
+
+// Rust's `MAX_ERRORS`: the lexer and the parser each stop after more than
+// this many errors, and the merged list keeps this many plus E0126.
+const MAX_ERRORS = 50
+
+// A parser diagnostic: a stable code and the parts that fill `{}` in the
+// catalogue's template (`message_text`), never a finished sentence.
+struct ParseError {
+    var code: String
+    var start: Int
+    var end: Int
+    var args: [String]
+    var suggestion: Suggestion?
+}
+
+// What a parse function throws where Rust returns `Err(Diagnostic)`.
+enum ParseFailure: Error {
+    failed(ParseError)
+}
+
+// A lexer error in the parser's form: E0001's character (or E0025's path)
+// is the one argument.
+fn lex_parse_error(error: LexError) -> ParseError {
+    ParseError(code: error.code, start: error.start, end: error.end, args: [error.detail], suggestion: error.suggestion)
+}
+
+// ---- context
+
+// What the surrounding syntax allows an expression to do (Rust's `Ctx`).
+struct Ctx {
+    // A `{` starts a body here, not a trailing closure (conditions).
+    var no_closure: Bool
+    // A line starting with `.` does not continue the expression (match arms).
+    var no_dot: Bool
+    // Line breaks do not end the expression (inside parentheses).
+    var ignore_nl: Bool
+
+    static fn block() -> Ctx {
+        Ctx(no_closure: false, no_dot: false, ignore_nl: false)
+    }
+
+    static fn paren() -> Ctx {
+        Ctx(no_closure: false, no_dot: false, ignore_nl: true)
+    }
+
+    static fn arm() -> Ctx {
+        Ctx(no_closure: false, no_dot: true, ignore_nl: false)
+    }
+}
+
+// ---- the parser's state (plan §4.2)
+
+class Parser {
+    var source: String
+    var tokens: [Token]
+    var pos: Int = 0
+    var norwegian: Bool
+    var depth: Int = 0
+    // Height of the tallest expression finished at the current level.
+    var height: Int = 0
+    var ctx: Ctx = Ctx.block()
+    var errors: [ParseError] = []
+    // Set when the error limit is reached; the rest of the file is skipped.
+    var gave_up: Bool = false
+    // The arena of the tree being built (D86); it only grows, except when a
+    // dropped unit is rolled back.
+    var nodes: [Node] = []
+    // Nodes below this index are permanent even if the unit around them is
+    // dropped (plan §5.6, P8: an enum case already in `cases`).
+    var commit_mark: Int = 0
+
+    // Rust's `record`: an error at the same start as the last recorded one
+    // is not kept (P12), and after more than MAX_ERRORS the parser gives up
+    // and jumps to the end of the file.
+    fn record(error: ParseError) {
+        if self.gave_up {
+            return
+        }
+        let count = self.errors.antall
+        if count > 0 && self.errors[count - 1].start == error.start {
+            return
+        }
+        self.errors.leggTil(error)
+        if self.errors.antall > MAX_ERRORS {
+            self.gave_up = true
+            self.pos = self.tokens.antall - 1
+        }
+    }
+
+    // A new node in the arena; its index is the id.
+    fn add_node(span: Span, kind: NodeKind) -> Int {
+        self.nodes.leggTil(Node(span: span, kind: kind))
+        self.nodes.antall - 1
+    }
+
+    // Where a unit that may be dropped starts (P1-P3).
+    fn mark() -> Int {
+        self.nodes.antall
+    }
+
+    // Every node built so far stays, whatever happens to the unit around
+    // it (P8).
+    fn commit() {
+        self.commit_mark = self.nodes.antall
+    }
+
+    // Drops the nodes of a failed unit that began at `mark`, but never
+    // committed ones.
+    fn rollback(mark: Int) {
+        var keep = mark
+        if self.commit_mark > keep {
+            keep = self.commit_mark
+        }
+        while self.nodes.antall > keep {
+            self.nodes.fjernSiste()
+        }
+    }
+}
+
+// ---- merging lexer and parser errors (Rust's `parse_marked`, M1-M4)
+
+// The 0-based line of a byte offset, counted like Rust's `line_col`: the
+// line breaks before `offset`, which is first limited to the text. (Rust
+// also moves `offset` back to a character start; that never passes a line
+// break, so the count is the same.)
+fn line_index(line_starts: [Int], length: Int, offset: Int) -> Int {
+    var at = offset
+    if at > length {
+        at = length
+    }
+    // The last line start that is at most `at`.
+    var low = 0
+    var high = line_starts.antall - 1
+    while low < high {
+        let middle = (low + high + 1) / 2
+        if line_starts[middle] <= at {
+            low = middle
+        } else {
+            high = middle - 1
+        }
+    }
+    low
+}
+
+// M1 lexer errors first, then parser errors; M2 a parser error on a line
+// with a lexer error is dropped; M3 a stable sort by start; M4 more than
+// MAX_ERRORS are cut to MAX_ERRORS, and E0126 is added with the span of the
+// first error cut.
+fn merge_errors(source: String, lex_errors: [LexError], parse_errors: [ParseError]) -> [ParseError] {
+    let starts = line_starts_of(source)
+    let length = source.bytes.antall
+    var lex_lines: [Int] = []
+    var errors: [ParseError] = []
+    for e in lex_errors {
+        lex_lines.leggTil(line_index(starts, length, e.start))
+        errors.leggTil(lex_parse_error(e))
+    }
+    for e in parse_errors {
+        let line = line_index(starts, length, e.start)
+        var same_line = false
+        for l in lex_lines {
+            if l == line {
+                same_line = true
+            }
+        }
+        if !same_line {
+            errors.leggTil(e)
+        }
+    }
+    // Insertion sort: an error moves back only past errors that start
+    // later, so equal starts keep their order.
+    var i = 1
+    while i < errors.antall {
+        let moving = errors[i]
+        var k = i
+        while k > 0 && errors[k - 1].start > moving.start {
+            errors[k] = errors[k - 1]
+            k -= 1
+        }
+        errors[k] = moving
+        i += 1
+    }
+    if errors.antall > MAX_ERRORS {
+        let cut = errors[MAX_ERRORS]
+        var kept: [ParseError] = []
+        var k = 0
+        while k < MAX_ERRORS {
+            kept.leggTil(errors[k])
+            k += 1
+        }
+        kept.leggTil(ParseError(code: "E0126", start: cut.start, end: cut.end, args: [], suggestion: nil))
+        return kept
+    }
+    errors
+}

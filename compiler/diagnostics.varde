@@ -9,6 +9,15 @@
 // testable. The templates are the ones of Rust's `varde_syntax::messages`,
 // and `diagnostic_catalogue_matches_rust_catalogue` keeps them equal.
 
+// A fix the user can apply: replace the bytes `start..end` with
+// `replacement` (an insertion when the range is empty), as Rust's
+// `Suggestion`.
+struct Suggestion {
+    var start: Int
+    var end: Int
+    var replacement: String
+}
+
 // One code with its English and Norwegian template; `{}` stands for a part
 // that varies, filled in order.
 struct CatalogueEntry {

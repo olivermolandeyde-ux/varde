@@ -1082,3 +1082,54 @@ exit=0
 Testbinærene i `just check` bruker 189 s (grensen er 240 s). Det er én ny test og ingen fjernede.
 
 **Gjenstår i V10.3.3.** Resten av `compiler/parser_core.varde`: `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt, med enhetstester.
+
+## V10.3.3 (del 4) – parserkjernen: `record`, M1–M4, tilbakerulling og E0010-forslaget (D99). V10.3.3 er ferdig
+**Hvorfor.** Parseren trenger et felles grunnlag før grammatikken skrives:
+- feil som registreres slik Rust gjør (P12 og grensen på 50);
+- lexer- og parserfeil som slås sammen i samme rekkefølge som i Rust (M1–M4);
+- en AST-arena som kan rulles tilbake når en enhet droppes (planens §5.6).
+
+**Gjort.**
+- `compiler/parser_core.varde`:
+  - `ParseError` (kode, spenn, argumenter, valgfritt forslag) og `ParseFailure` (D87);
+  - `Ctx` med `block`, `paren` og `arm`;
+  - `class Parser` med feltene fra planens §4.2;
+  - `record` (P12, `gave_up`, markøren hopper til `Eof`);
+  - `add_node`, `mark`, `commit` og `rollback`, som ruller tilbake til `max(mark, commit_mark)`;
+  - `line_index`, som teller linjer som Rusts `line_col`, med binærsøk over `line_starts_of` fra V10.2;
+  - `merge_errors` (M1–M4), der M3 er en stabil innsettingssortering.
+- `compiler/diagnostics.varde`: `Suggestion` (felles for lexer og parser).
+- `compiler/lexer.varde`: `LexError.suggestion` (valgfritt). E0010 får Rusts forslag, `"` der skanningen stoppet (D99).
+- `tests/support/lex_dump.rs`: forslaget skrives i dumpen på begge sider (`|SUG:start:slutt:hex`).
+- Nye tester i `parser_core_varde.rs`:
+  - `merge_errors_matches_rust_merge`: 114 tilfeldige feillister over 19 kilder, mot en avskrift av slutten på Rusts `parse_marked` som bruker Rusts `line_col` og Rusts stabile sortering;
+  - `line_index_matches_rust_line_col`: hver posisjon i seks kilder, også forbi slutten;
+  - `parser_core_record_and_rollback`.
+
+**Funn.** Rusts E0010 har et forslag som V10.2-lexeren manglet. Ingen lexertest sammenlignet forslag, så hullet ble ikke sett før nå (D99).
+
+**Bruddsjekker.** Ti bevisste feil, alle fanget:
+- forslagets slutt flyttet én byte (fanget av lexer-med-verdier på `tests/parse/err/e_string_unclosed.varde`);
+- ustabil sortering;
+- ingen M2-filtrering;
+- E0126 med spennet til feil nr. 50 i stedet for 51;
+- ingen P12;
+- tilbakerulling som ignorerer commit-punktet;
+- `line_index` én linje feil;
+- `gave_up` uten hopp til `Eof`.
+Filene ble tilbakestilt og sjekket med `cmp`.
+
+Begrensning: `merge_errors` er her sammenlignet med en avskrift av Rust-koden, ikke med Rust-parserens egen feilliste. Det kan ikke gjøres før Varde-parseren finnes. Beviset mot den ekte feillisten kommer med korpusdifferensialen fra V10.3.4 (planens §12).
+
+**Bevis.**
+```text
+114 merges equal over 19 sources (69 drop parser errors on a lexer error's line, 34 cut at 50 with E0126, 73 with equal starts)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 3.50s
+timeout 1200 just check  546.93s user 3.90s system 284% cpu 3:13.47 total
+exit=0
+timeout 3000 just ci  2171.87s user 15.86s system 415% cpu 8:46.26 total
+exit=0
+```
+Testbinærene i `just check` bruker 190 s (grensen er 240 s). `just ci` kjørte fuzz med 300 000 inndata, benchmark, `parser-slow`, selvhosting og x86-dekoding, alt grønt. Testlisten er 542 navn og 39 ignorerte. Det er 5 nye vanlige navn siden V10.3.3 del 1 (537), og ingen er fjernet.
+
+**V10.3.3 er ferdig.** Alle akseptansetestene i planens §12 er grønne: `lex_range_matches_rust`, `diagnostic_catalogue_matches_rust_catalogue`, `edit_distance_matches_rust`, enhetstestene for `record`, M1–M4, tilbakerulling og commit-punkt, og V10.2-testene er uendret og grønne.

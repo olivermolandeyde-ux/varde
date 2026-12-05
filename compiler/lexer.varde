@@ -17,6 +17,8 @@ struct LexError {
     // Only a few diagnostics have a variable part, such as the character
     // in E0001 or the path in E0025. The text itself comes from one catalogue.
     var detail: String
+    // Rust's lexer suggests one fix: the closing quote of E0010 (V10.3.3).
+    var suggestion: Suggestion?
 }
 
 enum StrPart {
@@ -385,12 +387,7 @@ class Lexer {
         while self.pos < self.end {
             let (cp, size) = self.cp_at(self.pos)
             if cp == 10 {
-                self.add_error(
-                    "E0010",
-                    start,
-                    start + 1,
-                    ""
-                )
+                self.add_quote_error(start)
                 self.nesting -= 1
                 return TokenKind.feil
             }
@@ -506,12 +503,7 @@ class Lexer {
             }
             self.pos += size
         }
-        self.add_error(
-            "E0010",
-            start,
-            start + 1,
-            ""
-        )
+        self.add_quote_error(start)
         self.nesting -= 1
         TokenKind.feil
     }
@@ -999,6 +991,18 @@ class Lexer {
             return true
         }
         false
+    }
+
+    // E0010 at the string's opening quote, with Rust's suggestion: insert
+    // the closing quote where the scan stopped (the line break or the end).
+    fn add_quote_error(start: Int) {
+        self.errors.leggTil(LexError(
+            code: "E0010",
+            start: start,
+            end: start + 1,
+            detail: "",
+            suggestion: Suggestion(start: self.pos, end: self.pos, replacement: "\"")
+        ))
     }
 
     fn add_error(code: String, start: Int, end: Int, detail: String) {

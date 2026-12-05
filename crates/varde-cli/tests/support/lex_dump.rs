@@ -17,8 +17,16 @@ fn hex(text: &str) -> String {
 }
 
 fn error_line(e: &varde_syntax::Diagnostic) -> String {
+    let suggestion = e.suggestion.as_ref().map_or(String::new(), |s| {
+        format!(
+            "|SUG:{}:{}:{}",
+            s.span.start,
+            s.span.end,
+            hex(&s.replacement)
+        )
+    });
     format!(
-        "ERR|{}|{}|{}|{}\n",
+        "ERR|{}|{}|{}|{}{suggestion}\n",
         e.code(),
         e.span.start,
         e.span.end,
@@ -104,7 +112,7 @@ pub const VALUE_DRIVER: &str = "// SPDX-License-Identifier: Apache-2.0
 fn verdi_dump(lexed: Lexed) {
     print(\"NORWEGIAN=\\(if lexed.norwegian { 1 } else { 0 })\")
     for e in lexed.errors {
-        print(\"ERR|\\(e.code)|\\(e.start)|\\(e.end)|\\(hex(error_text(e, \"en\")))\")
+        print(err_line(e))
     }
     for c in lexed.comments {
         print(\"CMT|\\(c.start)|\\(c.end)\")
@@ -126,10 +134,19 @@ fn verdi(kind: TokenKind) -> String {
 fn range_dump(lexed: Lexed) {
     if lexed.errors.antall > 0 {
         let e = lexed.errors[0]
-        print(\"ERR|\\(e.code)|\\(e.start)|\\(e.end)|\\(hex(error_text(e, \"en\")))\")
+        print(err_line(e))
     } else {
         verdi_dump(lexed)
     }
+}
+
+// An error with Rust's optional suggestion (`|SUG:start:end:hex`).
+fn err_line(e: LexError) -> String {
+    var line = \"ERR|\\(e.code)|\\(e.start)|\\(e.end)|\\(hex(error_text(e, \"en\")))\"
+    if let s = e.suggestion {
+        line += \"|SUG:\\(s.start):\\(s.end):\\(hex(s.replacement))\"
+    }
+    line
 }
 
 fn flyt(s: String) -> String {

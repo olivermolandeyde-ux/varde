@@ -3,17 +3,23 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D98 i `docs/decisions.md`. Trinn 3.0–3.2 er ferdige. Trinn 3.3 pågår: `lex_range`, feilkatalogen og `edit_distance` er ferdige, og resten står under «Neste steg». Selve parseren er ikke skrevet ennå.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D99 i `docs/decisions.md`. Trinn 3.0–3.3 er ferdige, og 3.4 (grammatikken inne i funksjoner) er neste. Selve grammatikken er ikke skrevet ennå.
 - **Sist gjort:**
-  - **`edit_distance` (V10.3.3, del 3):** ny fil `compiler/parser_core.varde`. Avstanden mellom to ord brukes til «mente du …?»-forslag. `edit_distance_matches_rust` viser at Varde og Rust gir samme svar på 15 330 ordpar, også med æøå, kombinerende tegn og emoji. Tre bevisste feil ble fanget.
-  - **Feilkatalogen (del 2):** `compiler/diagnostics.varde` har alle parserkodene E0100–E0128 og er bevist lik Rusts katalog.
-  - **`lex_range` (del 1) og tidsbudsjettet (D98).**
-  - **Kjøringer:** `just check` er grønn på 3:18, og testbinærene bruker 189 s av 240 s. `just ci` var grønn på 9:38 ved `1770fda`; den er ikke kjørt på nytt siden. Detaljer og testutskrift står i `docs/journal.md`.
+  - **V10.3.3 er ferdig.** Grunnlaget for parseren i Varde er på plass og bevist mot Rust:
+    - `lex_range`, som leser interpolasjoner (`"\(…)"`);
+    - feilkatalogen E0100–E0128 på begge språk;
+    - `edit_distance`, som brukes til «mente du …?»-forslag;
+    - parserkjernen i `compiler/parser_core.varde`: feilregistrering (`record`), sammenslåing av lexer- og parserfeil (M1–M4), tilbakerulling og commit-punkt.
+  - **Funn underveis (D99):** Rust-lexeren foreslår å sette inn `"` når en streng ikke lukkes, og det manglet i Varde-lexeren. Det er rettet, og forslaget sammenlignes nå på hele korpuset.
+  - **Kjøringer:** `just check` er grønn på 3:13, og testbinærene bruker 190 s av 240 s. `just ci` er grønn på 8:46. Testlisten er 542 navn og 39 ignorerte, og ingen er fjernet. Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **Neste konkrete oppgave:** `record` og `merge_errors` (M1–M4) i `compiler/parser_core.varde`, med enhetstester (planens §6 og §12, V10.3.3). Les først Rusts `record` og `parse_marked` i `crates/varde-syntax/src/parser.rs`, og planens beskrivelse av M1–M4 og P12 (`gave_up`). Testene legges i `crates/varde-cli/tests/parser_core_varde.rs`.
-  - Så tilbakerulling og commit-punkt i samme fil. Da er V10.3.3 ferdig: kryss av i planens §12 og kjør `just ci`.
-  - Deretter V10.3.4 (uttrykk, typer, mønstre, blokker og setninger).
-  - Tidsbudsjettet: `just check` har omtrent 50 s igjen. Neste store Varde-test må deles som i D98.
+  - **Neste konkrete oppgave:** start V10.3.4 med markørfunksjonene i `Parser` (`compiler/parser_core.varde`): `peek`, `peek_at`, `bump`, `at`/`eat`/`expect`, `here`, `span_from` og `last_start`. De porteres én-til-én fra `crates/varde-syntax/src/parser.rs` (planens §4.2). Deretter `nested`, `with`, `measured`/`grow`/`keep` (grensene 100 og 1000).
+  - Så `compiler/parser_expr.varde`: uttrykk, typer, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
+  - Akseptanse for V10.3.4:
+    - `parse_body_corpus_matches_rust`: et syntetisk korpus på minst 600 linjer med bare `const`-deklarasjoner, som dekker hver uttrykks-, mønster- og typevariant og hver presedensgrense, med og uten feil;
+    - `float_overflow_in_interpolation_is_a_parse_error`;
+    - `ast_variants_covered_by_corpus` utvidet til dette korpuset.
+  - Tidsbudsjettet: `just check` har omtrent 50 s igjen. Korpusdifferensialen må deles etter D98 fra starten: en fast delmengde i `just check` og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk
@@ -22,7 +28,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). **Push aldri uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 10 minutter og `just check` ca. 3,5 minutter; kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 9–10 minutter og `just check` ca. 3,5 minutter; kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

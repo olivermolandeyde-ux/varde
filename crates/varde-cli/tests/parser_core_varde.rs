@@ -692,3 +692,317 @@ fn edit_distance_matches_rust() {
         right.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// The parser core (plan §6, §12): `record` (P12, `gave_up`), merging lexer
+// and parser errors (M1-M4), rollback and the commit point. These are unit
+// tests; Rust equality of the whole error list is proved by the corpus
+// differential from V10.3.4 on.
+
+/// One error in a form both sides can build: code, span, arguments and an
+/// optional suggestion.
+#[derive(Clone, Debug, PartialEq)]
+struct Err {
+    code: String,
+    start: usize,
+    end: usize,
+    args: Vec<String>,
+    suggestion: Option<(usize, usize, String)>,
+}
+
+impl Err {
+    fn line(&self) -> String {
+        let args: Vec<String> = self.args.iter().map(|a| hex(a)).collect();
+        let suggestion = self.suggestion.as_ref().map_or(String::new(), |(s, e, r)| {
+            format!("|SUG:{s}:{e}:{}", hex(r))
+        });
+        format!(
+            "E|{}|{}|{}|{}{suggestion}\n",
+            self.code,
+            self.start,
+            self.end,
+            args.join(",")
+        )
+    }
+
+    fn suggestion_literal(&self) -> String {
+        self.suggestion
+            .as_ref()
+            .map_or("nil".to_string(), |(s, e, r)| {
+                format!(
+                    "Suggestion(start: {s}, end: {e}, replacement: {})",
+                    lex_dump::source_literal(r)
+                )
+            })
+    }
+
+    /// The Varde `LexError` (one argument, the detail).
+    fn lex_literal(&self) -> String {
+        format!(
+            "LexError(code: \"{}\", start: {}, end: {}, detail: {}, suggestion: {})",
+            self.code,
+            self.start,
+            self.end,
+            lex_dump::source_literal(&self.args[0]),
+            self.suggestion_literal()
+        )
+    }
+
+    fn parse_literal(&self) -> String {
+        let args: Vec<String> = self
+            .args
+            .iter()
+            .map(|a| lex_dump::source_literal(a))
+            .collect();
+        format!(
+            "ParseError(code: \"{}\", start: {}, end: {}, args: [{}], suggestion: {})",
+            self.code,
+            self.start,
+            self.end,
+            args.join(", "),
+            self.suggestion_literal()
+        )
+    }
+}
+
+/// A transcription of the merge at the end of Rust's `parse_marked`
+/// (`parser.rs`, after `p.file()`), on `Err` values: the same steps, Rust's
+/// `line_col` and Rust's stable `sort_by_key`.
+fn rust_merge(src: &str, lex: &[Err], parse: &[Err]) -> Vec<Err> {
+    let lines: Vec<usize> = lex
+        .iter()
+        .map(|d| varde_syntax::line_col(src, d.start).0)
+        .collect();
+    let mut errors = lex.to_vec();
+    errors.extend(
+        parse
+            .iter()
+            .filter(|d| !lines.contains(&varde_syntax::line_col(src, d.start).0))
+            .cloned(),
+    );
+    errors.sort_by_key(|d| d.start);
+    if errors.len() > 50 {
+        let at = errors[50].clone();
+        errors.truncate(50);
+        errors.push(Err {
+            code: "E0126".to_string(),
+            start: at.start,
+            end: at.end,
+            args: vec![],
+            suggestion: None,
+        });
+    }
+    errors
+}
+
+/// Random lexer and parser errors over a source: lexer errors sorted by
+/// start (as the lexer makes them), parser errors in any order, with
+/// repeated starts, starts past the end, and lines shared with lexer errors.
+fn random_errors(src: &str, state: &mut u64) -> (Vec<Err>, Vec<Err>) {
+    let mut next = |n: usize| {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 33) as usize % n.max(1)
+    };
+    let len = src.len();
+    let make = |next: &mut dyn FnMut(usize) -> usize, codes: &[&str], n_args: usize| {
+        let start = if next(10) == 0 {
+            len + next(3)
+        } else {
+            next(len + 1)
+        };
+        let args = (0..n_args)
+            .map(|_| ["", "§", "æøå", "x\"y\\z"][next(4)].to_string())
+            .collect();
+        let suggestion = (next(4) == 0).then(|| (start, start + next(2), "\"".to_string()));
+        Err {
+            code: codes[next(codes.len())].to_string(),
+            start,
+            end: start + next(4),
+            args,
+            suggestion,
+        }
+    };
+    let n_lex = [0, 1, 3, 20, 51][next(5)];
+    let mut lex: Vec<Err> = (0..n_lex)
+        .map(|_| make(&mut next, &["E0001", "E0005", "E0010"], 1))
+        .collect();
+    lex.sort_by_key(|e| e.start);
+    let n_parse = [0, 2, 10, 40, 60][next(5)];
+    let mut parse: Vec<Err> = (0..n_parse)
+        .map(|_| {
+            let n_args = next(3);
+            make(&mut next, &["E0100", "E0108", "E0123"], n_args)
+        })
+        .collect();
+    // Repeated starts, to show the sort is stable.
+    for k in 1..parse.len() {
+        if next(5) == 0 {
+            parse[k].start = parse[k - 1].start;
+        }
+    }
+    (lex, parse)
+}
+
+#[test]
+fn merge_errors_matches_rust_merge() {
+    let sources: Vec<String> = corpus::full()
+        .into_iter()
+        .step_by(25)
+        .map(|s| s.text)
+        .chain(["", "ab", "a\nb", "æ\nø\n", "\n\n\n", "x😀\ny"].map(String::from))
+        .collect();
+    let mut state = 0x4E26_E000_u64;
+    let mut main = String::from(
+        "// SPDX-License-Identifier: Apache-2.0\nfn vis(errors: [ParseError]) {\n    for e in errors {\n        var args = \"\"\n        var first = true\n        for a in e.args {\n            if !first {\n                args += \",\"\n            }\n            args += hex(a)\n            first = false\n        }\n        var line = \"E|\\(e.code)|\\(e.start)|\\(e.end)|\\(args)\"\n        if let s = e.suggestion {\n            line += \"|SUG:\\(s.start):\\(s.end):\\(hex(s.replacement))\"\n        }\n        print(line)\n    }\n    print(\"--\")\n}\n\nfn main() {\n",
+    );
+    let mut expected = String::new();
+    let (mut cases, mut dropped, mut cut, mut ties) = (0, 0, 0, 0);
+    for (i, src) in sources.iter().enumerate() {
+        main.push_str(&format!(
+            "    let kilde{i} = {}\n",
+            lex_dump::source_literal(src)
+        ));
+        for _ in 0..6 {
+            let (lex, parse) = random_errors(src, &mut state);
+            let merged = rust_merge(src, &lex, &parse);
+            let kept_parse = merged.iter().filter(|e| e.code.starts_with("E01")).count();
+            dropped += usize::from(kept_parse < parse.len().min(50) && !lex.is_empty());
+            cut += usize::from(merged.last().is_some_and(|e| e.code == "E0126"));
+            ties += usize::from(parse.windows(2).any(|w| w[0].start == w[1].start));
+            let lex_list: Vec<String> = lex.iter().map(Err::lex_literal).collect();
+            let parse_list: Vec<String> = parse.iter().map(Err::parse_literal).collect();
+            main.push_str(&format!(
+                "    vis(merge_errors(kilde{i}, [{}], [{}]))\n",
+                lex_list.join(", "),
+                parse_list.join(", ")
+            ));
+            for e in &merged {
+                expected.push_str(&e.line());
+            }
+            expected.push_str("--\n");
+            cases += 1;
+        }
+    }
+    main.push_str("}\n");
+    let actual = varde_driver::run("merge_errors", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        let case = e[..i.min(e.len())].iter().filter(|l| **l == "--").count();
+        panic!(
+            "merge_errors: case {case}, line {}\n  Varde: {}\n  Rust:  {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>")
+        );
+    }
+    assert!(dropped > 0 && cut > 0 && ties > 0);
+    println!(
+        "{cases} merges equal over {} sources ({dropped} drop parser errors on a lexer error's line, {cut} cut at 50 with E0126, {ties} with equal starts)",
+        sources.len()
+    );
+}
+
+/// `line_index` counts lines like Rust's `line_col`, for every offset of
+/// some sources (multibyte characters, line breaks, offsets past the end).
+#[test]
+fn line_index_matches_rust_line_col() {
+    let sources = [
+        "",
+        "a",
+        "\n",
+        "a\nbc\n\nd",
+        "æø\nå😀\r\nx",
+        "#språk norsk\nla x = \"æ\"\n",
+    ];
+    let mut main = String::from(
+        "// SPDX-License-Identifier: Apache-2.0\nfn lines(s: String) {\n    let starts = line_starts_of(s)\n    var line = \"\"\n    var at = 0\n    while at <= s.bytes.antall + 2 {\n        line += \" \\(line_index(starts, s.bytes.antall, at))\"\n        at += 1\n    }\n    print(line)\n}\n\nfn main() {\n",
+    );
+    let mut expected = String::new();
+    for src in sources {
+        main.push_str(&format!("    lines({})\n", lex_dump::source_literal(src)));
+        for at in 0..=src.len() + 2 {
+            expected.push_str(&format!(" {}", varde_syntax::line_col(src, at).0 - 1));
+        }
+        expected.push('\n');
+    }
+    main.push_str("}\n");
+    assert_eq!(varde_driver::run("line_index", &main, FUEL), expected);
+}
+
+/// `record` keeps errors in order, drops one with the same start as the
+/// last one kept (P12) and gives up after more than 50 (the cursor jumps to
+/// the last token, Eof); `rollback` drops a failed unit's nodes but never
+/// committed ones.
+#[test]
+fn parser_core_record_and_rollback() {
+    let main = r#"// SPDX-License-Identifier: Apache-2.0
+fn feil(start: Int) -> ParseError {
+    ParseError(code: "E0108", start: start, end: start + 1, args: [], suggestion: nil)
+}
+
+fn starts(p: Parser) -> String {
+    var out = ""
+    for e in p.errors {
+        out += " \(e.start)"
+    }
+    out
+}
+
+fn node(p: Parser) -> Int {
+    p.add_node(Span(start: 0, end: 1), NodeKind.exprNode(ExprKind.nilLit))
+}
+
+fn main() {
+    let source = "a b c"
+    let p = Parser(source: source, tokens: lex(source).tokens, norwegian: false)
+    p.record(feil(1))
+    p.record(feil(1))
+    p.record(feil(2))
+    p.record(feil(1))
+    print("P12:\(starts(p))")
+    var k = 0
+    while k < 60 {
+        p.record(feil(10 + k))
+        k += 1
+    }
+    print("count \(p.errors.antall) gave_up \(p.gave_up) pos \(p.pos) of \(p.tokens.antall)")
+    p.record(feil(500))
+    print("after giving up \(p.errors.antall)")
+
+    let q = Parser(source: source, tokens: lex(source).tokens, norwegian: false)
+    node(q)
+    node(q)
+    node(q)
+    let m1 = q.mark()
+    node(q)
+    node(q)
+    q.rollback(m1)
+    print("rollback \(m1) -> \(q.nodes.antall)")
+    let m2 = q.mark()
+    node(q)
+    q.commit()
+    node(q)
+    node(q)
+    q.rollback(m2)
+    print("committed \(m2) -> \(q.nodes.antall)")
+    node(q)
+    let m3 = q.mark()
+    node(q)
+    q.rollback(m3)
+    print("after commit \(m3) -> \(q.nodes.antall)")
+    print("ctx \(Ctx.block().ignore_nl) \(Ctx.paren().ignore_nl) \(Ctx.arm().no_dot)")
+}
+"#;
+    let tokens = varde_syntax::lex_all("a b c").0.tokens.len();
+    let expected = format!(
+        "P12: 1 2 1\ncount 51 gave_up true pos {} of {tokens}\nafter giving up 51\nrollback 3 -> 3\ncommitted 3 -> 4\nafter commit 5 -> 5\nctx false true true\n",
+        tokens - 1
+    );
+    assert_eq!(varde_driver::run("record", main, FUEL), expected);
+}
