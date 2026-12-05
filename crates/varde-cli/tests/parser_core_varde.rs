@@ -510,3 +510,185 @@ fn diagnostic_catalogue_matches_rust_catalogue() {
         cases.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// `edit_distance` (plan §6, §12): optimal string alignment over Unicode
+// scalar values, against Rust's public `varde_syntax::edit_distance`.
+
+const LEXER_RS: &str = include_str!("../../varde-syntax/src/lexer.rs");
+
+/// The English keywords and the Norwegian aliases, read from `lexer.rs`
+/// (both tables are private) and checked by lexing each word.
+fn keyword_words() -> Vec<String> {
+    let block = |name: &str| {
+        let start = LEXER_RS.find(name).unwrap();
+        let end = start + LEXER_RS[start..].find("];").unwrap();
+        rust_literals(&LEXER_RS[start..end])
+    };
+    let english = block("const KEYWORDS");
+    let norwegian: Vec<String> = block("const NORWEGIAN").into_iter().step_by(2).collect();
+    for w in &english {
+        let (lexed, _) = varde_syntax::lex_all(w);
+        assert!(
+            !matches!(lexed.tokens[0].kind, TokenKind::Ident(_)),
+            "{w} is not a keyword"
+        );
+    }
+    for w in &norwegian {
+        let (lexed, _) = varde_syntax::lex_all(&format!("#språk norsk\n{w}"));
+        assert!(
+            !matches!(lexed.tokens[0].kind, TokenKind::Ident(_)),
+            "{w} is not a Norwegian keyword"
+        );
+    }
+    assert!(english.len() >= 40 && norwegian.len() >= 30);
+    english.into_iter().chain(norwegian).collect()
+}
+
+/// Distinct names from the corpus, every `step`-th in sorted order.
+fn corpus_names(step: usize) -> Vec<String> {
+    let mut names = std::collections::BTreeSet::new();
+    for source in corpus::full() {
+        let (lexed, _) = varde_syntax::lex_all(&source.text);
+        for t in lexed.tokens {
+            if let TokenKind::Ident(name) = t.kind {
+                names.insert(name);
+            }
+        }
+    }
+    names.into_iter().step_by(step).collect()
+}
+
+/// Words from a fixed LCG over letters, æøå, combining accents, emoji and
+/// CJK, of length 0 to 9.
+fn random_words(seed: u64, count: usize) -> Vec<String> {
+    const ALPHABET: &[&str] = &[
+        "a", "e", "i", "l", "n", "r", "s", "t", "æ", "ø", "å", "Å", "\u{301}", "\u{30A}", "😀",
+        "🙂", "名", "_",
+    ];
+    let mut state = seed;
+    let mut next = move || {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) as usize
+    };
+    (0..count)
+        .map(|_| {
+            let len = next() % 10;
+            (0..len)
+                .map(|_| ALPHABET[next() % ALPHABET.len()])
+                .collect()
+        })
+        .collect()
+}
+
+/// One one-edit variant of each keyword, the kind in turn: neighbours
+/// swapped, a character dropped, `æ` put in, the first character replaced
+/// by `ø`.
+fn keyword_variants(words: &[String]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (k, w) in words.iter().enumerate() {
+        let c: Vec<char> = w.chars().collect();
+        let i = k % c.len();
+        let mut swapped = c.clone();
+        if c.len() > 1 {
+            swapped.swap(i.min(c.len() - 2), i.min(c.len() - 2) + 1);
+        }
+        let mut dropped = c.clone();
+        dropped.remove(i);
+        let mut inserted = c.clone();
+        inserted.insert(i, 'æ');
+        let mut replaced = c.clone();
+        replaced[0] = 'ø';
+        let variant = match k % 4 {
+            0 => swapped,
+            1 => dropped,
+            2 => inserted,
+            _ => replaced,
+        };
+        out.push(variant.into_iter().collect());
+    }
+    out
+}
+
+/// Plain Levenshtein distance, to show that the swap rule is exercised.
+fn levenshtein(a: &str, b: &str) -> usize {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    let mut prev: Vec<usize> = (0..=b.len()).collect();
+    for i in 1..=a.len() {
+        let mut row = vec![i; b.len() + 1];
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            row[j] = (prev[j] + 1).min(row[j - 1] + 1).min(prev[j - 1] + cost);
+        }
+        prev = row;
+    }
+    prev[b.len()]
+}
+
+#[test]
+fn edit_distance_matches_rust() {
+    let keywords = keyword_words();
+    let mut left = keywords.clone();
+    left.extend(random_words(0xED17_0001, 30));
+    let mut right = corpus_names(4);
+    right.truncate(40);
+    right.extend(keyword_variants(&keywords));
+    right.extend(random_words(0xED17_0002, 30));
+    right.push(String::new());
+    let pairs = left.len() * right.len();
+    assert!(pairs >= 10_000, "only {pairs} pairs");
+
+    let list = |words: &[String]| {
+        words
+            .iter()
+            .map(|w| lex_dump::source_literal(w))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let main = format!(
+        "// SPDX-License-Identifier: Apache-2.0\nfn main() {{\n    let left = [{}]\n    let right = [{}]\n    for a in left {{\n        var line = \"\"\n        for b in right {{\n            line += \" \\(edit_distance(a, b))\"\n        }}\n        print(line)\n    }}\n}}\n",
+        list(&left),
+        list(&right)
+    );
+    let mut expected = String::new();
+    let mut swaps = 0;
+    let mut non_ascii = 0;
+    for a in &left {
+        for b in &right {
+            let d = varde_syntax::edit_distance(a, b);
+            expected.push_str(&format!(" {d}"));
+            swaps += usize::from(d < levenshtein(a, b));
+            non_ascii += usize::from(!a.is_ascii() || !b.is_ascii());
+        }
+        expected.push('\n');
+    }
+    let actual = varde_driver::run("edit_distance", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        let (x, y) = (a.get(i).unwrap_or(&""), e.get(i).unwrap_or(&""));
+        let j = x
+            .split(' ')
+            .zip(y.split(' '))
+            .position(|(p, q)| p != q)
+            .unwrap_or(0);
+        panic!(
+            "edit_distance: {:?} vs {:?}: Varde {:?}, Rust {:?}",
+            left.get(i),
+            right.get(j.saturating_sub(1)),
+            x.split(' ').nth(j),
+            y.split(' ').nth(j)
+        );
+    }
+    assert!(swaps > 0 && non_ascii > 0);
+    println!(
+        "{pairs} pairs equal ({} x {}; {swaps} where a swap beats Levenshtein, {non_ascii} with non-ASCII text)",
+        left.len(),
+        right.len()
+    );
+}

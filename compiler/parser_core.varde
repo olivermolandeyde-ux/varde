@@ -1,0 +1,93 @@
+// SPDX-License-Identifier: Apache-2.0
+// V10.3.3: the parser core (plan v10.3 §6 and §12).
+//
+// This file grows into the parser's cursor, error recording and rollback.
+// It starts with the edit distance that `keyword_hint` uses for "did you
+// mean" suggestions, ported from Rust's `varde_syntax::edit_distance`.
+
+// The Unicode scalar values of `text`. Varde strings are always valid
+// UTF-8, so each lead byte says how many continuation bytes follow.
+fn scalar_values(text: String) -> [Int] {
+    let bytes = text.bytes
+    var out: [Int] = []
+    var i = 0
+    while i < bytes.antall {
+        let b0 = bytes[i] as Int
+        if b0 < 0x80 {
+            out.leggTil(b0)
+            i += 1
+        } else if b0 < 0xE0 {
+            out.leggTil(((b0 & 0x1F) << 6) | ((bytes[i + 1] as Int) & 0x3F))
+            i += 2
+        } else if b0 < 0xF0 {
+            out.leggTil(((b0 & 0x0F) << 12) | (((bytes[i + 1] as Int) & 0x3F) << 6) | ((bytes[i + 2] as Int) & 0x3F))
+            i += 3
+        } else {
+            out.leggTil(((b0 & 0x07) << 18) | (((bytes[i + 1] as Int) & 0x3F) << 12) | (((bytes[i + 2] as Int) & 0x3F) << 6) | ((bytes[i + 3] as Int) & 0x3F))
+            i += 4
+        }
+    }
+    out
+}
+
+// Edit distance between two short words, counted in Unicode scalar values,
+// where swapping two neighbouring characters (`whiel`, `enmu`) costs one
+// edit: the optimal string alignment distance. Only three rows of the
+// table are kept: the row being filled and the two above it (a swap looks
+// two rows up).
+fn edit_distance(left: String, right: String) -> Int {
+    let a = scalar_values(left)
+    let b = scalar_values(right)
+    var above_above: [Int] = []
+    var above: [Int] = []
+    var j = 0
+    while j <= b.antall {
+        above.leggTil(j)
+        j += 1
+    }
+    var i = 1
+    while i <= a.antall {
+        let ai = a[i - 1]
+        // Scalar values are never negative, so -1 matches nothing; that
+        // keeps the swap rule out of the first row and column.
+        var a_before = -1
+        if i > 1 {
+            a_before = a[i - 2]
+        }
+        var row: [Int] = [i]
+        var west = i
+        var north_west = above[0]
+        var b_before = -1
+        j = 1
+        while j <= b.antall {
+            let bj = b[j - 1]
+            let north = above[j]
+            var best = north + 1
+            if west + 1 < best {
+                best = west + 1
+            }
+            var substitute = north_west + 1
+            if ai == bj {
+                substitute = north_west
+            }
+            if substitute < best {
+                best = substitute
+            }
+            if ai == b_before && a_before == bj {
+                let swap = above_above[j - 2] + 1
+                if swap < best {
+                    best = swap
+                }
+            }
+            row.leggTil(best)
+            west = best
+            north_west = north
+            b_before = bj
+            j += 1
+        }
+        above_above = above
+        above = row
+        i += 1
+    }
+    above[b.antall]
+}

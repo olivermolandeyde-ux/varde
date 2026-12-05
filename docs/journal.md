@@ -1049,3 +1049,36 @@ exit=0
 Testbinærene i `just check` bruker 183 s (grensen er 240 s). Det er én ny test og ingen fjernede. `varde fmt --check`, `cargo fmt --check` og `clippy -D warnings` er rene (del av `just check`).
 
 **Gjenstår i V10.3.3.** `edit_distance` (`edit_distance_matches_rust`, ≥ 10 000 par) og `compiler/parser_core.varde` (`record`, `merge_errors` M1–M4, tilbakerulling, commit-punkt).
+
+## V10.3.3 (del 3) – `edit_distance` i Varde
+**Hvorfor.** Parseren foreslår rettinger ved skrivefeil («unknown word 'whiel'; did you mean 'while'?», E0123). Avstanden mellom ord må være lik Rusts, ellers gir Varde andre forslag.
+
+**Gjort.**
+- Ny fil `compiler/parser_core.varde` (planens §5, «parser_core.varde»). Den starter med:
+  - `scalar_values`, som deler en streng i Unicode-tegn (skalarverdier);
+  - `edit_distance`, «optimal string alignment»: innsetting, sletting og bytte koster 1, og det samme gjør å bytte om to naboer. Avstanden telles i tegn, ikke bytes.
+- Ny test `edit_distance_matches_rust` i `parser_core_varde.rs`:
+  - Venstre side: alle 40 engelske nøkkelord og alle norske alias, lest fra `lexer.rs` fordi tabellene er private. Hvert ord bekreftes som nøkkelord ved å lexe det. I tillegg 30 tilfeldige ord.
+  - Høyre side: 40 navn fra korpuset, én variant med én feil per nøkkelord (ombytte, sletting, `æ` satt inn eller første tegn byttet med `ø`), 30 tilfeldige ord og den tomme strengen.
+  - Tilfeldige ord trekkes fra bokstaver, æøå, kombinerende aksenter, emoji og kinesiske tegn.
+
+**Funn.** Første versjon fylte hele tabellen og brukte 87 s på 38 955 par, mer enn tidsbudsjettet tåler. Målinger viste at tolken i testbygget bruker omtrent 9 µs per tillegg i en liste og 6 µs per oppslag. Ingen enkelt del var feil, det var antallet operasjoner. Endringene:
+- Funksjonen holder nå bare tre rader av tabellen, og leser hvert tegn én gang per rad. Det halverte tiden per par.
+- Testen bruker én variant per nøkkelord i stedet for fire. Det gir 15 330 par, over planens krav på 10 000.
+
+**Bruddsjekker.** Tre bevisste feil i `parser_core.varde`, alle fanget:
+- **M1:** regelen for ombytte er fjernet (`as`/`sa`: Varde 2, Rust 1);
+- **M2:** avstanden telles i bytes, ikke tegn;
+- **M3:** ombytte sjekker bare den ene halvdelen av betingelsen.
+Fila ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+15330 pairs equal (105 x 146; 52 where a swap beats Levenshtein, 9022 with non-ASCII text)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 19.18s
+timeout 1200 just check  529.10s user 4.02s system 269% cpu 3:17.58 total
+exit=0
+```
+Testbinærene i `just check` bruker 189 s (grensen er 240 s). Det er én ny test og ingen fjernede.
+
+**Gjenstår i V10.3.3.** Resten av `compiler/parser_core.varde`: `record`, `merge_errors` (M1–M4), tilbakerulling og commit-punkt, med enhetstester.

@@ -130,7 +130,7 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.0 | Grunnlinje, beslutninger og prøver av dagens kompilator | ferdig |
 | 3.1 | AST-skjema, dumpere, kontroller og skjemalås | ferdig |
 | 3.2 | Tallverdier og feilkoden E0006 | ferdig |
-| 3.3 | Parserkjerne, feilkatalog og `lex_range` | **pågår** (`lex_range` og feilkatalogen ferdige) |
+| 3.3 | Parserkjerne, feilkatalog og `lex_range` | **pågår** (`lex_range`, feilkatalogen og `edit_distance` ferdige) |
 | 3.4 | Grammatikken inne i funksjoner | |
 | 3.5 | Deklarasjoner, medlemmer og enheter | |
 | 3.6 | Gjenoppretting etter feil og diagnostikk | |
