@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected '=>' after the pattern
+// at: 3:10
+fn f() {
+    match x {
+        1..2..3 => {}
+    }
+}

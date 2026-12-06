@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected 'in' after the loop variable
+// at: 2:11
+fn f() {
+    for x xs { }
+}

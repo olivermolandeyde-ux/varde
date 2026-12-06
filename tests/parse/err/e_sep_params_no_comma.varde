@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: params
+// error: expected ',' or ')'
+// at: 1:13
+fn f(a: Int b: Int) {}

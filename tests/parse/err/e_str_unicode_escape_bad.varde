@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: bad \u{...} escape; write a Unicode code point in hex, like \u{1F600}
+// at: 2:14
+fn f() {
+    let s = "\u{zz}"
+}

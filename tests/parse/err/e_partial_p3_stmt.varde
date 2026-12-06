@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected an expression
+// at: 3:13
+fn f() {
+    let a = 1
+    let b = )
+    let c = 3
+}

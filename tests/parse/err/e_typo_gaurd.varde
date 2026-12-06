@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: unknown word 'gaurd'; did you mean 'guard'?
+// at: 2:5
+fn f() {
+    gaurd a else { }
+}

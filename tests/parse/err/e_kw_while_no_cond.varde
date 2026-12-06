@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected '{'
+// at: 3:1
+fn f() {
+    while { }
+}

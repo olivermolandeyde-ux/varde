@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: code is nested too deeply (limit 100)
+// at: 1:311
+const A = { let .a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(.a(x)))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))))) = 1 }
+const Z = )

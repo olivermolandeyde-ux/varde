@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: expected an expression
+// at: 3:1
+fn f() {
+    let a = 1 +
+}
+struct S {}

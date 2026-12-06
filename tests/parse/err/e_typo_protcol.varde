@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: unknown word 'protcol'; did you mean 'protocol'?
+// at: 1:1
+protcol P {}

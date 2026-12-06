@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected a line break or ';' before this
+// at: 3:9
+fn f() {
+    let a = 1.
+    let b = )
+}

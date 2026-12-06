@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: block
+// error: this '{' is never closed; add '}' before the next declaration
+// at: 1:8
+fn f() {
+    let a = 1
+fn g() {}

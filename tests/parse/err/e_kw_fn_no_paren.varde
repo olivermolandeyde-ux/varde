@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: fn_decl
+// error: expected '(' after the function name
+// at: 1:6
+fn f {}

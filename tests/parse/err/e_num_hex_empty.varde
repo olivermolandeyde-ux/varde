@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected digits after the number prefix
+// at: 2:13
+fn f() {
+    let a = 0x
+    let b = )
+}

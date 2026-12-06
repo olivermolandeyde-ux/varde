@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: case
+// error: expected a type
+// at: 2:15
+enum E {
+    a(Int), b(, c
+    d
+}

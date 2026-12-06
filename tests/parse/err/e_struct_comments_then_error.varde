@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: file
+// error: expected a parameter name
+// at: 3:7
+// a
+/* b */
+fn f( {}

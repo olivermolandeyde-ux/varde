@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: unknown word 'exten'; did you mean 'extend'?
+// at: 1:1
+exten Int {}

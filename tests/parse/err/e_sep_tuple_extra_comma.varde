@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected an expression
+// at: 2:14
+fn f() {
+    let a = (,)
+}

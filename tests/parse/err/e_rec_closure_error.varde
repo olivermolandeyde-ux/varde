@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: closure
+// error: expected an expression
+// at: 2:24
+fn f() {
+    let c = { x in x + }
+    let d = 1
+}

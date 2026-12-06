@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected a name after '.'
+// at: 2:14
+fn f() {
+    let a = .5
+    let b = )
+}

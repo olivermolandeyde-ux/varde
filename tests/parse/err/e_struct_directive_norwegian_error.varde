@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: directive
+// error: expected a parameter name
+// at: 2:13
+#språk norsk
+funksjon f( {}

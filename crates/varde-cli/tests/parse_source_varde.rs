@@ -606,10 +606,10 @@ fn ok_corpus() -> Vec<File> {
     out
 }
 
-/// Part `k` of the ok corpus: the files dealt largest first to the part
-/// with the fewest lines so far, so the parts take about the same time.
-fn ok_part(k: usize) -> Vec<File> {
-    let mut files = ok_corpus();
+/// Part `k` of `parts` of `files`: the files dealt largest first to the
+/// part with the fewest lines so far, so the parts take about the same
+/// time.
+fn balanced_part(mut files: Vec<File>, parts: usize, k: usize) -> Vec<File> {
     files.sort_by(|a, b| {
         b.source
             .lines()
@@ -617,14 +617,18 @@ fn ok_part(k: usize) -> Vec<File> {
             .cmp(&a.source.lines().count())
             .then(a.name.cmp(&b.name))
     });
-    let mut load = [0usize; OK_PARTS];
-    let mut parts: Vec<Vec<File>> = (0..OK_PARTS).map(|_| Vec::new()).collect();
+    let mut load = vec![0usize; parts];
+    let mut out: Vec<Vec<File>> = (0..parts).map(|_| Vec::new()).collect();
     for f in files {
-        let i = (0..OK_PARTS).min_by_key(|&i| (load[i], i)).unwrap();
+        let i = (0..parts).min_by_key(|&i| (load[i], i)).unwrap();
         load[i] += f.source.lines().count() + 1;
-        parts[i].push(f);
+        out[i].push(f);
     }
-    parts.swap_remove(k)
+    out.swap_remove(k)
+}
+
+fn ok_part(k: usize) -> Vec<File> {
+    balanced_part(ok_corpus(), OK_PARTS, k)
 }
 
 fn ok_corpus_part(k: usize) {
@@ -747,6 +751,83 @@ fn parse_ok_corpus_matches_rust_6() {
 #[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
 fn parse_ok_corpus_matches_rust_7() {
     ok_corpus_part(7);
+}
+
+/// Number of parallel parts of the error corpus.
+const ERR_PARTS: usize = 4;
+
+/// Plan §12, V10.3.6: every source that must give errors: the files in
+/// `tests/parse/err/` and the synthetic lexer cases with errors. Rust must
+/// find at least one error in each err file.
+fn err_corpus() -> Vec<File> {
+    let mut out = Vec::new();
+    let mut clean = Vec::new();
+    for s in corpus::base() {
+        if s.group != "tests/parse/err" && s.group != "synthetic" {
+            continue;
+        }
+        let (_, errors) = varde_syntax::parse_all(&s.text);
+        if errors.is_empty() {
+            if s.group == "tests/parse/err" {
+                clean.push(s.name.clone());
+            }
+            continue;
+        }
+        out.push(File {
+            name: s.name,
+            source: s.text,
+        });
+    }
+    assert!(
+        clean.is_empty(),
+        "err files without a Rust error: {clean:?}"
+    );
+    out
+}
+
+fn err_corpus_part(k: usize) {
+    corpus::big_stack(move || {
+        let files = balanced_part(err_corpus(), ERR_PARTS, k);
+        check(&format!("err{k}"), &files);
+    });
+}
+
+/// A fixed sample of the error corpus for `just check` (D98): every eighth
+/// file by name.
+#[test]
+fn parse_err_corpus_sample_matches_rust() {
+    corpus::big_stack(|| {
+        let mut files = err_corpus();
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        let sample: Vec<File> = files.into_iter().step_by(8).collect();
+        check("err_sample", &sample);
+    });
+}
+
+/// Plan §12, V10.3.6: the whole error list and the whole partial tree of
+/// every err file equal Rust's (part 0 of `ERR_PARTS`).
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_err_corpus_matches_rust_0() {
+    err_corpus_part(0);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_err_corpus_matches_rust_1() {
+    err_corpus_part(1);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_err_corpus_matches_rust_2() {
+    err_corpus_part(2);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_err_corpus_matches_rust_3() {
+    err_corpus_part(3);
 }
 
 /// The body corpus of plan §12: every hand-written type, expression and

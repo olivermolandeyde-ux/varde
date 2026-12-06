@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: number is too large for a 64-bit integer
+// at: 2:13
+fn f() {
+    let a = 0x10000000000000000
+    let b = )
+}

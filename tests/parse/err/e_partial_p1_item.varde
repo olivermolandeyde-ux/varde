@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: expected a parameter name
+// at: 2:7
+fn f() {}
+fn g( {
+}
+fn h() {}

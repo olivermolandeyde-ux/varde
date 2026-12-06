@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: 'hvis' is a Norwegian keyword, but this file is in English mode
+// at: 2:5
+fn f() {
+    hvis a { }
+}

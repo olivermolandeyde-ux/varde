@@ -21,6 +21,12 @@ struct LexError {
     var suggestion: Suggestion?
 }
 
+// What a string function throws where Rust returns `Err`: the error is
+// already recorded (D105).
+enum LexFailure: Error {
+    stopped
+}
+
 enum StrPart {
     tekst(String)
     uttrykk(Span)
@@ -67,6 +73,11 @@ class Lexer {
     // Off in `lex` (the V10.2 contract): float literals keep their
     // spelling only. On in `lex_values` (D96).
     var float_values: Bool = false
+    // The keyword tables, built at the first word instead of once per
+    // word; many lexers (one number, one interpolation) never need them
+    // (D102).
+    var keywords: [String] = []
+    var aliases: [[String]] = []
 
     fn run() -> Lexed {
         self.run_range(0, self.source.bytes.antall)
@@ -97,13 +108,19 @@ class Lexer {
                 self.pos += size
                 continue
             }
-            if self.starts_at(self.pos, "//") {
+            // `//` and `/*` by their bytes; `starts_at` would build the
+            // pattern's bytes for every token (D102).
+            var second = -1
+            if cp == 47 && self.pos + 1 < self.end {
+                second = self.bytes[self.pos + 1] as Int
+            }
+            if second == 47 {
                 self.pos = self.line_end(self.pos)
                 self.comments.leggTil(Span(start: start, end: self.pos))
                 self.space = true
                 continue
             }
-            if self.starts_at(self.pos, "/*") {
+            if second == 42 {
                 let had_nl = self.block_comment(start)
                 if had_nl {
                     self.nl = true
@@ -296,15 +313,6 @@ class Lexer {
                 }
             }
         }
-        if digits == "" {
-            self.add_error(
-                "E0007",
-                start,
-                self.pos,
-                ""
-            )
-            return TokenKind.feil
-        }
         if self.pos < self.end {
             let (next, next_size) = self.cp_at(self.pos)
             if self.is_ident_continue(next) {
@@ -325,6 +333,18 @@ class Lexer {
                 }
                 return TokenKind.feil
             }
+        }
+        // Rust's order (`number`): a letter right after the number (E0005)
+        // is checked before an empty prefix (E0007), and digits count as
+        // letters there, so `0b2` is E0005 over `0b2` (D105).
+        if digits == "" {
+            self.add_error(
+                "E0007",
+                start,
+                self.pos,
+                ""
+            )
+            return TokenKind.feil
         }
         if !is_float && !self.fits_u64(digits, radix) {
             self.add_error(
@@ -368,7 +388,22 @@ class Lexer {
         }
     }
 
+    // Rust's `token` for `"`: the string, or on its first error the error
+    // token, with Rust's `skip_after_error` (D105).
     fn string(start: Int) -> TokenKind {
+        do {
+            return TokenKind.streng(try self.string_parts(start))
+        } catch {
+            self.nesting = 0
+            self.skip_string_after_error(start)
+            return TokenKind.feil
+        }
+    }
+
+    // Rust's `string`: the literal starting at the quote at `start`. The
+    // first error is recorded and ends the whole literal, also from a
+    // string inside an interpolation (D105).
+    fn string_parts(start: Int) throws -> [StrPart] {
         self.nesting += 1
         if self.nesting > 32 {
             self.add_error(
@@ -377,207 +412,162 @@ class Lexer {
                 start + 1,
                 ""
             )
-            self.pos += 1
-            self.nesting -= 1
-            return TokenKind.feil
+            throw LexFailure.stopped
         }
         self.pos += 1
         var text: [UInt8] = []
         var parts: [StrPart] = []
-        while self.pos < self.end {
-            let (cp, size) = self.cp_at(self.pos)
-            if cp == 10 {
+        while true {
+            let at = self.pos
+            if self.pos >= self.end || self.bytes[self.pos] == 10 {
                 self.add_quote_error(start)
-                self.nesting -= 1
-                return TokenKind.feil
+                throw LexFailure.stopped
             }
+            let (cp, size) = self.cp_at(self.pos)
+            self.pos += size
             if cp == 34 {
-                self.pos += 1
-                if text.antall > 0 || parts.antall == 0 {
-                    parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
-                }
-                self.nesting -= 1
-                return TokenKind.streng(parts)
+                break
             }
-            if cp == 92 {
-                let (next, next_size) = self.cp_at(self.pos + 1)
-                if next == 40 {
-                    if text.antall > 0 {
-                        parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
-                        text = []
-                    }
-                    let inner_start = self.pos + 2
-                    let inner_end = self.skip_interpolation(inner_start)
-                    if inner_end >= self.end {
-                        self.add_error(
-                            "E0013",
-                            self.pos,
-                            self.pos + 2,
-                            ""
-                        )
-                        self.nesting -= 1
-                        self.pos = self.end
-                        return TokenKind.feil
-                    }
-                    parts.leggTil(StrPart.uttrykk(Span(
-                        start: inner_start,
-                        end: inner_end
-                    )))
-                    self.pos = inner_end + 1
-                    continue
+            if cp != 92 {
+                var k = at
+                while k < self.pos {
+                    text.leggTil(self.bytes[k])
+                    k += 1
                 }
+                continue
+            }
+            // A backslash: an interpolation or an escape.
+            if self.pos < self.end && self.bytes[self.pos] == 40 {
+                self.pos += 1
+                let inner = try self.interpolation(at)
+                if text.antall > 0 {
+                    parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
+                    text = []
+                }
+                parts.leggTil(StrPart.uttrykk(inner))
+                continue
+            }
+            if self.starts_at(self.pos, "u{") {
+                let close = self.find_byte(self.pos, 125)
+                var code = -1
+                if close >= 0 {
+                    code = self.hex_value(self.text_between(self.pos + 2, close))
+                }
+                if code < 0 || !self.valid_codepoint(code) {
+                    self.add_error(
+                        "E0011",
+                        at,
+                        at + 2,
+                        ""
+                    )
+                    throw LexFailure.stopped
+                }
+                let encoded = self.utf8_bytes(code)
+                var k = 0
+                while k < encoded.antall {
+                    text.leggTil(encoded[k])
+                    k += 1
+                }
+                self.pos = close + 1
+                continue
+            }
+            var escaped = -1
+            if self.pos < self.end {
+                let next = self.bytes[self.pos] as Int
                 if next == 110 {
-                    text.leggTil(10)
-                    self.pos += 2
-                    continue
+                    escaped = 10
+                } else if next == 116 {
+                    escaped = 9
+                } else if next == 114 {
+                    escaped = 13
+                } else if next == 48 {
+                    escaped = 0
+                } else if next == 92 || next == 34 {
+                    escaped = next
                 }
-                if next == 116 {
-                    text.leggTil(9)
-                    self.pos += 2
-                    continue
-                }
-                if next == 114 {
-                    text.leggTil(13)
-                    self.pos += 2
-                    continue
-                }
-                if next == 48 {
-                    text.leggTil(0)
-                    self.pos += 2
-                    continue
-                }
-                if next == 92 || next == 34 {
-                    text.leggTil(next as UInt8)
-                    self.pos += 2
-                    continue
-                }
-                if next == 117 && self.pos + 2 < self.end && self.bytes[self.pos + 2] == 123 {
-                    let close = self.find_byte(self.pos + 3, 125)
-                    if close < 0 {
-                        self.add_error(
-                            "E0011",
-                            self.pos,
-                            self.pos + 2,
-                            ""
-                        )
-                        self.pos += 2
-                        continue
-                    }
-                    let code = self.hex_value(self.text_between(self.pos + 3, close))
-                    if code < 0 || !self.valid_codepoint(code) {
-                        self.add_error(
-                            "E0011",
-                            self.pos,
-                            self.pos + 2,
-                            ""
-                        )
-                        self.pos = close + 1
-                        continue
-                    }
-                    let encoded = self.utf8_bytes(code)
-                    var k = 0
-                    while k < encoded.antall {
-                        text.leggTil(encoded[k])
-                        k += 1
-                    }
-                    self.pos = close + 1
-                    continue
-                }
-                // The diagnostic covers the backslash only, as in the Rust
-                // lexer; the cursor still skips the whole escaped character
-                // so a multi-byte character cannot leave a lone continuation
-                // byte behind.
+            }
+            if escaped < 0 {
                 self.add_error(
                     "E0012",
-                    self.pos,
-                    self.pos + 1,
+                    at,
+                    at + 1,
                     ""
                 )
-                self.pos += 1 + next_size
-                continue
+                throw LexFailure.stopped
             }
-            var k = 0
-            while k < size {
-                text.leggTil(self.bytes[self.pos + k])
-                k += 1
+            text.leggTil(escaped as UInt8)
+            self.pos += 1
+        }
+        if text.antall > 0 || parts.antall == 0 {
+            parts.leggTil(StrPart.tekst(self.bytes_to_string(text)))
+        }
+        self.nesting -= 1
+        parts
+    }
+
+    // Rust's `interpolation`: skips to the `)` that closes `\(` at
+    // `backslash`, reading the strings inside as strings. A line break or
+    // the end of the text first is E0013. Returns the range inside.
+    fn interpolation(backslash: Int) throws -> Span {
+        let start = self.pos
+        var depth = 1
+        while true {
+            if self.pos >= self.end || self.bytes[self.pos] == 10 {
+                self.add_error(
+                    "E0013",
+                    backslash,
+                    backslash + 2,
+                    ""
+                )
+                throw LexFailure.stopped
+            }
+            let (cp, size) = self.cp_at(self.pos)
+            if cp == 34 {
+                let _ = try self.string_parts(self.pos)
+                continue
             }
             self.pos += size
-        }
-        self.add_quote_error(start)
-        self.nesting -= 1
-        TokenKind.feil
-    }
-
-    fn skip_interpolation(start: Int) -> Int {
-        var i = start
-        var depth = 1
-        while i < self.end {
-            let (cp, size) = self.cp_at(i)
-            if cp == 34 {
-                i = self.skip_string(i)
-                continue
-            }
             if cp == 40 {
                 depth += 1
-                i += size
-                continue
-            }
-            if cp == 41 {
+            } else if cp == 41 {
                 depth -= 1
-                if depth == 0 {
-                    return i
-                }
-                i += size
-                continue
             }
-            if cp == 47 && i + 1 < self.end && self.bytes[i + 1] == 47 {
-                i = self.line_end(i)
-                continue
+            if depth == 0 {
+                return Span(start: start, end: self.pos - 1)
             }
-            if cp == 47 && i + 1 < self.end && self.bytes[i + 1] == 42 {
-                var d = 1
-                i += 2
-                while i < self.end && d > 0 {
-                    if i + 1 < self.end && self.bytes[i] == 47 && self.bytes[i + 1] == 42 {
-                        d += 1
-                        i += 2
-                    } else if i + 1 < self.end && self.bytes[i] == 42 && self.bytes[i + 1] == 47 {
-                        d -= 1
-                        i += 2
-                    } else {
-                        i += 1
-                    }
-                }
-                continue
-            }
-            i += size
         }
-        self.end
+        Span(start: start, end: start)
     }
 
-    fn skip_string(start: Int) -> Int {
-        var i = start + 1
+    // Rust's `skip_after_error` for a string: past the closing quote on
+    // this line, or to the end of the line; a backslash skips the next
+    // character.
+    fn skip_string_after_error(start: Int) {
+        if self.pos < start + 1 {
+            self.pos = start + 1
+        }
+        var end = self.line_end(self.pos)
+        var i = self.pos
         while i < self.end {
             let (cp, size) = self.cp_at(i)
-            if cp == 10 {
-                return i
+            if cp == 92 {
+                i += size
+                if i < self.end {
+                    let (_, next_size) = self.cp_at(i)
+                    i += next_size
+                }
+                continue
             }
             if cp == 34 {
-                return i + 1
+                end = i + 1
+                break
             }
-            if cp == 92 {
-                let (next, next_size) = self.cp_at(i + 1)
-                if next == 40 {
-                    let close = self.skip_interpolation(i + 2)
-                    i = close + 1
-                    continue
-                }
-                i += 1 + next_size
-                continue
+            if cp == 10 {
+                break
             }
             i += size
         }
-        self.end
+        self.pos = end
     }
 
     fn block_comment(start: Int) -> Bool {
@@ -686,23 +676,36 @@ class Lexer {
         out
     }
 
+    // The operator or punctuation mark at `start`, longest first, as
+    // Rust's `SYMBOLS` (`..<` and `...` before `..` before `.`), or "".
+    // Dispatches on the bytes instead of trying every symbol (D102).
     fn symbol_at(start: Int) -> String {
-        let symbols = [
-            "..<", "...", "==", "!=", "<=", ">=", "&&", "||", "??", "?.",
-            "..", "+=", "-=", "*=", "/=", "%=", "<<", "->", "=>",
-            "+", "-", "*", "/", "%", "<", ">", "!", "?", ".", "=", "&", "|", "^",
-            "~", "(", ")", "[", "]", "{", "}", ",", ":", ";", "@"
-        ]
-        for s in symbols {
-            if self.starts_at(start, s) {
-                return s
+        let a = self.bytes[start] as Int
+        var b = -1
+        if start + 1 < self.end {
+            b = self.bytes[start + 1] as Int
+        }
+        if a == 46 && b == 46 && start + 2 < self.end {
+            let c = self.bytes[start + 2] as Int
+            if c == 60 {
+                return "..<"
+            }
+            if c == 46 {
+                return "..."
             }
         }
-        ""
+        let two = symbol_pair(a, b)
+        if two != "" {
+            return two
+        }
+        symbol_single(a)
     }
 
     fn english_keyword(text: String) -> String {
-        for w in english_keywords() {
+        if self.keywords.antall == 0 {
+            self.keywords = english_keywords()
+        }
+        for w in self.keywords {
             if text == w {
                 return w
             }
@@ -711,7 +714,10 @@ class Lexer {
     }
 
     fn norwegian_keyword(text: String) -> String {
-        for pair in norwegian_aliases() {
+        if self.aliases.antall == 0 {
+            self.aliases = norwegian_aliases()
+        }
+        for pair in self.aliases {
             if text == pair[0] {
                 return pair[1]
             }
@@ -854,13 +860,20 @@ class Lexer {
         true
     }
 
+    // Rust's `u32::from_str_radix(text, 16)`: an optional `+`, then at
+    // least one hex digit; -1 when that fails or the value does not fit.
     fn hex_value(text: String) -> Int {
-        if text.erTom {
+        let b = text.bytes
+        var i = 0
+        if b.antall > 0 && b[0] == 43 {
+            i = 1
+        }
+        if i >= b.antall {
             return -1
         }
         var value = 0
-        for b in text.bytes {
-            let c = b as Int
+        while i < b.antall {
+            let c = b[i] as Int
             var d = -1
             if c >= 48 && c <= 57 {
                 d = c - 48
@@ -873,6 +886,10 @@ class Lexer {
                 return -1
             }
             value = value * 16 + d
+            if value > 0xFFFFFFFF {
+                return -1
+            }
+            i += 1
         }
         value
     }
@@ -994,6 +1011,146 @@ class Lexer {
             detail: detail
         ))
     }
+}
+
+// The two-character symbols of Rust's `SYMBOLS` for the bytes `a` and
+// `b`, or "".
+fn symbol_pair(a: Int, b: Int) -> String {
+    if b == 61 {
+        if a == 61 {
+            return "=="
+        }
+        if a == 33 {
+            return "!="
+        }
+        if a == 60 {
+            return "<="
+        }
+        if a == 62 {
+            return ">="
+        }
+        if a == 43 {
+            return "+="
+        }
+        if a == 45 {
+            return "-="
+        }
+        if a == 42 {
+            return "*="
+        }
+        if a == 47 {
+            return "/="
+        }
+        if a == 37 {
+            return "%="
+        }
+        return ""
+    }
+    if a == 38 && b == 38 {
+        return "&&"
+    }
+    if a == 124 && b == 124 {
+        return "||"
+    }
+    if a == 63 && b == 63 {
+        return "??"
+    }
+    if a == 63 && b == 46 {
+        return "?."
+    }
+    if a == 46 && b == 46 {
+        return ".."
+    }
+    if a == 60 && b == 60 {
+        return "<<"
+    }
+    if a == 45 && b == 62 {
+        return "->"
+    }
+    if a == 61 && b == 62 {
+        return "=>"
+    }
+    ""
+}
+
+// The one-character symbols of Rust's `SYMBOLS` for the byte `a`, or "".
+fn symbol_single(a: Int) -> String {
+    if a == 43 {
+        return "+"
+    }
+    if a == 45 {
+        return "-"
+    }
+    if a == 42 {
+        return "*"
+    }
+    if a == 47 {
+        return "/"
+    }
+    if a == 37 {
+        return "%"
+    }
+    if a == 60 {
+        return "<"
+    }
+    if a == 62 {
+        return ">"
+    }
+    if a == 33 {
+        return "!"
+    }
+    if a == 63 {
+        return "?"
+    }
+    if a == 46 {
+        return "."
+    }
+    if a == 61 {
+        return "="
+    }
+    if a == 38 {
+        return "&"
+    }
+    if a == 124 {
+        return "|"
+    }
+    if a == 94 {
+        return "^"
+    }
+    if a == 126 {
+        return "~"
+    }
+    if a == 40 {
+        return "("
+    }
+    if a == 41 {
+        return ")"
+    }
+    if a == 91 {
+        return "["
+    }
+    if a == 93 {
+        return "]"
+    }
+    if a == 123 {
+        return "{"
+    }
+    if a == 125 {
+        return "}"
+    }
+    if a == 44 {
+        return ","
+    }
+    if a == 58 {
+        return ":"
+    }
+    if a == 59 {
+        return ";"
+    }
+    if a == 64 {
+        return "@"
+    }
+    ""
 }
 
 // The reserved words in Rust's order (`lexer.rs`, `KEYWORDS`); the parser

@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: unknown word 'strcut'; did you mean 'struct'?
+// at: 1:1
+strcut S {}

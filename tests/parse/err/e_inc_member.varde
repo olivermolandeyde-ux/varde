@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: expr
+// error: expected a name after '.'
+// at: 3:1
+fn f() {
+    let x = a.
+}

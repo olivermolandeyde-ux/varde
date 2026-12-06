@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: case
+// error: enum cases are written without 'case'
+// at: 2:5
+enum E {
+    case a
+}

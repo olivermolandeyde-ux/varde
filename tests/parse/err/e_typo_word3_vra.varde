@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: unknown word 'vra'; did you mean 'var'?
+// at: 2:5
+fn f() {
+    vra a = 1
+}

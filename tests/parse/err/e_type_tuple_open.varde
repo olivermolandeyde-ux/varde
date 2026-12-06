@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: '=' assigns; to compare two values use '=='
+// at: 2:25
+fn f() {
+    let a: (Int, String = 0
+}

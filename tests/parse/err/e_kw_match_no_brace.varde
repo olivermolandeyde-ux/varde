@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match_expr
+// error: expected '{' after the value to match on
+// at: 3:1
+fn f() {
+    match x
+}

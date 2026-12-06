@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected ',' or ']'
+// at: 2:19
+fn f() {
+    let a = [1: 2 3: 4]
+}

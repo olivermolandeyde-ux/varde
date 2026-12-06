@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: directive
+// error: a '#' directive must be the first line of the file, and there can be only one
+// at: 2:1
+#språk norsk
+#språk engelsk
+funksjon f() {}

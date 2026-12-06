@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: protocol_decl
+// error: expected a function requirement ('fn ...') or '}'
+// at: 3:5
+protocol P {
+    fn a()
+    let b: Int
+}
+fn g() {}

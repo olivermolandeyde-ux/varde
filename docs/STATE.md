@@ -5,16 +5,16 @@ STATUS: CONTINUE
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
 - **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D104 i `docs/decisions.md`. Trinn 3.0–3.5 er ferdige. 3.6 (feilkorpuset) er neste.
 - **Sist gjort:**
-  - **V10.3.5 er ferdig.** Varde-parseren leser nå alle deklarasjoner: funksjoner, `struct`, `class`, `enum`, `protocol`, `extend` og enhetene `app`, `component`, `service` og `kompilator`. Hele grammatikken er portert.
-  - **Bevist mot Rust:** hele ok-korpuset gir samme tre som Rust og ingen feil. Det er 228 filer og 11 123 linjer, også Varde-parserens egne filer. 64 håndskrevne deklarasjonsfiler gir også samme feilliste. 24 av 24 bevisste feil ble fanget.
-  - **D104:** en liten presisering av planens regel for enum-caser (P8), så en enum som droppes, ikke etterlater løse noder.
-  - **Retting:** journalen for 3.4 sa at én bevisst feil var ufarlig. Det var feil, og den fanges nå (se journalen).
-  - **Kjøringer:** `just check` og `just parser-slow` er grønne. Testbinærene i `just check` bruker 226 s av 240 s. Detaljer og testutskrift står i `docs/journal.md`.
+  - **V10.3.6 del 1:** hele feilkorpuset (290 filer, også 211 nye negative filer etter planens §9) gir samme feilliste og samme delvise tre i Varde som i Rust.
+  - **Tre feil i lexeren fra V10.2 ble funnet og rettet** (strenger og tall med prefiks, D105).
+  - **Lexeren er gjort raskere** (D102 punkt 5).
+  - **Ikke bekreftet:** tidsbudsjettet. Maskinen gikk på batteri da arbeidet ble avsluttet, så tidene er usikre. `just check` er ikke kjørt i sin helhet etter siste endring, men alle testene i arbeidsområdet var grønne.
 - **Neste steg:**
-  - **V10.3.6, gjenoppretting og diagnostikk (planens §9 og §12).** Koden er allerede portert. Det som gjenstår er feilkorpuset og testene.
-  - **Neste konkrete oppgave:** `parse_err_corpus_matches_rust` i `crates/varde-cli/tests/parse_source_varde.rs`. Alle 75 filene i `tests/parse/err/` og de syntetiske lexertilfellene går gjennom `parse_source` og sammenlignes med Rusts `dump_parse` (hele feillisten og hele det delvise treet). Bruk åtte like store deler i `just parser-slow` og et lite fast utvalg i `just check`, som for ok-korpuset.
-  - Så de nye negative filene i `tests/parse/err/` per kategori i planens §9: minst 177 filer, hver med `// error:` og `// at:`. Deretter `parser_error_sites_are_covered`, `partial_rules_are_covered` og `keyword_hint_matches_rust_on_edit_variants`.
-  - **Tidsbudsjettet er stramt:** `just check` bruker 226 s av 240 s. Nye store tester skal bare inn i `just parser-slow`. Holder ikke budsjettet, kan lexerens nøkkelordtabeller (D102 punkt 1) rettes før tiden, som D102 tillater.
+  - **Først, på strøm:** kjør `just check` og `just parser-slow` og mål `cargo test --workspace -q`. Grensen er 240 s. Er tiden over, er rekkefølgen:
+    1. Flere fartsrettinger i lexeren (D102).
+    2. Deretter deling etter D98: de tunge korpustestene `numbers_varde`, `ast_v10_3`, `parser_core_varde` og `lexer_varde` får en fast del i `just check` og resten i `just parser-slow`.
+  - **Neste konkrete oppgave etter det:** `parser_error_sites_are_covered` i `crates/varde-cli/tests/parse_source_varde.rs`. Testen henter alle feilmeldingene Rust-parseren kan gi (stedene i `parser.rs` og E0100-frasene i `messages.rs`). Den feiler hvis en melding som kan nås, ikke utløses av minst én fil i korpuset. Meldinger som ikke kan nås, listes med begrunnelse.
+  - Så `partial_rules_are_covered` (hver regel P1–P12 har en fil med delvis tre) og `keyword_hint_matches_rust_on_edit_variants` (planens §12, V10.3.6).
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: expected ',' or ')'
+// at: 2:17
+fn f() {
+    let a: (Int -> = 0
+}

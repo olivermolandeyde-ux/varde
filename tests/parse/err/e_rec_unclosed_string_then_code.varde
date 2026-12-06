@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: string is missing its closing quote (")
+// at: 2:13
+fn f() {
+    let a = "abc
+    let b = 1
+}

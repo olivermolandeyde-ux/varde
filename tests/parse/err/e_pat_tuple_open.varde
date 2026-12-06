@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected ',' or ')'
+// at: 3:15
+fn f() {
+    match x {
+        (1, 2 => {}
+    }
+}

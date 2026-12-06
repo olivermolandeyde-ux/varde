@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected 'else' after the guard condition
+// at: 2:13
+fn f() {
+    guard a { }
+}

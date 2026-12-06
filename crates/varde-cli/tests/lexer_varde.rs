@@ -81,6 +81,16 @@ fn corpus() -> Vec<(String, String)> {
         "synthetic/error_limit".to_string(),
         format!("{}x § y", "§ ".repeat(55)),
     ));
+    // `lex` is the V10.2 contract without float values (D96): a float
+    // above the largest finite value is a Float token there, while Rust's
+    // `lex_all` gives E0006. Sources where Rust gives E0006 are therefore
+    // outside this test; `lexer_with_number_pass_matches_rust_lex_all`
+    // (numbers_varde.rs) runs them through `lex_values` against `lex_all`
+    // (D105).
+    found.retain(|(_, source)| {
+        let (_, errors) = varde_syntax::lex_all(source);
+        !errors.iter().any(|e| e.code() == "E0006")
+    });
     found
 }
 

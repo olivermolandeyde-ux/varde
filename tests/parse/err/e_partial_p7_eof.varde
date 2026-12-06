@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: block
+// error: expected a statement or '}'
+// at: 3:18
+fn f() {
+    if a {
+        let b = 1

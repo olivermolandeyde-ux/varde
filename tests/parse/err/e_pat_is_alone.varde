@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected a type
+// at: 3:12
+fn f() {
+    match x {
+        is => {}
+    }
+}

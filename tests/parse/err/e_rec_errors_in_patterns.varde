@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected a pattern
+// at: 3:13
+fn f() {
+    match x {
+        .a( => 1
+        .b => 2
+    }
+}

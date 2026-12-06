@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: file
+// error: unexpected character '¤'
+// at: 3:5
+fn f() {
+    let a = 1
+    ¤
+    let b = 2
+}

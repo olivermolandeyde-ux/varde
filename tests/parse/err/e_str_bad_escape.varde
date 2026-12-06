@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: unknown escape in string; use \n, \t, \r, \0, \\, \", \u{...} or \(...)
+// at: 2:14
+fn f() {
+    let s = "\q"
+}

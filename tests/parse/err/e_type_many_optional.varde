@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: too many '?' on one type (limit 8)
+// at: 2:23
+fn f() {
+    let a: Int?????????? = 0
+}

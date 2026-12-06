@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: closure_head
+// error: expected a line break or ';' before this
+// at: 2:17
+fn f() {
+    let c = { a b in a }
+}

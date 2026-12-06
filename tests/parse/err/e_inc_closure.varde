@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: expr
+// error: expected a statement or '}'
+// at: 3:2
+fn f() {
+    let x = { x in
+}

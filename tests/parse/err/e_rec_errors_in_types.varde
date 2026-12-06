@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: expected ']'
+// at: 2:17
+fn f() {
+    let a: [Int = 1
+    let b: Map<> = 2
+    let c: Int = 3
+}

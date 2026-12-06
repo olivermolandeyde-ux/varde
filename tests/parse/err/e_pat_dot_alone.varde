@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected a case name after '.'
+// at: 3:11
+fn f() {
+    match x {
+        . => {}
+    }
+}

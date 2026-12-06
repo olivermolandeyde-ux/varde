@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected ',' or ')'
+// at: 4:5
+fn f() {
+    let a = f(1,
+        2
+    let b = 3
+}

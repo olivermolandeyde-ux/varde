@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: pattern
+// error: expected a pattern
+// at: 2:13
+fn f() {
+    for (a, in xs { }
+}

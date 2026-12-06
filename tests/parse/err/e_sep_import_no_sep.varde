@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: import
+// error: expected a line break or ';' before this
+// at: 1:10
+import a import b

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected an expression
+// at: 2:5
+fn f() {
+    throws
+}

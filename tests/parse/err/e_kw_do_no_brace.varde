@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: do_expr
+// error: expected '{'
+// at: 3:1
+fn f() {
+    do
+}

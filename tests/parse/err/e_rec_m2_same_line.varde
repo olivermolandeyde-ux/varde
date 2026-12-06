@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: file
+// error: unexpected character '§'
+// at: 2:13
+fn f() {
+    let a = § )
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: case
+// error: expected a line break or ';' before this
+// at: 2:7
+enum E {
+    a b
+}

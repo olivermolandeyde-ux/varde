@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: expected a type
+// at: 2:13
+fn f() {
+    let a: [] = 0
+}

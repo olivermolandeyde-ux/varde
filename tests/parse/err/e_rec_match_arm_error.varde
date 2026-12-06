@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: arm
+// error: expected an expression
+// at: 3:14
+fn f() {
+    match x {
+        1 => )
+        2 => 3
+    }
+}

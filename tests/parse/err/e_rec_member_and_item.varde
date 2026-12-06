@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: member
+// error: expected an expression
+// at: 2:13
+struct S {
+    let a = )
+}
+fn g( {}
+fn h() {}

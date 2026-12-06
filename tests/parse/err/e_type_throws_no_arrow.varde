@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: expected '->' and a result type
+// at: 2:25
+fn f() {
+    let a: (Int) throws = 0
+}

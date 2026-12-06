@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: unknown word 'mathc'; did you mean 'match'?
+// at: 2:5
+fn f() {
+    mathc x { }
+}

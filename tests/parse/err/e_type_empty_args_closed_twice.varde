@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: type
+// error: expected a line break or ';' before this
+// at: 2:18
+fn f() {
+    let a: Dict<>> = 0
+}

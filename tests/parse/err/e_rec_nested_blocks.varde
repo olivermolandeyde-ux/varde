@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: block
+// error: expected a pattern
+// at: 4:17
+fn f() {
+    if a {
+        while b {
+            let = 1
+        }
+    }
+    let c = 2
+}

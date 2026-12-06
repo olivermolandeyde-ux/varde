@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: fn_mod
+// error: this modifier is written twice
+// at: 1:8
+static static fn f() {}

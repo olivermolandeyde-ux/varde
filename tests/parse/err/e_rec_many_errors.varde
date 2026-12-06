@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: file
+// error: expected a parameter name
+// at: 1:7
+fn f( {}
+struct {}
+enum E { case }
+const = 1

@@ -1453,3 +1453,28 @@ slow exit=0
 Testbinærene i `just check` bruker 226 s (grensen er 240 s). Tolv nye tester (åtte ignorert i `just check`), ingen fjernet.
 
 **V10.3.5 er ferdig.** Varde-parseren leser hele ok-korpuset, også seg selv, likt Rust. Neste er V10.3.6: hele feilkorpuset.
+
+## V10.3.6 (del 1) – feilkorpuset, 211 nye negative filer og retting av strenglexingen
+**Gjort.**
+- `parse_source_varde.rs`: `parse_err_corpus_matches_rust_0..3` (i `just parser-slow`) og `parse_err_corpus_sample_matches_rust` (hver åttende fil, i `just check`). Alle filene i `tests/parse/err/` og de syntetiske lexertilfellene går gjennom `parse_source` og sammenlignes med Rusts `dump_parse`: hele feillisten og hele det delvise treet.
+- 211 nye filer i `tests/parse/err/`, fordelt på kategoriene i planens §9. Alle har minst minimumstallet:
+  - ufullstendige uttrykk 31, skilletegn 18, feilplasserte nøkkelord 24, skrivefeil 21;
+  - typer 16, mønstre 14, strenger 14, delvise trær 12 (én per regel P1–P12);
+  - gjenoppretting 16, grenser 19, tall 16, struktur 10.
+  - Overskriftene (`// error:` og `// at:`) er hentet fra Rust-parseren og sjekkes av `parse_cases`.
+  - Grensene er målt med Rust: parenteser og typer går til 99 nivåer og feiler ved 100. Blokker går til 49, mønstre i en blokk til 97, og strenger til 32. 1 000 ledd går, 1 001 feiler. Filer under en grense har en ekstra vanlig feil, så de er feilfiler; selve grensen vises i treet.
+- **Tre avvik i V10.2-lexeren ble funnet og rettet (D105):** `0b2`/`0o9` (E0005 før E0007), interpolasjon over linjeskift, og første feil i en streng som skal avslutte hele strengen. Strenglexingen er skrevet om etter Rusts struktur.
+- **Fart (D102 punkt 5):** lexeren slår opp symboler på bytene og bygger nøkkelordtabellene ved første ord. Lexertesten gikk fra 57 til 29 s.
+
+**Bevis.**
+```text
+err_sample: 37 files equal (298 lines, 98 errors)
+err0: 74 files equal (549 lines, 144 errors)
+err1: 74 files equal (547 lines, 140 errors)
+err2: 71 files equal (552 lines, 183 errors)
+err3: 71 files equal (551 lines, 182 errors)
+timeout 600 cargo test --workspace -q  ...  ws exit=0
+```
+Alle testene i arbeidsområdet er grønne etter endringene, også V10.2-lexertestene.
+
+**Ikke ferdig: tidsbudsjettet.** Med de nye filene brukte testbinærene 264 s på strøm, over grensen på 240 s. Etter fartsrettingen kunne tiden ikke måles pålitelig, fordi laderen var koblet fra og batteriet var nesten tomt (prosessoren ble strupet; samme test varierte mellom 29 og 40 s). `just check` er derfor ikke kjørt i sin helhet etter siste endring. Neste runde må måle på strøm først.

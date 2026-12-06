@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-// V10.3.4: the file loop and declarations (plan v10.3 §4.1), ported
+// V10.3.4-V10.3.5: the file loop and declarations (plan v10.3 §4.1), ported
 // function by function from `varde_syntax::parser`.
 //
 // `const` came first (V10.3.4, plan §12); V10.3.5 adds the other

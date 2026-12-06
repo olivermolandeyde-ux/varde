@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: expected ')' to end the interpolation
+// at: 2:18
+fn f() {
+    let s = "\(a b)"
+}

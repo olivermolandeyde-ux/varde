@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: cond
+// error: '=' assigns; to compare two values use '=='
+// at: 2:10
+fn f() {
+    if a = 1 { }
+}

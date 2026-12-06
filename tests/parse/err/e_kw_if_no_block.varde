@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: if_expr
+// error: expected '{'
+// at: 2:10
+fn f() {
+    if a 1
+}

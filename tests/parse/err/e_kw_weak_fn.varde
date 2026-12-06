@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: field
+// error: expected 'var' or 'let' after 'weak'
+// at: 2:10
+struct S {
+    weak fn f() {}
+}

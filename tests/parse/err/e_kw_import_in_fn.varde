@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: this '{' is never closed; add '}' before the next declaration
+// at: 1:8
+fn f() {
+    import a
+}

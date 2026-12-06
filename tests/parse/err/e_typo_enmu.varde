@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: item
+// error: unknown word 'enmu'; did you mean 'enum'?
+// at: 1:1
+enmu E {}

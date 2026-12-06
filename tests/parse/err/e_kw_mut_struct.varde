@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: fn_mod
+// error: expected 'fn'
+// at: 1:5
+mut struct S {}
