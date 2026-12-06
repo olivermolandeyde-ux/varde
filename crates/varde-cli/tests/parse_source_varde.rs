@@ -1325,3 +1325,224 @@ fn partial_rules_are_covered() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+// ---- V10.3.7: the full differential (plan v10.3 §8.6 and §12)
+
+/// The whole named corpus of plan §8.6: the 257 sources of V10.2 (with
+/// every file added to `tests/parse/` since) and the extra sources (spec
+/// blocks, `compiler/`, `std/`, the template, the stage0 probes).
+fn named_corpus() -> Vec<File> {
+    corpus::full()
+        .into_iter()
+        .map(|s| File {
+            name: s.name,
+            source: s.text,
+        })
+        .collect()
+}
+
+/// Number of parallel parts of the named corpus.
+const CORPUS_PARTS: usize = 4;
+
+fn corpus_part(k: usize) {
+    corpus::big_stack(move || {
+        let files = balanced_part(named_corpus(), CORPUS_PARTS, k);
+        check(&format!("corpus{k}"), &files);
+    });
+}
+
+/// Plan §12, V10.3.7: every source of the named corpus, with and without
+/// errors, gives Rust's whole dump (errors, tree, invariants) through
+/// Varde's `parse_source`. Four parts run in parallel in `just check`.
+#[test]
+fn varde_parser_matches_rust_on_corpus_0() {
+    corpus_part(0);
+}
+
+#[test]
+fn varde_parser_matches_rust_on_corpus_1() {
+    corpus_part(1);
+}
+
+#[test]
+fn varde_parser_matches_rust_on_corpus_2() {
+    corpus_part(2);
+}
+
+#[test]
+fn varde_parser_matches_rust_on_corpus_3() {
+    corpus_part(3);
+}
+
+/// The parts of the named corpus are the whole corpus, once each.
+#[test]
+fn corpus_parts_cover_the_named_corpus() {
+    let all: Vec<String> = named_corpus().into_iter().map(|f| f.name).collect();
+    let mut seen: Vec<String> = (0..CORPUS_PARTS)
+        .flat_map(|k| balanced_part(named_corpus(), CORPUS_PARTS, k))
+        .map(|f| f.name)
+        .collect();
+    let mut want = all.clone();
+    seen.sort();
+    want.sort();
+    assert_eq!(seen, want);
+}
+
+/// Plan §8.6: the corpus has at least the counts per source of the plan
+/// (the bounds can only be raised).
+#[test]
+fn parser_corpus_has_minimum_counts() {
+    let sources = corpus::full();
+    let counts = corpus::check_minimum(&sources);
+    for (group, n) in &counts {
+        println!("{group}: {n}");
+    }
+    println!("total: {}", sources.len());
+}
+
+/// Plan §12, V10.3.7: the Varde parser reads every file of `compiler/`,
+/// its own files included, without errors and with Rust's tree.
+#[test]
+fn varde_parser_parses_the_compiler_itself() {
+    corpus::big_stack(|| {
+        let files: Vec<File> = corpus::full()
+            .into_iter()
+            .filter(|s| s.group == "compiler")
+            .map(|s| File {
+                name: s.name,
+                source: s.text,
+            })
+            .collect();
+        for own in [
+            "parse.varde",
+            "parser_core.varde",
+            "parser_expr.varde",
+            "parser_item.varde",
+        ] {
+            assert!(
+                files.iter().any(|f| f.name.ends_with(own)),
+                "compiler/{own} is not in the corpus"
+            );
+        }
+        for f in &files {
+            let (_, errors) = varde_syntax::parse_all(&f.source);
+            assert!(errors.is_empty(), "{}: Rust finds errors", f.name);
+        }
+        check("compiler", &files);
+    });
+}
+
+const DETERMINISM_DRIVER: &str = r##"// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// The whole arena of `parse_source` as text: the error list, the file's
+// imports and items, and per node id its span, kind, values and the ids
+// of its children (as the dumper's `expand` lists them).
+fn arena(src: String) -> [String] {
+    let parsed = parse_source(src)
+    var lines = dump_errors(src, parsed.errors)
+    lines.leggTil("FILE norwegian=\(parsed.ast.norwegian) imports=\(parsed.ast.imports.antall) nodes=\(parsed.ast.nodes.antall)")
+    for item in parsed.ast.items {
+        lines.leggTil("item #\(item.node)")
+    }
+    let dumper = AstDumper(ast: parsed.ast)
+    dumper.import_lines()
+    var id = 0
+    while id < parsed.ast.nodes.antall {
+        dumper.expand(id, 0, "#\(id)")
+        for task in dumper.pending {
+            match task {
+                .dumpText(text) => lines.leggTil(text)
+                .dumpNode(node, depth, label) => lines.leggTil("  \(depth) \(label) -> #\(node)")
+            }
+        }
+        dumper.pending.fjernAlle()
+        id += 1
+    }
+    lines
+}
+
+extend AstDumper {
+    fn import_lines() {
+        var i = 0
+        for imp in self.ast.imports {
+            self.import_line(0, "import[\(i)]", imp)
+            i += 1
+        }
+    }
+}
+
+// Parses `first`, then `other`, then `first` again: both arenas of
+// `first` must be the same, line for line.
+fn sjekk(first: String, other: String) {
+    let a = arena(first)
+    let b = arena(other)
+    let c = arena(first)
+    if a.antall != c.antall {
+        print("differ: \(a.antall) and \(c.antall) lines")
+        return
+    }
+    var i = 0
+    while i < a.antall {
+        if a[i] != c[i] {
+            print("differ at line \(i): \(a[i]) / \(c[i])")
+            return
+        }
+        i += 1
+    }
+    print("same \(a.antall) \(b.antall)")
+}
+"##;
+
+/// Plan §12, V10.3.7 and §5.8 point 9: the same source gives the same
+/// arena, ids included, also when another file was parsed in between
+/// (state left in the lexer or parser would show). One part of the named
+/// corpus per test.
+fn determinism_part(k: usize) {
+    corpus::big_stack(move || {
+        let files = balanced_part(named_corpus(), CORPUS_PARTS, k);
+        let mut main = String::from(DETERMINISM_DRIVER);
+        main.push_str("\nfn main() {\n");
+        for (i, f) in files.iter().enumerate() {
+            let other = &files[(i + 1) % files.len()];
+            main.push_str(&format!(
+                "    sjekk({}, {})\n",
+                lex_dump::source_literal(&f.source),
+                lex_dump::source_literal(&other.source)
+            ));
+        }
+        main.push_str("}\n");
+        let out = varde_driver::run(&format!("determinism{k}"), &main, FUEL);
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), files.len(), "{out}");
+        let mut total = 0;
+        for (f, line) in files.iter().zip(&lines) {
+            let Some(rest) = line.strip_prefix("same ") else {
+                panic!("{}: {line}", f.name);
+            };
+            total += rest.split(' ').next().unwrap().parse::<usize>().unwrap();
+        }
+        println!(
+            "determinism{k}: {} files, {total} arena lines, the same twice",
+            files.len()
+        );
+    });
+}
+
+#[test]
+fn parser_is_deterministic_0() {
+    determinism_part(0);
+}
+
+#[test]
+fn parser_is_deterministic_1() {
+    determinism_part(1);
+}
+
+#[test]
+fn parser_is_deterministic_2() {
+    determinism_part(2);
+}
+
+#[test]
+fn parser_is_deterministic_3() {
+    determinism_part(3);
+}

@@ -1524,3 +1524,41 @@ Tidene er målt på batteri. Testene i arbeidsområdet tok 71 s, mot 264 s på s
 - I Varde-`keyword_hint` ble `length <= 4` endret til `<= 3`. Stikkprøven ga da et avvik på ordet `asæx`.
 
 **V10.3.6 er ferdig.** Neste er V10.3.7, full differensial.
+
+Etterkontroll av `just parser-slow` på commit `5e315c9` (på batteri):
+```text
+timeout 1800 just parser-slow  1371.81s user 3.45s system 765% cpu 2:59.72 total
+slow exit=0
+```
+Alle delene er grønne. Med den optimaliserte motoren tar hele kjøringen 3 min, mot 7 min 24 s før.
+
+## V10.3.7 – full differensial, parseren leser seg selv, determinisme
+**Gjort** (`parse_source_varde.rs`, alle i `just check`):
+- `varde_parser_matches_rust_on_corpus_0..3`: hele det navngitte korpuset i planens §8.6 (519 kilder) går gjennom `parse_source` og sammenlignes med Rusts `dump_parse`: feil, tre og invarianter. `corpus_parts_cover_the_named_corpus` viser at de fire delene til sammen er hele korpuset, og at hver kilde er med én gang.
+- `parser_corpus_has_minimum_counts` sjekker minstegrensene i `tests/support/corpus.rs`.
+- `varde_parser_parses_the_compiler_itself`: alle 12 filene i `compiler/` (6 721 linjer, også `parse.varde` og de tre parserfilene) gir ingen feil og samme tre som i Rust.
+- `parser_is_deterministic_0..3`: hver kilde parses, så en annen kilde, så den første på nytt. Hele arenaen sammenlignes linje for linje: feillisten, antall noder, og for hver node-id spennet, verdiene og id-ene til barna.
+
+**Bevis.**
+```text
+examples: 22, tests/parse/ok: 108, tests/parse/err: 287, tests/run: 49, synthetic: 4,
+spec: 11, compiler: 12, std: 2, templates/app: 1, tests/stage0: 23, total: 519
+corpus0: 130 files equal (3376 lines, 192 errors)
+corpus1: 129 files equal (3375 lines, 134 errors)
+corpus2: 130 files equal (3374 lines, 236 errors)
+corpus3: 130 files equal (3374 lines, 88 errors)
+compiler: 12 files equal (6721 lines, 0 errors)
+determinism0: 130 files, 25336 arena lines, the same twice
+determinism1: 129 files, 25596 arena lines, the same twice
+determinism2: 130 files, 24887 arena lines, the same twice
+determinism3: 130 files, 27363 arena lines, the same twice
+timeout 1200 just check  239.65s user 4.02s system 272% cpu 1:29.32 total
+check exit=0
+timeout 900 cargo test --workspace -q  240.70s user 3.52s system 277% cpu 1:27.85 total
+ws exit=0
+```
+Tidene er målt på batteri. Testene i arbeidsområdet tar 88 s; grensen er 240 s.
+
+**Mutasjonsprøve:** én linje i den andre arenaen ble endret. Testen meldte avvik i `compiler/lexer.varde` på linje 9904.
+
+**V10.3.7 er ferdig.** Neste er V10.3.8, fuzzing og robusthet.
