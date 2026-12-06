@@ -1478,3 +1478,10 @@ timeout 600 cargo test --workspace -q  ...  ws exit=0
 Alle testene i arbeidsområdet er grønne etter endringene, også V10.2-lexertestene.
 
 **Ikke ferdig: tidsbudsjettet.** Med de nye filene brukte testbinærene 264 s på strøm, over grensen på 240 s. Etter fartsrettingen kunne tiden ikke måles pålitelig, fordi laderen var koblet fra og batteriet var nesten tomt (prosessoren ble strupet; samme test varierte mellom 29 og 40 s). `just check` er derfor ikke kjørt i sin helhet etter siste endring. Neste runde må måle på strøm først.
+
+Etterkontroll på commit `023e8d7` (på batteri, strupet prosessor):
+```text
+timeout 900 cargo test --workspace -q  1096.87s user 6.02s system 295% cpu 6:13.22 total
+ws exit=0
+```
+Alle testene er grønne. Tiden kan ikke sammenlignes med budsjettet før den måles på strøm.
