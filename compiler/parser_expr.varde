@@ -628,28 +628,614 @@ extend Parser {
     fn expr_node(start: Int, kind: ExprKind) -> ExprId {
         ExprId(node: add_node(span_from(start), .exprNode(kind)))
     }
+}
 
-    // ---- not ported yet (docs/STUBS.md, V10.3.4): the forms with blocks.
-    // Each fails with a message Rust never gives, so a test that reaches
-    // one cannot pass.
+// What `closure_head` found: the parameters and the result type of
+// `(a: Int) -> Int in` or `a, b in`.
+struct ClosureHead {
+    var params: [ClosureParam]
+    var ret: TypeId?
+}
 
+extend Parser {
+    // ---- recovery helpers (Rust's `skip_statement`, `at_declaration`,
+    // `missing_colon`, `is_keyword_hint`)
+
+    // After an error in a statement or member that began at token `from`:
+    // skips to the next line at the same bracket level, a `;`, or the `}`
+    // that ends the block. Always moves past the token at `from`.
+    fn skip_statement(from: Int) {
+        var open: [String] = []
+        while !at_eof() {
+            let token = peek()
+            if open.antall == 0 && pos > from && token.nl_before {
+                return
+            }
+            if is_sym(token, "}") && !one_of("{", open) {
+                return
+            }
+            if is_sym(token, ";") && open.antall == 0 {
+                bump()
+                return
+            }
+            open = track_bracket(open, token)
+            bump()
+        }
+    }
+
+    // A declaration starts here: `fn` (after any modifiers), `struct`, ...
+    fn at_declaration() -> Bool {
+        var i = 0
+        while one_of_sym(peek_at(i), ["async", "blocking", "mut", "static", "comptime"]) {
+            i += 1
+        }
+        if is_sym(peek_at(i), "fn") {
+            return true
+        }
+        for w in ["struct", "class", "enum", "protocol", "extend", "import", "pub", "@"] {
+            if at(w) {
+                return true
+            }
+        }
+        at_unit(["app", "component", "komponent", "service", "tjeneste", "kompilator", "compiler"])
+    }
+
+    // A contextual declaration word followed by a name, like `app Teller`.
+    fn at_unit(words: [String]) -> Bool {
+        var hit = false
+        for w in words {
+            if at_word(w) {
+                hit = true
+            }
+        }
+        if !hit {
+            return false
+        }
+        match peek_at(1).kind {
+            .navn(_) => true
+            _ => false
+        }
+    }
+
+    // `var a Int`: a type name right after the name means a missing `:`.
+    fn missing_colon(name_end: Int) throws {
+        let next = peek()
+        match next.kind {
+            .navn(_) => {
+                if !next.nl_before {
+                    var d = error_at(Span(start: next.start, end: next.end), "expected ':' between the name and its type")
+                    d.suggestion = Suggestion(start: name_end, end: name_end, replacement: ":")
+                    throw ParseFailure.failed(d)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ---- statements
+
+    fn block() throws -> BlockId {
+        return try nested { try self.block_body() }
+    }
+
+    // The body of Rust's `nested` closure in `block`.
+    fn block_body() throws -> BlockId {
+        let start = self.start()
+        let open = try expect("{", "'{'")
+        let stmts = try self.stmts(open)
+        return BlockId(node: add_node(span_from(start), .blockNode(Block(stmts: stmts))))
+    }
+
+    // Statements up to and including the closing `}`.
+    fn stmts(open: Span) throws -> [Stmt] {
+        let (stmts, built) = try measured { try self.stmts_grown(open) }
+        keep(built)
+        return stmts
+    }
+
+    // The body of Rust's `measured` closure in `stmts`.
+    fn stmts_grown(open: Span) throws -> [Stmt] {
+        let stmts = try stmts_inner(open)
+        try grow(2)
+        return stmts
+    }
+
+    fn stmts_inner(open: Span) throws -> [Stmt] {
+        return try with(Ctx.block()) { try self.stmts_loop(open) }
+    }
+
+    // The body of Rust's `with` closure in `stmts_inner`.
+    fn stmts_loop(open: Span) throws -> [Stmt] {
+        var stmts: [Stmt] = []
+        while !at("}") {
+            // A declaration cannot appear in a block: the `}` that should
+            // have ended this block is missing. One error, and the block
+            // ends here so the declaration is read normally.
+            if peek().nl_before && at_declaration() {
+                let line_start = peek().start
+                var d = error_at(open, "this '{' is never closed; add '}' before the next declaration")
+                d.suggestion = Suggestion(start: line_start, end: line_start, replacement: "}\n")
+                record(d)
+                return stmts
+            }
+            if at_eof() {
+                // Reported after the last token; the brace goes at the very
+                // end of the file.
+                let end = peek().start
+                var missing = error_at(here(), "expected a statement or '}'")
+                missing.suggestion = Suggestion(start: end, end: end, replacement: "}")
+                throw ParseFailure.failed(missing)
+            }
+            let from = pos
+            // A failed statement is dropped with its nodes (P1, plan §5.6).
+            let mark = self.mark()
+            var failed = false
+            do {
+                stmts.leggTil(try stmt())
+            } catch .failed(d) {
+                record(d)
+                rollback(mark)
+                skip_statement(from)
+                failed = true
+            } catch {
+                failed = true
+            }
+            if failed {
+                continue
+            }
+            do {
+                try sep(true)
+            } catch .failed(d) {
+                let hint = is_keyword_hint(d)
+                record(d)
+                if hint {
+                    skip_statement(pos)
+                }
+            } catch {}
+        }
+        bump()
+        return stmts
+    }
+
+    fn stmt() throws -> Stmt {
+        let first = peek()
+        let span = Span(start: first.start, end: first.end)
+        if at("let") || at("var") {
+            let mutable = is_sym(bump(), "var")
+            let pattern = try self.pattern()
+            try missing_colon(nodes[pattern.node].span.end)
+            var ty: TypeId? = nil
+            if eat(":") {
+                ty = try self.ty()
+            }
+            var init: ExprId? = nil
+            if eat("=") {
+                init = try self.expr()
+            }
+            return .letStmt(mutable: mutable, pattern: pattern, ty: ty, init: init)
+        }
+        if eat("return") {
+            let done = peek().nl_before || at("}") || at(";") || at_eof()
+            var value: ExprId? = nil
+            if !done {
+                value = try self.expr()
+            }
+            return .returnStmt(value: value, span: span)
+        }
+        if eat("break") {
+            return .breakStmt(span: span)
+        }
+        if eat("continue") {
+            return .continueStmt(span: span)
+        }
+        if eat("throw") {
+            return .throwStmt(value: try self.expr())
+        }
+        if eat("while") {
+            let conds = try self.conds()
+            return .whileStmt(conds: conds, body: try block())
+        }
+        if eat("for") {
+            let pattern = try self.pattern()
+            if !eat("in") {
+                if norwegian && at_word("i") {
+                    bump()
+                } else {
+                    throw ParseFailure.failed(error("expected 'in' after the loop variable"))
+                }
+            }
+            let seq = try cond_expr()
+            return .forStmt(pattern: pattern, seq: seq, body: try block())
+        }
+        if eat("guard") {
+            let conds = try self.conds()
+            try expect("else", "'else' after the guard condition")
+            return .guardStmt(conds: conds, body: try block())
+        }
+        if eat("defer") {
+            return .deferStmt(body: try block())
+        }
+        let target = try self.expr()
+        if nl() {
+            return .exprStmt(expr: target)
+        }
+        var op = AssignOp.set
+        let next = peek()
+        if is_sym(next, "=") {
+            op = .set
+        } else if is_sym(next, "+=") {
+            op = .add
+        } else if is_sym(next, "-=") {
+            op = .sub
+        } else if is_sym(next, "*=") {
+            op = .mul
+        } else if is_sym(next, "/=") {
+            op = .div
+        } else if is_sym(next, "%=") {
+            op = .rem
+        } else {
+            return .exprStmt(expr: target)
+        }
+        bump()
+        return .assignStmt(target: target, op: op, value: try self.expr())
+    }
+
+    // An expression where `{` starts the body that follows.
+    fn cond_expr() throws -> ExprId {
+        return try with(Ctx(no_closure: true, no_dot: false, ignore_nl: false)) { try self.expr() }
+    }
+
+    fn conds() throws -> [Cond] {
+        var conds: [Cond] = []
+        while true {
+            if eat("let") {
+                let pattern = try self.pattern()
+                try expect("=", "'=' after the pattern in 'let'")
+                conds.leggTil(Cond.letCond(pattern: pattern, value: try cond_expr()))
+            } else {
+                let cond = try cond_expr()
+                if at("=") && !nl() {
+                    let next = peek()
+                    let span = Span(start: next.start, end: next.end)
+                    var d = error_at(span, "'=' assigns; to compare two values use '=='")
+                    d.suggestion = Suggestion(start: span.start, end: span.end, replacement: "==")
+                    throw ParseFailure.failed(d)
+                }
+                conds.leggTil(Cond.exprCond(expr: cond))
+            }
+            if !eat(",") {
+                return conds
+            }
+        }
+        return conds
+    }
+
+    // ---- block forms
+
+    // `else if` chains are read in a loop and linked up afterwards, so a
+    // long chain costs height but no parser stack.
     fn if_expr() throws -> ExprId {
-        throw ParseFailure.failed(error("not ported yet: if"))
+        var starts: [Int] = []
+        var cond_lists: [[Cond]] = []
+        var thens: [BlockId] = []
+        var last: ExprId? = nil
+        while true {
+            let start = self.start()
+            bump()
+            let conds = try self.conds()
+            let then = try block()
+            starts.leggTil(start)
+            cond_lists.leggTil(conds)
+            thens.leggTil(then)
+            try grow(1)
+            if !eat("else") {
+                break
+            }
+            if !at("if") {
+                let b = try block()
+                last = ExprId(node: add_node(nodes[b.node].span, .exprNode(.blockExpr(block: b))))
+                break
+            }
+        }
+        let end = span_from(0).end
+        var i = starts.antall - 1
+        while i >= 0 {
+            let kind = ExprKind.ifExpr(conds: cond_lists[i], then: thens[i], els: last)
+            last = ExprId(node: add_node(Span(start: starts[i], end: end), .exprNode(kind)))
+            i -= 1
+        }
+        if let e = last {
+            return e
+        }
+        throw ParseFailure.failed(error("expected 'if'"))
     }
 
     fn match_expr() throws -> ExprKind {
-        throw ParseFailure.failed(error("not ported yet: match"))
+        bump()
+        let subject = try cond_expr()
+        try expect("{", "'{' after the value to match on")
+        let arms = try with(Ctx.block()) { try self.match_arms() }
+        return .matchExpr(subject: subject, arms: arms)
+    }
+
+    // The body of Rust's `with` closure in `match_expr`.
+    fn match_arms() throws -> [Arm] {
+        var arms: [Arm] = []
+        while !at("}") {
+            var patterns = [try self.pattern()]
+            while eat("|") {
+                patterns.leggTil(try self.pattern())
+            }
+            var guard_expr: ExprId? = nil
+            if eat("if") {
+                guard_expr = try cond_expr()
+            }
+            try expect("=>", "'=>' after the pattern")
+            var body: ExprId
+            if at("{") {
+                let b = try block()
+                body = ExprId(node: add_node(nodes[b.node].span, .exprNode(.blockExpr(block: b))))
+            } else {
+                body = try with(Ctx.arm()) { try self.expr() }
+            }
+            arms.leggTil(Arm(patterns: patterns, guard_expr: guard_expr, body: body))
+            if !eat(",") {
+                try sep(false)
+            }
+        }
+        bump()
+        return arms
     }
 
     fn closure() throws -> Closure {
-        throw ParseFailure.failed(error("not ported yet: closure"))
+        return try nested { try self.closure_body() }
     }
 
-    fn block() throws -> BlockId {
-        throw ParseFailure.failed(error("not ported yet: block"))
+    // The body of Rust's `nested` closure in `closure`.
+    fn closure_body() throws -> Closure {
+        try expect("{", "'{'")
+        let save = pos
+        // A head that is not one is the first statement: its nodes (types)
+        // go, as Rust drops the head it built (plan §5.6).
+        let mark = self.mark()
+        var head: ClosureHead? = nil
+        do {
+            head = try closure_head()
+        } catch {
+            head = nil
+        }
+        var params: [ClosureParam] = []
+        var ret: TypeId? = nil
+        if let h = head {
+            params = h.params
+            ret = h.ret
+        } else {
+            pos = save
+            rollback(mark)
+        }
+        let open_token = tokens[save - 1]
+        let open = Span(start: open_token.start, end: open_token.end)
+        let start = open.start
+        let stmts = try self.stmts(open)
+        let body = BlockId(node: add_node(span_from(start), .blockNode(Block(stmts: stmts))))
+        return Closure(params: params, ret: ret, body: body)
     }
+
+    // `a, b in` or `(a: Int, b: Int) -> Int in`, if that is what follows.
+    fn closure_head() throws -> ClosureHead? {
+        var params: [ClosureParam] = []
+        var ret: TypeId? = nil
+        if eat("(") {
+            params = try list(")") { try self.closure_param() }
+            if eat("->") {
+                ret = try self.ty()
+            }
+        } else if at_ident() {
+            params.leggTil(ClosureParam(name: try ident("a name"), ty: nil))
+            while eat(",") {
+                params.leggTil(ClosureParam(name: try ident("a name"), ty: nil))
+            }
+        } else {
+            return nil
+        }
+        if eat("in") {
+            return ClosureHead(params: params, ret: ret)
+        }
+        return nil
+    }
+
+    // The body of Rust's `list` closure in `closure_head`.
+    fn closure_param() throws -> ClosureParam {
+        let name = try ident("a parameter name")
+        var ty: TypeId? = nil
+        if eat(":") {
+            ty = try self.ty()
+        }
+        return ClosureParam(name: name, ty: ty)
+    }
+
+    // ---- patterns
 
     fn pattern() throws -> PatId {
-        throw ParseFailure.failed(error("not ported yet: pattern"))
+        return try nested { try self.pattern_body() }
     }
+
+    // The body of Rust's `nested` closure in `pattern`.
+    fn pattern_body() throws -> PatId {
+        let start = self.start()
+        let kind = try pattern_kind()
+        return PatId(node: add_node(span_from(start), .patNode(kind)))
+    }
+
+    fn pattern_number() throws -> ExprId {
+        let start = self.start()
+        let negative = eat("-")
+        var number_follows = false
+        match peek().kind {
+            .heltall(_) => {
+                number_follows = true
+            }
+            .flyttall(_) => {
+                number_follows = true
+            }
+            _ => {}
+        }
+        if !number_follows {
+            throw ParseFailure.failed(error("expected a number"))
+        }
+        let number = try primary()
+        if negative {
+            return expr_node(start, .unary(op: .neg, operand: number))
+        }
+        return number
+    }
+
+    fn pattern_kind() throws -> PatternKind {
+        let token = peek()
+        match token.kind {
+            .navn(name) => {
+                if name == "_" {
+                    bump()
+                    return .wildcardPat
+                }
+                let first = try ident("a name")
+                if !at(".") || peek().nl_before {
+                    return .bindPat(name: name)
+                }
+                var path = [first]
+                while eat(".") {
+                    path.leggTil(try member_name("a case name after '.'"))
+                }
+                // `path` has at least two names here: the first and one
+                // after the `.` just seen.
+                let last = path.fjernSiste()!
+                let args = try pattern_args()
+                return .casePat(path: path, name: last, args: args)
+            }
+            .heltall(_) => {
+                return try pattern_number_or_range()
+            }
+            .flyttall(_) => {
+                return try pattern_number_or_range()
+            }
+            .streng(_) => {
+                return .literalPat(expr: try primary())
+            }
+            .symbol(s) => {
+                if s == "-" {
+                    return try pattern_number_or_range()
+                }
+                if s == "true" || s == "false" || s == "nil" {
+                    return .literalPat(expr: try primary())
+                }
+                if s == "." {
+                    bump()
+                    let name = try member_name("a case name after '.'")
+                    let args = try pattern_args()
+                    return .casePat(path: [], name: name, args: args)
+                }
+                if s == "(" {
+                    bump()
+                    let items = try list(")") { try self.pattern() }
+                    if items.antall == 1 {
+                        // Rust moves the kind out of the one pattern and
+                        // drops its wrapper; its node is the last one added,
+                        // and `pattern` adds the kind again with the outer
+                        // span (D103).
+                        let inner = nodes.fjernSiste()!
+                        match inner.kind {
+                            .patNode(kind) => {
+                                return kind
+                            }
+                            _ => {}
+                        }
+                    }
+                    return .tuplePat(items: items)
+                }
+                if s == "is" {
+                    bump()
+                    return .isPat(ty: try self.ty())
+                }
+            }
+            _ => {}
+        }
+        throw ParseFailure.failed(error("expected a pattern"))
+    }
+
+    // Rust's `Sym("-") | Int | Float` arm of `pattern_kind`.
+    fn pattern_number_or_range() throws -> PatternKind {
+        let low = try pattern_number()
+        let inclusive = at("...")
+        if eat("..<") || eat("...") {
+            let high = try pattern_number()
+            return .rangePat(low: low, high: high, inclusive: inclusive)
+        }
+        return .literalPat(expr: low)
+    }
+
+    fn pattern_args() throws -> [PatArg] {
+        if !at("(") || peek().space_before {
+            return []
+        }
+        bump()
+        return try list(")") { try self.pattern_arg() }
+    }
+
+    // The body of Rust's `list` closure in `pattern_args`.
+    fn pattern_arg() throws -> PatArg {
+        let labelled = at_ident() && is_sym(peek_at(1), ":")
+        var label: Ident? = nil
+        if labelled {
+            label = try ident("a name")
+        }
+        if labelled {
+            bump()
+        }
+        let pattern = try self.pattern()
+        return PatArg(label: label, pattern: pattern)
+    }
+}
+
+// Rust's `track_bracket`: the stack of open brackets while skipping after
+// an error. A `}` closes the nearest `{` and abandons any `(` or `[` left
+// open inside it, so a missing `)` cannot swallow the rest of the file.
+fn track_bracket(open: [String], token: Token) -> [String] {
+    var out = open
+    match token.kind {
+        .symbol(s) => {
+            if s == "{" || s == "(" || s == "[" {
+                out.leggTil(s)
+            } else if s == "}" {
+                if one_of("{", out) {
+                    while true {
+                        let b = out.fjernSiste()
+                        if b == nil || b! == "{" {
+                            break
+                        }
+                    }
+                }
+            } else if s == ")" && out.antall > 0 && out[out.antall - 1] == "(" {
+                out.fjernSiste()
+            } else if s == "]" && out.antall > 0 && out[out.antall - 1] == "[" {
+                out.fjernSiste()
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+// The token is one of the symbols `syms`.
+fn one_of_sym(token: Token, syms: [String]) -> Bool {
+    match token.kind {
+        .symbol(s) => one_of(s, syms)
+        _ => false
+    }
+}
+
+// Rust's `is_keyword_hint`: the error came from a name that looks like a
+// keyword (E0122, E0123), so the rest of the line was probably meant as
+// part of that keyword's construct.
+fn is_keyword_hint(d: ParseError) -> Bool {
+    d.code == "E0122" || d.code == "E0123"
 }

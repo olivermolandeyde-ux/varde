@@ -1307,3 +1307,54 @@ Testbinærene i `just check` bruker 201 s (grensen er 240 s). Alle de håndskrev
 **Oliver (6. desember):** Varde skal være veldig raskt, og fartsarbeidet kommer når V10 er ferdig (D102, `docs/ROADMAP.md`). Trege steder som er funnet så langt, står i D102.
 
 **Gjenstår i V10.3.4.** Blokkformene (`if`, `match`, `do`, closures), blokker, setninger og mønstre i stedet for stubbene; `const`-deklarasjonen og `parse_source`; akseptansetestene i planens §12.
+
+## V10.3.4 (del 5) – blokker, setninger, mønstre og blokkformene
+**Hvorfor.** Med blokker og setninger kan Varde-parseren lese kroppen til en funksjon. `if`, `match`, `do` og closures er uttrykk som inneholder blokker, og mønstre brukes i `let`, `for`, `match` og `catch`. Her gjenoppretter parseren også etter feil: en setning som feiler, droppes, og resten av blokken leses videre (P3).
+
+**Gjort.**
+- `compiler/parser_expr.varde`: de fem stubbene er erstattet med ekte kode, portert én-til-én fra Rust:
+  - `block`, `stmts`, `stmts_inner` (med P3, P5, P6 og P7), `stmt` (alle setningene, også `for x i xs` i norsk modus), `cond_expr` og `conds`;
+  - `if_expr` (kjeden leses i en løkke og lenkes etterpå, som i Rust), `match_expr`, `closure` og `closure_head`;
+  - `pattern`, `pattern_number`, `pattern_kind` og `pattern_args`;
+  - hjelperne `skip_statement`, `track_bracket`, `at_declaration`, `at_unit`, `missing_colon` og `is_keyword_hint`.
+- D103: `(x)` som mønster fjerner den indre noden, og et closure-hode som ikke brukes, rulles tilbake. `is_keyword_hint` sjekker kodene E0122/E0123.
+- `docs/STUBS.md`: stubb-raden er fjernet.
+- Testene i `parser_expr_varde.rs` sammenligner nå **hele feillisten**, ikke bare første feil. Varde registrerer feilen fra konstanten eller fra `sep` med `record`, slik Rusts filløkke gjør, og sorterer med `merge_errors` (Rust sorterer også til slutt). Når konstanten beholdes, bygger driveren `const`-elementet og kjører `check_ast` (invariantene I1–I8) på hele arenaen. Foreldreløse noder vises da som `INVARIANT …` og gir rødt.
+  - `written_blocks_match_rust` (i `just check`): 163 håndskrevne tilfeller med `if`, `match`, `do`, closures, alle setninger og mønstre, gjenoppretting og feil.
+  - `block_cases_cover_the_parser`: hver setning, betingelse, mønstervariant og blokkform, og hver feilmelding fra disse funksjonene som Rust kan gi.
+  - Grensetilfellene har fått seks blokkformer. Grensen finnes fra Rust med halvering (`first_refused`), og testen prøver størrelsen rett under og den første som avvises.
+  - `random_blocks_match_rust_0/1` (i `just parser-slow`): 400 tilfeldige closures med setninger, mønstre og blokkformer, en del med én slettet eller innsatt bit.
+
+**Funn.**
+- Rust sorterer feillisten til slutt. Feil fra en indre blokk registreres før feilen til setningen rundt, men listen kommer ut sortert etter posisjon.
+- `skip_statement` starter der feilen skjedde, ikke ved setningens start. En parentes som allerede er lest, teller derfor ikke; bare klammer åpnet etter feilen gjør at linjeskift hoppes over.
+- Feilmeldinger fra closure-hodet («expected a parameter name») og `expected 'if'` kan ikke nås: Rust kaster feilen fra et hode som ikke er et hode, og `if`-kjeden har alltid minst ett ledd.
+
+**Bruddsjekker.** 23 bevisste feil i blokkoden. 22 ble fanget til slutt:
+- I første runde overlevde seks. To av dem (ingen tilbakerulling av en droppet setning eller av closure-hodet) ga foreldreløse noder som dumpen ikke viser. Derfor kjører driveren nå `check_ast`, og begge fanges.
+- Tre trengte nye tilfeller: `for x i xs` i engelsk modus, `=` på ny linje etter en betingelse, og en klamme åpnet etter feilen før et linjeskift.
+- `grow(2)` → `grow(1)` fanges av grensetestene.
+- Den siste (P6: blokken avsluttes før en ny deklarasjon) kan ikke prøves med én konstant, fordi Rust da leser en ekstra deklarasjon. Den prøves når filløkka og `parse_source` er portert.
+
+Filen ble tilbakestilt og sjekket med `cmp` etter hver runde.
+
+**Bevis.**
+```text
+163 block cases
+blocks_written: 163 cases equal (130 trees, 33 without a tree, 74 with errors)
+blocks_random0: 200 cases equal (194 trees, 6 without a tree, 78 with errors)
+blocks_random1: 200 cases equal (195 trees, 5 without a tree, 91 with errors)
+exprs_written: 206 cases equal (153 trees, 53 without a tree, 59 with errors)
+exprs_limits: 36 cases equal (23 trees, 13 without a tree, 17 with errors)
+exprs_random0: 300 cases equal (165 trees, 135 without a tree, 156 with errors)
+exprs_random1: 300 cases equal (164 trees, 136 without a tree, 153 with errors)
+types_written: 81 cases equal (40 trees, 41 without a tree, 41 with errors)
+types_random0: 300 cases equal (138 trees, 162 without a tree, 162 with errors)
+types_random1: 300 cases equal (141 trees, 159 without a tree, 159 with errors)
+timeout 900 just check  604.44s user 3.09s system 294% cpu 3:26.55 total
+timeout 400 cargo test --workspace -q  610.62s user 2.72s system 298% cpu 3:25.56 total
+timeout 1300 just parser-slow  1480.13s user 2.34s system 568% cpu 4:20.92 total
+```
+Alle tre er grønne (exit 0). Testbinærene i `just check` bruker 205 s (grensen er 240 s). Fire nye tester (to ignorert i `just check`), ingen fjernet.
+
+**Gjenstår i V10.3.4.** `const`-deklarasjonen, filløkka og `parse_source` (lex, parser, M1–M4) med en feildump som Rusts, og så akseptansetestene i planens §12 på hele filer.
