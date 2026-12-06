@@ -3,24 +3,22 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D101 i `docs/decisions.md`. Trinn 3.0–3.3 er ferdige, og 3.4 (grammatikken inne i funksjoner) pågår. Typene er den første delen av grammatikken som er skrevet.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D101 i `docs/decisions.md`. Trinn 3.0–3.3 er ferdige, og 3.4 (grammatikken inne i funksjoner) pågår. Typene og uttrykkene er skrevet; blokkformene er neste.
 - **Sist gjort:**
-  - **Typene er portert til Varde (V10.3.4, del 3).** Ny fil `compiler/parser_expr.varde` leser typer som `Int?`, `[String: Int]`, `(Int, Bool)`, `async (Int) throws -> T` og `a.b.C<T>`, slik Rust gjør. Filen utvider `Parser` med `extend` (D101).
-  - **Bevist mot Rust:** 81 håndskrevne og 600 tilfeldige typer gir samme tre eller samme første feil som Rust. Ti bevisste feil i koden ble alle fanget.
-  - **Tidligere:** V10.3.3 er ferdig (`lex_range`, feilkatalogen, `edit_distance`, parserkjernen), og lisensen er VTL 1.0 (D100).
-  - **Kjøringer:** `just check` er grønn på 3:25, og testbinærene bruker 204 s av 240 s. De tilfeldige typene kjøres i `just parser-slow` (D98). Detaljer og testutskrift står i `docs/journal.md`.
+  - **Uttrykkene er portert til Varde (V10.3.4, del 4).** `compiler/parser_expr.varde` leser nå regning med riktig presedens, sammenligninger, `as`/`is`, `try`/`await`, kall, medlemmer, indekser, tall, strenger med `\(…)`, lister og ordbøker, slik Rust gjør.
+  - **Bevist mot Rust:** 830 uttrykk (206 håndskrevne, 24 ved grensene og 600 tilfeldige) gir samme tre eller samme første feil som Rust. 17 av 18 bevisste feil ble fanget; den siste kan ikke nås (se journalen).
+  - **Fart (D102):** Oliver vil at Varde skal være veldig raskt. Fartsarbeidet kommer rett etter V10; trege steder føres i D102 til da.
+  - **Tidligere:** typene (del 3), `sep`/`list`/`keyword_hint` (del 2), markøren og grensene (del 1), V10.3.3 og lisensen VTL 1.0 (D100).
+  - **Kjøringer:** `just check` er grønn på 3:33, og testbinærene bruker 201 s av 240 s. Store tester ligger i `just parser-slow` (D98). Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **V10.3.4 pågår.** Del 1–3 er ferdige og testet mot Rust:
-    - markøren, grensene og `lookup_message`;
-    - `sep`, `list` og `keyword_hint`;
-    - typene (`ty`, `type_atom`, `member_name`).
-  - **Neste konkrete oppgave:** porter uttrykkskjeden til `compiler/parser_expr.varde`, Rusts `expr` og nedover (`parser.rs`, fra linje 1320): `binary`/`binary_chain` med presedens og høydegrensen (`grow`, `measured`, `keep`), `unary`, `postfix` (kall, medlem, indeks, `?.`, `as`/`is`) og `primary` for tall, navn, `self`, `true`/`false`/`nil`, parentes, tupler, lister og ordbøker. Test som typene: `const X = UTTRYKK`, med Rusts dump mot Varde-dumpen, eller første feil mot første feil. Former med blokker (`if`, `match`, `do`, closures) og strenger med interpolasjon tas i steget etter; tilfellene i denne testen velges uten dem.
-  - Så resten av `compiler/parser_expr.varde`: blokkformene, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
+  - **V10.3.4 pågår.** Del 1–4 er ferdige og testet mot Rust. Fem midlertidige stubber gjenstår (`docs/STUBS.md`): `if_expr`, `match_expr`, `closure`, `block` og `pattern`.
+  - **Neste konkrete oppgave:** erstatt stubbene med de ekte funksjonene, portert fra Rust (`parser.rs` 1128–1320 for blokker, setninger, `cond_expr` og `conds`; 1764–1910 for `if_expr`, `match_expr`, `closure` og `closure_head`; 1918–2036 for mønstrene; 312–331, 443–490 for `skip_statement`, `is_keyword_hint`, `at_declaration` og `missing_colon`; `track_bracket` etter `edit_distance`). En setning som feiler, droppes med nodene sine (P3, `mark`/`rollback`). Testen skal da sammenligne hele feillisten, ikke bare første feil, fordi blokker gjenoppretter etter feil: Varde registrerer feilen fra `expr`/`sep` med `record` slik Rusts filløkke gjør. Et utkast ligger ikke i repoet; skriv det på nytt fra Rust.
+  - Så `const`-deklarasjonen og `parse_source` (lex, parser, M1–M4), slik at hele filer kan parses (planens §12, V10.3.4).
   - Akseptanse for V10.3.4:
     - `parse_body_corpus_matches_rust`: et syntetisk korpus på minst 600 linjer med bare `const`-deklarasjoner, som dekker hver uttrykks-, mønster- og typevariant og hver presedensgrense, med og uten feil;
     - `float_overflow_in_interpolation_is_a_parse_error`;
     - `ast_variants_covered_by_corpus` utvidet til dette korpuset.
-  - Tidsbudsjettet: testbinærene i `just check` bruker 204 s av 240 s. Nye differensialtester må deles etter D98 fra starten: en liten fast del i `just check` og resten i `just parser-slow`.
+  - Tidsbudsjettet: testbinærene i `just check` bruker 201 s av 240 s. Nye differensialtester må deles etter D98: en liten fast del i `just check` og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

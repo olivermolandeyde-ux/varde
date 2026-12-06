@@ -5,6 +5,7 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 
 | Hva | Hvor | Fjernes |
 |---|---|---|
+| Varde-parseren: `if_expr`, `match_expr`, `closure`, `block` og `pattern` er stubber som feiler med «not ported yet: …», en melding Rust aldri gir. Uttrykk med `if`, `match`, `do`, `{` eller etterfølgende closure kan derfor ikke parses ennå; testene velger bort slike tilfeller (`usable` i `parser_expr_varde.rs`) | `compiler/parser_expr.varde` | V10.3.4 (neste steg) |
 | Laveringen dekker tall, tekst, variabler, `if`/`while`/`for`/`guard`/`defer`, funksjoner, structs, klasser, metoder, `weak`-felt, enums, `match`, tupler, Optional, lister, ordbøker, områder, closures, konstanter og `@builtin`-metodene; resten typesjekkes, men gir E0294 «cannot generate code for it yet» | `varde-ir/src/lower.rs` | V4 |
 | `comptime`-uttrykk beregnes der de brukes (samme resultat, siden koden er ren); ingen kjøring ved kompilering | `varde-ir/src/lower.rs` | V4 |
 | En `mut fn` eller `+=` på en struct eller liste som ligger i et felt i en *klasse*, kopierer verdien først (riktig, men O(n)). Å flytte den ut krever at ingen annen referanse leser feltet samtidig (eksklusiv tilgang), som ikke sjekkes ennå | `varde-ir/src/lower.rs` (`take`) | V4 (optimalisering) |

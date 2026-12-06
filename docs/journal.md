@@ -1269,3 +1269,41 @@ timeout 400 cargo test --workspace -q  607.11s user 3.61s system 299% cpu 3:24.2
 Testbinærene i `just check` bruker 204 s (grensen er 240 s). Med alle 681 typer i `just check` ble det 227 s; derfor delingen. Det er fire nye tester (to av dem ignorert i `just check`) og ingen fjernede.
 
 **Gjenstår i V10.3.4.** Uttrykk, mønstre, blokker og setninger i `parser_expr.varde`, interpolasjon via `lex_range`, `const`-deklarasjonen og `parse_source`, og akseptansetestene i planens §12.
+
+## V10.3.4 (del 4) – uttrykkskjeden i Varde
+**Hvorfor.** Uttrykk er det meste av et program: regning, sammenligning, kall, medlemmer, lister og strenger med `\(…)`. Blokkformene (`if`, `match`, `do`, closures) bygger på dem og kommer i neste steg.
+
+**Gjort.**
+- `compiler/parser_expr.varde`, ny `extend Parser`-blokk, portert én-til-én fra Rust (`parser.rs`, linje 1320–1760):
+  - `expr`, `binop` (som `BinOpInfo`), `binary`, `binary_chain` med `as`/`is`, presedens, høyde og forbudet mot kjedede sammenligninger;
+  - `unary` med `try?`/`try!`, `postfix` og `postfix_step` (kall, etterfølgende closure, indeks, `.`/`?.`, tuppelfelt `a.0`, `!`), `call_args`;
+  - `primary` og `primary_inner` (tall, flyttall, strenger, navn, `true`/`false`/`nil`/`self`, parentes, tupler, `.navn`), `array_or_dict` og `interpolation` via `lex_range`. Første lexerfeil i en interpolasjon, også E0006, blir en parserfeil som i Rust.
+  - Der en Rust-closure har flere setninger, er kroppen en egen metode (`call_arg`, `primary_grown`, `array_or_dict_body`, `dict_pair`, `interpolation_body`), og `postfix_sibling` gjenoppretter høyden med `defer` (D87). Kontrollflyten er den samme.
+  - Midlertidige stubber: `if_expr`, `match_expr`, `closure`, `block` og `pattern` feiler med «not ported yet». De står i `docs/STUBS.md` og fjernes i neste steg.
+- `parser_expr_varde.rs` er gjort generell: et tilfelle er en type (`const X: T = 0`) eller et uttrykk (`const X = E`). For uttrykk kjører Varde `expr` og så `sep(false)`, slik Rusts filløkke gjør etter en deklarasjon.
+  - `written_exprs_match_rust` (i `just check`): 206 håndskrevne uttrykk, også norsk modus.
+  - `limit_exprs_match_rust` og `random_exprs_match_rust_0/1` (i `just parser-slow`): 24 tilfeller ved nestegrensen 100 og høydegrensen 1 000, og 600 tilfeldige uttrykk, en del med én slettet eller innsatt bit.
+  - `expr_cases_cover_the_parser` (bare Rust): hver uttrykksvariant uten blokker, alle 8 unære og 21 binære operatorer, hver feilmelding fra kjeden og E0006 i en interpolasjon.
+  - Tilfeller som har lexerfeil, en blokkform, eller der Rust går videre til en ny deklarasjon på neste linje, velges bort (`usable`).
+  - Rust-siden kjører på en tråd med stor stakk (`corpus::big_stack`), fordi Rusts rekursive parser og dumper går tom for stakk på 1 000 ledd i debug.
+
+**Bruddsjekker.** 18 bevisste feil i uttrykkskjeden, prøvd mot de 206 håndskrevne. 17 ble fanget, blant annet feil presedens, feil assosiativitet for `??`, kjedede områder tillatt, `>>` med mellomrom, `try ?`, tuppelfelt etter `?.`, `(a,)` som parentes, `!` med mellomrom, interpolasjon som ikke må slutte, lexerfeil i interpolasjon ignorert, `as ?`, navngitte argumenter, `[:` uten `]` og `.` på ny linje. Den 18. (`min > 11` byttet med `min > 12` for `as`) er ekvivalent: `min` er aldri over 11 i Rust (høyeste presedens er 10, pluss 1), så grenen kan ikke nås. Filen ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+exprs_written: 206 cases equal (147 trees, 59 errors)
+exprs_random0: 300 cases equal (144 trees, 156 errors)
+exprs_random1: 300 cases equal (147 trees, 153 errors)
+exprs_limits: 24 cases equal (13 trees, 11 errors)
+types_written: 81 cases equal (40 trees, 41 errors)
+230 written and 600 random expressions; random: 291 trees, 309 errors
+timeout 900 just check  610.80s user 3.95s system 288% cpu 3:33.11 total
+exit=0
+timeout 400 cargo test --workspace -q  594.52s user 2.72s system 297% cpu 3:20.74 total
+exit=0
+```
+Testbinærene i `just check` bruker 201 s (grensen er 240 s). Alle de håndskrevne 206 kjøres på 4,4 s; grensetilfellene (1 000 ledd) tar over 2 minutter i tolken og ligger derfor i `just parser-slow`. Fem nye tester (tre ignorert i `just check`), ingen fjernet.
+
+**Oliver (6. desember):** Varde skal være veldig raskt, og fartsarbeidet kommer når V10 er ferdig (D102, `docs/ROADMAP.md`). Trege steder som er funnet så langt, står i D102.
+
+**Gjenstår i V10.3.4.** Blokkformene (`if`, `match`, `do`, closures), blokker, setninger og mønstre i stedet for stubbene; `const`-deklarasjonen og `parse_source`; akseptansetestene i planens §12.

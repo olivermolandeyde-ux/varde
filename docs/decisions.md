@@ -293,6 +293,15 @@ Valg: **B + D**. Hver tabellplass får et fingeravtrykk av fangstoppsettet (`lay
 Følge: en endret closure-kropp i tilstand gir avslag og krever omstart, mens tekstendringer, layoutendringer utenfor closures, endrede hendelsesbehandlere og alle reloads uten closures virker. Fingeravtrykket er bundet til kompilatorversjonen, som er greit fordi sammenligningen skjer mellom to moduler fra samme kjørende kompilator. `transient` bygger på at `vis` ikke kan endre tilstand; en closure som lagres indirekte gjennom et funksjonskall er ikke dekket (se `docs/STUBS.md`).
 Første forsøk la tabellen i et data-segment. Det ble forkastet: heapstarten fastsettes under loweringen, før tabellen finnes, så tabellen havnet inne i heapen og ble overskrevet av første `alloc`. En custom section er build-metadata og kan ikke overskrives.
 
+## D102 – Fart: Oliver vil ha et veldig raskt språk; arbeidet kommer etter V10
+Oliver sa 6. desember 2026 at Varde skal være veldig raskt, og at det skal forbedres når V10 er ferdig. Det er vedtatt av ham.
+- Rekkefølgen står: V10 (self-hosting) gjøres ferdig først, uten omveier for optimalisering. Unntaket er når en test ellers ikke holder tidsbudsjettet (D98).
+- Første arbeid etter V10 er et fartsarbeid for kompilatoren og den genererte koden, før resten av V11. Kravene og målingene skrives i en egen plan før arbeidet starter.
+- Trege steder som oppdages under V10, føres her, med målt tall:
+  1. **Varde-lexeren bygger nøkkelordtabellene på nytt for hvert ord** (`english_keywords()` og `norwegian_aliases()` lager nye lister ved hvert kall, og `symbol_at` lager symbollista ved hvert symbol). Målt: ca. 17 ms per kilde på 25 byte i debug-tolken (V10.3.4, del 3). Mulig retting: tabeller laget én gang per lexer, eller oppslag på lengde og første byte.
+  2. **`lookup_message` leter gjennom hele katalogen for hver feil.** Målt: ca. 12 ms per feil i debug-tolken. Mulig retting: oppslag på meldingens første ord.
+  3. **Tolken i testene er treg:** ca. 9 µs per `leggTil` og 6 µs per lesing i debug (V10.3.3). Lange uttrykk (1 000 ledd) tar flere sekunder. Dette er stage0-tolken, ikke Varde-koden selv; tallene måles på nytt med AOT-motoren.
+
 ## D101 – Parserfunksjonene utvider `Parser` med `extend`, fil for fil
 Planen (§4.1) deler parseren på flere filer (`parser_core`, `parser_expr`, `parser_item`), mens §4.2 sier at hver Rust-funksjon blir én Varde-funksjon med samme navn på `class Parser`. Varde har ingen delvise klasser.
 Alternativer: (a) alle metodene i én `class Parser` i `parser_core.varde` (ca. 3 500 linjer i én fil); (b) frie funksjoner med parseren som første parameter (`fn ty(p: Parser)`); (c) `extend Parser { … }` i hver fil; (d) nytt språktrekk for delvise klasser.

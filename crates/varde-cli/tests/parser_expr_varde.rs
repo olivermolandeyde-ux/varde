@@ -8,9 +8,12 @@
 //! dumps of the type (Rust's reference dumper and Varde's `AstDumper`) are
 //! equal, or both first errors are.
 
-#[allow(dead_code)] // only the type dumper is used here.
+#[allow(dead_code)] // only the type and expression dumpers are used here.
 #[path = "support/ast_dump.rs"]
 mod ast_dump;
+#[allow(dead_code)] // only `big_stack` is used here.
+#[path = "support/corpus.rs"]
+mod corpus;
 #[path = "support/lex_dump.rs"]
 mod lex_dump;
 #[path = "support/varde_driver.rs"]
@@ -28,30 +31,53 @@ fn hex(text: &str) -> String {
     text.bytes().map(|b| format!("{b:02x}")).collect()
 }
 
-/// A type case: the file's mode and the text of the type.
+/// A case: the file's mode, and the text of a type (`const X: TEXT = 0`)
+/// or of an expression (`const X = TEXT`).
 #[derive(Clone)]
-struct TypeCase {
+struct Case {
     norwegian: bool,
-    ty: String,
+    text: String,
+    expr: bool,
 }
 
-impl TypeCase {
+impl Case {
+    fn ty(norwegian: bool, text: impl Into<String>) -> Case {
+        Case {
+            norwegian,
+            text: text.into(),
+            expr: false,
+        }
+    }
+
+    fn expr(norwegian: bool, text: impl Into<String>) -> Case {
+        Case {
+            norwegian,
+            text: text.into(),
+            expr: true,
+        }
+    }
+
     fn head(&self) -> &'static str {
-        if self.norwegian {
-            "#språk norsk\nkonstant X: "
-        } else {
-            "const X: "
+        match (self.norwegian, self.expr) {
+            (true, false) => "#språk norsk\nkonstant X: ",
+            (false, false) => "const X: ",
+            (true, true) => "#språk norsk\nkonstant X = ",
+            (false, true) => "const X = ",
         }
     }
 
     fn source(&self) -> String {
-        format!("{}{} = 0\n", self.head(), self.ty)
+        if self.expr {
+            format!("{}{}\n", self.head(), self.text)
+        } else {
+            format!("{}{} = 0\n", self.head(), self.text)
+        }
     }
 }
 
 /// Types written by hand: every branch of `ty`, `type_atom` and
 /// `member_name`, and every error they report.
-fn written_types() -> Vec<TypeCase> {
+fn written_types() -> Vec<Case> {
     let english = [
         "Int",
         "String?",
@@ -129,34 +155,28 @@ fn written_types() -> Vec<TypeCase> {
         "a.selv",
         "selv",
     ];
-    let mut out: Vec<TypeCase> = english
+    let mut out: Vec<Case> = english
         .iter()
-        .map(|t| TypeCase {
-            norwegian: false,
-            ty: t.to_string(),
-        })
+        .map(|t| Case::ty(false, t.to_string()))
         .collect();
-    out.extend(norwegian.iter().map(|t| TypeCase {
-        norwegian: true,
-        ty: t.to_string(),
-    }));
+    out.extend(norwegian.iter().map(|t| Case::ty(true, t.to_string())));
     // The nesting limit (100) of `nested`: under, at and over it.
     for n in [98, 99, 100, 101] {
-        out.push(TypeCase {
-            norwegian: false,
-            ty: format!("{}Int{}", "[".repeat(n), "]".repeat(n)),
-        });
-        out.push(TypeCase {
-            norwegian: false,
-            ty: format!("{}Int{}", "(".repeat(n), ")".repeat(n)),
-        });
+        out.push(Case::ty(
+            false,
+            format!("{}Int{}", "[".repeat(n), "]".repeat(n)),
+        ));
+        out.push(Case::ty(
+            false,
+            format!("{}Int{}", "(".repeat(n), ")".repeat(n)),
+        ));
     }
     out
 }
 
 /// Random types from the type grammar, some of them corrupted by one
 /// deleted or inserted piece.
-fn random_types(seed: u64, count: usize) -> Vec<TypeCase> {
+fn random_types(seed: u64, count: usize) -> Vec<Case> {
     let mut state = seed;
     let mut next = move |n: usize| {
         state = state
@@ -270,10 +290,7 @@ fn random_types(seed: u64, count: usize) -> Vec<TypeCase> {
             }
             _ => {}
         }
-        let case = TypeCase {
-            norwegian: false,
-            ty,
-        };
+        let case = Case::ty(false, ty);
         // Lexer errors come first in Rust's list; the cases are about the
         // parser.
         if varde_syntax::lex_all(&case.source()).1.is_empty() {
@@ -283,20 +300,476 @@ fn random_types(seed: u64, count: usize) -> Vec<TypeCase> {
     out
 }
 
+/// Expressions written by hand: every branch of `expr` down to `primary`
+/// (without the forms that hold blocks), every precedence level and every
+/// error these functions report.
+fn written_exprs() -> Vec<Case> {
+    let english = [
+        // literals and names
+        "0",
+        "42",
+        "0xFF",
+        "0b101",
+        "0o17",
+        "18446744073709551615",
+        "1_000",
+        "1.5",
+        "1e10",
+        "0.1",
+        "2.5e-3",
+        "1.7976931348623157e308",
+        "4.9e-324",
+        "true",
+        "false",
+        "nil",
+        "self",
+        "x",
+        "æøå",
+        "名前",
+        // strings and interpolation
+        r#""abc""#,
+        r#""""#,
+        r#""a\(b)c""#,
+        r#""\(1 + 2)""#,
+        r#""\(a)\(b)""#,
+        r#""\(f(x: "y\(z)"))""#,
+        r#""\(a b)""#,
+        r#""\()""#,
+        r#""\(1e999)""#,
+        r#""\(1e308 * 10)""#,
+        r#""\(a,)""#,
+        r#""\((1, 2))""#,
+        // parentheses, tuples, lists, dictionaries
+        "(1)",
+        "(1,)",
+        "()",
+        "(1, 2)",
+        "((1))",
+        "(1, 2,)",
+        "(1 2)",
+        "(1",
+        "(,)",
+        "[]",
+        "[:]",
+        "[1]",
+        "[1, 2]",
+        "[1,]",
+        "[1: 2]",
+        "[1: 2, 3: 4]",
+        "[1: 2,]",
+        "[1 2]",
+        "[1: 2 3]",
+        "[1, 2: 3]",
+        "[1: 2, 3]",
+        "[:",
+        "[: 1]",
+        "[1:]",
+        "[1",
+        "[[1], [2: 3]]",
+        ".a",
+        ".is",
+        ".self",
+        ".",
+        ".1",
+        // unary
+        "-1",
+        "!x",
+        "~x",
+        "await f()",
+        "comptime f()",
+        "try f()",
+        "try? f()",
+        "try! f()",
+        "try ?f",
+        "try !f",
+        "- -1",
+        "!!x",
+        "-",
+        "try",
+        "await",
+        "-x.y",
+        "-a[0]",
+        "!a!",
+        // binary, precedence and associativity
+        "1 + 2 * 3",
+        "1 * 2 + 3",
+        "1 - 2 - 3",
+        "a ?? b ?? c",
+        "a || b && c",
+        "a && b || c",
+        "a == b",
+        "a != b",
+        "a < b",
+        "a <= b",
+        "a > b",
+        "a >= b",
+        "a == b == c",
+        "a < b < c",
+        "a < b == c",
+        "a..<b",
+        "a...b",
+        "a..<b..<c",
+        "a...b...c",
+        "a == b..<c",
+        "a..<b == c",
+        "a | b",
+        "a ^ b",
+        "a & b",
+        "a << b",
+        "a >> b",
+        "a > > b",
+        "a >>= b",
+        "a & b | c ^ d",
+        "a | b & c",
+        "a + b << c",
+        "a * b % c / d",
+        "a ?? b || c",
+        "a || b ?? c",
+        "1 +",
+        "+ 1",
+        "a +* b",
+        "a..b",
+        "a * -b",
+        "a - -b",
+        "a + b * c - d / e % f",
+        // `as` and `is`
+        "a as T",
+        "a as? T",
+        "a as ? T",
+        "a as T as U",
+        "a + b as T",
+        "-a as T",
+        "a as T + b",
+        "a is T",
+        "a is T is U",
+        "a is T == b",
+        "a == b is T",
+        "a is T && b",
+        "a < b is T",
+        "a as T?",
+        "a as [Int: String]",
+        "a is",
+        "a as",
+        "a as 1",
+        "a is T?",
+        "a ?? b as T",
+        // postfix
+        "f()",
+        "f(1, 2)",
+        "f(x: 1, y: 2)",
+        "f(x: 1 2)",
+        "f(1",
+        "f(1,)",
+        "f(,)",
+        "f(x:)",
+        "f(x 1)",
+        "f(1 = 2)",
+        "a.b",
+        "a.b.c",
+        "a?.b",
+        "a?.0",
+        "a.0",
+        "a.0x1",
+        "a.is",
+        "a.self",
+        "a.vent",
+        "a.",
+        "a?.",
+        "a.(1)",
+        "a[0]",
+        "a[0][1]",
+        "a[",
+        "a[]",
+        "a[0",
+        "a[0, 1]",
+        "a!",
+        "a !",
+        "a!.b",
+        "a!!",
+        "f(x)(y)",
+        "a.b(c)[d]!",
+        "a?.b?.c",
+        "f(g(h(1)))",
+        "a .b",
+        "a. b",
+        // line breaks
+        "a\n.b",
+        "f(\n1,\n2\n)",
+        "[\n1,\n2\n]",
+        "a +\nb",
+        "(a\n+ b)",
+        "[a\n: b]",
+        "f(x:\n1)",
+        "a[\n0\n]",
+        // the end of the item
+        "1 2",
+        "a b",
+        "x;",
+        "f() g()",
+        "a = b",
+    ];
+    let norwegian = [
+        "sann",
+        "usann",
+        "ingen",
+        "selv",
+        "prøv f()",
+        "prøv? f()",
+        "vent f()",
+        "a som T",
+        "a som? T",
+        "a er T",
+        "a.vent",
+        "klokke.er",
+        r#""\(selv)""#,
+    ];
+    let mut out: Vec<Case> = english.iter().map(|t| Case::expr(false, *t)).collect();
+    out.extend(norwegian.iter().map(|t| Case::expr(true, *t)));
+    out
+}
+
+/// Expressions at the nesting and height limits. They are long, so they
+/// run in `just parser-slow` (D98).
+fn limit_exprs() -> Vec<Case> {
+    let mut out = Vec::new();
+    // The nesting limit (100): parentheses, unary operators, lists.
+    for n in [98, 99, 100, 101] {
+        out.push(Case::expr(
+            false,
+            format!("{}1{}", "(".repeat(n), ")".repeat(n)),
+        ));
+        out.push(Case::expr(false, format!("{}1", "-".repeat(n))));
+        out.push(Case::expr(
+            false,
+            format!("{}1{}", "[".repeat(n), "]".repeat(n)),
+        ));
+    }
+    // The height limit (1000): long chains of `+`, calls and members.
+    for n in [998, 999, 1000, 1001] {
+        out.push(Case::expr(false, vec!["1"; n].join(" + ")));
+        out.push(Case::expr(false, format!("a{}", ".b".repeat(n))));
+        out.push(Case::expr(false, format!("f{}", "()".repeat(n))));
+    }
+    out
+}
+
+/// Random expressions from the expression grammar without blocks, some of
+/// them corrupted by one deleted or inserted piece.
+fn random_exprs(seed: u64, count: usize) -> Vec<Case> {
+    let mut state = seed;
+    let mut next = move |n: usize| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((state >> 33) as usize) % n
+    };
+    fn atom(next: &mut dyn FnMut(usize) -> usize, depth: usize, out: &mut String) {
+        const ATOMS: &[&str] = &[
+            "a", "b", "x", "æ", "0", "1", "42", "0xFF", "1.5", "2e3", "true", "false", "nil",
+            "self", ".a", r#""s""#,
+        ];
+        let pick = if depth > 3 { 0 } else { next(8) };
+        match pick {
+            0..=2 => out.push_str(ATOMS[next(ATOMS.len())]),
+            3 => {
+                out.push('(');
+                let n = next(3);
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    expr(next, depth + 1, out);
+                }
+                if n == 1 && next(2) == 0 {
+                    out.push(',');
+                }
+                if n == 0 {
+                    expr(next, depth + 1, out);
+                }
+                out.push(')');
+            }
+            4 => {
+                out.push('[');
+                for i in 0..next(3) {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    expr(next, depth + 1, out);
+                }
+                out.push(']');
+            }
+            5 => {
+                out.push('[');
+                let n = next(3);
+                if n == 0 {
+                    out.push(':');
+                }
+                for i in 0..n {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    expr(next, depth + 1, out);
+                    out.push_str(": ");
+                    expr(next, depth + 1, out);
+                }
+                out.push(']');
+            }
+            6 => {
+                out.push_str("\"t\\(");
+                expr(next, depth + 1, out);
+                out.push_str(")\"");
+            }
+            _ => {
+                const PREFIX: &[&str] = &["-", "!", "~", "try ", "try? ", "await "];
+                out.push_str(PREFIX[next(PREFIX.len())]);
+                atom(next, depth + 1, out);
+            }
+        }
+        // Postfix operators.
+        for _ in 0..next(3) {
+            match next(6) {
+                0 => {
+                    out.push('(');
+                    for i in 0..next(3) {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        if next(2) == 0 {
+                            out.push_str("n: ");
+                        }
+                        expr(next, depth + 1, out);
+                    }
+                    out.push(')');
+                }
+                1 => out.push_str(".m"),
+                2 => out.push_str("?.m"),
+                3 => out.push_str(".0"),
+                4 => {
+                    out.push('[');
+                    expr(next, depth + 1, out);
+                    out.push(']');
+                }
+                _ => out.push('!'),
+            }
+        }
+    }
+    fn expr(next: &mut dyn FnMut(usize) -> usize, depth: usize, out: &mut String) {
+        const OPS: &[&str] = &[
+            "??", "||", "&&", "==", "!=", "<", "<=", ">", ">=", "..<", "...", "|", "^", "&", "<<",
+            ">>", "+", "-", "*", "/", "%",
+        ];
+        atom(next, depth, out);
+        let terms = if depth > 2 { 0 } else { next(4) };
+        for _ in 0..terms {
+            match next(8) {
+                0 => out.push_str(" as T"),
+                1 => out.push_str(" is T"),
+                _ => {
+                    out.push(' ');
+                    out.push_str(OPS[next(OPS.len())]);
+                    out.push(' ');
+                    atom(next, depth + 1, out);
+                }
+            }
+        }
+    }
+    // No `=` or `{`: the first starts an assignment that Rust reads as an
+    // error in the item, the second a block form not ported yet.
+    const PIECES: &[&str] = &[
+        "?", ",", ":", "]", ")", "[", "(", ".", "1", "x", " ", "-", "+", "!", "as", "is", "?.",
+        "\"",
+    ];
+    let mut out = Vec::new();
+    while out.len() < count {
+        let mut text = String::new();
+        expr(&mut next, 0, &mut text);
+        match next(4) {
+            0 if !text.is_empty() => {
+                let chars: Vec<char> = text.chars().collect();
+                let at = next(chars.len());
+                text = chars
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| *i != at)
+                    .map(|(_, c)| c)
+                    .collect();
+            }
+            1 => {
+                let bounds: Vec<usize> = text
+                    .char_indices()
+                    .map(|(i, _)| i)
+                    .chain([text.len()])
+                    .collect();
+                let at = bounds[next(bounds.len())];
+                text.insert_str(at, PIECES[next(PIECES.len())]);
+            }
+            _ => {}
+        }
+        let case = Case::expr(false, text);
+        if usable(&case) {
+            out.push(case);
+        }
+    }
+    out
+}
+
+/// A case the driver can follow: the lexer reads it without errors, it has
+/// no block form (not ported yet), and Rust does not go on to a second
+/// item after the constant (the driver parses one).
+fn usable(case: &Case) -> bool {
+    let src = case.source();
+    let (lexed, lex_errors) = varde_syntax::lex_all(&src);
+    if !lex_errors.is_empty() {
+        return false;
+    }
+    let blocks = lexed.tokens.iter().any(|t| {
+        matches!(
+            t.kind,
+            varde_syntax::TokenKind::Sym("{" | "if" | "match" | "do")
+        )
+    });
+    if blocks {
+        return false;
+    }
+    let (file, _) = varde_syntax::parse_all(&src);
+    match file.items.first() {
+        Some(item) => !lexed.tokens.iter().any(|t| {
+            t.span.start >= item.span.end && t.nl_before && t.kind != varde_syntax::TokenKind::Eof
+        }),
+        None => true,
+    }
+}
+
 /// The hand-written cases the lexer reads without errors (in `just check`).
-fn written_cases() -> Vec<TypeCase> {
+fn written_cases() -> Vec<Case> {
     let mut out = written_types();
     out.retain(|c| varde_syntax::lex_all(&c.source()).1.is_empty());
     out
 }
 
+/// The hand-written expressions the driver can follow (in `just check`).
+fn written_expr_cases() -> Vec<Case> {
+    written_exprs().into_iter().filter(usable).collect()
+}
+
+/// The limit cases the driver can follow (in `just parser-slow`).
+fn limit_expr_cases() -> Vec<Case> {
+    limit_exprs().into_iter().filter(usable).collect()
+}
+
+/// The random expressions (in `just parser-slow`, D98).
+fn random_expr_cases() -> Vec<Case> {
+    random_exprs(0x7e57_0002, 600)
+}
+
 /// The random cases (in `just parser-slow`, D98).
-fn random_cases() -> Vec<TypeCase> {
+fn random_cases() -> Vec<Case> {
     random_types(0x7e57_0001, 600)
 }
 
-/// Rust's answer: the dump of the constant's type, or the first error.
-fn rust_type_result(case: &TypeCase) -> String {
+/// Rust's answer: the dump of the constant's type or value, or the first
+/// error.
+fn rust_result(case: &Case) -> String {
     let src = case.source();
     let (file, errors) = varde_syntax::parse_all(&src);
     if let Some(e) = errors.first() {
@@ -320,11 +793,15 @@ fn rust_type_result(case: &TypeCase) -> String {
         panic!("not a constant: {src:?}")
     };
     let mut d = ast_dump::Dumper::new();
-    d.ty(0, "type", c.ty.as_ref().expect("a type"));
+    if case.expr {
+        d.expr(0, "value", &c.value);
+    } else {
+        d.ty(0, "type", c.ty.as_ref().expect("a type"));
+    }
     d.out
 }
 
-const TYPE_DRIVER: &str = r#"// SPDX-License-Identifier: LicenseRef-VTL-1.0
+const DRIVER: &str = r#"// SPDX-License-Identifier: LicenseRef-VTL-1.0
 fn feil_linje(e: ParseError) {
     var line = "\(e.code)|\(e.start)|\(e.end)|\(hex(message_text(e.code, "en", e.args)))"
     if let s = e.suggestion {
@@ -333,17 +810,38 @@ fn feil_linje(e: ParseError) {
     print(line)
 }
 
-fn sjekk(src: String, pos: Int) {
+fn dump_node(p: Parser, norwegian: Bool, node: Int, label: String) {
+    let d = AstDumper(ast: Ast(norwegian: norwegian, imports: [], items: [], nodes: p.nodes))
+    for line in d.run_node(node, label) {
+        print(line)
+    }
+}
+
+// A type, then `=` as in Rust's `const_decl`.
+fn sjekk_type(src: String, pos: Int) {
     let lexed = lex_values(src)
     let p = Parser(source: src, tokens: lexed.tokens, norwegian: lexed.norwegian)
     p.pos = pos
     do {
         let t = try p.ty()
         try p.expect("=", "'=' and a value; a constant must have a value")
-        let d = AstDumper(ast: Ast(norwegian: lexed.norwegian, imports: [], items: [], nodes: p.nodes))
-        for line in d.run_node(t.node, "type") {
-            print(line)
-        }
+        dump_node(p, lexed.norwegian, t.node, "type")
+    } catch .failed(e) {
+        feil_linje(e)
+    } catch {
+        print("uventet")
+    }
+}
+
+// A value, then the end of the item as in Rust's `file` (`sep(false)`).
+fn sjekk_uttrykk(src: String, pos: Int) {
+    let lexed = lex_values(src)
+    let p = Parser(source: src, tokens: lexed.tokens, norwegian: lexed.norwegian)
+    p.pos = pos
+    do {
+        let e = try p.expr()
+        try p.sep(false)
+        dump_node(p, lexed.norwegian, e.node, "value")
     } catch .failed(e) {
         feil_linje(e)
     } catch {
@@ -352,8 +850,8 @@ fn sjekk(src: String, pos: Int) {
 }
 "#;
 
-fn check(tag: &str, part: &[TypeCase]) {
-    let mut main = String::from(TYPE_DRIVER);
+fn check(tag: &str, part: &[Case]) {
+    let mut main = String::from(DRIVER);
     main.push_str("\nfn main() {\n");
     let mut expected = String::new();
     let (mut dumps, mut errors) = (0, 0);
@@ -365,14 +863,19 @@ fn check(tag: &str, part: &[TypeCase]) {
             .tokens
             .iter()
             .position(|t| t.span.start >= at)
-            .expect("a token at the type");
+            .expect("a token at the type or value");
+        let driver = if case.expr {
+            "sjekk_uttrykk"
+        } else {
+            "sjekk_type"
+        };
         main.push_str(&format!(
-            "    print(\"--- {i}\")\n    sjekk({}, {pos})\n",
+            "    print(\"--- {i}\")\n    {driver}({}, {pos})\n",
             lex_dump::source_literal(&src)
         ));
         expected.push_str(&format!("--- {i}\n"));
-        let result = rust_type_result(case);
-        if result.starts_with("type: ") {
+        let result = rust_result(case);
+        if result.starts_with("type: ") || result.starts_with("value: ") {
             dumps += 1;
         } else {
             errors += 1;
@@ -380,7 +883,7 @@ fn check(tag: &str, part: &[TypeCase]) {
         expected.push_str(&result);
     }
     main.push_str("}\n");
-    let actual = varde_driver::run(&format!("types_{tag}"), &main, FUEL);
+    let actual = varde_driver::run(&format!("parse_{tag}"), &main, FUEL);
     if actual != expected {
         let (a, e): (Vec<&str>, Vec<&str>) = (actual.lines().collect(), expected.lines().collect());
         let i = (0..a.len().max(e.len()))
@@ -394,7 +897,7 @@ fn check(tag: &str, part: &[TypeCase]) {
             .unwrap_or("?");
         let index: usize = name.trim_start_matches("--- ").parse().unwrap_or(0);
         panic!(
-            "types {tag}: first difference in case {name} ({:?}), line {}\n  Varde: {}\n  Rust:  {}",
+            "{tag}: first difference in case {name} ({:?}), line {}\n  Varde: {}\n  Rust:  {}",
             part.get(index).map(|c| c.source()),
             i + 1,
             a.get(i).unwrap_or(&"<missing>"),
@@ -402,7 +905,7 @@ fn check(tag: &str, part: &[TypeCase]) {
         );
     }
     println!(
-        "types {tag}: {} types equal ({dumps} trees, {errors} errors)",
+        "{tag}: {} cases equal ({dumps} trees, {errors} errors)",
         part.len()
     );
 }
@@ -411,17 +914,17 @@ fn check(tag: &str, part: &[TypeCase]) {
 /// on the hand-written types.
 #[test]
 fn written_types_match_rust() {
-    check("written", &written_cases());
+    check("types_written", &written_cases());
 }
 
 fn random_part(k: usize) {
-    let part: Vec<TypeCase> = random_cases()
+    let part: Vec<Case> = random_cases()
         .into_iter()
         .enumerate()
         .filter(|(i, _)| i % PARTS == k)
         .map(|(_, c)| c)
         .collect();
-    check(&format!("random{k}"), &part);
+    check(&format!("types_random{k}"), &part);
 }
 
 /// `ty` against Rust on random types (one part).
@@ -443,7 +946,7 @@ fn random_types_match_rust_1() {
 /// random cases give many trees and many errors.
 #[test]
 fn type_cases_cover_the_parser() {
-    let written: Vec<String> = written_cases().iter().map(rust_type_result).collect();
+    let written: Vec<String> = written_cases().iter().map(rust_result).collect();
     let text = written.concat();
     for needle in [
         "Type.Named",
@@ -467,11 +970,159 @@ fn type_cases_cover_the_parser() {
     ] {
         assert!(text.contains(needle), "no case gives {needle}");
     }
-    let random: Vec<String> = random_cases().iter().map(rust_type_result).collect();
+    let random: Vec<String> = random_cases().iter().map(rust_result).collect();
     let trees = random.iter().filter(|r| r.starts_with("type: ")).count();
     let errors = random.len() - trees;
     println!(
         "{} written and {} random type cases; random: {trees} trees, {errors} errors",
+        written.len(),
+        random.len()
+    );
+    assert!(
+        trees >= 200 && errors >= 150,
+        "{trees} trees, {errors} errors"
+    );
+}
+
+/// `expr` builds the same tree as Rust, or fails with the same first
+/// error, on the hand-written expressions.
+#[test]
+fn written_exprs_match_rust() {
+    corpus::big_stack(|| check("exprs_written", &written_expr_cases()));
+}
+
+/// `expr` against Rust at the nesting limit (100) and the height limit
+/// (1 000).
+#[test]
+#[ignore = "long expressions: run by `just parser-slow` (in `just ci`)"]
+fn limit_exprs_match_rust() {
+    corpus::big_stack(|| check("exprs_limits", &limit_expr_cases()));
+}
+
+fn random_expr_part(k: usize) {
+    let part: Vec<Case> = random_expr_cases()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % PARTS == k)
+        .map(|(_, c)| c)
+        .collect();
+    check(&format!("exprs_random{k}"), &part);
+}
+
+/// `expr` against Rust on random expressions (one part).
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn random_exprs_match_rust_0() {
+    corpus::big_stack(|| random_expr_part(0));
+}
+
+/// `expr` against Rust on random expressions (the other part).
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn random_exprs_match_rust_1() {
+    corpus::big_stack(|| random_expr_part(1));
+}
+
+/// The hand-written expressions reach every variant without blocks, every
+/// operator and every error of `expr` .. `primary`; the random ones give
+/// many trees and many errors.
+#[test]
+fn expr_cases_cover_the_parser() {
+    corpus::big_stack(expr_coverage);
+}
+
+fn expr_coverage() {
+    let mut cases = written_expr_cases();
+    cases.extend(limit_expr_cases());
+    let written: Vec<String> = cases.iter().map(rust_result).collect();
+    let text = written.concat();
+    let mut needles: Vec<String> = [
+        "Expr.Int",
+        "Expr.Float",
+        "Expr.Str",
+        "Expr.Bool",
+        "Expr.Nil",
+        "Expr.SelfRef",
+        "Expr.Ident",
+        "Expr.Paren",
+        "Expr.Tuple",
+        "Expr.Array",
+        "Expr.Dict",
+        "Expr.ImplicitMember",
+        "Expr.Unary",
+        "Expr.Binary",
+        "Expr.Cast",
+        "Expr.Is",
+        "Expr.Call",
+        "Expr.Index",
+        "Expr.Member",
+        "Expr.OptMember",
+        "Expr.Force",
+        "Interp",
+        "optional=true",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    for op in [
+        "Neg", "Not", "BitNot", "Await", "Try", "TryOpt", "TryForce", "Comptime",
+    ] {
+        needles.push(format!("op={op}\n"));
+    }
+    for op in [
+        "Coalesce",
+        "Or",
+        "And",
+        "Eq",
+        "Ne",
+        "Lt",
+        "Le",
+        "Gt",
+        "Ge",
+        "RangeExcl",
+        "RangeIncl",
+        "BitOr",
+        "BitXor",
+        "BitAnd",
+        "Shl",
+        "Shr",
+        "Add",
+        "Sub",
+        "Mul",
+        "Div",
+        "Rem",
+    ] {
+        needles.push(format!("op={op}\n"));
+    }
+    for message in [
+        "expected an expression",
+        "comparison and range operators cannot be chained; use '&&' or parentheses",
+        "expected ')' to end the interpolation",
+        "expected ',' or ']'",
+        "expected ',' or ')'",
+        "expected ':' between key and value",
+        "expected ']'",
+        "expected a name after '.'",
+        "code is nested too deeply (limit 100)",
+        "expression is too long or too deeply nested (limit 1000); split it up",
+        "expected a line break or ';' before this",
+        "'=' assigns; to compare two values use '=='",
+    ] {
+        needles.push(hex(message));
+    }
+    for needle in &needles {
+        assert!(text.contains(needle.as_str()), "no case gives {needle}");
+    }
+    // A float overflow inside an interpolation is the parser's error E0006.
+    assert!(
+        text.contains("E0006|"),
+        "no case gives E0006 in an interpolation"
+    );
+    let random: Vec<String> = random_expr_cases().iter().map(rust_result).collect();
+    let trees = random.iter().filter(|r| r.starts_with("value: ")).count();
+    let errors = random.len() - trees;
+    println!(
+        "{} written and {} random expressions; random: {trees} trees, {errors} errors",
         written.len(),
         random.len()
     );

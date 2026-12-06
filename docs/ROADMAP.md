@@ -36,6 +36,9 @@ bestemte krav:
 - Milepælene tas i rekkefølge. Ingen milepæl hoppes over.
 - **V10 kommer først.** V11 startes ikke før V10 er ferdig og bevist med tester.
 - IDE-arbeid (se `docs/IDE-ROADMAP.md`) startes ikke før V14, og aldri foran V10.
+- **Fart.** Oliver vil at Varde skal være veldig raskt (6. desember 2026). Første arbeid
+  etter at V10 er ferdig og bevist, er å gjøre Varde raskere: kompilatoren og koden den
+  lager. Trege steder som oppdages underveis i V10, føres i D102 (`docs/decisions.md`).
 - «Ferdig» betyr at automatiske tester beviser det, ikke at noen sier det.
 - Tester svekkes, hoppes over eller slettes aldri for å få grønt.
 - Før hver milepæl skrives en plan i `docs/milestones/`. Etter hver milepæl skrives en
@@ -131,14 +134,15 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.1 | AST-skjema, dumpere, kontroller og skjemalås | ferdig |
 | 3.2 | Tallverdier og feilkoden E0006 | ferdig |
 | 3.3 | Parserkjerne, feilkatalog og `lex_range` | ferdig |
-| 3.4 | Grammatikken inne i funksjoner | **pågår** (typene er ferdige) |
+| 3.4 | Grammatikken inne i funksjoner | **pågår** (typer og uttrykk er ferdige) |
 | 3.5 | Deklarasjoner, medlemmer og enheter | |
 | 3.6 | Gjenoppretting etter feil og diagnostikk | |
 | 3.7 | Full differensialtest mot Rust | |
 | 3.8 | Fuzzing og robusthet | |
 | 3.9 | Port og rapport | |
 
-**Hva kommer etterpå?** V11. Men først når V10 er ferdig og bevist.
+**Hva kommer etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
+regler»), så V11. Begge først når V10 er ferdig og bevist.
 
 ---
 

@@ -111,3 +111,545 @@ extend Parser {
         return try ident(what)
     }
 }
+
+// Rust's `binop` result: precedence, operator and how many tokens it uses
+// (`>>` is two `>` tokens).
+struct BinOpInfo {
+    var prec: Int
+    var op: BinOp
+    var tokens: Int
+}
+
+extend Parser {
+    // ---- expressions
+
+    fn expr() throws -> ExprId {
+        return try nested { try self.binary(1) }
+    }
+
+    // Rust's `binop`: the binary operator at the cursor.
+    fn binop() -> BinOpInfo? {
+        let token = peek()
+        var sym = ""
+        match token.kind {
+            .symbol(s) => {
+                sym = s
+            }
+            _ => {
+                return nil
+            }
+        }
+        let next = peek_at(1)
+        if sym == "??" {
+            return BinOpInfo(prec: 1, op: .coalesce, tokens: 1)
+        }
+        if sym == "||" {
+            return BinOpInfo(prec: 2, op: .or, tokens: 1)
+        }
+        if sym == "&&" {
+            return BinOpInfo(prec: 3, op: .and, tokens: 1)
+        }
+        if sym == "==" {
+            return BinOpInfo(prec: 4, op: .eq, tokens: 1)
+        }
+        if sym == "!=" {
+            return BinOpInfo(prec: 4, op: .ne, tokens: 1)
+        }
+        if sym == "<" {
+            return BinOpInfo(prec: 4, op: .lt, tokens: 1)
+        }
+        if sym == "<=" {
+            return BinOpInfo(prec: 4, op: .le, tokens: 1)
+        }
+        // `>>` is lexed as two `>` so that `[[Int]>>` style types work.
+        if sym == ">" && is_sym(next, ">") && !next.space_before {
+            return BinOpInfo(prec: 8, op: .shr, tokens: 2)
+        }
+        if sym == ">" {
+            return BinOpInfo(prec: 4, op: .gt, tokens: 1)
+        }
+        if sym == ">=" {
+            return BinOpInfo(prec: 4, op: .ge, tokens: 1)
+        }
+        if sym == "..<" {
+            return BinOpInfo(prec: 5, op: .rangeExcl, tokens: 1)
+        }
+        if sym == "..." {
+            return BinOpInfo(prec: 5, op: .rangeIncl, tokens: 1)
+        }
+        if sym == "|" {
+            return BinOpInfo(prec: 6, op: .bitOr, tokens: 1)
+        }
+        if sym == "^" {
+            return BinOpInfo(prec: 6, op: .bitXor, tokens: 1)
+        }
+        if sym == "&" {
+            return BinOpInfo(prec: 7, op: .bitAnd, tokens: 1)
+        }
+        if sym == "<<" {
+            return BinOpInfo(prec: 8, op: .shl, tokens: 1)
+        }
+        if sym == "+" {
+            return BinOpInfo(prec: 9, op: .add, tokens: 1)
+        }
+        if sym == "-" {
+            return BinOpInfo(prec: 9, op: .sub, tokens: 1)
+        }
+        if sym == "*" {
+            return BinOpInfo(prec: 10, op: .mul, tokens: 1)
+        }
+        if sym == "/" {
+            return BinOpInfo(prec: 10, op: .div, tokens: 1)
+        }
+        if sym == "%" {
+            return BinOpInfo(prec: 10, op: .rem, tokens: 1)
+        }
+        nil
+    }
+
+    fn binary(min: Int) throws -> ExprId {
+        let (expr, built) = try measured { try self.binary_chain(min) }
+        keep(built)
+        return expr
+    }
+
+    // Rust's `binary_chain`: precedence climbing with `as` and `is`.
+    // Comparisons and ranges do not chain.
+    fn binary_chain(min: Int) throws -> ExprId {
+        let start = self.start()
+        var lhs = try unary()
+        // Precedence of the comparison or range just parsed.
+        var unchained = 0
+        let chain_error = "comparison and range operators cannot be chained; use '&&' or parentheses"
+        while !nl() {
+            if at("as") {
+                if min > 11 {
+                    break
+                }
+                bump()
+                let optional = at("?") && !peek().space_before && eat("?")
+                let ty = try self.ty()
+                try grow(1)
+                lhs = expr_node(start, .cast(expr: lhs, ty: ty, optional: optional))
+                continue
+            }
+            if at("is") {
+                if min > 4 {
+                    break
+                }
+                if unchained == 4 {
+                    throw ParseFailure.failed(error(chain_error))
+                }
+                bump()
+                let ty = try self.ty()
+                try grow(1)
+                lhs = expr_node(start, .isExpr(expr: lhs, ty: ty))
+                unchained = 4
+                continue
+            }
+            let found = binop()
+            if found == nil {
+                break
+            }
+            let info = found!
+            if info.prec < min {
+                break
+            }
+            if info.prec == unchained {
+                throw ParseFailure.failed(error(chain_error))
+            }
+            pos += info.tokens
+            // `??` groups to the right, everything else to the left.
+            var next_min = info.prec + 1
+            match info.op {
+                .coalesce => {
+                    next_min = info.prec
+                }
+                _ => {}
+            }
+            let (rhs, rhs_height) = try measured { try self.nested { try self.binary_chain(next_min) } }
+            keep(rhs_height)
+            try grow(1)
+            lhs = expr_node(start, .binary(op: info.op, left: lhs, right: rhs))
+            if info.prec == 4 || info.prec == 5 {
+                unchained = info.prec
+            } else {
+                unchained = 0
+            }
+        }
+        return lhs
+    }
+
+    fn unary() throws -> ExprId {
+        let start = self.start()
+        var op = UnOp.neg
+        match peek().kind {
+            .symbol(s) => {
+                if s == "-" {
+                    op = .neg
+                } else if s == "!" {
+                    op = .not
+                } else if s == "~" {
+                    op = .bitNot
+                } else if s == "await" {
+                    op = .awaitOp
+                } else if s == "comptime" {
+                    op = .comptimeOp
+                } else if s == "try" {
+                    let next = peek_at(1)
+                    if next.space_before {
+                        op = .tryOp
+                    } else if is_sym(next, "?") {
+                        bump()
+                        op = .tryOpt
+                    } else if is_sym(next, "!") {
+                        bump()
+                        op = .tryForce
+                    } else {
+                        op = .tryOp
+                    }
+                } else {
+                    return try postfix()
+                }
+            }
+            _ => {
+                return try postfix()
+            }
+        }
+        bump()
+        let operand = try nested { try self.unary() }
+        try grow(1)
+        return expr_node(start, .unary(op: op, operand: operand))
+    }
+
+    fn postfix() throws -> ExprId {
+        let start = self.start()
+        var expr = try primary()
+        while true {
+            let nl = self.nl()
+            let closure_ok = !nl && !ctx.no_closure && at("{")
+            if let kind = try postfix_sibling(expr, nl, closure_ok) {
+                try grow(1)
+                // The expression so far keeps its node and span (Rust moves
+                // it into the new node).
+                expr = expr_node(start, kind)
+            } else {
+                return expr
+            }
+        }
+        return expr
+    }
+
+    // Rust's `postfix` around `postfix_step`: arguments and indexes are
+    // siblings of the expression so far, so they start at height 0 and the
+    // outer height comes back afterwards (D87).
+    fn postfix_sibling(expr: ExprId, nl: Bool, closure_ok: Bool) throws -> ExprKind? {
+        let base = height
+        height = 0
+        defer { self.keep(base) }
+        return try postfix_step(expr, nl, closure_ok)
+    }
+
+    // Rust's `postfix_step`: one call, trailing closure, index, member or
+    // `!`, built around `expr`; nil when none follows.
+    fn postfix_step(expr: ExprId, nl: Bool, closure_ok: Bool) throws -> ExprKind? {
+        if at("(") && !nl {
+            let args = try call_args()
+            var trailing: Closure? = nil
+            if at("{") && !self.nl() && !ctx.no_closure {
+                trailing = try closure()
+            }
+            return .call(callee: expr, args: args, trailing: trailing)
+        }
+        if closure_ok && takes_trailing_closure(expr) {
+            let trailing = try closure()
+            return .call(callee: expr, args: [], trailing: trailing)
+        }
+        if at("[") && !nl {
+            bump()
+            let index = try with(Ctx.paren()) { try self.expr() }
+            try expect("]", "']'")
+            return .index(base: expr, index: index)
+        }
+        if (at(".") || at("?.")) && (!peek().nl_before || !ctx.no_dot) {
+            let optional = is_sym(bump(), "?.")
+            let token = peek()
+            var tuple_field = false
+            var digits = ""
+            match token.kind {
+                .heltall(spelling) => {
+                    tuple_field = !optional
+                    digits = spelling
+                }
+                _ => {}
+            }
+            var name: Ident
+            if tuple_field {
+                bump()
+                name = Ident(name: "\(int_value(digits))", span: Span(start: token.start, end: token.end))
+            } else {
+                name = try member_name("a name after '.'")
+            }
+            if optional {
+                return .optMember(base: expr, name: name)
+            }
+            return .member(base: expr, name: name)
+        }
+        if at("!") && !peek().space_before {
+            bump()
+            return .force(inner: expr)
+        }
+        return nil
+    }
+
+    // Rust's `matches!(expr.kind, Ident | Member | OptMember |
+    // ImplicitMember)` before a bare trailing closure.
+    fn takes_trailing_closure(expr: ExprId) -> Bool {
+        match nodes[expr.node].kind {
+            .exprNode(kind) => {
+                match kind {
+                    .identExpr(_) => true
+                    .member(_, _) => true
+                    .optMember(_, _) => true
+                    .implicitMember(_) => true
+                    _ => false
+                }
+            }
+            _ => false
+        }
+    }
+
+    fn call_args() throws -> [Arg] {
+        try expect("(", "'('")
+        return try list(")") { try self.call_arg() }
+    }
+
+    // The body of Rust's `call_args` closure: one argument, maybe named.
+    fn call_arg() throws -> Arg {
+        let named = at_ident() && is_sym(peek_at(1), ":")
+        var name: Ident? = nil
+        if named {
+            name = try ident("a name")
+        }
+        if named {
+            bump()
+        }
+        let value = try self.expr()
+        return Arg(name: name, value: value)
+    }
+
+    fn primary() throws -> ExprId {
+        let (expr, built) = try measured { try self.primary_grown() }
+        keep(built)
+        return expr
+    }
+
+    // The body of Rust's `measured` closure in `primary`.
+    fn primary_grown() throws -> ExprId {
+        let expr = try primary_inner()
+        try grow(1)
+        return expr
+    }
+
+    fn primary_inner() throws -> ExprId {
+        let start = self.start()
+        let token = peek()
+        var kind = ExprKind.nilLit
+        match token.kind {
+            .heltall(spelling) => {
+                bump()
+                kind = .intLit(value: int_value(spelling))
+            }
+            .flyttall(spelling) => {
+                bump()
+                // `lex_values` and `lex_range` have already turned an
+                // overflowing literal into an error token (E0006, D96).
+                match float_value(spelling) {
+                    .bits(bits) => {
+                        kind = .floatLit(bits: bits)
+                    }
+                    .overflow => {
+                        kind = .errorExpr
+                    }
+                }
+            }
+            .streng(pieces) => {
+                bump()
+                var parts: [StrSeg] = []
+                for piece in pieces {
+                    match piece {
+                        .tekst(text) => parts.leggTil(StrSeg.text(text))
+                        .uttrykk(span) => parts.leggTil(StrSeg.interp(expr: try interpolation(span)))
+                    }
+                }
+                kind = .strLit(parts: parts)
+            }
+            .navn(name) => {
+                bump()
+                kind = .identExpr(name: name)
+            }
+            .feil => {
+                bump()
+                kind = .errorExpr
+            }
+            .symbol(s) => {
+                if s == "true" || s == "false" {
+                    kind = .boolLit(value: is_sym(bump(), "true"))
+                } else if s == "nil" {
+                    bump()
+                    kind = .nilLit
+                } else if s == "self" {
+                    bump()
+                    kind = .selfRef
+                } else if s == "(" {
+                    bump()
+                    let items = try list(")") { try self.expr() }
+                    // `(a)` is grouping; `()`, `(a,)` and `(a, b)` are tuples.
+                    let grouping = items.antall == 1 && !is_sym(tokens[pos - 2], ",")
+                    if grouping {
+                        kind = .paren(inner: items[0])
+                    } else {
+                        kind = .tupleExpr(items: items)
+                    }
+                } else if s == "[" {
+                    bump()
+                    if at(":") && is_sym(peek_at(1), "]") {
+                        pos += 2
+                        kind = .dictExpr(pairs: [])
+                    } else {
+                        kind = try array_or_dict()
+                    }
+                } else if s == "." {
+                    bump()
+                    kind = .implicitMember(name: try member_name("a name after '.'"))
+                } else if s == "if" {
+                    return try if_expr()
+                } else if s == "match" {
+                    kind = try match_expr()
+                } else if s == "do" {
+                    bump()
+                    let body = try block()
+                    var catches: [Catch] = []
+                    while eat("catch") {
+                        var pattern: PatId? = nil
+                        if !at("{") {
+                            pattern = try self.pattern()
+                        }
+                        catches.leggTil(Catch(pattern: pattern, body: try block()))
+                    }
+                    kind = .doExpr(body: body, catches: catches)
+                } else if s == "{" {
+                    kind = .closureExpr(closure: try closure())
+                } else {
+                    throw ParseFailure.failed(error("expected an expression"))
+                }
+            }
+            _ => {
+                throw ParseFailure.failed(error("expected an expression"))
+            }
+        }
+        return expr_node(start, kind)
+    }
+
+    fn array_or_dict() throws -> ExprKind {
+        return try with(Ctx.paren()) { try self.array_or_dict_body() }
+    }
+
+    // The body of Rust's `with` closure in `array_or_dict`.
+    fn array_or_dict_body() throws -> ExprKind {
+        if eat("]") {
+            return .arrayExpr(items: [])
+        }
+        let first = try self.expr()
+        if !eat(":") {
+            var items = [first]
+            let more = eat(",")
+            if more {
+                let rest = try list("]") { try self.expr() }
+                for item in rest {
+                    items.leggTil(item)
+                }
+            }
+            if !more {
+                try expect("]", "',' or ']'")
+            }
+            return .arrayExpr(items: items)
+        }
+        var pairs = [DictPair(key: first, value: try self.expr())]
+        let more = eat(",")
+        if more {
+            let rest = try list("]") { try self.dict_pair() }
+            for pair in rest {
+                pairs.leggTil(pair)
+            }
+        }
+        if !more {
+            try expect("]", "',' or ']'")
+        }
+        return .dictExpr(pairs: pairs)
+    }
+
+    // The body of Rust's `list` closure for the pairs after the first.
+    fn dict_pair() throws -> DictPair {
+        let key = try self.expr()
+        try expect(":", "':' between key and value")
+        let value = try self.expr()
+        return DictPair(key: key, value: value)
+    }
+
+    // Rust's `interpolation`: the expression inside `\( ... )`, lexed from
+    // its source range. The first lexer error (also E0006) is a parse
+    // error here. The token list and cursor come back afterwards (D87).
+    fn interpolation(range: Span) throws -> ExprId {
+        let lexed = lex_range(source, range.start, range.end, norwegian)
+        if lexed.errors.antall > 0 {
+            throw ParseFailure.failed(lex_parse_error(lexed.errors[0]))
+        }
+        let saved_tokens = tokens
+        let saved_pos = pos
+        tokens = lexed.tokens
+        pos = 0
+        defer {
+            self.tokens = saved_tokens
+            self.pos = saved_pos
+        }
+        return try with(Ctx.paren()) { try self.interpolation_body() }
+    }
+
+    fn interpolation_body() throws -> ExprId {
+        let expr = try self.expr()
+        if at_eof() {
+            return expr
+        }
+        throw ParseFailure.failed(error("expected ')' to end the interpolation"))
+    }
+
+    // Where Rust finishes `Expr { kind, span: span_from(start) }`.
+    fn expr_node(start: Int, kind: ExprKind) -> ExprId {
+        ExprId(node: add_node(span_from(start), .exprNode(kind)))
+    }
+
+    // ---- not ported yet (docs/STUBS.md, V10.3.4): the forms with blocks.
+    // Each fails with a message Rust never gives, so a test that reaches
+    // one cannot pass.
+
+    fn if_expr() throws -> ExprId {
+        throw ParseFailure.failed(error("not ported yet: if"))
+    }
+
+    fn match_expr() throws -> ExprKind {
+        throw ParseFailure.failed(error("not ported yet: match"))
+    }
+
+    fn closure() throws -> Closure {
+        throw ParseFailure.failed(error("not ported yet: closure"))
+    }
+
+    fn block() throws -> BlockId {
+        throw ParseFailure.failed(error("not ported yet: block"))
+    }
+
+    fn pattern() throws -> PatId {
+        throw ParseFailure.failed(error("not ported yet: pattern"))
+    }
+}
