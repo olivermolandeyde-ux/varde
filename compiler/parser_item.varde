@@ -1,0 +1,207 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.3.4: the file loop and declarations (plan v10.3 §4.1), ported
+// function by function from `varde_syntax::parser`.
+//
+// V10.3.4 brings `const` forward from V10.3.5 so that whole files of
+// constants go through the real `parse_source` (plan §12). The other
+// declarations are temporary stubs (docs/STUBS.md) until V10.3.5.
+
+// What Rust's `file` returns, before the nodes are added (`parse_source`
+// builds the `Ast`).
+struct ParsedFile {
+    var imports: [Import]
+    var items: [ItemId]
+}
+
+extend Parser {
+    // ---- the file
+
+    fn file() -> ParsedFile {
+        var imports: [Import] = []
+        while at("import") {
+            let from = pos
+            var failed = false
+            do {
+                imports.leggTil(try self.import_decl())
+            } catch .failed(d) {
+                record(d)
+                skip_item(from)
+                failed = true
+            } catch {
+                failed = true
+            }
+            if failed {
+                continue
+            }
+            item_sep()
+        }
+        var items: [ItemId] = []
+        while !at_eof() {
+            let from = pos
+            // A failed declaration is dropped with its nodes (P1, plan §5.6).
+            let mark = self.mark()
+            var failed = false
+            do {
+                items.leggTil(try item())
+            } catch .failed(d) {
+                record(d)
+                rollback(mark)
+                skip_item(from)
+                failed = true
+            } catch {
+                failed = true
+            }
+            if failed {
+                continue
+            }
+            item_sep()
+        }
+        ParsedFile(imports: imports, items: items)
+    }
+
+    // Rust's `if let Err(d) = self.sep(false)` after an import or a
+    // declaration in `file` (P5).
+    fn item_sep() {
+        do {
+            try sep(false)
+        } catch .failed(d) {
+            let hint = is_keyword_hint(d)
+            record(d)
+            if hint {
+                skip_item(pos)
+            }
+        } catch {}
+    }
+
+    // Rust's `import` (a keyword in Varde, so the name differs).
+    fn import_decl() throws -> Import {
+        bump()
+        var path = [try ident("a module name after 'import'")]
+        while eat(".") {
+            path.leggTil(try member_name("a name after '.'"))
+        }
+        var alias: Ident? = nil
+        if eat("as") {
+            alias = try ident("a name after 'as'")
+        }
+        return Import(path: path, alias: alias)
+    }
+
+    fn attrs() throws -> [Attr] {
+        var attrs: [Attr] = []
+        while eat("@") {
+            let name = try ident("an attribute name after '@'")
+            var args: [Arg] = []
+            if at("(") && !peek().space_before {
+                args = try call_args()
+            }
+            attrs.leggTil(Attr(name: name, args: args))
+        }
+        return attrs
+    }
+
+    fn at_fn() -> Bool {
+        for s in ["fn", "async", "blocking", "mut", "static", "comptime"] {
+            if at(s) {
+                return true
+            }
+        }
+        false
+    }
+
+    // ---- recovery between declarations (Rust's `skip_item`,
+    // `at_mistyped_declaration`, `at_item_start`)
+
+    // After an error in a declaration that began at token `from`: skips to
+    // the next line that starts a declaration at the outermost level.
+    fn skip_item(from: Int) {
+        var open: [String] = []
+        while !at_eof() {
+            // A `(` or `[` left open on an earlier line does not hide a line
+            // that starts a declaration; only an open `{` does.
+            if !one_of("{", open) && pos > from && peek().nl_before && (at_item_start() || at_mistyped_declaration()) {
+                return
+            }
+            open = track_bracket(open, peek())
+            bump()
+        }
+    }
+
+    // `enmu E {`: a word one typo away from a declaration keyword.
+    fn at_mistyped_declaration() -> Bool {
+        let token = peek()
+        match token.kind {
+            .navn(word) => {
+                if let d = keyword_hint(word, Span(start: token.start, end: token.end)) {
+                    if let s = d.suggestion {
+                        return one_of(s.replacement, ["fn", "struct", "class", "enum", "protocol", "extend", "const", "import"])
+                    }
+                }
+                return false
+            }
+            _ => {
+                return false
+            }
+        }
+    }
+
+    fn at_item_start() -> Bool {
+        if at_fn() {
+            return true
+        }
+        for w in ["struct", "class", "enum", "protocol", "extend", "const", "import", "pub", "@"] {
+            if at(w) {
+                return true
+            }
+        }
+        at_unit(["app", "component", "komponent", "service", "tjeneste", "kompilator", "compiler"])
+    }
+
+    // ---- declarations
+
+    fn item() throws -> ItemId {
+        let start = self.start()
+        let attrs = try self.attrs()
+        let public = eat("pub")
+        var kind: ItemKind
+        if at_fn() || at("struct") || at("class") || at("enum") || at("protocol") || at("extend") {
+            kind = try declaration_not_ported()
+        } else if at("const") {
+            kind = .constItem(try const_decl())
+        } else if at_unit(["app"]) || at_unit(["component", "komponent"]) || at_unit(["service", "tjeneste"]) || at_unit(["kompilator", "compiler"]) {
+            kind = try declaration_not_ported()
+        } else {
+            let token = peek()
+            match token.kind {
+                .navn(word) => {
+                    if let hint = keyword_hint(word, Span(start: token.start, end: token.end)) {
+                        throw ParseFailure.failed(hint)
+                    }
+                }
+                _ => {}
+            }
+            throw ParseFailure.failed(error("expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator"))
+        }
+        let item = Item(attrs: attrs, public: public, kind: kind)
+        return ItemId(node: add_node(span_from(start), .itemNode(item)))
+    }
+
+    fn const_decl() throws -> ConstDecl {
+        bump()
+        let name = try ident("a constant name after 'const'")
+        var ty: TypeId? = nil
+        if eat(":") {
+            ty = try self.ty()
+        }
+        try expect("=", "'=' and a value; a constant must have a value")
+        let value = try self.expr()
+        return ConstDecl(name: name, ty: ty, value: value)
+    }
+
+    // Not ported yet (docs/STUBS.md, V10.3.5): `fn`, `struct`, `class`,
+    // `enum`, `protocol`, `extend` and the units. The message is one Rust
+    // never gives, so a test that reaches it cannot pass.
+    fn declaration_not_ported() throws -> ItemKind {
+        throw ParseFailure.failed(error("not ported yet: declaration"))
+    }
+}

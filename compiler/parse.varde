@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.3.4: `parse_source`, the parser's entry (plan v10.3 §4.1 and §7.4):
+// lex with float values (E0006 in the lexer loop, D96), parse the file,
+// then merge the lexer's and the parser's errors (M1-M4), as Rust's
+// `parse_marked` does.
+
+struct Parsed {
+    var ast: Ast
+    var errors: [ParseError]
+}
+
+fn parse_source(source: String) -> Parsed {
+    let lexed = lex_values(source)
+    let p = Parser(source: source, tokens: lexed.tokens, norwegian: lexed.norwegian)
+    let file = p.file()
+    let ast = Ast(norwegian: lexed.norwegian, imports: file.imports, items: file.items, nodes: p.nodes)
+    Parsed(ast: ast, errors: merge_errors(source, lexed.errors, p.errors))
+}
+
+// The canonical error list of plan §8.2, as Rust's test dumper writes it:
+// a count, then per error the code, `line:column`, span, arguments,
+// suggestion and the English and Norwegian text.
+fn dump_errors(source: String, errors: [ParseError]) -> [String] {
+    var lines = ["ERRORS \(errors.antall)"]
+    let file = SourceFile(path: "", text: source, line_starts: line_starts_of(source))
+    for e in errors {
+        let (line, col) = line_col(file, e.start)
+        // The arguments as Rust's dumper finds them: the parts of the
+        // English text in the first catalogue template it fits.
+        let english = message_text(e.code, "en", e.args)
+        var (found, parts) = lookup_message(english)
+        if found == "E0000" {
+            // No template fits (Rust's `unwrap_or_default`).
+            parts = []
+        }
+        var args = ""
+        var first = true
+        for a in parts {
+            if !first {
+                args += ","
+            }
+            args += dump_quote(a)
+            first = false
+        }
+        var sugg = "-"
+        if let s = e.suggestion {
+            sugg = dump_span(Span(start: s.start, end: s.end)) + dump_quote(s.replacement)
+        }
+        let en = dump_quote(english)
+        let no = dump_quote(message_text(e.code, "no", e.args))
+        lines.leggTil("ERR \(e.code) \(line):\(col) \(dump_span(Span(start: e.start, end: e.end))) args=[\(args)] sugg=\(sugg) en=\(en) no=\(no)")
+    }
+    lines
+}

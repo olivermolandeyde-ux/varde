@@ -307,6 +307,7 @@ Oliver sa 6. desember 2026 at Varde skal være veldig raskt, og at det skal forb
   1. **Varde-lexeren bygger nøkkelordtabellene på nytt for hvert ord** (`english_keywords()` og `norwegian_aliases()` lager nye lister ved hvert kall, og `symbol_at` lager symbollista ved hvert symbol). Målt: ca. 17 ms per kilde på 25 byte i debug-tolken (V10.3.4, del 3). Mulig retting: tabeller laget én gang per lexer, eller oppslag på lengde og første byte.
   2. **`lookup_message` leter gjennom hele katalogen for hver feil.** Målt: ca. 12 ms per feil i debug-tolken. Mulig retting: oppslag på meldingens første ord.
   3. **Tolken i testene er treg:** ca. 9 µs per `leggTil` og 6 µs per lesing i debug (V10.3.3). Lange uttrykk (1 000 ledd) tar flere sekunder. Dette er stage0-tolken, ikke Varde-koden selv; tallene måles på nytt med AOT-motoren.
+  4. **Hele filer gjennom `parse_source` tar ca. 41 ms per linje** i debug-tolken (635 linjer med konstanter på 26 s, V10.3.4 del 6). Det meste er lexeren (punkt 1). Måles på nytt når punkt 1 er rettet.
 
 ## D101 – Parserfunksjonene utvider `Parser` med `extend`, fil for fil
 Planen (§4.1) deler parseren på flere filer (`parser_core`, `parser_expr`, `parser_item`), mens §4.2 sier at hver Rust-funksjon blir én Varde-funksjon med samme navn på `class Parser`. Varde har ingen delvise klasser.

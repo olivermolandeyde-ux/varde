@@ -1358,3 +1358,48 @@ timeout 1300 just parser-slow  1480.13s user 2.34s system 568% cpu 4:20.92 total
 Alle tre er grønne (exit 0). Testbinærene i `just check` bruker 205 s (grensen er 240 s). Fire nye tester (to ignorert i `just check`), ingen fjernet.
 
 **Gjenstår i V10.3.4.** `const`-deklarasjonen, filløkka og `parse_source` (lex, parser, M1–M4) med en feildump som Rusts, og så akseptansetestene i planens §12 på hele filer.
+
+## V10.3.4 (del 6) – filløkka, `const` og `parse_source`; V10.3.4 ferdig
+**Hvorfor.** Til nå ble Varde-parseren kalt med én konstant om gangen fra en testdriver. Nå leser den hele filer gjennom den ekte inngangen, `parse_source`: lexer, filløkke, feilsammenslåing (M1–M4) og tre. Det er det planens §12 krever for å kalle 3.4 ferdig.
+
+**Gjort.**
+- `compiler/parser_item.varde` (ny): Rusts `file`, `import` (heter `import_decl`, fordi `import` er et nøkkelord i Varde), `attrs`, `at_fn`, `skip_item`, `at_mistyped_declaration`, `at_item_start`, `item` og `const_decl`, portert én-til-én. Gjenopprettingen mellom deklarasjoner (P1, P5, P10) er med. De andre deklarasjonene (`fn`, `struct` osv.) er en midlertidig stubb som gir en feil Rust aldri gir; den står i `docs/STUBS.md` og fjernes i V10.3.5.
+- `compiler/parse.varde` (ny): `parse_source(source) -> Parsed` (tre og hele feillisten) og `dump_errors` i samme format som Rusts referansedumper.
+- Tilfellene fra del 3–5 er flyttet til `tests/support/body_cases.rs`, så både `parser_expr_varde.rs` og den nye testfilen bruker dem. Ingen tilfeller er endret eller fjernet.
+- `crates/varde-cli/tests/parse_source_varde.rs` (ny): driveren kjører `parse_source` og skriver `dump_errors`, `dump_ast` og alle brudd på arenainvariantene (`check_ast`). Rust-siden er `dump_parse`. Hele dumpen må være lik linje for linje.
+  - `parse_source_files_match_rust` (i `just check`): 50 håndskrevne filer. De dekker import med og uten feil, attributter, `pub`, P1 med parenteser og klammer, P5 med og uten nøkkelordhint, P6 (en `pub`-, `@`- eller `import`-linje i en blokk som ikke er lukket), P7, feilskrevne deklarasjoner, lexerfeil på samme linje som parserfeil (M2), over 50 feil (E0126, både fra parseren og fra lexeren), norsk modus, BOM, CRLF og semikolon.
+  - `parse_body_corpus_matches_rust` (akseptanse, i `just parser-slow`): alle håndskrevne type-, uttrykks- og blokktilfeller som filer med 24 konstanter hver, pluss lexerfeil inne i uttrykk (P9). Det er 20 filer og 635 linjer, med og uten feil. `parse_body_corpus_sample_matches_rust` kjører hver fjerde fil av hver modus i `just check` (D98).
+  - `float_overflow_in_interpolation_is_a_parse_error` (akseptanse): `"\(1e999)"` dropper konstanten med E0006 som parserfeil, mens `1e999` utenfor en streng er en lexerfeil og konstanten beholdes. Begge er sammenlignet med Rust.
+  - `body_corpus_covers_body_variants` (akseptanse, planens utvidelse av `ast_variants_covered_by_corpus`): kroppskorpuset alene dekker alle 114 trekk av `ExprKind`, `PatternKind`, `TypeExpr`, `Stmt`, `UnOp`, `BinOp`, `AssignOp` og `Cond`, også valgfrie og boolske felt. Hver `Ctx` og hver presedensgrense er dekket av de samme tilfellene, se `expr_cases_cover_the_parser` og `block_cases_cover_the_parser` (del 4–5). Første kjøring manglet `ExprKind::Error`, som bare lages av lexerfeil, og derfor kom P9-tilfellene inn.
+  - `parse_random_files_match_rust_0/1` (i `just parser-slow`): 800 tilfeldige konstanter som 34 filer (2 815 linjer).
+- `justfile`: `parser-slow` kjører også `parse_source_varde -- --ignored`.
+- D102: nytt målepunkt. Hele filer tar ca. 41 ms per linje i debug-tolken, mest i lexeren.
+
+**Bruddsjekker.** 15 bevisste feil i filløkka og feilsammenslåingen:
+- 10 ble fanget i første runde. Blant dem er manglende tilbakerulling (vises som `INVARIANT I3`), P6 i blokker (B6 fra del 5, som nå kan prøves), ingen avkorting ved 50 feil og parserfeil på en lexerlinje.
+- Tre trengte nye filer: en `{` åpnet etter feilen (`skip_item` skal ikke stoppe inne i den), søppel etter en `import` som feiler, fulgt av en ny `import`, og en `pub`-linje etter en feil.
+- Ustabil sortering i `merge_errors` endrer ingen fil. Ingen av 1 957 kilder (hele korpuset og alle kroppstilfeller) gir to feil med samme start etter P12. Enhetstesten `merge_errors_matches_rust_merge` fra V10.3.3 fanger den.
+- Én er ekvivalent: uten hoppet etter et nøkkelordhint i `item_sep` leser filløkka ordet som en deklarasjon og gir samme hint på samme sted. P12 dropper det, og `skip_item` hopper like langt. Det gjelder Rust også.
+- Én kan ikke prøves ennå: at `app`, `service` osv. starter en deklarasjon i `skip_item`. Varde-stubben gir da en annen feil enn Rust. Den prøves i V10.3.5.
+
+Filene ble tilbakestilt etter hver runde (`git status` viser bare de nye filene).
+
+**Bevis.**
+```text
+files: 50 files equal (225 lines, 149 errors)
+body_sample: 6 files equal (198 lines, 60 errors)
+float_overflow: 2 files equal (2 lines, 2 errors)
+body corpus covers 114 of 114 body features
+body: 20 files equal (635 lines, 203 errors)
+random0: 17 files equal (1337 lines, 243 errors)
+random1: 17 files equal (1478 lines, 230 errors)
+timeout 400 cargo test --workspace -q  634.98s user 3.00s system 293% cpu 3:37.34 total
+ws exit=0
+timeout 1800 just parser-slow  1646.75s user 2.43s system 470% cpu 5:50.61 total
+slow exit=0
+timeout 900 just check  634.04s user 3.31s system 293% cpu 3:37.27 total
+check exit=0
+```
+Testbinærene i `just check` bruker 217 s (grensen er 240 s). Sju nye tester (tre ignorert i `just check`), ingen fjernet.
+
+**V10.3.4 er ferdig.** Alle akseptansetestene i planens §12 er grønne. Neste er V10.3.5: de andre deklarasjonene erstatter stubben i `parser_item.varde`.
