@@ -14,7 +14,7 @@ STATUS: CONTINUE
     - Kjør `just ci` i bakgrunnen med logg og sjekk hvert punkt i planens §15.
     - Skriv `docs/reports/v10.3.md` på enkel norsk med ekte testutdata, tabellen Rust-funksjon → Varde-funksjon og kjente svakheter.
     - La en fersk underagent kjøre testene selv og sette karakterer 1–6 (AGENTS.md §3). Alt under 4 rettes.
-  - Etterpå: merge V10.3 inn i grenen `v10` er allerede gjort (vi jobber på `v10`). Merk V10.3 som ferdig i `ROADMAP.md`, og start V10.4 (typesjekk) med en plan i `docs/milestones/v10.4.md`.
+  - Etterpå: merk V10.3 som ferdig i `ROADMAP.md` (arbeidet ligger allerede på grenen `v10`), og start V10.4 (typesjekk) med en plan i `docs/milestones/v10.4.md`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk
