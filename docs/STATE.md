@@ -3,17 +3,18 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D106 i `docs/decisions.md`. Trinn 3.0–3.7 er ferdige. 3.8 (fuzzing og robusthet) er neste.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D107 i `docs/decisions.md`. Trinn 3.0–3.8 er ferdige. 3.9 (gate og rapport) er neste.
 - **Sist gjort:**
-  - **V10.3.6 er ferdig.** Feilkorpuset, dekningen av feilmeldinger, P1–P12 og 110 446 feilstavede nøkkelord gir samme svar i Varde som i Rust.
-  - **V10.3.7 er ferdig.** Alle 519 kildene i korpuset gir samme tre og feilliste i Varde som i Rust. Varde-parseren leser sine egne filer (`compiler/`) uten feil. To parsinger av samme fil gir identisk arena.
-  - **Tidsbudsjettet er løst** (D106): `just check` tar 1 min 29 s, og testene i arbeidsområdet 88 s (grensen er 240 s), målt på batteri. `just parser-slow` tar 3 min.
+  - **V10.3.6 og V10.3.7 er ferdige.** Hele korpuset (519 kilder) og alle feilfilene gir samme tre og feilliste i Varde som i Rust. Parseren leser sine egne filer, og den er deterministisk.
+  - **V10.3.8 er ferdig.** 2 600 tilfeldige endringer av korpusfiler («mutanter») gir samme svar som Rust. Dybde- og høydegrensene er like. Store «bomber» (10 000 nivåer, 1 MB på én linje) gir ingen krasj. Stakkbruken er 1 814 av 5 000 tillatte rammer.
+  - Fuzzeren fant fire avvik i lexeren for tegn utenfor ASCII. De er rettet med Unicode-tabeller generert fra Rust (D107).
+  - **Tid** (på strøm): `just check` 1 min 44 s, testene i arbeidsområdet 99 s (grensen er 240 s), `just parser-slow` 10 min.
 - **Neste steg:**
-  - **Neste konkrete oppgave:** `parser_fuzz_is_deterministic_and_keeps_invariants` (V10.3.8, planens §10).
-    - Utvid `compiler/fuzz.varde` med mutanter over korpuset (avkorting ved tokengrenser og tokenmutasjoner), med fast frø som skrives ut før hver kjøring.
-    - Kjør `parse_source` på hver mutant og sjekk invariantene i §10.2: ingen trap, høyst 51 feil, gyldige spenn, sorterte feil og `check_ast`.
-  - Så `parser_differential_fuzz_matches_rust` (minst 2 000 mutanter mot Rust, 0 avvik), `parser_depth_and_height_limits_match_rust`, `parser_survives_bombs` og `parser_stack_use_at_max_depth_is_within_budget`.
-  - Husk det mulige hullet: Vardes `is_whitespace` har færre Unicode-mellomrom enn Rusts `char::is_whitespace`. La fuzzeren sette inn slike tegn.
+  - **Neste konkrete oppgave:** V10.3.9, gaten.
+    - Kjør `just ci` i bakgrunnen med logg og sjekk hvert punkt i planens §15.
+    - Skriv `docs/reports/v10.3.md` på enkel norsk med ekte testutdata, tabellen Rust-funksjon → Varde-funksjon og kjente svakheter.
+    - La en fersk underagent kjøre testene selv og sette karakterer 1–6 (AGENTS.md §3). Alt under 4 rettes.
+  - Etterpå: merge V10.3 inn i grenen `v10` er allerede gjort (vi jobber på `v10`). Merk V10.3 som ferdig i `ROADMAP.md`, og start V10.4 (typesjekk) med en plan i `docs/milestones/v10.4.md`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

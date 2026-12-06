@@ -86,3 +86,133 @@ fn fuzz(iterations: Int) -> Bool {
     print("FUZZ|OK|iterations=\(iterations)")
     true
 }
+
+// ---- V10.3.8: mutants for the parser (plan v10.3 §10.1)
+//
+// A mutant is a corpus source with one to three edits, all at token
+// boundaries, so the text stays valid UTF-8: cut the file, delete,
+// duplicate or swap tokens, or insert a symbol, a keyword or a special
+// character. The same seed always gives the same mutant.
+
+// What may be inserted between two tokens: symbols, keywords of both
+// modes, and characters that stress the lexer (quote, backslash, NUL,
+// emoji, a combining accent, a BOM, Unicode spaces).
+fn fuzz_pieces() -> [String] {
+    var pieces = [
+        "(", ")", "{", "}", "[", "]", "<", ">", ",", ";", ":", ".", "..", "...", "..<",
+        "->", "=>", "=", "==", "!=", "+", "-", "*", "/", "%", "&&", "||", "!", "?", "??",
+        "@", "#", "&", "|", "^", "~", "+=", "-=", "<=", ">=",
+        "\"", "\\", "\\(", "\u{0}", "😀", "\u{301}", "\u{FEFF}", "\u{A0}", "\u{2003}",
+        "\u{3000}", "\u{85}", "\u{2028}", "\n", " ", "x", "1", "1e999", "0x", "\"s\"",
+        "#språk norsk\n"
+    ]
+    for k in english_keywords() {
+        pieces.leggTil(k)
+    }
+    for pair in norwegian_aliases() {
+        pieces.leggTil(pair[0])
+    }
+    pieces
+}
+
+// One edit of `source` chosen by `state`.
+fn fuzz_edit(source: String, state: Int, pieces: [String]) -> String {
+    let bytes = source.bytes
+    let length = bytes.antall
+    let tokens = lex_values(source).tokens
+    // Every token but the end of file.
+    let count = tokens.antall - 1
+    var s = fuzz_seed_next(state)
+    let kind = s % 6
+    s = fuzz_seed_next(s)
+    if count == 0 || kind == 3 || kind == 5 {
+        // Insert a piece at a token boundary (or at the end).
+        var at = length
+        if count > 0 {
+            let t = tokens[s % count]
+            s = fuzz_seed_next(s)
+            if s % 2 == 0 {
+                at = t.start
+            } else {
+                at = t.end
+            }
+        }
+        s = fuzz_seed_next(s)
+        var piece = pieces[s % pieces.antall]
+        if kind == 3 {
+            piece = " " + piece + " "
+        }
+        return bytes_string(bytes_slice(bytes, 0, at)) + piece + bytes_string(bytes_slice(bytes, at, length))
+    }
+    let t = tokens[s % count]
+    let before = bytes_string(bytes_slice(bytes, 0, t.start))
+    let text = bytes_string(bytes_slice(bytes, t.start, t.end))
+    let after = bytes_string(bytes_slice(bytes, t.end, length))
+    if kind == 0 {
+        // Cut the file after this token.
+        return before + text
+    }
+    if kind == 1 {
+        return before + after
+    }
+    if kind == 2 {
+        return before + text + text + after
+    }
+    // Swap with the next token, if there is one.
+    let index = s % count
+    if index + 1 >= count {
+        return before + after
+    }
+    let u = tokens[index + 1]
+    let between = bytes_string(bytes_slice(bytes, t.end, u.start))
+    let second = bytes_string(bytes_slice(bytes, u.start, u.end))
+    let rest = bytes_string(bytes_slice(bytes, u.end, length))
+    before + second + between + text + rest
+}
+
+// The mutant of `source` for `seed`: one to three edits.
+fn fuzz_mutant(source: String, seed: Int, pieces: [String]) -> String {
+    var state = fuzz_seed_next(seed * 7 + 3)
+    let edits = 1 + state % 3
+    var out = source
+    var i = 0
+    while i < edits {
+        state = fuzz_seed_next(state)
+        out = fuzz_edit(out, state, pieces)
+        i += 1
+    }
+    out
+}
+
+// The problems of plan §10.2 in `parse_source`'s result for `source`:
+// at most 51 errors, every error span inside the source, the errors
+// sorted by start, and the arena invariants of §5.8.
+fn parse_problems(source: String, parsed: Parsed) -> [String] {
+    var problems: [String] = []
+    let length = source.bytes.antall
+    if parsed.errors.antall > 51 {
+        problems.leggTil("\(parsed.errors.antall) errors")
+    }
+    var previous = 0
+    for e in parsed.errors {
+        if !valid_span(e.start, e.end, length) {
+            problems.leggTil("error \(e.code) span \(e.start)..\(e.end) outside \(length)")
+        }
+        if e.start < previous {
+            problems.leggTil("error \(e.code) at \(e.start) after \(previous)")
+        }
+        previous = e.start
+    }
+    let lexed = lex_values(source)
+    var error_spans: [Span] = []
+    for t in lexed.tokens {
+        match t.kind {
+            .feil => error_spans.leggTil(Span(start: t.start, end: t.end))
+            _ => {}
+        }
+    }
+    for p in check_ast(parsed.ast, length, error_spans) {
+        problems.leggTil(p)
+    }
+    problems
+}

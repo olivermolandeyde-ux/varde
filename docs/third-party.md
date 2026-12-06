@@ -7,6 +7,7 @@ Repoet har ingen tredjepartsavhengigheter i bygget: verken kompilatoren, motoren
 
 | Navn | Versjon | Lisens | Brukes til | Hvor |
 |---|---|---|---|---|
+| Unicode-tegnegenskaper (White_Space, Alphabetic, tall) | Unicode 17.0.0, slik Rust 1.99.1 leverer dem | Unicode License v3 (data) | Lexerens tabeller for mellomrom og navn (D107), generert fra Rusts `char`-metoder | `compiler/unicode.varde` |
 | WebAssemblys spec-testkorpus | `main`, hentet 2026-11-15 (38 filer) | Apache-2.0 (`test/`) | Offisielle `.wast`-tester (data, ikke kode) | `tests/spec/` |
 
 Krates som skal inn i Tindr (`varde-rt`, senere `varde-wasm` og `varde-aot`) har ingen avhengigheter.

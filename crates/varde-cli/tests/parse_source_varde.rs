@@ -1546,3 +1546,387 @@ fn parser_is_deterministic_2() {
 fn parser_is_deterministic_3() {
     determinism_part(3);
 }
+
+// ---- V10.3.8: fuzzing (plan v10.3 §10)
+
+/// The corpus sources the mutants start from: every source of the named
+/// corpus up to 4 KiB (each edit lexes the mutant again).
+fn fuzz_sources() -> Vec<File> {
+    named_corpus()
+        .into_iter()
+        .filter(|f| f.source.len() <= 4096)
+        .collect()
+}
+
+/// A driver that makes the mutants of `seeds` with `compiler/fuzz.varde`
+/// and parses each one. It prints the seed and the mutant before parsing
+/// (so a trap leaves them in the log), every problem of plan §10.2, and,
+/// with `dump`, the whole dump to compare with Rust.
+fn fuzz_driver(sources: &[File], seeds: std::ops::Range<usize>, dump: bool) -> String {
+    let mut main = String::from(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    let pieces = fuzz_pieces()\n    let sources = [\n",
+    );
+    for f in sources {
+        main.push_str(&format!(
+            "        {},\n",
+            lex_dump::source_literal(&f.source)
+        ));
+    }
+    main.push_str(&format!(
+        "    ]\n    var seed = {}\n    while seed < {} {{\n",
+        seeds.start, seeds.end
+    ));
+    main.push_str(
+        "        let mutant = fuzz_mutant(sources[seed % sources.antall], seed, pieces)
+        print(\"MUTANT \\(seed) \\(hex(mutant))\")
+        let parsed = parse_source(mutant)
+        for p in parse_problems(mutant, parsed) {
+            print(\"PROBLEM \\(p)\")
+        }
+",
+    );
+    if dump {
+        main.push_str(
+            "        for line in dump_errors(mutant, parsed.errors) {
+            print(line)
+        }
+        for line in dump_ast(parsed.ast) {
+            print(line)
+        }
+",
+        );
+    } else {
+        main.push_str(
+            "        print(\"RESULT \\(parsed.errors.antall) \\(parsed.ast.nodes.antall)\")\n",
+        );
+    }
+    main.push_str("        seed += 1\n    }\n}\n");
+    main
+}
+
+fn unhex(text: &str) -> String {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect();
+    String::from_utf8(bytes).expect("a mutant is UTF-8")
+}
+
+/// The mutants a driver run printed, with the lines that follow each.
+fn mutants(out: &str) -> Vec<(usize, String, Vec<&str>)> {
+    let mut found: Vec<(usize, String, Vec<&str>)> = Vec::new();
+    for line in out.lines() {
+        if let Some(rest) = line.strip_prefix("MUTANT ") {
+            let (seed, hex) = rest.split_once(' ').unwrap_or((rest, ""));
+            found.push((seed.parse().unwrap(), unhex(hex), Vec::new()));
+        } else if let Some(last) = found.last_mut() {
+            last.2.push(line);
+        } else {
+            panic!("output before the first mutant: {line}");
+        }
+    }
+    found
+}
+
+/// Plan §10.1 point 5: the mutants of `seeds` through Varde's
+/// `parse_source` and Rust's `dump_parse`: the whole dumps are equal and
+/// no mutant breaks an invariant.
+fn differential_fuzz(tag: &str, seeds: std::ops::Range<usize>) {
+    let tag = tag.to_string();
+    corpus::big_stack(move || {
+        let sources = fuzz_sources();
+        let main = fuzz_driver(&sources, seeds.clone(), true);
+        let out = varde_driver::run(&tag, &main, FUEL);
+        let found = mutants(&out);
+        assert_eq!(found.len(), seeds.len(), "{tag}: not every mutant ran");
+        let (mut changed, mut with_errors) = (0, 0);
+        for (seed, mutant, lines) in &found {
+            let problems: Vec<&&str> = lines.iter().filter(|l| l.starts_with("PROBLEM ")).collect();
+            assert!(
+                problems.is_empty(),
+                "{tag}: seed {seed} {mutant:?}: {problems:?}"
+            );
+            let expected = ast_dump::dump_parse(mutant);
+            let actual = lines.join("\n") + "\n";
+            if actual != expected {
+                let (a, e): (Vec<&str>, Vec<&str>) =
+                    (actual.lines().collect(), expected.lines().collect());
+                let i = (0..a.len().max(e.len()))
+                    .find(|&i| a.get(i) != e.get(i))
+                    .unwrap();
+                panic!(
+                    "{tag}: seed {seed}, mutant {mutant:?}, line {}\n  Varde: {}\n  Rust:  {}",
+                    i + 1,
+                    a.get(i).unwrap_or(&"<missing>"),
+                    e.get(i).unwrap_or(&"<missing>")
+                );
+            }
+            let source = &sources[seed % sources.len()].source;
+            changed += usize::from(mutant != source);
+            with_errors += usize::from(!expected.starts_with("ERRORS 0\n"));
+        }
+        assert!(
+            changed * 10 >= found.len() * 9,
+            "{tag}: too few mutants differ"
+        );
+        println!(
+            "{tag}: {} mutants of {} sources equal to Rust ({changed} changed, {with_errors} with errors), no invariant broken",
+            found.len(),
+            sources.len()
+        );
+    });
+}
+
+/// A fixed sample of the differential fuzz for `just check` (D98).
+#[test]
+fn parser_differential_fuzz_sample_matches_rust() {
+    differential_fuzz("fuzz_sample", 1..201);
+}
+
+/// Plan §12, V10.3.8: at least 2 000 mutants, 0 differences; 2 400 in
+/// four parts.
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_differential_fuzz_matches_rust_0() {
+    differential_fuzz("fuzz0", 1000..1600);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_differential_fuzz_matches_rust_1() {
+    differential_fuzz("fuzz1", 1600..2200);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_differential_fuzz_matches_rust_2() {
+    differential_fuzz("fuzz2", 2200..2800);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_differential_fuzz_matches_rust_3() {
+    differential_fuzz("fuzz3", 2800..3400);
+}
+
+/// Plan §12, V10.3.8: two runs of the same seeds give the same mutants and
+/// the same results, and no mutant breaks an invariant (§10.2; checked
+/// in Varde, without Rust).
+#[test]
+fn parser_fuzz_is_deterministic_and_keeps_invariants() {
+    corpus::big_stack(|| {
+        let sources = fuzz_sources();
+        let main = fuzz_driver(&sources, 5000..5300, false);
+        let first = varde_driver::run("fuzz_det_a", &main, FUEL);
+        let second = varde_driver::run("fuzz_det_b", &main, FUEL);
+        assert_eq!(first, second, "two runs of the same seeds differ");
+        let found = mutants(&first);
+        assert_eq!(found.len(), 300);
+        for (seed, mutant, lines) in &found {
+            assert!(
+                lines.len() == 1 && lines[0].starts_with("RESULT "),
+                "seed {seed} {mutant:?}: {lines:?}"
+            );
+        }
+        println!("fuzz_det: 300 mutants, the same twice, no invariant broken");
+    });
+}
+
+/// Files nesting each construct `d` levels deep (plan §10.1 point 4).
+fn depth_bombs(d: usize) -> Vec<File> {
+    let interpolation = (0..d).fold("\"x\"".to_string(), |inner, _| format!("\"\\({inner})\""));
+    let cases = [
+        (
+            "paren",
+            format!("const A = {}1{}\n", "(".repeat(d), ")".repeat(d)),
+        ),
+        (
+            "list",
+            format!("const A = {}1{}\n", "[".repeat(d), "]".repeat(d)),
+        ),
+        (
+            "closure",
+            format!("const A = {}1{}\n", "{ ".repeat(d), " }".repeat(d)),
+        ),
+        ("unary", format!("const A = {}1\n", "-".repeat(d))),
+        (
+            "block",
+            format!("fn f() {}{}\n", "{ ".repeat(d), " }".repeat(d)),
+        ),
+        (
+            "if",
+            format!(
+                "fn f() {{\n    {}x{}\n}}\n",
+                "if a { ".repeat(d),
+                " }".repeat(d)
+            ),
+        ),
+        (
+            "type",
+            format!("const A: {}Int{} = 1\n", "[".repeat(d), "]".repeat(d)),
+        ),
+        (
+            "generic",
+            format!("const A: {}Int{} = 1\n", "Box<".repeat(d), ">".repeat(d)),
+        ),
+        (
+            "pattern",
+            format!(
+                "fn f() {{\n    match x {{\n        {}y{} => 1\n    }}\n}}\n",
+                ".a(".repeat(d),
+                ")".repeat(d)
+            ),
+        ),
+        ("interpolation", format!("const A = {interpolation}\n")),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, source)| File {
+            name: format!("depth_{name}_{d}"),
+            source,
+        })
+        .collect()
+}
+
+/// Files with expressions `h` terms high (plan §10.1 point 4).
+fn height_bombs(h: usize) -> Vec<File> {
+    let cases = [
+        ("plus", format!("const A = a{}\n", " + a".repeat(h - 1))),
+        ("member", format!("const A = a{}\n", ".b".repeat(h - 1))),
+        ("call", format!("const A = f{}\n", "()".repeat(h - 1))),
+        ("index", format!("const A = a{}\n", "[0]".repeat(h - 1))),
+        (
+            "else_if",
+            format!("fn f() {{\n    {}{{}}\n}}\n", "if a {} else ".repeat(h - 1)),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, source)| File {
+            name: format!("height_{name}_{h}"),
+            source,
+        })
+        .collect()
+}
+
+/// Plan §12, V10.3.8: nesting at 99, 100 and 101 levels and expressions
+/// 999, 1 000 and 1 001 terms high give Rust's dump in Varde.
+#[test]
+fn parser_depth_and_height_limits_match_rust() {
+    corpus::big_stack(|| {
+        let mut files = Vec::new();
+        for d in [99, 100, 101] {
+            files.extend(depth_bombs(d));
+        }
+        for h in [999, 1000, 1001] {
+            files.extend(height_bombs(h));
+        }
+        check("limits", &files);
+    });
+}
+
+/// Plan §10.1 point 4: the large bombs. Varde must not trap, and the dumps
+/// are Rust's: nesting 10 000 deep, a list of 100 000 elements, one line
+/// of 1 MB, 10 000 errors and chains of 100 000 terms. A failure in any
+/// thread fails the test.
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_survives_bombs() {
+    corpus::big_stack(|| {
+        let mut files = depth_bombs(10_000);
+        files.extend(height_bombs(100_000));
+        files.push(File {
+            name: "list_100000".to_string(),
+            source: format!("const A = [{}]\n", "1, ".repeat(100_000)),
+        });
+        files.push(File {
+            name: "line_1mb".to_string(),
+            source: format!("const A = \"{}\"\n", "x".repeat(1 << 20)),
+        });
+        files.push(File {
+            name: "errors_10000".to_string(),
+            source: "const A = )\n".repeat(10_000),
+        });
+        // One driver per bomb, four at a time: all of them in one engine
+        // instance hold every source and dump at once and run out of
+        // memory (each run checks that it frees everything it made).
+        let mut queue = files;
+        while !queue.is_empty() {
+            let batch: Vec<File> = queue.drain(..queue.len().min(4)).collect();
+            std::thread::scope(|scope| {
+                for f in &batch {
+                    std::thread::Builder::new()
+                        .stack_size(256 * 1024 * 1024)
+                        .spawn_scoped(scope, move || {
+                            check(&format!("bomb_{}", f.name), std::slice::from_ref(f))
+                        })
+                        .expect("thread");
+                }
+            });
+        }
+    });
+}
+
+/// Frames the stack test leaves to the parser: the engine has
+/// `MAX_FRAMES` = 10 000, and the plan's budget is half of them.
+const FRAMES_LEFT: usize = 5_000;
+
+/// The depth bombs at the limit, each parsed under a helper recursion of
+/// `burn` frames, against Rust's dumps.
+fn stack_run(tag: &str, burn: usize) -> std::thread::Result<()> {
+    let tag = tag.to_string();
+    std::panic::catch_unwind(move || {
+        corpus::big_stack(move || {
+            let mut files = depth_bombs(100);
+            files.extend(depth_bombs(101));
+            let mut main = String::from(DRIVER);
+            main.push_str(
+                "\nfn burn(n: Int, src: String) {\n    if n == 0 {\n        sjekk(src)\n    } else {\n        burn(n - 1, src)\n    }\n}\n\nfn main() {\n",
+            );
+            let mut expected = String::new();
+            for (i, f) in files.iter().enumerate() {
+                main.push_str(&format!(
+                    "    print(\"--- {i}\")\n    burn({burn}, {})\n",
+                    lex_dump::source_literal(&f.source)
+                ));
+                expected.push_str(&format!("--- {i}\n"));
+                expected.push_str(&ast_dump::dump_parse(&f.source));
+            }
+            main.push_str("}\n");
+            let actual = varde_driver::run(&tag, &main, FUEL);
+            assert!(actual == expected, "{tag}: the dumps differ from Rust");
+            println!(
+                "{tag}: {} depth bombs equal under {burn} frames",
+                files.len()
+            );
+        })
+    })
+}
+
+/// Plan §10.3: with all but `FRAMES_LEFT` frames used by a helper
+/// recursion, every depth bomb at 100 and 101 levels still parses without
+/// a trap and gives Rust's result. A control run that leaves only 50
+/// frames must trap, which shows that the helper frames are real. The
+/// frames the parser needs are found by bisection and printed.
+#[test]
+fn parser_stack_use_at_max_depth_is_within_budget() {
+    // `main`, `burn`'s first call and `sjekk` take a frame each.
+    let burn = 10_000 - FRAMES_LEFT - 3;
+    assert!(stack_run("stack", burn).is_ok());
+    assert!(
+        stack_run("stack_control", 10_000 - 50).is_err(),
+        "the control run with 50 frames left did not trap"
+    );
+    // The parser's own use: the fewest frames left that still pass.
+    let (mut low, mut high) = (50, FRAMES_LEFT);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if stack_run("stack_probe", 10_000 - middle - 3).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    println!("the depth bombs need {high} frames of the {FRAMES_LEFT} allowed");
+    assert!(high <= FRAMES_LEFT);
+}

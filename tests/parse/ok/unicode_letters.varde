@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: name
+fn main() {
+    let ạnh = 1
+    let ይህ = 2
+    let ไทย = 3
+    let xͅ = ạnh + ይህ + ไทย
+    let n٠² = xͅ
+    print(n٠²)
+}

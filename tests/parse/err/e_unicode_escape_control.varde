@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: unexpected character '\u{1b}'
+// at: 2:13
+fn main() {
+    let a = 
+}

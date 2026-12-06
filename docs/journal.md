@@ -1562,3 +1562,57 @@ Tidene er målt på batteri. Testene i arbeidsområdet tar 88 s; grensen er 240 
 **Mutasjonsprøve:** én linje i den andre arenaen ble endret. Testen meldte avvik i `compiler/lexer.varde` på linje 9904.
 
 **V10.3.7 er ferdig.** Neste er V10.3.8, fuzzing og robusthet.
+
+## V10.3.8 – fuzzing og robusthet
+**Gjort.**
+- **Mutanter i Varde** (`compiler/fuzz.varde`): `fuzz_mutant` gjør 1–3 endringer ved tokengrenser:
+  - avkorting, sletting, duplisering og ombytting av tokens;
+  - innsetting av symboler, nøkkelord i begge modi, `"`, `\`, NUL, emoji, kombinerende tegn, BOM og Unicode-mellomrom.
+  - `parse_problems` sjekker invariantene i §10.2: høyst 51 feil, gyldige spenn, sorterte feil og `check_ast`.
+  - Frøet og mutanten skrives ut før hver parsing.
+- **Testene** (`parse_source_varde.rs`):
+  - `parser_differential_fuzz_matches_rust_0..3`: 2 400 mutanter av 501 kilder (alle under 4 KiB) mot Rust, i `just parser-slow`.
+  - `parser_differential_fuzz_sample_matches_rust`: 200 mutanter, i `just check`.
+  - `parser_fuzz_is_deterministic_and_keeps_invariants`: 300 mutanter, kjørt to ganger.
+  - `parser_depth_and_height_limits_match_rust`: dybde 99/100/101 for ti konstruksjoner og høyde 999/1000/1001 for fem.
+  - `parser_survives_bombs`: dybde 10 000, kjeder på 100 000 ledd, en liste på 100 000 elementer, én linje på 1 MB og 10 000 feil, alle mot Rust. Den ligger i `just parser-slow`.
+  - `parser_stack_use_at_max_depth_is_within_budget`: dybdebombene ved 100 og 101 kjøres under en hjelperekursjon som bruker alle unntatt 5 000 rammer. En kontrollkjøring med 50 ledige rammer stopper. Binærsøk måler parserens behov.
+- **Fire avvik i V10.2-lexeren funnet av fuzzeren og rettet (D107):**
+  - Unicode-mellomrom;
+  - Unicode-bokstaver og -tall i navn (tabeller generert fra Rust, `compiler/unicode.varde`, Unicode 17.0.0);
+  - E0014 bare for U+0300–U+036F, og kontrolltegn skrevet som `\u{..}`;
+  - navnetegn hoppes over etter en tegnfeil.
+  - Åtte nye korpusfiler viser tilfellene. `unicode_tables_are_generated_from_rust` og `unicode_lookup_matches_rust_at_every_boundary` vokter tabellene.
+- **Bombene kjører hver for seg**, fire om gangen. Alle i én motorinstans gikk tom for minne (trap). Hver kjøring sjekker at alt minnet frigjøres.
+
+**Bevis.**
+```text
+fuzz_sample: 200 mutants of 501 sources equal to Rust (198 changed, 189 with errors), no invariant broken
+fuzz0: 600 mutants of 501 sources equal to Rust (592 changed, 568 with errors), no invariant broken
+fuzz1: 600 mutants of 501 sources equal to Rust (597 changed, 567 with errors), no invariant broken
+fuzz2: 600 mutants of 501 sources equal to Rust (596 changed, 575 with errors), no invariant broken
+fuzz3: 600 mutants of 501 sources equal to Rust (594 changed, 580 with errors), no invariant broken
+fuzz_det: 300 mutants, the same twice, no invariant broken
+limits: 45 files equal (69 lines, 53 errors)
+stack: 20 depth bombs equal under 4997 frames
+the depth bombs need 1814 frames of the 5000 allowed
+3196 boundary code points equal
+BOMB depth_*_10000, height_*_100000, list_100000, line_1mb, errors_10000: ok (18 av 18)
+timeout 1200 just check  310.22s user 5.03s system 304% cpu 1:43.60 total
+check exit=0
+timeout 900 cargo test --workspace -q  311.81s user 3.96s system 320% cpu 1:38.66 total
+ws exit=0
+timeout 1800 just parser-slow  2436.59s user 13.87s system 409% cpu 9:58.78 total
+slow exit=0
+```
+Målt på strøm. Grensen for testene i arbeidsområdet er 240 s.
+
+**Dekningsvern (§14):**
+- Siden `3793bd7` (starten av V10.3.6 del 2) er 31 `#[test]` lagt til og 0 fjernet.
+- `cargo test --workspace -- --list` gir nå 618 tester, og `--list --ignored` gir 74.
+- Den eneste endringen i en eldre testfil er tre linjer i `parse_cases.rs` (D106 punkt 4).
+- De første fuzzkjøringene fant avvik (U+2003, U+3000, U+0085 og `§truetrue`). De er rettet i lexeren, ikke i testene.
+
+**Fart (D102 punkt 8):** dybdebombene på 10 000 nivåer tar opptil 120 s i Varde.
+
+**V10.3.8 er ferdig.** Neste er V10.3.9: sluttkontrollen (`just ci`) og rapporten.

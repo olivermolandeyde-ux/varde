@@ -138,8 +138,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.5 | Deklarasjoner, medlemmer og enheter | ferdig |
 | 3.6 | Gjenoppretting etter feil og diagnostikk | ferdig |
 | 3.7 | Full differensialtest mot Rust | ferdig |
-| 3.8 | Fuzzing og robusthet | neste |
-| 3.9 | Port og rapport | |
+| 3.8 | Fuzzing og robusthet | ferdig |
+| 3.9 | Port og rapport | neste |
 
 **Hva kommer etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
 regler»), så V11. Begge først når V10 er ferdig og bevist.

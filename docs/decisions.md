@@ -299,6 +299,24 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D107 – Varde-lexeren bruker Unicode-tabeller generert fra Rust
+Funn (V10.3.8): differensial-fuzzeren fant tre avvik i V10.2-lexeren. Alle gjelder bare tegn utenfor ASCII.
+1. **Mellomrom:** Rust bruker `char::is_whitespace` (Unicode White_Space). Varde kjente bare til 9 av tegnene; U+2003, U+3000, U+0085 og andre ga «unexpected character».
+2. **Navn:** Rust bruker `char::is_alphabetic` og `char::is_alphanumeric`. Varde brukte 14 omtrentlige tegnområder. Bokstaver som `ạ` (U+1EA1), etiopisk og thai ga feil i Varde. Tegn som ikke er bokstaver, for eksempel det greske spørsmålstegnet U+037E, ble godtatt som navn.
+3. **E0014 og E0001:** Rust gir E0014 bare for U+0300–U+036F, og bare når tegnet ikke er en bokstav (U+0345 er en bokstav). Varde ga E0014 for fire andre områder også. Rust skriver kontrolltegn i E0001 som `\u{..}` (`escape_default`); Varde skrev dem rått.
+4. **Etter en tegnfeil:** Rusts `skip_after_error` hopper over navnetegnene som følger rett etter, så `§truetrue` blir ett feiltoken. Varde gjorde det bare for tall og ga et eget navnetoken etterpå. Dette rettes i lexerens hovedløkke for alle feil utenom strenger (som har sin egen regel, D105). Fila `e_unicode_error_then_name` viser tilfellet.
+Alternativer for punkt 1–3: (a) utvide områdene for hånd, (b) generere tabellene fra de samme `char`-metodene som referanselexeren bruker, (c) dokumentere avviket som et kjent hull.
+Valg: **(b)**.
+- `crates/varde-cli/tests/unicode_tables.rs` skriver `compiler/unicode.varde` (Unicode 17.0.0): tre lister med tegnområder og et binærsøk (`unicode_in`).
+- Testen feiler hvis fila ikke er den Rust-verktøykjeden gir. `VARDE_WRITE_UNICODE=1` skriver fila på nytt.
+- Lexeren bruker tabellene bare utenfor ASCII og laster dem ved første tegn som trenger dem.
+- Tabellene er data fra Unicode, ikke kode (se `docs/third-party.md`). Valget gjør at begge lexerne følger samme Unicode-versjon.
+- (a) ville gått i utakt ved neste Unicode-versjon. (c) bryter kravet om lik feilliste.
+Bevis:
+- `unicode_lookup_matches_rust_at_every_boundary`: 3 196 kodepunkter på og ved hver grense.
+- Åtte nye filer i korpuset: `unicode_spaces` og `unicode_letters` i `tests/parse/ok`, og seks `e_unicode_*` i `tests/parse/err`.
+- 2 600 fuzzmutanter er like Rust.
+
 ## D106 – Optimalisert WASM-motor i testene, og omfanget av dekningstestene i V10.3.6
 **1. Motoren optimaliseres også i debug-bygg.** V10-testene kjører kompilatoren skrevet i Varde på vår egen WASM-motor (`varde-wasm`). Under `cargo test` var motoren uoptimalisert, og tolken tok nesten all tiden: én prøve med 1 760 ord til `keyword_hint` brukte 119 s.
 Alternativer: (a) kjøre de tunge testene med `--release`, (b) `opt-level = 3` for `varde-wasm` i dev-profilen, (c) teste færre ord, (d) gjøre `keyword_hint` i Varde raskere først.
@@ -315,7 +333,8 @@ Valg: **(b)**. Ingen test endres, og alle testene i arbeidsområdet får fordele
 - «expected a message name»: `message`/`melding` er bare medlem når et navn følger.
 - «expected 'if'»: `if_expr` har alltid minst én gren.
 Fire fraser i tabellen hører til `.vapi`-leseren og ikke til parseren («a module name», «a handle type name», «a function name», «a type: i32, i64, f64 or a handle»). Planens tall «32 steder og 33 fraser» er derfor erstattet med det testen leser ut av kildeteksten.
-**4. P12-fila.** Den første P12-fila viste ikke regel P12, fordi ingen feil ble kastet på grunn av samme startpunkt. Den har fått nytt innhold, der setningen ved `)` feiler på samme sted som skilletegnfeilen foran og ikke gir en feil til. Den gamle fila beholdes som `e_recover_open_paren_at_close.varde`, så korpuset ikke blir mindre.
+**4. `parse_cases.rs` får én linje.** Planens §14 sier at eksisterende testfiler ikke endres. Men §8.5 krever at filene med `// partial:` også sjekkes av `parse_cases`, og den testen stopper ved ukjente nøkler i hodet. Da ville linjenumrene i `// at:` blitt feil. Nøkkelen `partial` godtas derfor (tre linjer, ingen sjekk er fjernet eller svekket). Alternativet var å legge `// partial:` etter kildeteksten, men da er den ikke en del av hodet.
+**5. P12-fila.** Den første P12-fila viste ikke regel P12, fordi ingen feil ble kastet på grunn av samme startpunkt. Den har fått nytt innhold, der setningen ved `)` feiler på samme sted som skilletegnfeilen foran og ikke gir en feil til. Den gamle fila beholdes som `e_recover_open_paren_at_close.varde`, så korpuset ikke blir mindre.
 
 ## D105 – Varde-lexerens strenger og prefikstall følger Rust nøyaktig
 Funn (V10.3.6): de nye feilfilene viste tre avvik i V10.2-lexeren som korpuset ikke hadde avdekket. (1) `0b2` og `0o9`: Rust sjekker «bokstav rett etter tallet» (E0005) før «ingen sifre etter prefikset» (E0007), og sifre teller som bokstaver; Varde gjorde det motsatt. (2) En interpolasjon over et linjeskift (`"\(1` + linjeskift + `)"`): Rust gir E0013, Varde ingen feil. (3) `"\("` uten avslutning: Rust gir én feil, Varde to. Årsaken til (2) og (3): Rust leser strenger rekursivt (`string` → `interpolation` → `string`), og første feil avbryter hele literalen, etterfulgt av `skip_after_error`. Varde hoppet i stedet over interpolasjonen med egne regler (kommentarer, linjeskift) og fortsatte etter en feil.
@@ -342,6 +361,7 @@ Oliver sa 6. desember 2026 at Varde skal være veldig raskt, og at det skal forb
   5. **Delvis rettet (V10.3.6, unntaket for tidsbudsjettet):** `symbol_at` slår opp på bytene i stedet for å prøve 44 strenger, `//` og `/*` sjekkes på bytene, og nøkkelordtabellene bygges ved første ord i stedet for ved hvert ord. Lexertesten gikk fra 57 til 29 s på strøm. Målingene etterpå er usikre, fordi maskinen gikk på batteri.
   6. **Rettet (V10.3.6, D106):** WASM-motoren er nå optimalisert (`opt-level = 3`) også i debug-bygg. Alle testene i arbeidsområdet gikk fra 264 s (på strøm) til 71 s (på batteri). Tallene i punkt 1–4 er målt med den gamle motoren. De må måles på nytt før fartsarbeidet etter V10.
   7. **`keyword_hint` i Varde lager begge nøkkelordlistene og regner 40 redigeringsavstander med nye lister for hvert ord.** Målt: ca. 5 ms per ord med den optimaliserte motoren (110 446 ord på 8 × 132 s). Mulig retting: tabellene og tegnverdiene til nøkkelordene lages én gang per parser.
+  8. **Dype bomber er svært trege i Varde** (V10.3.8, målt med den optimaliserte motoren). 10 000 nøstede `(`, `[` eller typer tar ca. 115–120 s, og 10 000 blokker, closures, `if` eller mønstre tar ca. 40 s. Rust bruker millisekunder. Parseren stopper ved dybde 100, så tiden går til gjenopprettingen eller lexingen av resten. Det ser kvadratisk ut, og årsaken bør finnes først i fartsarbeidet. Kjeder på 100 000 ledd tar 10–48 s.
 
 ## D101 – Parserfunksjonene utvider `Parser` med `extend`, fil for fil
 Planen (§4.1) deler parseren på flere filer (`parser_core`, `parser_expr`, `parser_item`), mens §4.2 sier at hver Rust-funksjon blir én Varde-funksjon med samme navn på `class Parser`. Varde har ingen delvise klasser.

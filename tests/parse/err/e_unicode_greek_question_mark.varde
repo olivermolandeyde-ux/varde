@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: primary
+// error: unexpected character ';'
+// at: 2:14
+fn main() {
+    let a = b;
+}
