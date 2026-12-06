@@ -2,9 +2,9 @@
 // V10.3.4: the file loop and declarations (plan v10.3 §4.1), ported
 // function by function from `varde_syntax::parser`.
 //
-// V10.3.4 brings `const` forward from V10.3.5 so that whole files of
-// constants go through the real `parse_source` (plan §12). The other
-// declarations are temporary stubs (docs/STUBS.md) until V10.3.5.
+// `const` came first (V10.3.4, plan §12); V10.3.5 adds the other
+// declarations, their members and the units. Formatter marks (`marks`) are
+// not ported (see `parser_expr.varde`).
 
 // What Rust's `file` returns, before the nodes are added (`parse_source`
 // builds the `Ast`).
@@ -164,12 +164,31 @@ extend Parser {
         let attrs = try self.attrs()
         let public = eat("pub")
         var kind: ItemKind
-        if at_fn() || at("struct") || at("class") || at("enum") || at("protocol") || at("extend") {
-            kind = try declaration_not_ported()
+        if at_fn() {
+            kind = .fnItem(try fn_decl(true))
+        } else if eat("struct") {
+            kind = .typeItem(try type_decl(.structKind))
+        } else if eat("class") {
+            kind = .typeItem(try type_decl(.classKind))
+        } else if eat("enum") {
+            kind = .typeItem(try type_decl(.enumKind))
+        } else if eat("protocol") {
+            kind = .protocolItem(try protocol_decl())
+        } else if eat("extend") {
+            let target = try self.ty()
+            let conforms = try self.conforms()
+            let (_, members) = try self.members("data")
+            kind = .extendItem(ExtendDecl(target: target, conforms: conforms, members: members))
         } else if at("const") {
             kind = .constItem(try const_decl())
-        } else if at_unit(["app"]) || at_unit(["component", "komponent"]) || at_unit(["service", "tjeneste"]) || at_unit(["kompilator", "compiler"]) {
-            kind = try declaration_not_ported()
+        } else if at_unit(["app"]) {
+            kind = .appItem(try unit("app"))
+        } else if at_unit(["component", "komponent"]) {
+            kind = .componentItem(try unit("component"))
+        } else if at_unit(["service", "tjeneste"]) {
+            kind = .serviceItem(try unit("service"))
+        } else if at_unit(["kompilator", "compiler"]) {
+            kind = .compilerItem(try unit("compiler"))
         } else {
             let token = peek()
             match token.kind {
@@ -186,6 +205,43 @@ extend Parser {
         return ItemId(node: add_node(span_from(start), .itemNode(item)))
     }
 
+    // The `protocol` branch of Rust's `item`. A failing requirement drops
+    // the whole protocol (P4).
+    fn protocol_decl() throws -> ProtocolDecl {
+        let name = try ident("a protocol name")
+        let generics = try self.generics()
+        let conforms = try self.conforms()
+        try expect("{", "'{' to start the protocol body")
+        var fns: [FnDecl] = []
+        var fn_attrs: [[Attr]] = []
+        while !at("}") {
+            fn_attrs.leggTil(try self.attrs())
+            if !at_fn() {
+                throw ParseFailure.failed(error("expected a function requirement ('fn ...') or '}'"))
+            }
+            fns.leggTil(try fn_decl(false))
+            try sep(false)
+        }
+        bump()
+        return ProtocolDecl(name: name, generics: generics, conforms: conforms, fns: fns, fn_attrs: fn_attrs)
+    }
+
+    // Rust's `Body` is a string here: "data", "enum", "app", "component",
+    // "service" or "compiler".
+    fn unit(body: String) throws -> UnitDecl {
+        bump()
+        let name = try ident("a name")
+        var generics: [GenericParam] = []
+        var params: [Param] = []
+        if body == "component" {
+            generics = try self.generics()
+            try expect("(", "'(' to start the component's parameters")
+            params = try list(")") { try self.param() }
+        }
+        let (_, members) = try self.members(body)
+        return UnitDecl(name: name, generics: generics, params: params, members: members)
+    }
+
     fn const_decl() throws -> ConstDecl {
         bump()
         let name = try ident("a constant name after 'const'")
@@ -198,10 +254,285 @@ extend Parser {
         return ConstDecl(name: name, ty: ty, value: value)
     }
 
-    // Not ported yet (docs/STUBS.md, V10.3.5): `fn`, `struct`, `class`,
-    // `enum`, `protocol`, `extend` and the units. The message is one Rust
-    // never gives, so a test that reaches it cannot pass.
-    fn declaration_not_ported() throws -> ItemKind {
-        throw ParseFailure.failed(error("not ported yet: declaration"))
+    fn fn_decl(body_required: Bool) throws -> FnDecl {
+        var mods = FnMods(is_async: false, is_blocking: false, is_mutating: false, is_static: false, is_comptime: false)
+        while true {
+            var twice = false
+            if at("async") {
+                twice = mods.is_async
+                mods.is_async = true
+            } else if at("blocking") {
+                twice = mods.is_blocking
+                mods.is_blocking = true
+            } else if at("mut") {
+                twice = mods.is_mutating
+                mods.is_mutating = true
+            } else if at("static") {
+                twice = mods.is_static
+                mods.is_static = true
+            } else if at("comptime") {
+                twice = mods.is_comptime
+                mods.is_comptime = true
+            } else {
+                break
+            }
+            if twice {
+                throw ParseFailure.failed(error("this modifier is written twice"))
+            }
+            bump()
+        }
+        try expect("fn", "'fn'")
+        let name = try ident("a function name after 'fn'")
+        return try signature(mods, name, body_required)
+    }
+
+    // Everything after the name: generics, parameters, result and body.
+    fn signature(mods: FnMods, name: Ident, body_required: Bool) throws -> FnDecl {
+        let generics = try self.generics()
+        try expect("(", "'(' after the function name")
+        let params = try list(")") { try self.param() }
+        let is_throwing = eat("throws")
+        var ret: TypeId? = nil
+        if eat("->") {
+            ret = try self.ty()
+        }
+        var body: BlockId? = nil
+        if at("{") {
+            body = try self.block()
+        } else if body_required {
+            throw ParseFailure.failed(error("expected '{' to start the function body"))
+        }
+        return FnDecl(mods: mods, name: name, generics: generics, params: params, is_throwing: is_throwing, ret: ret, body: body)
+    }
+
+    fn param() throws -> Param {
+        let name = try ident("a parameter name")
+        try expect(":", "':' and a type after the parameter name")
+        let ty = try self.ty()
+        var default: ExprId? = nil
+        if eat("=") {
+            default = try self.expr()
+        }
+        return Param(name: name, ty: ty, default: default)
+    }
+
+    fn generics() throws -> [GenericParam] {
+        if !eat("<") {
+            return []
+        }
+        if at(">") {
+            throw ParseFailure.failed(error("expected a type parameter name between '<' and '>'"))
+        }
+        return try list(">") { try self.generic_param() }
+    }
+
+    // The closure Rust's `generics` gives `list`.
+    fn generic_param() throws -> GenericParam {
+        let name = try ident("a type parameter name")
+        var bounds: [TypeId] = []
+        if eat(":") {
+            bounds.leggTil(try self.ty())
+            while eat("&") {
+                bounds.leggTil(try self.ty())
+            }
+        }
+        return GenericParam(name: name, bounds: bounds)
+    }
+
+    fn conforms() throws -> [TypeId] {
+        var types: [TypeId] = []
+        if eat(":") {
+            types.leggTil(try self.ty())
+            while eat(",") {
+                types.leggTil(try self.ty())
+            }
+        }
+        return types
+    }
+
+    fn type_decl(kind: TypeKind) throws -> TypeDecl {
+        let name = try ident("a type name")
+        let generics = try self.generics()
+        let conforms = try self.conforms()
+        var body = "data"
+        match kind {
+            .enumKind => {
+                body = "enum"
+            }
+            _ => {}
+        }
+        let (cases, members) = try self.members(body)
+        return TypeDecl(kind: kind, name: name, generics: generics, conforms: conforms, cases: cases, members: members)
+    }
+
+    // A body in braces. A failed member is dropped with its nodes (P2),
+    // except enum cases already finished on its line (P8): their nodes are
+    // committed. The commit point and the cases are restored when the body
+    // ends, so a declaration dropped by P1 takes its cases with it (D104).
+    fn members(body: String) throws -> ([Case], [Member]) {
+        try expect("{", "'{' to start the body")
+        let outer_cases = self.cases
+        let outer_commit = self.commit_mark
+        self.cases = []
+        defer {
+            self.cases = outer_cases
+            self.commit_mark = outer_commit
+        }
+        return try with(Ctx.block()) { try self.members_body(body) }
+    }
+
+    // The body of Rust's `with` closure in `members`.
+    fn members_body(body: String) throws -> ([Case], [Member]) {
+        var members: [Member] = []
+        while !at("}") {
+            if at_eof() {
+                throw ParseFailure.failed(error("expected a member (let, var, fn, const, ...) or '}'"))
+            }
+            let from = pos
+            let mark = self.mark()
+            var failed = false
+            do {
+                if let m = try member(body) {
+                    members.leggTil(m)
+                }
+            } catch .failed(d) {
+                record(d)
+                rollback(mark)
+                skip_statement(from)
+                failed = true
+            } catch {
+                failed = true
+            }
+            if failed {
+                continue
+            }
+            do {
+                try sep(false)
+            } catch .failed(d) {
+                let hint = is_keyword_hint(d)
+                record(d)
+                if hint {
+                    skip_statement(pos)
+                }
+            } catch {}
+        }
+        bump()
+        return (self.cases, members)
+    }
+
+    // One member, or one line of enum cases (which go into `cases`).
+    fn member(body: String) throws -> Member? {
+        let attrs = try self.attrs()
+        let public = eat("pub")
+        var next_ident = false
+        match peek_at(1).kind {
+            .navn(_) => {
+                next_ident = true
+            }
+            _ => {}
+        }
+        let app_or_service = body == "app" || body == "service"
+        var kind: MemberKind
+        if at_fn() {
+            kind = .fnMember(try fn_decl(true))
+        } else if at("let") || at("var") || at("weak") {
+            kind = .fieldMember(try field())
+        } else if at("const") {
+            kind = .constMember(try const_decl())
+        } else if app_or_service && at_word("uses") && next_ident {
+            bump()
+            let name = try ident("a name")
+            try expect(":", "':' and a handle type after the name")
+            kind = .usesMember(name: name, ty: try self.ty())
+        } else if (body == "app" || body == "component") && (at_word("vis") || at_word("view")) && is_sym(peek_at(1), "{") {
+            bump()
+            kind = .viewMember(body: try self.block())
+        } else if body == "service" && (at_word("melding") || at_word("message")) && next_ident {
+            bump()
+            let name = try ident("a message name")
+            let mods = FnMods(is_async: false, is_blocking: false, is_mutating: false, is_static: false, is_comptime: false)
+            kind = .messageMember(try signature(mods, name, true))
+        } else if body == "service" && at_word("restart") {
+            bump()
+            kind = .restartMember(policy: try self.expr())
+        } else if body == "enum" && at_ident() && attrs.antall == 0 && !public {
+            try case_line()
+            return nil
+        } else {
+            let token = peek()
+            match token.kind {
+                .navn(word) => {
+                    if let hint = keyword_hint(word, Span(start: token.start, end: token.end)) {
+                        throw ParseFailure.failed(hint)
+                    }
+                }
+                _ => {}
+            }
+            throw ParseFailure.failed(error("expected a member (let, var, fn, const, ...) or '}'"))
+        }
+        return Member(attrs: attrs, public: public, kind: kind)
+    }
+
+    // The field branch of Rust's `member`.
+    fn field() throws -> Field {
+        let is_weak = eat("weak")
+        let mutable = at("var")
+        if !eat("var") && !eat("let") {
+            throw ParseFailure.failed(error("expected 'var' or 'let' after 'weak'"))
+        }
+        let name = try ident("a field name")
+        try missing_colon(name.span.end)
+        var ty: TypeId? = nil
+        if eat(":") {
+            ty = try self.ty()
+        }
+        var init: ExprId? = nil
+        if eat("=") {
+            init = try self.expr()
+        }
+        return Field(is_weak: is_weak, mutable: mutable, name: name, ty: ty, init: init)
+    }
+
+    // The enum-case branch of Rust's `member`: one line of cases. Each
+    // finished case is committed (P8).
+    fn case_line() throws {
+        if at_word("case") {
+            match peek_at(1).kind {
+                .navn(_) => {
+                    let token = peek()
+                    var d = error_at(Span(start: token.start, end: token.end), "enum cases are written without 'case'")
+                    d.suggestion = Suggestion(start: token.start, end: peek_at(1).start, replacement: "")
+                    throw ParseFailure.failed(d)
+                }
+                _ => {}
+            }
+        }
+        while true {
+            let name = try ident("a case name")
+            var fields: [CaseField] = []
+            if at("(") && !peek().space_before {
+                bump()
+                fields = try list(")") { try self.case_field() }
+            }
+            self.cases.leggTil(Case(name: name, fields: fields))
+            commit()
+            if !eat(",") {
+                return
+            }
+        }
+    }
+
+    // The closure Rust's `member` gives `list` for a case's fields.
+    fn case_field() throws -> CaseField {
+        var named = false
+        if at_ident() && is_sym(peek_at(1), ":") {
+            named = true
+        }
+        var name: Ident? = nil
+        if named {
+            name = try ident("a name")
+            bump()
+        }
+        return CaseField(name: name, ty: try self.ty())
     }
 }

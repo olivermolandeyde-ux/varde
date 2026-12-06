@@ -23,7 +23,6 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `Camera`, `Microphone`, `VideoStream` og `AudioStream` har typer og står i kontrakten (`api/media.vapi`), men ingen metode er koblet til | `std/`, `varde-ir` | V6 (media) |
 | Generiske protokoller (`Sequence<Element>`) sjekkes ikke for krav; `for` virker bare over lister, ordbøker, strenger og områder | `varde-types` | V5 |
 | `comptime` sjekkes for renhet bare for `print` og `spawn`; selve kjøringen ved kompilering finnes ikke | `varde-types` | V4 |
-| Varde-parseren (`compiler/parser_item.varde`) leser bare `import` og `const`. De andre deklarasjonene (`fn`, `struct`, `class`, `enum`, `protocol`, `extend`, `app`, `component`, `service`, `kompilator`) gir feilen «not ported yet: declaration», og deklarasjonen hoppes over (P1). Testene bruker derfor bare filer med `const` | `compiler/parser_item.varde` (`declaration_not_ported`) | V10.3.5 |
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
 | En oppgave som ikke lenger er referert, blir frigitt uten at `defer` kjører; avbrytelse (`Avbrutt` ved neste `await`) mangler (D35) | `varde-ir/src/lower_async.rs` | V6 |
 

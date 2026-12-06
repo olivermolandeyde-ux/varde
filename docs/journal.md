@@ -1403,3 +1403,53 @@ check exit=0
 Testbinærene i `just check` bruker 217 s (grensen er 240 s). Sju nye tester (tre ignorert i `just check`), ingen fjernet.
 
 **V10.3.4 er ferdig.** Alle akseptansetestene i planens §12 er grønne. Neste er V10.3.5: de andre deklarasjonene erstatter stubben i `parser_item.varde`.
+
+## V10.3.5 – deklarasjoner, medlemmer og enheter; V10.3.5 ferdig
+**Hvorfor.** Med deklarasjonene kan Varde-parseren lese hele programmer: funksjoner, typer, protokoller, utvidelser og enhetene `app`, `component`, `service` og `kompilator`. Det er siste del av grammatikken.
+
+**Gjort.**
+- `compiler/parser_item.varde`: Rusts `item` (hele), `unit`, `fn_decl`, `signature`, `param`, `generics`, `conforms`, `type_decl`, `members` og `member` (`parser.rs` 682–1042), portert én-til-én. Lukkingene Rust gir `list` og `with`, er egne metoder (`generic_param`, `case_field`, `members_body`; D101). Rusts `Body` er en streng. Protokollgrenen i `item` er metoden `protocol_decl`, og felt- og casegrenene i `member` er `field` og `case_line`. Stubben fra del 6 og raden i `docs/STUBS.md` er borte.
+- D104: commit-punktet for enum-caser (P8) gjelder bare inne i kroppen. `members` setter `commit_mark` og `cases` tilbake når kroppen er ferdig, så en enum som droppes etter P1, ikke etterlater foreldreløse noder. Rusts `&mut Vec<Case>` er feltet `cases` på `Parser`.
+- `parse_source_varde.rs`:
+  - `parse_declaration_files_match_rust` (i `just check`): 64 håndskrevne filer med alle deklarasjoner, medlemmer og enheter, alle feilene deres og gjenopprettingen (P2, P4, P5, P6, P8, D104), på norsk og engelsk.
+  - `declaration_files_cover_the_parser`: filene dekker alle 57 trekk i skjemaet utenfor kroppsgrammatikken og hver feilmelding fra deklarasjonsfunksjonene. To meldinger kan ikke nås, fordi Rust sjekker at neste token er et navn før kallet: «expected a name» og «expected a message name». Det står i testen.
+  - `parse_ok_corpus_matches_rust_0..7` (akseptanse, i `just parser-slow`): hele ok-korpuset, 228 filer og 11 123 linjer, i åtte like store deler. Det omfatter ok-filene, eksemplene, kjøreprogrammene, spec-blokkene, `std/`, malen, stage0-probene og alle `compiler/*.varde`, også parserfilene selv. Treet er likt, det er ingen feil, og det er ingen brudd på invariantene. De syntetiske lexertilfellene med feil står utenfor; de hører til feilkorpuset i 3.6.
+  - `parse_ok_corpus_sample_matches_rust` (i `just check`): den minste filen i hver gruppe og den minste norske (D98). `ok_corpus_has_every_group` sjekker at korpuset har hver gruppe, parserfilene og norsk modus, og at delene dekker korpuset én gang.
+
+**Bruddsjekker.** 24 bevisste feil i deklarasjonene:
+- 21 ble fanget i første runde.
+- To trengte tre ledd i stedet for to: `T: A & B & C` og `: P, Q, R`.
+- Den siste (hoppet etter et nøkkelordhint i `members`) trengte et hint på riktig sted.
+- **Retting av del 6:** Rusts `sep` gir hintet for ordet *før* skilletegnet (`retrun x`), ikke for ordet etter. P5-tilfellene i del 6 (`const A = 1 retrun 2`) hadde derfor aldri et hint, og bruddet F2 er *ikke* ekvivalent, slik journalen for del 6 sier. Med `const A = retrun 2 3`, `import retrun a` og tilsvarende i kropper fanges både F2 og det nye bruddet. Hoppet i setningsløkka (del 5) ble prøvd på nytt og fanges av `hvis a { }`.
+- Bruddet fra del 6 som måtte vente (enhetene i `at_item_start`), fanges nå.
+
+Filene ble tilbakestilt og sjekket med `cmp` etter hver runde.
+
+**Bevis.**
+```text
+declaration files cover 57 of 57 declaration features
+body corpus covers 114 of 114 body features
+ok corpus: 228 files, 11123 lines
+decls: 64 files equal (353 lines, 136 errors)
+files: 53 files equal (231 lines, 152 errors)
+ok_sample: 9 files equal (261 lines, 0 errors)
+body_sample: 6 files equal (198 lines, 60 errors)
+float_overflow: 2 files equal (2 lines, 2 errors)
+ok0: 20 files equal (1400 lines, 0 errors)
+ok1: 24 files equal (1396 lines, 0 errors)
+ok2: 30 files equal (1389 lines, 0 errors)
+ok3: 31 files equal (1388 lines, 0 errors)
+ok4: 30 files equal (1386 lines, 0 errors)
+ok5: 31 files equal (1388 lines, 0 errors)
+ok6: 31 files equal (1388 lines, 0 errors)
+ok7: 31 files equal (1388 lines, 0 errors)
+timeout 900 just check  666.86s user 3.32s system 300% cpu 3:43.38 total
+check exit=0
+timeout 400 cargo test --workspace -q  691.63s user 2.94s system 307% cpu 3:45.75 total
+ws exit=0
+timeout 1800 just parser-slow  2526.55s user 3.26s system 569% cpu 7:24.06 total
+slow exit=0
+```
+Testbinærene i `just check` bruker 226 s (grensen er 240 s). Tolv nye tester (åtte ignorert i `just check`), ingen fjernet.
+
+**V10.3.5 er ferdig.** Varde-parseren leser hele ok-korpuset, også seg selv, likt Rust. Neste er V10.3.6: hele feilkorpuset.

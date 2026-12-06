@@ -187,6 +187,18 @@ fn written_files() -> Vec<File> {
         ("p5_sep", "const A = 1 const B = 2\n".into()),
         ("p5_hint", "const A = 1 retrun 2\nconst B = 3\n".into()),
         (
+            "p5_hint_before",
+            "const A = retrun 2 3\nconst B = 3\n".into(),
+        ),
+        (
+            "p5_norwegian_hint_before",
+            "const A = hvis 2 3\nconst B = 3\n".into(),
+        ),
+        (
+            "import_hint_before",
+            "import retrun a\nconst B = 3\n".into(),
+        ),
+        (
             "p5_norwegian_hint",
             "const A = 1 hvis 2\nconst B = 3\n".into(),
         ),
@@ -253,6 +265,488 @@ fn written_files() -> Vec<File> {
             source,
         })
         .collect()
+}
+
+/// Declarations written by hand (V10.3.5): every branch of `item`,
+/// `unit`, `fn_decl`, `signature`, `param`, `generics`, `conforms`,
+/// `type_decl`, `members` and `member`, every error they give, and the
+/// recovery inside a body (P2, P4, P5, P8, D104).
+fn decl_files() -> Vec<File> {
+    let texts: Vec<(&str, &str)> = vec![
+        ("fn_plain", "fn f() {}\n"),
+        (
+            "fn_full",
+            "pub async fn f<T: A & B, U>(a: Int, b: T = 1) throws -> [T] {\n    return a\n}\n",
+        ),
+        (
+            "fn_mods",
+            "static mut blocking comptime fn f() {}\nasync fn g() {}\n",
+        ),
+        ("fn_mod_twice", "async async fn f() {}\nfn g() {}\n"),
+        ("fn_mod_no_fn", "static f() {}\nfn g() {}\n"),
+        ("fn_no_name", "fn () {}\nfn g() {}\n"),
+        ("fn_no_paren", "fn f {}\nfn g() {}\n"),
+        ("fn_no_body", "fn f()\nfn g() {}\n"),
+        ("fn_ret_no_type", "fn f() -> {}\n"),
+        ("fn_empty_generics", "fn f<>() {}\nfn g() {}\n"),
+        (
+            "fn_generic_errors",
+            "fn f<1>() {}\nfn g<T:>() {}\nfn h<T, U() {}\n",
+        ),
+        (
+            "fn_param_errors",
+            "fn f(a) {}\nfn g(a Int) {}\nfn h(a: Int = ) {}\nfn i(1) {}\n",
+        ),
+        (
+            "fn_params_newlines",
+            "fn f(\n    a: Int,\n    b: Int,\n) {}\n",
+        ),
+        (
+            "fn_body_errors",
+            "fn f() {\n    let = 1\n    g()\n}\nfn h() {\n",
+        ),
+        ("fn_attrs", "@inline\n@test(\"a\")\nfn f() {}\n"),
+        (
+            "struct_full",
+            "pub struct P<T>: Equatable, Hashable {\n    let x: Int\n    var y: T = 0\n    weak var w: P?\n    const C = 1\n    pub static fn make() -> P { P(x: 1, y: 2) }\n    @inline mut fn m() {}\n}\n",
+        ),
+        (
+            "class_full",
+            "class C: Base {\n    var a = [1, 2]\n    init_like fn f() {}\n}\n",
+        ),
+        (
+            "struct_errors",
+            "struct {\n}\nstruct S\nstruct T: {\n}\nstruct U {\n",
+        ),
+        (
+            "member_errors",
+            "struct S {\n    let = 1\n    var x\n    let y Int\n    weak let\n    weak fn f() {}\n    retrun 1\n    1 + 2\n    let z: Int\n}\n",
+        ),
+        (
+            "member_sep",
+            "struct S {\n    let a: Int let b: Int\n    let c: Int retrun\n    let d: Int\n}\n",
+        ),
+        (
+            "member_brackets",
+            "struct S {\n    let a = f(1,\n        2) +\n    let b = 2\n}\n",
+        ),
+        ("member_semicolons", "struct S { let a = 1; let b = 2 }\n"),
+        ("member_eof", "struct S {\n    let a = 1\n"),
+        (
+            "enum_full",
+            "enum E: Error {\n    a, b\n    c(Int, String)\n    d(x: Int, y: [String])\n    e\n    fn f() -> Int { 1 }\n}\n",
+        ),
+        ("enum_case_word", "enum E {\n    case a\n    b\n}\n"),
+        ("enum_case_alone", "enum E {\n    case\n    case(Int)\n}\n"),
+        ("enum_p8", "enum E {\n    a(Int), b(\n    c\n}\n"),
+        (
+            "enum_p8_tail",
+            "enum E {\n    a(Int), b(String), 1\n    c\n}\n",
+        ),
+        ("enum_d104_eof", "enum E {\n    a(Int), b(\n"),
+        (
+            "enum_d104_eof_then",
+            "enum E {\n    a(Int), b(\nfn f() {}\n",
+        ),
+        ("enum_space_paren", "enum E {\n    a (Int)\n}\n"),
+        ("enum_pub_case", "enum E {\n    pub a\n    @x b\n}\n"),
+        (
+            "enum_generic",
+            "enum Res<T, E: Error> {\n    ok(T)\n    err(E)\n}\n",
+        ),
+        (
+            "protocol_full",
+            "protocol P<T>: Q, R {\n    fn a()\n    @x mut fn b(x: Int) -> T\n    static fn c() throws; async fn d() {}\n}\n",
+        ),
+        (
+            "protocol_errors",
+            "protocol P {\n    let x: Int\n}\nprotocol Q {\n    fn a() fn b()\n}\nprotocol {\n}\nprotocol R\nfn f() {}\n",
+        ),
+        ("protocol_eof", "protocol P {\n    fn a()\n"),
+        (
+            "extend_full",
+            "extend [Int]: P {\n    fn sum() -> Int { 0 }\n}\nextend Map<String, Int> {\n}\n",
+        ),
+        (
+            "extend_errors",
+            "extend {\n}\nextend Int: {\n}\nextend Int\nfn f() {}\n",
+        ),
+        (
+            "app_full",
+            "app Teller {\n    @tilstand var antall = 0\n    uses fil: FileHandle\n    vis {\n        Kolonne(avstand: .m) {\n            Tekst(\"Trykk: \\(antall)\")\n            Knapp(\"Øk\") { antall += 1 }\n        }\n    }\n    fn f() {}\n}\n",
+        ),
+        (
+            "app_view_word",
+            "app A {\n    view {\n        Tekst(\"a\")\n    }\n    view\n    uses\n    uses x\n    restart 1\n}\n",
+        ),
+        (
+            "component_full",
+            "component Kort<T>(tittel: String, verdi: T = 0) {\n    vis {\n        Tekst(tittel)\n    }\n}\n",
+        ),
+        (
+            "component_errors",
+            "component K {\n}\ncomponent L(a) {\n}\ncomponent M<>() {\n}\nfn f() {}\n",
+        ),
+        (
+            "service_full",
+            "service Logg {\n    uses nett: Net\n    var n = 0\n    message skriv(tekst: String) throws -> Int {\n        n += 1\n        return n\n    }\n    restart .always\n}\n",
+        ),
+        (
+            "service_errors",
+            "service S {\n    message (x: Int) {}\n    message m(x: Int)\n    restart\n    vis { }\n}\n",
+        ),
+        (
+            "compiler_unit",
+            "compiler K {\n    fn f() {}\n}\nkompilator L {\n}\n",
+        ),
+        (
+            "unit_words_as_names",
+            "fn app() {}\nfn f() {\n    let service = 1\n    app = 2\n}\n",
+        ),
+        ("unit_no_name", "app {\n}\nservice\nfn f() {}\n"),
+        (
+            "mistyped_decls",
+            "fucn f() {}\nstrcut S {}\nenmu E {}\nprotcol P {}\nextedn E {}\nfn g() {}\n",
+        ),
+        (
+            "p1_after_unit",
+            "fn f() {\n    let a = )\n}\napp A {\n}\nconst B = 2\n",
+        ),
+        ("p6_fn", "fn f() {\n    let a = 1\nfn g() {}\n"),
+        ("p6_struct", "fn f() {\n    if a {\nstruct S {}\n"),
+        (
+            "skip_to_unit",
+            "const A = )\napp X {\n}\nconst B = )\nservice Y {\n}\nconst C = )\ncomponent Z() {\n}\n",
+        ),
+        (
+            "skip_to_mods",
+            "const A = )\nasync fn f() {}\nconst B = )\nstatic fn g() {}\n",
+        ),
+        (
+            "norwegian_decls",
+            "#språk norsk\nfunksjon f(a: Int) -> Int {\n    returner a\n}\nstruktur S {\n    la x: Int\n}\nkomponent K(t: String) {\n    vis {\n        Tekst(t)\n    }\n}\ntjeneste T {\n    melding m() {}\n}\n",
+        ),
+        (
+            "norwegian_english_decl",
+            "#språk norsk\nfn f() {}\nstruct S {}\n",
+        ),
+        ("nested_fn_in_body", "fn f() {\n    fn g() {}\n}\n"),
+        (
+            "deep_members",
+            "struct S {\n    fn f() {\n        match x {\n            .a(let b) => { if b { [1: 2] } }\n            _ => {}\n        }\n    }\n}\n",
+        ),
+        (
+            "member_at_mistyped",
+            "struct S {\n    lte x = 1\n    fnn f() {}\n    let y = 2\n}\n",
+        ),
+        (
+            "import_name_errors",
+            "import a.1\nimport b as 1\n@1\nconst A = 1\n",
+        ),
+        ("three_bounds", "struct S<T: A & B & C>: P, Q, R {\n}\n"),
+        ("enum_sep_hint", "enum E {\n    retrun a\n    b\n}\n"),
+        (
+            "member_sep_hint",
+            "struct S {\n    let a = retrun x y\n    let b = 1\n}\n",
+        ),
+        (
+            "member_sep_norwegian_hint",
+            "struct S {\n    let a = hvis x y\n    let b = 1\n}\n",
+        ),
+        ("too_many_member_errors", ""),
+    ];
+    let mut files: Vec<File> = texts
+        .into_iter()
+        .map(|(name, source)| File {
+            name: name.to_string(),
+            source: source.to_string(),
+        })
+        .collect();
+    let many: String = (0..60).map(|i| format!("    let x{i} = )\n")).collect();
+    files.last_mut().unwrap().source = format!("struct S {{\n{many}}}\nfn f() {{}}\n");
+    files
+}
+
+/// Declarations written by hand: every declaration, member and unit, with
+/// errors and recovery (V10.3.5).
+#[test]
+fn parse_declaration_files_match_rust() {
+    corpus::big_stack(|| check("decls", &decl_files()));
+}
+
+/// The hand-written declaration files alone reach every feature of the
+/// schema outside the body grammar (items, members, units, functions,
+/// fields, cases, imports, the file's mode) and every error message of the
+/// declaration functions, as Rust's reference dumper records them.
+///
+/// Two messages cannot be reached and are left out: "expected a name"
+/// (`unit`, `uses` and a named case field are only entered when the next
+/// token is a name) and "expected a message name" (likewise for
+/// `message`).
+#[test]
+fn declaration_files_cover_the_parser() {
+    corpus::big_stack(|| {
+        let mut files = decl_files();
+        files.extend(written_files());
+        let mut seen = BTreeSet::new();
+        let mut dumps = String::new();
+        for f in &files {
+            let (file, _) = varde_syntax::parse_all(&f.source);
+            seen.extend(ast_dump::features(&file));
+            dumps.push_str(&ast_dump::dump_parse(&f.source));
+        }
+        let body = [
+            "ExprKind::",
+            "PatternKind::",
+            "TypeExpr::",
+            "Stmt::",
+            "UnOp::",
+            "BinOp::",
+            "AssignOp::",
+            "Cond::",
+            "StrPart::",
+            "Block.",
+            "Arm.",
+            "Catch.",
+            "PatArg.",
+            "Arg.",
+            "Closure.",
+            "ClosureParam.",
+            "ElseIf.",
+        ];
+        let wanted: Vec<String> =
+            ast_dump::ast_universe(include_str!("../../varde-syntax/src/ast.rs"))
+                .into_iter()
+                .filter(|f| !body.iter().any(|p| f.starts_with(p)))
+                .collect();
+        let missing: Vec<&String> = wanted.iter().filter(|f| !seen.contains(*f)).collect();
+        println!(
+            "declaration files cover {} of {} declaration features",
+            wanted.len() - missing.len(),
+            wanted.len()
+        );
+        assert!(
+            missing.is_empty(),
+            "declaration features without a case: {missing:?}"
+        );
+        let messages = [
+            "this modifier is written twice",
+            "expected 'fn'",
+            "expected a function name after 'fn'",
+            "expected '(' after the function name",
+            "expected '{' to start the function body",
+            "expected a parameter name",
+            "expected ':' and a type after the parameter name",
+            "expected a type parameter name between '<' and '>'",
+            "expected a type parameter name",
+            "expected a protocol name",
+            "expected '{' to start the protocol body",
+            "expected a function requirement ('fn ...') or '}'",
+            "expected '(' to start the component's parameters",
+            "expected a type name",
+            "expected '{' to start the body",
+            "expected a member (let, var, fn, const, ...) or '}'",
+            "expected 'var' or 'let' after 'weak'",
+            "expected a field name",
+            "expected ':' between the name and its type",
+            "expected ':' and a handle type after the name",
+            "enum cases are written without 'case'",
+            "expected a case name",
+            "expected a declaration: fn, struct, class, enum, protocol, extend, const, app, component, service or kompilator",
+            "expected a module name after 'import'",
+            "expected a name after '.'",
+            "expected a name after 'as'",
+            "expected an attribute name after '@'",
+            "expected a constant name after 'const'",
+            "expected '=' and a value; a constant must have a value",
+        ];
+        let absent: Vec<&&str> = messages
+            .iter()
+            .filter(|m| !dumps.contains(&format!("en=\"{}\"", m.replace('"', "\\\""))))
+            .collect();
+        assert!(
+            absent.is_empty(),
+            "declaration errors without a case: {absent:?}"
+        );
+    });
+}
+
+/// Number of parallel parts of the ok corpus.
+const OK_PARTS: usize = 8;
+
+/// Plan §12, V10.3.5: every source that must parse without errors: the ok
+/// files, the examples, the run programs, the synthetic cases without
+/// errors, the spec blocks, `std/`, the template, the stage0 probes and
+/// `compiler/*.varde` (the parser files included). Rust must find no
+/// error in any of them except the synthetic lexer cases, which are left
+/// out when they have errors.
+fn ok_corpus() -> Vec<File> {
+    let mut out = Vec::new();
+    let mut unexpected = Vec::new();
+    for s in corpus::full() {
+        if s.group == "tests/parse/err" {
+            continue;
+        }
+        let (_, errors) = varde_syntax::parse_all(&s.text);
+        if !errors.is_empty() {
+            if s.group != "synthetic" {
+                unexpected.push(s.name.clone());
+            }
+            continue;
+        }
+        out.push(File {
+            name: s.name,
+            source: s.text,
+        });
+    }
+    assert!(
+        unexpected.is_empty(),
+        "ok sources with Rust errors: {unexpected:?}"
+    );
+    out
+}
+
+/// Part `k` of the ok corpus: the files dealt largest first to the part
+/// with the fewest lines so far, so the parts take about the same time.
+fn ok_part(k: usize) -> Vec<File> {
+    let mut files = ok_corpus();
+    files.sort_by(|a, b| {
+        b.source
+            .lines()
+            .count()
+            .cmp(&a.source.lines().count())
+            .then(a.name.cmp(&b.name))
+    });
+    let mut load = [0usize; OK_PARTS];
+    let mut parts: Vec<Vec<File>> = (0..OK_PARTS).map(|_| Vec::new()).collect();
+    for f in files {
+        let i = (0..OK_PARTS).min_by_key(|&i| (load[i], i)).unwrap();
+        load[i] += f.source.lines().count() + 1;
+        parts[i].push(f);
+    }
+    parts.swap_remove(k)
+}
+
+fn ok_corpus_part(k: usize) {
+    corpus::big_stack(move || {
+        let files = ok_part(k);
+        check(&format!("ok{k}"), &files);
+    });
+}
+
+/// The ok corpus: both modes, every group, and the parser's own files.
+#[test]
+fn ok_corpus_has_every_group() {
+    let files = ok_corpus();
+    let lines: usize = files.iter().map(|f| f.source.lines().count()).sum();
+    for prefix in [
+        "examples/",
+        "tests/parse/ok/",
+        "tests/run/",
+        "spec/",
+        "compiler/",
+        "std/",
+        "templates/app/",
+        "tests/stage0/",
+    ] {
+        assert!(
+            files.iter().any(|f| f.name.starts_with(prefix)),
+            "no {prefix} file"
+        );
+    }
+    for name in [
+        "compiler/parser_core.varde",
+        "compiler/parser_expr.varde",
+        "compiler/parser_item.varde",
+        "compiler/parse.varde",
+    ] {
+        assert!(files.iter().any(|f| f.name == name), "{name} is missing");
+    }
+    assert!(files.iter().any(|f| f.source.contains("#språk norsk")));
+    let total: usize = (0..OK_PARTS).map(|k| ok_part(k).len()).sum();
+    assert_eq!(total, files.len(), "the parts cover the corpus once");
+    println!("ok corpus: {} files, {lines} lines", files.len());
+}
+
+/// A fixed sample of the ok corpus for `just check` (D98): the smallest
+/// file of each group, and the smallest Norwegian file.
+#[test]
+fn parse_ok_corpus_sample_matches_rust() {
+    corpus::big_stack(|| {
+        let files = ok_corpus();
+        let mut sample: Vec<File> = Vec::new();
+        let group = |name: &str| {
+            name.rsplit_once('/')
+                .map_or(String::new(), |(g, _)| g.to_string())
+        };
+        let mut groups: Vec<String> = files.iter().map(|f| group(&f.name)).collect();
+        groups.sort();
+        groups.dedup();
+        let smallest = |keep: &dyn Fn(&File) -> bool| {
+            files
+                .iter()
+                .filter(|f| keep(f))
+                .min_by_key(|f| (f.source.len(), f.name.clone()))
+                .map(|f| File {
+                    name: f.name.clone(),
+                    source: f.source.clone(),
+                })
+        };
+        for g in &groups {
+            sample.extend(smallest(&|f: &File| &group(&f.name) == g));
+        }
+        sample.extend(smallest(&|f: &File| f.source.contains("#språk norsk")));
+        check("ok_sample", &sample);
+    });
+}
+
+/// Plan §12, V10.3.5 (part 0 of `OK_PARTS`).
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_0() {
+    ok_corpus_part(0);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_1() {
+    ok_corpus_part(1);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_2() {
+    ok_corpus_part(2);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_3() {
+    ok_corpus_part(3);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_4() {
+    ok_corpus_part(4);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_5() {
+    ok_corpus_part(5);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_6() {
+    ok_corpus_part(6);
+}
+
+#[test]
+#[ignore = "large volume: run by `just parser-slow` (in `just ci`)"]
+fn parse_ok_corpus_matches_rust_7() {
+    ok_corpus_part(7);
 }
 
 /// The body corpus of plan §12: every hand-written type, expression and

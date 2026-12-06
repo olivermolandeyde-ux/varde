@@ -299,6 +299,12 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D104 – Commit-punktet for enum-caser gjelder bare inne i kroppen
+Funn (V10.3.5): planen (§5.6) sier at nodene til en enum-case blir permanente når casen legges i `cases` (P8), og at `members` ruller tilbake til `max(mark, commit_mark)`. Men `commit_mark` var global. Når hele enumen droppes etterpå (for eksempel `enum E {\n a(Int), b(` uten `}`: kroppen gir feil ved EOF, og P1 dropper deklarasjonen), ville filløkka da ikke rulle tilbake `Int`-noden til `a`. Den ville bli foreldreløs, men Rust har ingen slik node fordi hele enumen er borte.
+Alternativer: (a) global `commit_mark` som i planen, (b) `members` husker `commit_mark` og `cases` ved start og setter dem tilbake når kroppen er ferdig, også ved feil (`defer`), (c) ingen commit; `members` regner selv ut hvor langt et feilende medlem kan rulles tilbake.
+Valg: **(b)**. Det er planens regel, avgrenset til kroppen der casene hører hjemme. Inne i kroppen beholdes ferdige caser (P8). Utenfor kroppen ruller P1 tilbake hele deklarasjonen, slik Rust dropper den. (c) ville gitt samme svar, men flyttet regelen bort fra `commit`, som planen og invarianttestene bruker. Rusts `&mut Vec<Case>` er feltet `cases` på `Parser`, fordi et kast i Varde ikke kan levere tilbake en delvis liste.
+Bevis: `enum_p8` og `enum_p8_tail` (casene før feilen står) og `enum_d104_eof` og `enum_d104_eof_then` (enumen droppes uten foreldreløse noder) i `parse_declaration_files_match_rust`, med `check_ast` på hver fil.
+
 ## D102 – Fart: Oliver vil ha et veldig raskt språk; arbeidet kommer etter V10
 Oliver sa 6. desember 2026 at Varde skal være veldig raskt, og at det skal forbedres når V10 er ferdig. Det er vedtatt av ham.
 - Rekkefølgen står: V10 (self-hosting) gjøres ferdig først, uten omveier for optimalisering. Unntaket er når en test ellers ikke holder tidsbudsjettet (D98).

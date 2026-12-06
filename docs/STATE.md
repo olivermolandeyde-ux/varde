@@ -3,16 +3,18 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D103 i `docs/decisions.md`. Trinn 3.0–3.4 er ferdige. 3.5 (deklarasjonene) er neste.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D104 i `docs/decisions.md`. Trinn 3.0–3.5 er ferdige. 3.6 (feilkorpuset) er neste.
 - **Sist gjort:**
-  - **V10.3.4 er ferdig.** Varde-parseren leser nå hele filer gjennom den ekte inngangen `parse_source`: lexer, filløkke, `import`, attributter, `pub`, `const` og hele grammatikken inne i funksjoner. Feil fra lexeren og parseren slås sammen slik Rust gjør. Nye filer: `compiler/parser_item.varde` og `compiler/parse.varde`.
-  - **Bevist mot Rust:** 50 håndskrevne filer, et korpus på 635 linjer (alle tilfellene fra del 3–5) og 34 tilfeldige filer (2 815 linjer) gir samme tre og samme hele feilliste som Rust. Arenaen sjekkes med `check_ast`. Korpuset dekker alle 114 varianter av grammatikken inne i funksjoner. 13 av 15 bevisste feil ble fanget; én er ekvivalent, og én kan først prøves i 3.5.
-  - **Midlertidig hull:** de andre deklarasjonene (`fn`, `struct`, `class` osv.) gir feilen «not ported yet» til 3.5 (`docs/STUBS.md`).
-  - **Kjøringer:** `just check` og `just parser-slow` er grønne. Testbinærene i `just check` bruker 217 s av 240 s. Detaljer og testutskrift står i `docs/journal.md`.
+  - **V10.3.5 er ferdig.** Varde-parseren leser nå alle deklarasjoner: funksjoner, `struct`, `class`, `enum`, `protocol`, `extend` og enhetene `app`, `component`, `service` og `kompilator`. Hele grammatikken er portert.
+  - **Bevist mot Rust:** hele ok-korpuset gir samme tre som Rust og ingen feil. Det er 228 filer og 11 123 linjer, også Varde-parserens egne filer. 64 håndskrevne deklarasjonsfiler gir også samme feilliste. 24 av 24 bevisste feil ble fanget.
+  - **D104:** en liten presisering av planens regel for enum-caser (P8), så en enum som droppes, ikke etterlater løse noder.
+  - **Retting:** journalen for 3.4 sa at én bevisst feil var ufarlig. Det var feil, og den fanges nå (se journalen).
+  - **Kjøringer:** `just check` og `just parser-slow` er grønne. Testbinærene i `just check` bruker 226 s av 240 s. Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **V10.3.5, deklarasjoner, medlemmer og enheter.** Neste konkrete oppgave: porter Rusts `item` (hele), `unit`, `fn_decl`, `signature`, `param`, `generics`, `conforms`, `type_decl`, `members` og `member` (`crates/varde-syntax/src/parser.rs` 682–1042) til `compiler/parser_item.varde`, og fjern stubben `declaration_not_ported` (og raden i `docs/STUBS.md`). Test først med håndskrevne filer med `fn`, `struct`, `class`, `enum`, `protocol`, `extend`, `app`, `component`, `service` og `kompilator` i `parse_source_varde.rs`, også feil og gjenoppretting. Prøv da også bruddet som ikke kunne prøves i 3.4 (enhetene i `at_item_start`).
-  - Akseptansetesten for 3.5 (planens §12): `parse_ok_corpus_matches_rust`, der alle ok-filene, eksemplene, kjøreprogrammene, spec-blokkene, `std/`, malen og `compiler/*.varde` gir lik dump og ingen feil, på norsk og engelsk.
-  - Tidsbudsjettet: `just check` bruker 217 s av 240 s. Store nye differensialer går i `just parser-slow` med en liten fast del i `just check` (D98).
+  - **V10.3.6, gjenoppretting og diagnostikk (planens §9 og §12).** Koden er allerede portert. Det som gjenstår er feilkorpuset og testene.
+  - **Neste konkrete oppgave:** `parse_err_corpus_matches_rust` i `crates/varde-cli/tests/parse_source_varde.rs`. Alle 75 filene i `tests/parse/err/` og de syntetiske lexertilfellene går gjennom `parse_source` og sammenlignes med Rusts `dump_parse` (hele feillisten og hele det delvise treet). Bruk åtte like store deler i `just parser-slow` og et lite fast utvalg i `just check`, som for ok-korpuset.
+  - Så de nye negative filene i `tests/parse/err/` per kategori i planens §9: minst 177 filer, hver med `// error:` og `// at:`. Deretter `parser_error_sites_are_covered`, `partial_rules_are_covered` og `keyword_hint_matches_rust_on_edit_variants`.
+  - **Tidsbudsjettet er stramt:** `just check` bruker 226 s av 240 s. Nye store tester skal bare inn i `just parser-slow`. Holder ikke budsjettet, kan lexerens nøkkelordtabeller (D102 punkt 1) rettes før tiden, som D102 tillater.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

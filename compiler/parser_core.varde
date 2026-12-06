@@ -183,6 +183,10 @@ class Parser {
     // Nodes below this index are permanent even if the unit around them is
     // dropped (plan §5.6, P8: an enum case already in `cases`).
     var commit_mark: Int = 0
+    // Rust's `cases` accumulator in `members` and `member` (`&mut
+    // Vec<Case>`): the cases of an enum body so far, kept when a later case
+    // on the same line fails (P8, D104).
+    var cases: [Case] = []
 
     // Rust's `record`: an error at the same start as the last recorded one
     // is not kept (P12), and after more than MAX_ERRORS the parser gives up
