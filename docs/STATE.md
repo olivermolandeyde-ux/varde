@@ -3,29 +3,24 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D99 i `docs/decisions.md`. Trinn 3.0–3.3 er ferdige, og 3.4 (grammatikken inne i funksjoner) er neste. Selve grammatikken er ikke skrevet ennå.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D101 i `docs/decisions.md`. Trinn 3.0–3.3 er ferdige, og 3.4 (grammatikken inne i funksjoner) pågår. Typene er den første delen av grammatikken som er skrevet.
 - **Sist gjort:**
-  - **Lisensen er VTL 1.0 (D100).** Oliver har byttet lisens. SPDX-linjene, `Cargo.toml`, `AGENTS.md` og `README.md` er oppdatert. `tests/spec/` og app-malen beholder Apache-2.0.
-  - **V10.3.3 er ferdig.** Grunnlaget for parseren i Varde er på plass og bevist mot Rust:
-    - `lex_range`, som leser interpolasjoner (`"\(…)"`);
-    - feilkatalogen E0100–E0128 på begge språk;
-    - `edit_distance`, som brukes til «mente du …?»-forslag;
-    - parserkjernen i `compiler/parser_core.varde`: feilregistrering (`record`), sammenslåing av lexer- og parserfeil (M1–M4), tilbakerulling og commit-punkt.
-  - **Funn underveis (D99):** Rust-lexeren foreslår å sette inn `"` når en streng ikke lukkes, og det manglet i Varde-lexeren. Det er rettet, og forslaget sammenlignes nå på hele korpuset.
-  - **Kjøringer:** `just check` er grønn på 3:13, og testbinærene bruker 190 s av 240 s. `just ci` er grønn på 8:46. Testlisten er 542 navn og 39 ignorerte, og ingen er fjernet. Detaljer og testutskrift står i `docs/journal.md`.
+  - **Typene er portert til Varde (V10.3.4, del 3).** Ny fil `compiler/parser_expr.varde` leser typer som `Int?`, `[String: Int]`, `(Int, Bool)`, `async (Int) throws -> T` og `a.b.C<T>`, slik Rust gjør. Filen utvider `Parser` med `extend` (D101).
+  - **Bevist mot Rust:** 81 håndskrevne og 600 tilfeldige typer gir samme tre eller samme første feil som Rust. Ti bevisste feil i koden ble alle fanget.
+  - **Tidligere:** V10.3.3 er ferdig (`lex_range`, feilkatalogen, `edit_distance`, parserkjernen), og lisensen er VTL 1.0 (D100).
+  - **Kjøringer:** `just check` er grønn på 3:25, og testbinærene bruker 204 s av 240 s. De tilfeldige typene kjøres i `just parser-slow` (D98). Detaljer og testutskrift står i `docs/journal.md`.
 - **Neste steg:**
-  - **V10.3.4 pågår.** Del 1 og 2 er ferdige og testet mot Rust:
-    - markøren (`peek`, `bump`, `expect` osv.) og grensene (`nested`, `with`, `grow`, `measured`, `keep`);
-    - `lookup_message`, som gir en engelsk melding samme kode som Rust;
-    - `sep`, `list` og `keyword_hint`, med forslagene sine.
-    Alt ligger i `compiler/parser_core.varde`; se journalen.
-  - **Neste konkrete oppgave:** begynn på `compiler/parser_expr.varde` med typene, Rusts `ty` (`parser.rs`, fra linje 1043): navn, sti, generiske argumenter, `?`, tupler, funksjonstyper, `[T]` og `[K: V]`. Hver type blir en `typeNode` i arenaen (`add_node`), der Rust bygger `Type`. Test mot Rusts `parse_all` på `const`-deklarasjoner. `const` hentes fram fra 3.5 slik planen sier, med en AST-dump på begge sider (`ast_dump.varde` og Rusts dumper fra V10.3.1).
-  - Så `compiler/parser_expr.varde`: uttrykk, typer, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
+  - **V10.3.4 pågår.** Del 1–3 er ferdige og testet mot Rust:
+    - markøren, grensene og `lookup_message`;
+    - `sep`, `list` og `keyword_hint`;
+    - typene (`ty`, `type_atom`, `member_name`).
+  - **Neste konkrete oppgave:** porter uttrykkskjeden til `compiler/parser_expr.varde`, Rusts `expr` og nedover (`parser.rs`, fra linje 1320): `binary`/`binary_chain` med presedens og høydegrensen (`grow`, `measured`, `keep`), `unary`, `postfix` (kall, medlem, indeks, `?.`, `as`/`is`) og `primary` for tall, navn, `self`, `true`/`false`/`nil`, parentes, tupler, lister og ordbøker. Test som typene: `const X = UTTRYKK`, med Rusts dump mot Varde-dumpen, eller første feil mot første feil. Former med blokker (`if`, `match`, `do`, closures) og strenger med interpolasjon tas i steget etter; tilfellene i denne testen velges uten dem.
+  - Så resten av `compiler/parser_expr.varde`: blokkformene, mønstre, blokker og setninger, og interpolasjon via `lex_range`. `const`-deklarasjonen hentes fram fra 3.5, slik at hele filer kan parses med den ekte `parse_source` (planens §12, V10.3.4).
   - Akseptanse for V10.3.4:
     - `parse_body_corpus_matches_rust`: et syntetisk korpus på minst 600 linjer med bare `const`-deklarasjoner, som dekker hver uttrykks-, mønster- og typevariant og hver presedensgrense, med og uten feil;
     - `float_overflow_in_interpolation_is_a_parse_error`;
     - `ast_variants_covered_by_corpus` utvidet til dette korpuset.
-  - Tidsbudsjettet: `just check` bruker 196 s av 240 s. Korpusdifferensialen må deles etter D98 fra starten: en fast delmengde i `just check` og resten i `just parser-slow`.
+  - Tidsbudsjettet: testbinærene i `just check` bruker 204 s av 240 s. Nye differensialtester må deles etter D98 fra starten: en liten fast del i `just check` og resten i `just parser-slow`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

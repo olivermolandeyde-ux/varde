@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.3.4: expressions, patterns, types, blocks and statements (plan v10.3
+// §4.1 and §12), ported function by function from `varde_syntax::parser`.
+//
+// The methods extend `Parser` (parser_core.varde) so that each keeps the
+// name and the implicit receiver of its Rust original (D101). Where Rust
+// builds a value (`Type { .. }`), a node is added to the arena and its id
+// returned. Rust's formatter marks (`p.marks`) are not ported: nothing in
+// the Varde compiler reads them.
+
+extend Parser {
+    // ---- types
+
+    // Rust's `ty`: an atom followed by `?` or `??` that touch it (so that
+    // `x as? Int ?? 0` still works), at most 8 levels of Optional.
+    fn ty() throws -> TypeId {
+        return try nested {
+            let start = self.start()
+            var ty = try self.type_atom()
+            var optionals = 0
+            while (self.at("?") || self.at("??")) && !self.peek().space_before {
+                if is_sym(self.bump(), "??") {
+                    optionals += 2
+                } else {
+                    optionals += 1
+                }
+                if optionals > 8 {
+                    let last = self.tokens[self.pos - 1]
+                    throw ParseFailure.failed(self.error_at(Span(start: last.start, end: last.end), "too many '?' on one type (limit 8)"))
+                }
+            }
+            var i = 0
+            while i < optionals {
+                ty = self.type_node(start, .optionalType(inner: ty))
+                i += 1
+            }
+            ty
+        }
+    }
+
+    // Rust's `type_atom`: `[T]`, `[K: V]`, a function type, a parenthesised
+    // type or tuple, or a (dotted) name with generic arguments. `(T)` is
+    // `T` itself, with no node of its own.
+    fn type_atom() throws -> TypeId {
+        let start = self.start()
+        if eat("[") {
+            let first = try ty()
+            var kind = TypeExpr.arrayType(elem: first)
+            if eat(":") {
+                kind = .dictType(key: first, value: try ty())
+            }
+            try expect("]", "']'")
+            return type_node(start, kind)
+        }
+        if at("(") || at("async") || at("blocking") {
+            let is_async = eat("async")
+            let is_blocking = !is_async && eat("blocking")
+            try expect("(", "'(' to start the parameter types of a function type")
+            let params = try list(")") { try self.ty() }
+            let throwing = eat("throws")
+            if eat("->") {
+                let ret = try ty()
+                return type_node(start, .fnType(is_async: is_async, is_blocking: is_blocking, params: params, is_throwing: throwing, ret: ret))
+            }
+            if is_async || is_blocking || throwing {
+                throw ParseFailure.failed(error("expected '->' and a result type"))
+            }
+            if params.antall == 1 {
+                return params[0]
+            }
+            return type_node(start, .tupleType(items: params))
+        }
+        if at_ident() {
+            var path = [try ident("a type")]
+            while at(".") && word_at(1) {
+                bump()
+                path.leggTil(try member_name("a type name"))
+            }
+            var args: [TypeId] = []
+            if eat("<") {
+                args = try list(">") { try self.ty() }
+            }
+            return type_node(start, .namedType(path: path, args: args))
+        }
+        throw ParseFailure.failed(error("expected a type"))
+    }
+
+    // Where Rust finishes `Type { kind, span: span_from(start) }`.
+    fn type_node(start: Int, kind: TypeExpr) -> TypeId {
+        TypeId(node: add_node(span_from(start), .typeNode(kind)))
+    }
+
+    // ---- names
+
+    // Rust's `member_name`: the name after `.` or `?.`. Reserved words are
+    // fine here (`a.is`, and in Norwegian mode `klokke.vent`), so the
+    // source text is used. A reserved word starts with a letter
+    // (`word_at`).
+    fn member_name(what: String) throws -> Ident {
+        let token = peek()
+        match token.kind {
+            .symbol(_) => {
+                if word_at(0) {
+                    bump()
+                    let text = bytes_string(bytes_slice(source.bytes, token.start, token.end))
+                    return Ident(name: text, span: Span(start: token.start, end: token.end))
+                }
+            }
+            _ => {}
+        }
+        return try ident(what)
+    }
+}

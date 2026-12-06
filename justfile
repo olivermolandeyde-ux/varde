@@ -38,6 +38,7 @@ slow:
 # V10.3 parser and number tests too large for `just check` (plan v10.3 §13).
 parser-slow:
     {{t}} 1200 cargo test -q -p varde-cli --test numbers_varde -- --ignored
+    {{t}} 600 cargo test -q -p varde-cli --test parser_expr_varde -- --ignored
 
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:

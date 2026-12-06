@@ -1224,3 +1224,48 @@ exit=0
 (Listetesten har nå 36 lister etter at `A = B` ble lagt til.) Testbinærene i `just check` bruker 194 s (grensen er 240 s). Det er tre nye tester og ingen fjernede.
 
 **Gjenstår i V10.3.4.** `compiler/parser_expr.varde` (uttrykk, typer, mønstre, blokker og setninger) og akseptansetestene i planens §12.
+
+## V10.3.4 (del 3) – typene i Varde
+**Hvorfor.** Typene er den minste selvstendige delen av grammatikken: de brukes i `const`, `let`, parametre og `as`. Med dem på plass kan resten av kroppsgrammatikken bygges oppå.
+
+**Gjort.**
+- Ny fil `compiler/parser_expr.varde` med `extend Parser { … }` (D101): `ty`, `type_atom`, `member_name` og hjelperen `type_node`. De er portert én-til-én fra Rust (`parser.rs`, linje 1043–1120 og 1500). Hver type blir en `typeNode` i arenaen der Rust bygger `Type`. `(T)` gir `T` selv, uten egen node, som i Rust. Grensen er 8 `?` på én type.
+- `compiler/ast_dump.varde`: `run_node`, som dumper én node med alt under seg. Den gamle `run` bruker samme løkke (`drain`).
+- Ny testfil `crates/varde-cli/tests/parser_expr_varde.rs`. Hvert tilfelle er `const X: TYPE = 0`. Rust kjører `parse_all`; Varde starter en `Parser` ved typen, kjører `ty` og forventer `=`, slik Rusts `const_decl` gjør. Enten er begge type-dumpene like (Rusts referansedumper og Varde-dumperen), eller begge første feil (kode, spenn, tekst, forslag).
+  - `written_types_match_rust` (i `just check`): 81 håndskrevne typer, også norsk modus og nestegrensen 98–101 for `[` og `(`.
+  - `random_types_match_rust_0/1` (i `just parser-slow`, D98): 600 tilfeldige typer fra typegrammatikken, en del med ett slettet tegn eller én innsatt bit. `=` settes aldri inn, fordi typen da slutter der og Rust fortsetter inn i verdien, som Varde-driveren ikke leser ennå.
+  - `type_cases_cover_the_parser` (bare Rust): de håndskrevne tilfellene gir hver typevariant og hver feilmelding fra `ty`, og de tilfeldige gir minst 200 trær og 150 feil.
+- `justfile`: `parser-slow` kjører også de tilfeldige typene.
+
+**Funn.**
+- `blocking` er et nøkkelord i Varde, så Rusts variabelnavn `blocking` heter `is_blocking` i Varde.
+- «expected a type name» kan ikke nås fra `ty`: løkka går bare videre når neste ord er et navn eller et reservert ord, og da lykkes `member_name`. Meldingen er derfor ikke krevd i dekningstesten. Den kan nås fra `.`-uttrykk og prøves der.
+- Varde-lexeren bruker ca. 17 ms på en kilde på 25 byte i debug-tolken. Nøkkelordtabellene bygges på nytt for hvert ord (det har de gjort siden V10.2). Det er ikke en feil, men en kandidat når ytelsen tas i V10.6–V10.8.
+
+**Bruddsjekker.** Ti bevisste feil i `parser_expr.varde`, alle fanget av de 81 håndskrevne typene alene:
+- grensen 9 i stedet for 8;
+- `?` med mellomrom foran godtatt;
+- `??` telt som én;
+- `(T)` blir tuppel;
+- reserverte ord avvist etter `.`;
+- `async blocking` godtatt;
+- `:` i `[K: V]` byttet med `;`;
+- `.` uten ord etter godtatt;
+- `nested` fjernet;
+- `<` byttet med `<<`.
+
+Filen ble tilbakestilt og sjekket med `cmp`.
+
+**Bevis.**
+```text
+81 written and 600 random type cases; random: 279 trees, 321 errors
+types written: 81 types equal (40 trees, 41 errors)
+types random0: 300 types equal (138 trees, 162 errors)
+types random1: 300 types equal (141 trees, 159 errors)
+timeout 900 just check  599.44s user 3.93s system 293% cpu 3:25.39 total
+exit=0
+timeout 400 cargo test --workspace -q  607.11s user 3.61s system 299% cpu 3:24.22 total
+```
+Testbinærene i `just check` bruker 204 s (grensen er 240 s). Med alle 681 typer i `just check` ble det 227 s; derfor delingen. Det er fire nye tester (to av dem ignorert i `just check`) og ingen fjernede.
+
+**Gjenstår i V10.3.4.** Uttrykk, mønstre, blokker og setninger i `parser_expr.varde`, interpolasjon via `lex_range`, `const`-deklarasjonen og `parse_source`, og akseptansetestene i planens §12.

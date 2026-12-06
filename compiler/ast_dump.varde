@@ -35,6 +35,17 @@ class AstDumper {
             self.node(0, "item[\(i)]", item.node)
             i += 1
         }
+        self.drain()
+    }
+
+    // One node and everything below it, at depth 0 (used by the tests of
+    // single parser functions, such as types).
+    fn run_node(id: Int, label: String) -> [String] {
+        self.node(0, label, id)
+        self.drain()
+    }
+
+    fn drain() -> [String] {
         self.flush()
         while let task = self.stack.fjernSiste() {
             match task {

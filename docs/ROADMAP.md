@@ -131,7 +131,7 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.1 | AST-skjema, dumpere, kontroller og skjemalås | ferdig |
 | 3.2 | Tallverdier og feilkoden E0006 | ferdig |
 | 3.3 | Parserkjerne, feilkatalog og `lex_range` | ferdig |
-| 3.4 | Grammatikken inne i funksjoner | **neste** |
+| 3.4 | Grammatikken inne i funksjoner | **pågår** (typene er ferdige) |
 | 3.5 | Deklarasjoner, medlemmer og enheter | |
 | 3.6 | Gjenoppretting etter feil og diagnostikk | |
 | 3.7 | Full differensialtest mot Rust | |
