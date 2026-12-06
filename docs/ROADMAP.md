@@ -136,8 +136,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.3 | Parserkjerne, feilkatalog og `lex_range` | ferdig |
 | 3.4 | Grammatikken inne i funksjoner | ferdig |
 | 3.5 | Deklarasjoner, medlemmer og enheter | ferdig |
-| 3.6 | Gjenoppretting etter feil og diagnostikk | neste |
-| 3.7 | Full differensialtest mot Rust | |
+| 3.6 | Gjenoppretting etter feil og diagnostikk | ferdig |
+| 3.7 | Full differensialtest mot Rust | neste |
 | 3.8 | Fuzzing og robusthet | |
 | 3.9 | Port og rapport | |
 

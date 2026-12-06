@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: block
+// partial: P7
 // error: expected a statement or '}'
 // at: 3:18
 fn f() {

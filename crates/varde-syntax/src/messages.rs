@@ -1033,6 +1033,13 @@ pub fn catalogue() -> impl Iterator<Item = (&'static str, &'static str, &'static
     CATALOGUE.iter().copied()
 }
 
+/// Every phrase that may follow "expected" in E0100: `(English, Norwegian)`.
+/// Quoted symbols such as `')'` are not listed; they read the same in both
+/// languages.
+pub fn phrases() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PHRASES.iter().copied()
+}
+
 /// A message's entry in the catalogue.
 pub struct Entry {
     pub code: &'static str,

@@ -48,6 +48,9 @@ fn cases(kind: &str) -> Vec<Case> {
                 };
                 match key {
                     "SPDX-License-Identifier" => {}
+                    // The partial-tree rule the file shows (plan v10.3 §8.5),
+                    // checked by `partial_rules_are_covered`.
+                    "partial" => {}
                     "rule" => case.rules.extend(value.split(", ").map(str::to_string)),
                     "error" => case.error = Some(value.to_string()),
                     "at" => {

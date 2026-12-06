@@ -3,18 +3,19 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D104 i `docs/decisions.md`. Trinn 3.0–3.5 er ferdige. 3.6 (feilkorpuset) er neste.
+- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D106 i `docs/decisions.md`. Trinn 3.0–3.6 er ferdige. 3.7 (full differensial) er neste.
 - **Sist gjort:**
-  - **V10.3.6 del 1:** hele feilkorpuset (290 filer, også 211 nye negative filer etter planens §9) gir samme feilliste og samme delvise tre i Varde som i Rust.
-  - **Tre feil i lexeren fra V10.2 ble funnet og rettet** (strenger og tall med prefiks, D105).
-  - **Lexeren er gjort raskere** (D102 punkt 5).
-  - **Ikke bekreftet:** tidsbudsjettet. Maskinen gikk på batteri da arbeidet ble avsluttet, så tidene er usikre. `just check` er ikke kjørt i sin helhet etter siste endring, men alle testene i arbeidsområdet var grønne.
+  - **V10.3.6 er ferdig.** Hele feilkorpuset gir samme feilliste og samme delvise tre i Varde som i Rust.
+  - Hver feilmelding Rust-parseren kan gi, utløses av en fil. Fire meldinger kan ikke nås, og de er begrunnet i D106.
+  - Hver regel for delvise trær (P1–P12) har sin egen fil.
+  - Nøkkelordhintet er sammenlignet med Rust på 110 446 feilstavede ord.
+  - **Tidsbudsjettet er løst:** WASM-motoren er optimalisert i testbygget (D106). Alle testene i arbeidsområdet tar nå 71 s; grensen er 240 s. Det er målt på batteri.
 - **Neste steg:**
-  - **Først, på strøm:** kjør `just check` og `just parser-slow` og mål `cargo test --workspace -q`. Grensen er 240 s. Er tiden over, er rekkefølgen:
-    1. Flere fartsrettinger i lexeren (D102).
-    2. Deretter deling etter D98: de tunge korpustestene `numbers_varde`, `ast_v10_3`, `parser_core_varde` og `lexer_varde` får en fast del i `just check` og resten i `just parser-slow`.
-  - **Neste konkrete oppgave etter det:** `parser_error_sites_are_covered` i `crates/varde-cli/tests/parse_source_varde.rs`. Testen henter alle feilmeldingene Rust-parseren kan gi (stedene i `parser.rs` og E0100-frasene i `messages.rs`). Den feiler hvis en melding som kan nås, ikke utløses av minst én fil i korpuset. Meldinger som ikke kan nås, listes med begrunnelse.
-  - Så `partial_rules_are_covered` (hver regel P1–P12 har en fil med delvis tre) og `keyword_hint_matches_rust_on_edit_variants` (planens §12, V10.3.6).
+  - **Neste konkrete oppgave:** `varde_parser_matches_rust_on_corpus` og `parser_corpus_has_minimum_counts` (V10.3.7, planens §8.6 og §12).
+    - Lag en testfil som samler korpuset fra `tests/support/corpus.rs`: 257 filer fra V10.2, alle de ekstra kildene og alle nye filer. Kjør dem i parallelle grupper gjennom `parse_source` og sammenlign med Rusts `dump_parse`.
+    - Skriv ut antall per kilde, og la testen feile under minstegrensene i §8.6.
+  - Så `varde_parser_parses_the_compiler_itself` og `parser_is_deterministic`.
+  - Kjør `just parser-slow` på nytt på strøm. Den ble sist kjørt i sin helhet før hintdelene kom til; hintdelene alene er grønne.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

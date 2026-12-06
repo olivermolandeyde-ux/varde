@@ -1485,3 +1485,42 @@ timeout 900 cargo test --workspace -q  1096.87s user 6.02s system 295% cpu 6:13.
 ws exit=0
 ```
 Alle testene er grønne. Tiden kan ikke sammenlignes med budsjettet før den måles på strøm.
+
+## V10.3.6 (del 2) – dekningstester, hintvarianter og tidsbudsjettet
+**Gjort.**
+- **`parser_error_sites_are_covered`** (`parse_source_varde.rs`):
+  - Testen leser alle feilmeldingene fra kildeteksten til `parser.rs`. Det er argumentene til `expect`, `ident` og `member_name`, meldingene med egen parserkode, og `list`-meldingen for hver lukker.
+  - Det gir 80 steder og 63 ulike meldinger. Hver melding må ha kode og norsk tekst, og hver kode E0101–E0128 i katalogen må ha et sted.
+  - Testen krever at minst én fil i korpusene som sammenlignes med Varde utløser hver melding. Fire meldinger kan ikke nås; de står i testen med begrunnelse (D106).
+  - Testen feiler hvis en av de fire likevel utløses, eller hvis stedet forsvinner.
+- **`partial_rules_are_covered`:** hver regel P1–P12 har en fil i `tests/parse/err/` med hodelinjen `// partial: P<n>`. Testen sjekker også at Rusts delvise tre viser regelen, for eksempel at riktige deklarasjoner står igjen, antall setninger og bestemte feilkoder.
+  - P12-fila viste ikke regelen og fikk nytt innhold. Det gamle innholdet ligger i `e_recover_open_paren_at_close.varde`.
+  - `parse_cases` godtar nøkkelen `partial`.
+- **`keyword_hint_matches_rust_on_edit_variants`** (`parser_core_varde.rs`):
+  - Alle 75 nøkkelordene er med, og settet er 110 446 ord i begge modi (D106 punkt 2).
+  - Hvert ord går gjennom Varde-parserens `keyword_hint` og sammenlignes med Rusts første feil for `ORD x`.
+  - Hele settet er 8 deler i `just parser-slow`. Stikkprøven (1 760 ord) ligger i `just check`.
+- **Fart (D106 punkt 1):** `varde-wasm` har `opt-level = 3` i dev-profilen. Ingen test er endret.
+- `messages::phrases()` er nå offentlig, slik at testene kan lese frasetabellen.
+
+**Bevis.**
+```text
+80 sites in parser.rs give 63 messages; 655 files trigger 59 of them (4 unreachable)
+P1: e_partial_p1_item.varde ... P12: e_partial_p12_same_start.varde   (partial_rules_are_covered ok)
+hint_sample: 1760 of 110446 variants, 805 hints (35 Norwegian keywords), equal
+hint0: 13806 of 110446 variants, 6075 hints (5 Norwegian keywords), equal
+... hint1–hint7 likt (8 × 13 805–13 806 ord)
+test result: ok. 8 passed; 0 failed; ... finished in 133.73s
+timeout 1200 just check  189.53s user 34.91s system 172% cpu 2:10.44 total
+check exit=0
+timeout 900 cargo test --workspace -q  133.23s user 3.04s system 191% cpu 1:11.32 total
+ws exit=0
+```
+Tidene er målt på batteri. Testene i arbeidsområdet tok 71 s, mot 264 s på strøm før endringen. Grensen er 240 s.
+
+**Mutasjonsprøver (alle fanget, så tilbakestilt):**
+- En meldingstekst i `parser.rs` ble endret. Testen meldte da en melding uten kode eller norsk tekst.
+- Den eneste fila for «expected '=' after the pattern in 'let'» ble flyttet bort. Testen meldte da at meldingen manglet fil.
+- I Varde-`keyword_hint` ble `length <= 4` endret til `<= 3`. Stikkprøven ga da et avvik på ordet `asæx`.
+
+**V10.3.6 er ferdig.** Neste er V10.3.7, full differensial.

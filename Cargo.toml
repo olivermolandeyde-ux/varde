@@ -28,3 +28,9 @@ unimplemented = "deny"
 # (docs/decisions.md D16).
 [profile.dev.package.varde-syntax]
 opt-level = 1
+
+# The tests of V10 run the compiler written in Varde on our own engine;
+# unoptimised, the interpreter dominates `just check` (docs/decisions.md
+# D106).
+[profile.dev.package.varde-wasm]
+opt-level = 3

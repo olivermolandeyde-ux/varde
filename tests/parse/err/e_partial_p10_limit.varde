@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: file
+// partial: P10
 // error: expected an expression
 // at: 1:12
 const A0 = )

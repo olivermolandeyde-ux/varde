@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: case
+// partial: P8
 // error: expected a type
 // at: 2:15
 enum E {

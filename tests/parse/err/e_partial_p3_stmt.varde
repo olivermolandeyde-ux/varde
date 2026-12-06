@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // rule: stmt
+// partial: P3
 // error: expected an expression
 // at: 3:13
 fn f() {

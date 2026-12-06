@@ -1457,3 +1457,249 @@ fn list_matches_rust() {
     assert!(suggested > 5);
     println!("{used} lists equal ({suggested} with a suggestion)");
 }
+
+/// The words one edit away from `word` (OSA edits: insert, delete,
+/// substitute, swap two neighbours), with inserted and substituted
+/// characters from `alphabet`.
+fn one_edit(word: &str, alphabet: &[char]) -> std::collections::BTreeSet<String> {
+    let c: Vec<char> = word.chars().collect();
+    let text = |v: Vec<char>| v.into_iter().collect::<String>();
+    let mut out = std::collections::BTreeSet::new();
+    for i in 0..=c.len() {
+        for &a in alphabet {
+            let mut v = c.clone();
+            v.insert(i, a);
+            out.insert(text(v));
+        }
+    }
+    for i in 0..c.len() {
+        let mut v = c.clone();
+        v.remove(i);
+        out.insert(text(v));
+        for &a in alphabet {
+            let mut v = c.clone();
+            v[i] = a;
+            out.insert(text(v));
+        }
+        if i + 1 < c.len() {
+            let mut v = c.clone();
+            v.swap(i, i + 1);
+            out.insert(text(v));
+        }
+    }
+    out.remove(word);
+    out
+}
+
+/// Plan v10.3 §12, V10.3.6: every keyword, English and Norwegian, with
+/// every variant at edit distance 1 (all four kinds, every position; the
+/// alphabet is every letter of the keyword tables plus `q`, `æ` and `å`)
+/// and distance 2 (two edits, inserting or substituting `x` or `æ`), in
+/// both modes, after the keywords themselves (distance 0). Words that are
+/// not one name token in their mode are left out: `keyword_hint` is only
+/// asked about names. Returns `(norwegian, word)` in a fixed order and the
+/// number of distance-0 words at its start.
+fn hint_variants() -> (Vec<(bool, String)>, usize) {
+    let words = keyword_words();
+    let mut alphabet: Vec<char> = words
+        .iter()
+        .flat_map(|w| w.chars())
+        .collect::<std::collections::BTreeSet<char>>()
+        .into_iter()
+        .collect();
+    alphabet.extend(['q', 'æ', 'å']);
+    let small = ['x', 'æ'];
+    let mut variants = std::collections::BTreeSet::new();
+    // Distance 0 first, so every sample has them: in English mode a
+    // Norwegian keyword is a name and gets E0122.
+    let mut out: Vec<(bool, String)> = words.iter().map(|w| (false, w.clone())).collect();
+    for w in &words {
+        variants.extend(one_edit(w, &alphabet));
+        let near = one_edit(w, &small);
+        for v in &near {
+            for v2 in one_edit(v, &small) {
+                if varde_syntax::edit_distance(&v2, w) == 2 {
+                    variants.insert(v2);
+                }
+            }
+        }
+    }
+    out.retain(|(norwegian, w)| hint_name(*norwegian, w));
+    let zero = out.len();
+    for norwegian in [false, true] {
+        for v in &variants {
+            if hint_name(norwegian, v) {
+                out.push((norwegian, v.clone()));
+            }
+        }
+    }
+    (out, zero)
+}
+
+/// True if `word` is one name token in a statement of that mode.
+fn hint_name(norwegian: bool, word: &str) -> bool {
+    let src = hint_source(norwegian, word);
+    let (lexed, errors) = varde_syntax::lex_all(&src);
+    let start = hint_head(norwegian).len();
+    errors.is_empty()
+        && lexed.tokens.iter().any(|t| {
+            t.span.start == start
+                && t.span.end == start + word.len()
+                && matches!(t.kind, TokenKind::Ident(_))
+        })
+}
+
+fn hint_head(norwegian: bool) -> &'static str {
+    if norwegian {
+        "#språk norsk\nfunksjon f() {\n    "
+    } else {
+        "fn f() {\n    "
+    }
+}
+
+/// A statement `WORD x`: Rust's `sep` asks `keyword_hint` about `WORD`.
+fn hint_source(norwegian: bool, word: &str) -> String {
+    format!("{}{word} x\n}}\n", hint_head(norwegian))
+}
+
+/// Number of parts of the keyword variants: each part is one driver run.
+const HINT_PARTS: usize = 8;
+
+/// Runs `keyword_hint` in Varde on the variants with index `k` modulo
+/// `step`, part `part` of `parts`, against Rust's first error for the
+/// same statement: the hint, or for no hint the separator error at `x`.
+fn hint_part(tag: &str, step: usize, parts: usize, part: usize) {
+    let (all, zero) = hint_variants();
+    // A sample (`step` > 1) keeps every distance-0 word.
+    let chosen: Vec<&(bool, String)> = all
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| (i % step == 0 || (step > 1 && *i < zero)) && (i / step) % parts == part)
+        .map(|(_, v)| v)
+        .collect();
+    let mut data = String::new();
+    let mut expected = String::new();
+    let (mut hints, mut norwegian_hints) = (0, 0);
+    for (norwegian, word) in &chosen {
+        let src = hint_source(*norwegian, word);
+        let first = rust_first_error(&src);
+        let x = hint_head(*norwegian).len() + word.len() + 1;
+        if first.starts_with("E0122") || first.starts_with("E0123") {
+            hints += 1;
+            norwegian_hints += usize::from(first.starts_with("E0122"));
+            expected.push_str(&first);
+        } else {
+            assert!(
+                first.starts_with(&format!("E0106|{x}|")),
+                "{word:?}: Rust's first error is neither a hint nor at 'x': {first}"
+            );
+            expected.push_str("none\n");
+        }
+        data.push_str(if *norwegian { "n " } else { "e " });
+        data.push_str(word);
+        data.push('\n');
+    }
+    let main = format!(
+        "{ERROR_LINE_DRIVER}
+fn main() {{
+    let en = parser_at(\"x\", 0)
+    let no = parser_at(\"#språk norsk\\nx\", 0)
+    let data = {}
+    for line in data.split(\"\\n\") {{
+        if line == \"\" {{
+            continue
+        }}
+        let fields = line.split(\" \")
+        let norwegian = fields[0] == \"n\"
+        let word = fields[1]
+        let start = if norwegian {{ {} }} else {{ {} }}
+        let span = Span(start: start, end: start + word.bytes.antall)
+        let p = if norwegian {{ no }} else {{ en }}
+        if let e = p.keyword_hint(word, span) {{
+            feil_linje(e)
+        }} else {{
+            print(\"none\")
+        }}
+    }}
+}}
+",
+        lex_dump::source_literal(&data),
+        hint_head(true).len(),
+        hint_head(false).len(),
+    );
+    let actual = varde_driver::run(tag, &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "{tag}: word {:?}\n  Varde: {}\n  Rust:  {}",
+            chosen.get(i),
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>"),
+        );
+    }
+    assert!(hints > 0 && norwegian_hints > 0 && hints < chosen.len());
+    println!(
+        "{tag}: {} of {} variants, {hints} hints ({norwegian_hints} Norwegian keywords), equal",
+        chosen.len(),
+        all.len()
+    );
+}
+
+/// A fixed sample of the keyword variants for `just check` (D98): every
+/// 64th. The whole set runs in `just parser-slow`.
+#[test]
+fn keyword_hint_matches_rust_on_edit_variants_sample() {
+    hint_part("hint_sample", 64, 1, 0);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_0() {
+    hint_part("hint0", 1, HINT_PARTS, 0);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_1() {
+    hint_part("hint1", 1, HINT_PARTS, 1);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_2() {
+    hint_part("hint2", 1, HINT_PARTS, 2);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_3() {
+    hint_part("hint3", 1, HINT_PARTS, 3);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_4() {
+    hint_part("hint4", 1, HINT_PARTS, 4);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_5() {
+    hint_part("hint5", 1, HINT_PARTS, 5);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_6() {
+    hint_part("hint6", 1, HINT_PARTS, 6);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn keyword_hint_matches_rust_on_edit_variants_7() {
+    hint_part("hint7", 1, HINT_PARTS, 7);
+}

@@ -299,6 +299,24 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D106 – Optimalisert WASM-motor i testene, og omfanget av dekningstestene i V10.3.6
+**1. Motoren optimaliseres også i debug-bygg.** V10-testene kjører kompilatoren skrevet i Varde på vår egen WASM-motor (`varde-wasm`). Under `cargo test` var motoren uoptimalisert, og tolken tok nesten all tiden: én prøve med 1 760 ord til `keyword_hint` brukte 119 s.
+Alternativer: (a) kjøre de tunge testene med `--release`, (b) `opt-level = 3` for `varde-wasm` i dev-profilen, (c) teste færre ord, (d) gjøre `keyword_hint` i Varde raskere først.
+Valg: **(b)**. Ingen test endres, og alle testene i arbeidsområdet får fordelen. Debug-sjekkene (overflyt, `debug_assert`) står fortsatt på, fordi bare `opt-level` endres. Samme prøve tok 9 s etterpå. (a) ville krevd et eget release-bygg av alle testene. (c) ville svekket testen. (d) løser bare én test, og fart er ellers arbeid etter V10 (D102).
+**2. Varianter i `keyword_hint_matches_rust_on_edit_variants`.**
+- Alle nøkkelordene er med (40 engelske og 35 norske), også selve ordet (avstand 0, så det norske tilfellet E0122 er med).
+- **Avstand 1:** alle fire endringene (innsetting, sletting, bytte, ombytting) på hver posisjon. Alfabetet er alle bokstavene i nøkkelordtabellene, pluss `q`, `æ` og `å`.
+- **Avstand 2:** to endringer der det som settes inn eller byttes er `x` (en bokstav fra tabellene) eller `æ` (en bokstav utenfor dem, på to byte).
+- Med hele alfabetet ville avstand 2 gitt flere hundre tusen ord per modus. Svaret avhenger bare av om tegnene er like tegnene i et nøkkelord, så de to bokstavene dekker begge tilfellene.
+- Til sammen er det 110 446 ord i begge modi. Hele settet ligger i `just parser-slow` (8 deler). Hvert 64. ord og alle ordene på avstand 0 ligger i `just check` (D98).
+**3. Feilsteder som ikke kan nås.** `parser_error_sites_are_covered` leser meldingene fra kildeteksten til `parser.rs`: 80 steder som gir 63 ulike meldinger. Fire av dem kan ikke utløses av noen fil, og de står med begrunnelse i testen:
+- «expected '('»: `call_args` kalles bare når neste tegn er `(`.
+- «expected a name»: alle stedene krever et navn først. Unntaket er en closure-parameter etter `,`, men der rulles hodet tilbake.
+- «expected a message name»: `message`/`melding` er bare medlem når et navn følger.
+- «expected 'if'»: `if_expr` har alltid minst én gren.
+Fire fraser i tabellen hører til `.vapi`-leseren og ikke til parseren («a module name», «a handle type name», «a function name», «a type: i32, i64, f64 or a handle»). Planens tall «32 steder og 33 fraser» er derfor erstattet med det testen leser ut av kildeteksten.
+**4. P12-fila.** Den første P12-fila viste ikke regel P12, fordi ingen feil ble kastet på grunn av samme startpunkt. Den har fått nytt innhold, der setningen ved `)` feiler på samme sted som skilletegnfeilen foran og ikke gir en feil til. Den gamle fila beholdes som `e_recover_open_paren_at_close.varde`, så korpuset ikke blir mindre.
+
 ## D105 – Varde-lexerens strenger og prefikstall følger Rust nøyaktig
 Funn (V10.3.6): de nye feilfilene viste tre avvik i V10.2-lexeren som korpuset ikke hadde avdekket. (1) `0b2` og `0o9`: Rust sjekker «bokstav rett etter tallet» (E0005) før «ingen sifre etter prefikset» (E0007), og sifre teller som bokstaver; Varde gjorde det motsatt. (2) En interpolasjon over et linjeskift (`"\(1` + linjeskift + `)"`): Rust gir E0013, Varde ingen feil. (3) `"\("` uten avslutning: Rust gir én feil, Varde to. Årsaken til (2) og (3): Rust leser strenger rekursivt (`string` → `interpolation` → `string`), og første feil avbryter hele literalen, etterfulgt av `skip_after_error`. Varde hoppet i stedet over interpolasjonen med egne regler (kommentarer, linjeskift) og fortsatte etter en feil.
 Alternativer: (a) lappe de tre tilfellene, (b) skrive strenglexingen om etter Rusts struktur: `string_parts` og `interpolation` kaster ved første feil, og `string` gjør Rusts `skip_after_error`, (c) la avvikene stå som kjente hull.
@@ -322,6 +340,8 @@ Oliver sa 6. desember 2026 at Varde skal være veldig raskt, og at det skal forb
   3. **Tolken i testene er treg:** ca. 9 µs per `leggTil` og 6 µs per lesing i debug (V10.3.3). Lange uttrykk (1 000 ledd) tar flere sekunder. Dette er stage0-tolken, ikke Varde-koden selv; tallene måles på nytt med AOT-motoren.
   4. **Hele filer gjennom `parse_source` tar ca. 41 ms per linje** i debug-tolken (635 linjer med konstanter på 26 s, V10.3.4 del 6). Det meste er lexeren (punkt 1). Måles på nytt når punkt 1 er rettet.
   5. **Delvis rettet (V10.3.6, unntaket for tidsbudsjettet):** `symbol_at` slår opp på bytene i stedet for å prøve 44 strenger, `//` og `/*` sjekkes på bytene, og nøkkelordtabellene bygges ved første ord i stedet for ved hvert ord. Lexertesten gikk fra 57 til 29 s på strøm. Målingene etterpå er usikre, fordi maskinen gikk på batteri.
+  6. **Rettet (V10.3.6, D106):** WASM-motoren er nå optimalisert (`opt-level = 3`) også i debug-bygg. Alle testene i arbeidsområdet gikk fra 264 s (på strøm) til 71 s (på batteri). Tallene i punkt 1–4 er målt med den gamle motoren. De må måles på nytt før fartsarbeidet etter V10.
+  7. **`keyword_hint` i Varde lager begge nøkkelordlistene og regner 40 redigeringsavstander med nye lister for hvert ord.** Målt: ca. 5 ms per ord med den optimaliserte motoren (110 446 ord på 8 × 132 s). Mulig retting: tabellene og tegnverdiene til nøkkelordene lages én gang per parser.
 
 ## D101 – Parserfunksjonene utvider `Parser` med `extend`, fil for fil
 Planen (§4.1) deler parseren på flere filer (`parser_core`, `parser_expr`, `parser_item`), mens §4.2 sier at hver Rust-funksjon blir én Varde-funksjon med samme navn på `class Parser`. Varde har ingen delvise klasser.

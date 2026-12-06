@@ -981,3 +981,347 @@ fn body_corpus_covers_body_variants() {
         );
     });
 }
+
+/// The string literals of a Rust source, in order. Comments are skipped;
+/// the source has no raw strings or `'"'` characters (checked by the
+/// caller's expectations: a missed literal can only make the wanted set
+/// smaller, and the count of sites is printed).
+fn string_literals(src: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut chars = src.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'/') => {
+                for c in chars.by_ref() {
+                    if c == '\n' {
+                        break;
+                    }
+                }
+            }
+            '"' => {
+                let mut text = String::new();
+                while let Some(c) = chars.next() {
+                    match c {
+                        '\\' => {
+                            if let Some(next) = chars.next() {
+                                text.push(next);
+                            }
+                        }
+                        '"' => break,
+                        _ => text.push(c),
+                    }
+                }
+                out.push(text);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The string literal at the start of `s` and the text after it.
+fn literal_at(s: &str) -> Option<(String, &str)> {
+    let body = s.strip_prefix('"')?;
+    let mut text = String::new();
+    let mut chars = body.char_indices();
+    while let Some((i, c)) = chars.next() {
+        match c {
+            '\\' => text.extend(chars.next().map(|(_, c)| c)),
+            '"' => return Some((text, &body[i + 1..])),
+            _ => text.push(c),
+        }
+    }
+    None
+}
+
+/// Every English error message `parser.rs` can give, read from its
+/// source: what `expect`, `ident` and `member_name` are told to expect,
+/// the literal messages (those with a parser code, E0101–E0128, and those
+/// starting with "expected"), and `list`'s "',' or" message for each
+/// closer it is called with. Returns the messages and the number of call
+/// sites read.
+fn parser_messages(src: &str) -> (BTreeSet<String>, usize) {
+    let mut out = BTreeSet::new();
+    let mut sites = 0;
+    for (call, skip) in [(".expect(", 1), (".ident(", 0), (".member_name(", 0)] {
+        for (at, m) in src.match_indices(call) {
+            let mut rest = &src[at + m.len()..];
+            if skip == 1 {
+                let Some((_, after)) = literal_at(rest) else {
+                    continue;
+                };
+                rest = after
+                    .trim_start()
+                    .strip_prefix(',')
+                    .unwrap_or("")
+                    .trim_start();
+            }
+            if let Some((what, _)) = literal_at(rest) {
+                out.insert(format!("expected {what}"));
+                sites += 1;
+            }
+        }
+    }
+    let closers: BTreeSet<&str> = src
+        .match_indices(".list(\"")
+        .filter_map(|(at, m)| src[at + m.len()..].split('"').next())
+        .collect();
+    for lit in string_literals(src) {
+        if lit.contains("{what}") {
+            // `expect` and `ident` themselves: their messages are read
+            // from the call sites above.
+            continue;
+        } else if lit.contains("{close}") {
+            sites += 1;
+            for close in &closers {
+                out.insert(lit.replace("{close}", close));
+            }
+        } else {
+            let code = varde_syntax::messages::lookup(&lit).code;
+            if lit.starts_with("expected ") || (code.starts_with("E01") && code != "E0100") {
+                out.insert(lit);
+                sites += 1;
+            }
+        }
+    }
+    (out, sites)
+}
+
+/// The key a parser error is counted under: its code, or for the general
+/// message E0100 the code and what was expected.
+fn message_key(message: &str) -> String {
+    let code = varde_syntax::messages::lookup(message).code;
+    match message
+        .strip_prefix("expected ")
+        .filter(|_| code == "E0100")
+    {
+        Some(what) => format!("E0100 expected {what}"),
+        None => code.to_string(),
+    }
+}
+
+/// Messages of the Rust parser that no file can trigger, with the reason.
+/// Each must still be a site in `parser.rs`; the test fails if one of them
+/// is triggered after all, so the list cannot go stale.
+const UNREACHABLE: &[(&str, &str)] = &[
+    (
+        "expected '('",
+        "`call_args` is only called when the next token is '(' (attributes and postfix calls)",
+    ),
+    (
+        "expected a name",
+        "every site is entered only when the next token is a name (`unit` via `at_unit`, \
+         `uses`, named arguments, case fields and pattern labels, pattern paths, closure \
+         parameters), except a closure parameter after ',', where `closure_head` fails and \
+         `closure` rolls back and reads the brace as statements",
+    ),
+    (
+        "expected a message name",
+        "`message` and `melding` are only members when a name follows",
+    ),
+    (
+        "expected 'if'",
+        "`if_expr` always links at least one branch before the chain is built",
+    ),
+];
+
+/// Plan §9, "mechanical coverage": every error message the Rust parser can
+/// give is read from `parser.rs` (the parser codes E0101–E0128 and every
+/// E0100 argument: the table phrases used there and the quoted symbols),
+/// and each must be triggered by at least one file of the corpora the
+/// Varde parser is compared on. A new message without a test turns this
+/// red. Messages that cannot be reached are listed in `UNREACHABLE`.
+#[test]
+fn parser_error_sites_are_covered() {
+    corpus::big_stack(|| {
+        let src = include_str!("../../varde-syntax/src/parser.rs");
+        let src = src.split("#[cfg(test)]").next().unwrap_or(src);
+        let (messages, sites) = parser_messages(src);
+        let untranslated: Vec<&String> = messages
+            .iter()
+            .filter(|m| {
+                let entry = varde_syntax::messages::lookup(m);
+                !entry.complete || entry.code == varde_syntax::messages::UNKNOWN
+            })
+            .collect();
+        assert!(
+            untranslated.is_empty(),
+            "parser messages without a code or Norwegian text: {untranslated:?}"
+        );
+        let wanted: BTreeSet<String> = messages.iter().map(|m| message_key(m)).collect();
+        let catalogue: BTreeSet<String> = varde_syntax::messages::catalogue()
+            .map(|(code, _, _)| code)
+            .filter(|c| c.starts_with("E01") && *c != "E0100")
+            .map(str::to_string)
+            .collect();
+        let without_site: Vec<&String> =
+            catalogue.iter().filter(|c| !wanted.contains(*c)).collect();
+        assert!(
+            without_site.is_empty(),
+            "parser codes in the catalogue without a site in parser.rs: {without_site:?}"
+        );
+
+        let mut files = err_corpus();
+        files.extend(decl_files());
+        files.extend(written_files());
+        files.extend(body_corpus());
+        files.extend(ok_corpus());
+        let mut seen = BTreeSet::new();
+        for f in &files {
+            let (_, errors) = varde_syntax::parse_all(&f.source);
+            seen.extend(errors.iter().map(|d| message_key(&d.message)));
+        }
+        let unreachable: BTreeSet<String> =
+            UNREACHABLE.iter().map(|(m, _)| message_key(m)).collect();
+        let missing: Vec<&String> = wanted
+            .iter()
+            .filter(|w| !seen.contains(*w) && !unreachable.contains(*w))
+            .collect();
+        let stale: Vec<&String> = unreachable
+            .iter()
+            .filter(|u| seen.contains(*u) || !wanted.contains(*u))
+            .collect();
+        println!(
+            "{sites} sites in parser.rs give {} messages; {} files trigger {} of them ({} unreachable)",
+            wanted.len(),
+            files.len(),
+            wanted.iter().filter(|w| seen.contains(*w)).count(),
+            unreachable.len()
+        );
+        assert!(
+            missing.is_empty(),
+            "parser messages without a file: {missing:?}"
+        );
+        assert!(
+            stale.is_empty(),
+            "listed as unreachable but triggered or gone: {stale:?}"
+        );
+    });
+}
+
+/// The names of a file's items, in order (`<kind>` for items without a
+/// name the checks below need).
+fn item_names(file: &varde_syntax::File) -> Vec<String> {
+    use varde_syntax::ItemKind;
+    file.items
+        .iter()
+        .map(|item| match &item.kind {
+            ItemKind::Fn(d) => d.name.name.clone(),
+            ItemKind::Type(d) => d.name.name.clone(),
+            ItemKind::Protocol(_) => "<protocol>".to_string(),
+            ItemKind::Const(_) => "<const>".to_string(),
+            _ => "<other>".to_string(),
+        })
+        .collect()
+}
+
+/// The number of statements in the body of function `name`.
+fn body_len(file: &varde_syntax::File, name: &str) -> Option<usize> {
+    file.items.iter().find_map(|item| match &item.kind {
+        varde_syntax::ItemKind::Fn(d) if d.name.name == name => {
+            d.body.as_ref().map(|b| b.stmts.len())
+        }
+        _ => None,
+    })
+}
+
+/// The type declaration `name`.
+fn type_decl<'a>(file: &'a varde_syntax::File, name: &str) -> Option<&'a varde_syntax::TypeDecl> {
+    file.items.iter().find_map(|item| match &item.kind {
+        varde_syntax::ItemKind::Type(d) if d.name.name == name => Some(d),
+        _ => None,
+    })
+}
+
+/// What a file marked `// partial: P<rule>` must show in Rust's result,
+/// beyond having errors: the partial tree the rule keeps (plan v10.3 §4).
+/// The files are written to this shape; the dumps themselves are compared
+/// with the Varde parser by the error corpus tests.
+fn partial_evidence(rule: u32, src: &str) -> Result<(), String> {
+    let (file, errors) = varde_syntax::parse_all(src);
+    let codes: Vec<&str> = errors.iter().map(|d| d.code()).collect();
+    let names = item_names(&file);
+    let has = |code: &str| codes.contains(&code);
+    let ok = match rule {
+        // The failing item is dropped; the items around it stay.
+        1 => names == ["f", "h"],
+        // The failing member is dropped; the members around it stay.
+        2 => type_decl(&file, "S").is_some_and(|d| d.members.len() == 2),
+        // The failing statement is dropped; the statements around it stay.
+        3 => body_len(&file, "f") == Some(2),
+        // One failing requirement drops the whole protocol.
+        4 => names == ["g"],
+        // A missing separator keeps the statement before it; `2` becomes
+        // a statement of its own.
+        5 => has("E0106") && body_len(&file, "f") == Some(3),
+        // An unclosed block ends at the next declaration line.
+        6 => has("E0125") && names == ["f", "g"] && body_len(&file, "f") == Some(1),
+        // End of file inside a block drops the enclosing item.
+        7 => has("E0109") && names.is_empty(),
+        // Cases finished before the error on a case line stay.
+        8 => type_decl(&file, "E")
+            .is_some_and(|d| d.cases.first().is_some_and(|c| c.name.name == "a")),
+        // A lexer error token where an expression is expected.
+        9 => ast_dump::features(&file).contains("ExprKind::Error"),
+        // After 50 parser errors nothing more is parsed.
+        10 => errors.len() == 51 && codes.last() == Some(&"E0126"),
+        // A depth error is an ordinary error that drops the statement.
+        11 => has("E0101") && body_len(&file, "f") == Some(0),
+        // The statement at `)` fails at the start of the separator error
+        // before it: that second error is not recorded, but the statement
+        // is still dropped.
+        12 => codes == ["E0106"] && body_len(&file, "f") == Some(2),
+        _ => return Err(format!("no rule P{rule}")),
+    };
+    if errors.is_empty() {
+        return Err("no error".to_string());
+    }
+    if !ok {
+        let f = body_len(&file, "f");
+        return Err(format!(
+            "items {names:?}, statements in f {f:?}, errors {codes:?}"
+        ));
+    }
+    Ok(())
+}
+
+/// Plan v10.3 §8.5: each partial-tree rule P1–P12 has at least one named
+/// file in `tests/parse/err/` with the header `// partial: P<n>`, and each
+/// such file shows its rule.
+#[test]
+fn partial_rules_are_covered() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parse/err");
+    let mut found: std::collections::BTreeMap<u32, Vec<String>> = Default::default();
+    let mut failures = Vec::new();
+    let mut paths: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
+    paths.sort();
+    for path in paths {
+        let src = std::fs::read_to_string(&path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        for line in src.lines().take_while(|l| l.starts_with("// ")) {
+            let Some(value) = line.strip_prefix("// partial: ") else {
+                continue;
+            };
+            for rule in value.split(", ") {
+                let Some(n) = rule.strip_prefix('P').and_then(|n| n.parse::<u32>().ok()) else {
+                    failures.push(format!("{name}: bad rule {rule:?}"));
+                    continue;
+                };
+                if let Err(e) = partial_evidence(n, &src) {
+                    failures.push(format!("{name}: P{n}: {e}"));
+                }
+                found.entry(n).or_default().push(name.clone());
+            }
+        }
+    }
+    for n in 1..=12 {
+        match found.get(&n) {
+            Some(files) => println!("P{n}: {}", files.join(", ")),
+            None => failures.push(format!("P{n}: no file")),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
