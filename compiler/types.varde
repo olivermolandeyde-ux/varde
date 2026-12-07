@@ -1,0 +1,403 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.2: types and the table that interns them, ported from Rust's
+// `crates/varde-types/src/ty.rs` function by function (D112).
+//
+// Every type is stored once and named by its id, its index in `Types.list`,
+// so comparing two types is comparing two numbers. Ids are given in
+// creation order, as in Rust (D109). Instead of Rust's `HashMap` index,
+// the table keeps a key text per type sorted with binary search (D110);
+// stage0 cannot compare values that hold arrays with `==`, so the key text
+// is also how two types are found equal.
+
+// The primitive types, by their index in Rust's `Prim::ALL`.
+const PRIM_INT = 0
+const PRIM_INT8 = 1
+const PRIM_INT16 = 2
+const PRIM_INT32 = 3
+const PRIM_INT64 = 4
+const PRIM_UINT8 = 5
+const PRIM_UINT16 = 6
+const PRIM_UINT32 = 7
+const PRIM_UINT64 = 8
+const PRIM_FLOAT = 9
+const PRIM_FLOAT32 = 10
+const PRIM_BOOL = 11
+const PRIM_STRING = 12
+const PRIM_CHAR = 13
+const PRIM_COUNT = 14
+
+// The fixed ids of `Types.new` (Rust's `Types::ERROR`, `NEVER`, `VOID`).
+const TY_ERROR = 0
+const TY_NEVER = 1
+const TY_VOID = 2
+
+fn prim_name(p: Int) -> String {
+    let names = ["Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float", "Float32", "Bool", "String", "Char"]
+    names[p]
+}
+
+fn prim_is_integer(p: Int) -> Bool {
+    !(p == PRIM_FLOAT || p == PRIM_FLOAT32 || p == PRIM_BOOL || p == PRIM_STRING || p == PRIM_CHAR)
+}
+
+fn prim_is_float(p: Int) -> Bool {
+    p == PRIM_FLOAT || p == PRIM_FLOAT32
+}
+
+fn prim_is_number(p: Int) -> Bool {
+    prim_is_integer(p) || prim_is_float(p)
+}
+
+// How a function may run (docs/spec.md §8). `blocks` and `throwing` are
+// Rust's `blocking` and `throws`, which are keywords in Varde.
+struct FnTy {
+    var params: [Int]
+    var ret: Int
+    var is_async: Bool
+    var blocks: Bool
+    var throwing: Bool
+}
+
+enum Ty {
+    // The type of something that already has an error.
+    error
+    // The type of `return`, `throw`, `break` and traps.
+    never
+    // `()`, also called `Void`.
+    void
+    prim(Int)
+    tuple([Int])
+    optional(Int)
+    array(Int)
+    dict(Int, Int)
+    func(FnTy)
+    // A declared type (by declaration id) with its type arguments.
+    named(Int, [Int])
+    // A generic parameter, by declaration id.
+    param(Int)
+    // An unknown the checker is solving for.
+    variable(Int)
+    // A type used as a value.
+    meta(Int)
+}
+
+// A substitution from generic parameters to types: Rust's
+// `HashMap<DeclId, TyId>`. Lookups are linear; the maps hold the generic
+// parameters of one declaration and its owner.
+struct Subst {
+    var params: [Int]
+    var types: [Int]
+}
+
+fn empty_subst() -> Subst {
+    Subst(params: [], types: [])
+}
+
+fn subst_get(map: Subst, param: Int) -> Int? {
+    var i = 0
+    while i < map.params.antall {
+        if map.params[i] == param {
+            return map.types[i]
+        }
+        i += 1
+    }
+    nil
+}
+
+// `map` with `param` bound to `ty` (replacing an earlier binding, as
+// `HashMap::insert`).
+fn subst_insert(map: Subst, param: Int, ty: Int) -> Subst {
+    var out = map
+    var i = 0
+    while i < out.params.antall {
+        if out.params[i] == param {
+            out.types[i] = ty
+            return out
+        }
+        i += 1
+    }
+    out.params.leggTil(param)
+    out.types.leggTil(ty)
+    out
+}
+
+fn id_list(items: [Int]) -> String {
+    var parts: [String] = []
+    for x in items {
+        parts.leggTil("\(x)")
+    }
+    parts.sammen(skille: ",")
+}
+
+fn flag_text(b: Bool) -> String {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+// The key text of a type: different for every different type. Each tag
+// has a fixed shape, and the parts are numbers, so the text is unique.
+fn ty_key(t: Ty) -> String {
+    match t {
+        .error => "E",
+        .never => "N",
+        .void => "V",
+        .prim(p) => "P\(p)",
+        .tuple(items) => "T\(id_list(items))",
+        .optional(x) => "O\(x)",
+        .array(x) => "A\(x)",
+        .dict(k, v) => "D\(k),\(v)",
+        .func(f) => "F\(id_list(f.params));\(f.ret);\(flag_text(f.is_async))\(flag_text(f.blocks))\(flag_text(f.throwing))",
+        .named(d, args) => "M\(d);\(id_list(args))",
+        .param(d) => "Q\(d)",
+        .variable(v) => "X\(v)",
+        .meta(x) => "Y\(x)",
+    }
+}
+
+// The interning table.
+class Types {
+    var list: [Ty] = []
+    // Every key, sorted, with the id of its type at the same index.
+    var keys: [String] = []
+    var ids: [Int] = []
+
+    // Where `key` is or would go in `keys`.
+    fn find(key: String) -> Int {
+        var lo = 0
+        var hi = self.keys.antall
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self.keys[mid] < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
+    fn intern(ty: Ty) -> Int {
+        let key = ty_key(ty)
+        let at = self.find(key)
+        if at < self.keys.antall && self.keys[at] == key {
+            return self.ids[at]
+        }
+        let id = self.list.antall
+        self.list.leggTil(ty)
+        // Insert at `at`: append, then move the tail one step.
+        self.keys.leggTil(key)
+        self.ids.leggTil(id)
+        var i = self.keys.antall - 1
+        while i > at {
+            self.keys[i] = self.keys[i - 1]
+            self.ids[i] = self.ids[i - 1]
+            i -= 1
+        }
+        self.keys[at] = key
+        self.ids[at] = id
+        id
+    }
+
+    fn get(id: Int) -> Ty {
+        self.list[id]
+    }
+
+    fn len() -> Int {
+        self.list.antall
+    }
+
+    fn is_empty() -> Bool {
+        self.list.antall == 0
+    }
+
+    fn optional(inner: Int) -> Int {
+        self.intern(.optional(inner))
+    }
+
+    fn array(element: Int) -> Int {
+        self.intern(.array(element))
+    }
+
+    fn tuple(items: [Int]) -> Int {
+        if items.antall == 0 {
+            TY_VOID
+        } else {
+            self.intern(.tuple(items))
+        }
+    }
+
+    fn func(f: FnTy) -> Int {
+        self.intern(.func(f))
+    }
+
+    // Replaces every `param` in `ty` by its entry in `map`. The parts are
+    // replaced left to right and interned before the whole, as in Rust.
+    fn subst(ty: Int, map: Subst) -> Int {
+        if map.params.antall == 0 {
+            return ty
+        }
+        var mapped: Ty = .error
+        match self.get(ty) {
+            .param(p) => {
+                if let t = subst_get(map, p) {
+                    return t
+                }
+                return ty
+            }
+            .tuple(items) => {
+                mapped = .tuple(self.subst_all(items, map))
+            }
+            .optional(t) => {
+                mapped = .optional(self.subst(t, map))
+            }
+            .array(t) => {
+                mapped = .array(self.subst(t, map))
+            }
+            .dict(k, v) => {
+                let k2 = self.subst(k, map)
+                mapped = .dict(k2, self.subst(v, map))
+            }
+            .func(f) => {
+                let params = self.subst_all(f.params, map)
+                let ret = self.subst(f.ret, map)
+                mapped = .func(FnTy(params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+            }
+            .named(d, args) => {
+                mapped = .named(d, self.subst_all(args, map))
+            }
+            .meta(t) => {
+                mapped = .meta(self.subst(t, map))
+            }
+            _ => {
+                return ty
+            }
+        }
+        self.intern(mapped)
+    }
+
+    fn subst_all(items: [Int], map: Subst) -> [Int] {
+        var out: [Int] = []
+        for t in items {
+            out.leggTil(self.subst(t, map))
+        }
+        out
+    }
+
+    // Whether `ty` contains an unsolved variable.
+    fn has_vars(ty: Int) -> Bool {
+        match self.get(ty) {
+            .variable(_) => true,
+            .tuple(items) => self.any_vars(items),
+            .optional(t) => self.has_vars(t),
+            .array(t) => self.has_vars(t),
+            .meta(t) => self.has_vars(t),
+            .dict(k, v) => self.has_vars(k) || self.has_vars(v),
+            .func(f) => self.any_vars(f.params) || self.has_vars(f.ret),
+            .named(_, args) => self.any_vars(args),
+            _ => false,
+        }
+    }
+
+    fn any_vars(items: [Int]) -> Bool {
+        for t in items {
+            if self.has_vars(t) {
+                return true
+            }
+        }
+        false
+    }
+
+    // The type as the user writes it. `names` gives the name of every
+    // declaration by id; with `with_ids`, each declared name is followed
+    // by `#id`, as in the type dump (D116).
+    fn show(ty: Int, names: [String], with_ids: Bool) -> String {
+        match self.get(ty) {
+            .error => "<error>",
+            .never => "Never",
+            .void => "()",
+            .prim(p) => prim_name(p),
+            .tuple(items) => "(\(self.show_list(items, names, with_ids)))",
+            .optional(t) => {
+                let inner = self.show(t, names, with_ids)
+                if self.is_func(t) {
+                    "(\(inner))?"
+                } else {
+                    inner + "?"
+                }
+            }
+            .array(t) => "[\(self.show(t, names, with_ids))]",
+            .dict(k, v) => "[\(self.show(k, names, with_ids)): \(self.show(v, names, with_ids))]",
+            .func(f) => {
+                var out = ""
+                if f.is_async {
+                    out += "async "
+                }
+                if f.blocks {
+                    out += "blocking "
+                }
+                out += "(\(self.show_list(f.params, names, with_ids)))"
+                if f.throwing {
+                    out += " throws"
+                }
+                out + " -> " + self.show(f.ret, names, with_ids)
+            }
+            .named(d, args) => {
+                let name = decl_label(d, names, with_ids)
+                if args.antall == 0 {
+                    name
+                } else {
+                    "\(name)<\(self.show_list(args, names, with_ids))>"
+                }
+            }
+            .param(d) => decl_label(d, names, with_ids),
+            .variable(_) => "_",
+            .meta(t) => "\(self.show(t, names, with_ids)).Type",
+        }
+    }
+
+    fn show_list(items: [Int], names: [String], with_ids: Bool) -> String {
+        var parts: [String] = []
+        for t in items {
+            parts.leggTil(self.show(t, names, with_ids))
+        }
+        parts.sammen(skille: ", ")
+    }
+
+    fn is_func(ty: Int) -> Bool {
+        match self.get(ty) {
+            .func(_) => true,
+            _ => false,
+        }
+    }
+}
+
+fn decl_label(d: Int, names: [String], with_ids: Bool) -> String {
+    if with_ids {
+        "\(names[d])#\(d)"
+    } else {
+        names[d]
+    }
+}
+
+// Rust's `Types::new`: the fixed ids first (error, never, void, then the
+// primitives in `Prim::ALL` order).
+fn new_types() -> Types {
+    let types = Types()
+    types.intern(.error)
+    types.intern(.never)
+    types.intern(.void)
+    var p = 0
+    while p < PRIM_COUNT {
+        types.intern(.prim(p))
+        p += 1
+    }
+    types
+}
+
+// Rust's `Types::prim`: the fixed id of a primitive.
+fn prim_ty(p: Int) -> Int {
+    3 + p
+}

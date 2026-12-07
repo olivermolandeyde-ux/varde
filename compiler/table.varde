@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.2: sorted tables with binary search for the type checker (D110).
+//
+// Rust keys its expression types and resolutions by `(file, start, end)`
+// in a `HashMap`, and its names by text in a `BTreeMap`. Varde keeps both
+// sorted, so lookups are binary searches and iteration is in key order:
+// `(file, start, end)` compared as numbers, names compared byte by byte
+// (Rust's `String` order). The keys checked by span arrive nearly in
+// order, which keeps insertion cheap (measured in V10.4.0).
+//
+// A table maps a key to a slot: slots are numbered in the order keys were
+// first inserted, so the values can live in a plain array owned by the
+// caller (stage0 has no generic classes).
+
+// Whether `(fa, sa, ea)` comes before `(fb, sb, eb)`.
+fn span_key_less(fa: Int, sa: Int, ea: Int, fb: Int, sb: Int, eb: Int) -> Bool {
+    if fa != fb {
+        return fa < fb
+    }
+    if sa != sb {
+        return sa < sb
+    }
+    ea < eb
+}
+
+class SpanTable {
+    var files: [Int] = []
+    var starts: [Int] = []
+    var ends: [Int] = []
+    var slots: [Int] = []
+
+    fn len() -> Int {
+        self.files.antall
+    }
+
+    // The first position whose key is not before `(file, start, end)`.
+    fn find(file: Int, start: Int, end: Int) -> Int {
+        var lo = 0
+        var hi = self.files.antall
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if span_key_less(self.files[mid], self.starts[mid], self.ends[mid], file, start, end) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
+    fn found(at: Int, file: Int, start: Int, end: Int) -> Bool {
+        at < self.files.antall && self.files[at] == file && self.starts[at] == start && self.ends[at] == end
+    }
+
+    // The slot of the key, if it is in the table.
+    fn get(file: Int, start: Int, end: Int) -> Int? {
+        let at = self.find(file, start, end)
+        if self.found(at, file, start, end) {
+            return self.slots[at]
+        }
+        nil
+    }
+
+    // The slot of the key; a new key gets the next slot number.
+    fn slot(file: Int, start: Int, end: Int) -> Int {
+        let at = self.find(file, start, end)
+        if self.found(at, file, start, end) {
+            return self.slots[at]
+        }
+        let slot = self.files.antall
+        self.files.leggTil(file)
+        self.starts.leggTil(start)
+        self.ends.leggTil(end)
+        self.slots.leggTil(slot)
+        var i = self.files.antall - 1
+        while i > at {
+            self.files[i] = self.files[i - 1]
+            self.starts[i] = self.starts[i - 1]
+            self.ends[i] = self.ends[i - 1]
+            self.slots[i] = self.slots[i - 1]
+            i -= 1
+        }
+        self.files[at] = file
+        self.starts[at] = start
+        self.ends[at] = end
+        self.slots[at] = slot
+        slot
+    }
+}
+
+// A span table with one Int per key: Rust's `ExprTypes`
+// (`HashMap<(FileId, usize, usize), TyId>`).
+class SpanInts {
+    var index: SpanTable = SpanTable()
+    var values: [Int] = []
+
+    fn len() -> Int {
+        self.index.len()
+    }
+
+    fn get(file: Int, start: Int, end: Int) -> Int? {
+        if let s = self.index.get(file, start, end) {
+            return self.values[s]
+        }
+        nil
+    }
+
+    // `HashMap::insert`: a new key, or a new value for an old one.
+    fn insert(file: Int, start: Int, end: Int, value: Int) {
+        let s = self.index.slot(file, start, end)
+        if s == self.values.antall {
+            self.values.leggTil(value)
+        } else {
+            self.values[s] = value
+        }
+    }
+
+    // The value at sorted position `i` (for iteration in key order).
+    fn value_at(i: Int) -> Int {
+        self.values[self.index.slots[i]]
+    }
+}
+
+// Names in byte order with one Int each: Rust's `BTreeMap<String, DeclId>`.
+class NameTable {
+    var names: [String] = []
+    var values: [Int] = []
+
+    fn len() -> Int {
+        self.names.antall
+    }
+
+    fn find(name: String) -> Int {
+        var lo = 0
+        var hi = self.names.antall
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self.names[mid] < name {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
+    fn get(name: String) -> Int? {
+        let at = self.find(name)
+        if at < self.names.antall && self.names[at] == name {
+            return self.values[at]
+        }
+        nil
+    }
+
+    fn contains(name: String) -> Bool {
+        let at = self.find(name)
+        at < self.names.antall && self.names[at] == name
+    }
+
+    // `BTreeMap::insert`: a new name, or a new value for an old one.
+    fn insert(name: String, value: Int) {
+        let at = self.find(name)
+        if at < self.names.antall && self.names[at] == name {
+            self.values[at] = value
+            return
+        }
+        self.names.leggTil(name)
+        self.values.leggTil(value)
+        var i = self.names.antall - 1
+        while i > at {
+            self.names[i] = self.names[i - 1]
+            self.values[i] = self.values[i - 1]
+            i -= 1
+        }
+        self.names[at] = name
+        self.values[at] = value
+    }
+}

@@ -346,3 +346,392 @@ fn varde_type_error_lines_match_rust() {
     }
     println!("{total} checker errors written alike");
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.2: `compiler/types.varde` and `compiler/table.varde` against Rust's
+// `varde_types::ty::Types` and Rust's ordered maps.
+
+/// A small linear congruential generator, so the generated cases are the
+/// same in every run.
+struct Lcg(u64);
+
+impl Lcg {
+    fn next(&mut self, n: usize) -> usize {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        ((self.0 >> 33) as usize) % n
+    }
+
+    fn flag(&mut self) -> bool {
+        self.next(2) == 1
+    }
+}
+
+/// Declaration names for `show`: non-ASCII and emoji included.
+const DECL_NAMES: [&str; 7] = ["T", "Punkt", "Æøå", "Liste", "😀", "U", "Kø"];
+
+fn ids_literal(ids: &[u32]) -> String {
+    if ids.is_empty() {
+        "no_ids()".to_string()
+    } else {
+        let parts: Vec<String> = ids.iter().map(|i| i.to_string()).collect();
+        format!("[{}]", parts.join(", "))
+    }
+}
+
+/// One generated operation on the type table: the Varde call and the
+/// result in Rust.
+/// Whether `ty` mentions a generic parameter (so a substitution can change
+/// it).
+fn mentions_param(t: &varde_types::ty::Types, ty: varde_types::ty::TyId) -> bool {
+    use varde_types::ty::Ty;
+    match t.get(ty) {
+        Ty::Param(_) => true,
+        Ty::Tuple(items) => items.iter().any(|x| mentions_param(t, *x)),
+        Ty::Optional(x) | Ty::Array(x) | Ty::Meta(x) => mentions_param(t, *x),
+        Ty::Dict(k, v) => mentions_param(t, *k) || mentions_param(t, *v),
+        Ty::Fn(f) => f.params.iter().any(|x| mentions_param(t, *x)) || mentions_param(t, f.ret),
+        Ty::Named(_, args) => args.iter().any(|x| mentions_param(t, *x)),
+        _ => false,
+    }
+}
+
+/// The last function type made, so the next can differ only in its flags.
+#[derive(Default)]
+struct LastFn(Option<(Vec<u32>, u32)>);
+
+fn type_op(
+    rng: &mut Lcg,
+    t: &mut varde_types::ty::Types,
+    last_fn: &mut LastFn,
+) -> (String, varde_types::ty::TyId) {
+    use varde_types::ty::{DeclId, FnTy, Prim, Ty, TyId};
+    let n = t.len();
+    // Types a substitution can change; half of the picks for `dict` and
+    // `subst` come from them, so new types are made on both sides.
+    let generic: Vec<u32> = (0..n as u32)
+        .filter(|i| mentions_param(t, TyId(*i)))
+        .collect();
+    let pick = |rng: &mut Lcg| rng.next(n) as u32;
+    let pick_generic = |rng: &mut Lcg| {
+        if generic.is_empty() || rng.flag() {
+            rng.next(n) as u32
+        } else {
+            generic[rng.next(generic.len())]
+        }
+    };
+    let list = |rng: &mut Lcg, max: usize| -> Vec<u32> {
+        let k = rng.next(max + 1);
+        (0..k).map(|_| rng.next(n) as u32).collect()
+    };
+    match rng.next(14) {
+        0 => {
+            let p = rng.next(Prim::ALL.len());
+            (
+                format!("t.intern(.prim({p}))"),
+                t.intern(Ty::Prim(Prim::ALL[p])),
+            )
+        }
+        1 => {
+            let items = list(rng, 3);
+            let ty = t.tuple(items.iter().map(|i| TyId(*i)).collect());
+            (format!("t.tuple({})", ids_literal(&items)), ty)
+        }
+        2 => {
+            let x = pick(rng);
+            (format!("t.optional({x})"), t.optional(TyId(x)))
+        }
+        3 => {
+            let x = pick(rng);
+            (format!("t.array({x})"), t.array(TyId(x)))
+        }
+        4 => {
+            let (k, v) = (pick_generic(rng), pick_generic(rng));
+            (
+                format!("t.intern(.dict({k}, {v}))"),
+                t.intern(Ty::Dict(TyId(k), TyId(v))),
+            )
+        }
+        5 => {
+            // Half the time: the last function's shape with new flags.
+            let (params, ret) = match &last_fn.0 {
+                Some((p, r)) if rng.flag() => (p.clone(), *r),
+                _ => (list(rng, 3), pick(rng)),
+            };
+            last_fn.0 = Some((params.clone(), ret));
+            let (a, b, c) = (rng.flag(), rng.flag(), rng.flag());
+            let ty = t.func(FnTy {
+                params: params.iter().map(|i| TyId(*i)).collect(),
+                ret: TyId(ret),
+                is_async: a,
+                blocking: b,
+                throws: c,
+            });
+            (
+                format!(
+                    "t.func(FnTy(params: {}, ret: {ret}, is_async: {a}, blocks: {b}, throwing: {c}))",
+                    ids_literal(&params)
+                ),
+                ty,
+            )
+        }
+        6 => {
+            let d = rng.next(DECL_NAMES.len()) as u32;
+            let args = list(rng, 2);
+            let ty = t.intern(Ty::Named(
+                DeclId(d),
+                args.iter().map(|i| TyId(*i)).collect(),
+            ));
+            (format!("t.intern(.named({d}, {}))", ids_literal(&args)), ty)
+        }
+        7 => {
+            let d = rng.next(DECL_NAMES.len()) as u32;
+            (
+                format!("t.intern(.param({d}))"),
+                t.intern(Ty::Param(DeclId(d))),
+            )
+        }
+        8 => {
+            let v = rng.next(4) as u32;
+            (format!("t.intern(.variable({v}))"), t.intern(Ty::Var(v)))
+        }
+        9 => {
+            let x = pick(rng);
+            (format!("t.intern(.meta({x}))"), t.intern(Ty::Meta(TyId(x))))
+        }
+        10 | 11 => {
+            // A substitution of up to three distinct parameters.
+            let x = pick_generic(rng);
+            let mut params: Vec<u32> = Vec::new();
+            let mut types: Vec<u32> = Vec::new();
+            for _ in 0..rng.next(4) {
+                let d = rng.next(DECL_NAMES.len()) as u32;
+                let ty = pick(rng);
+                if !params.contains(&d) {
+                    params.push(d);
+                    types.push(ty);
+                }
+            }
+            let map: std::collections::HashMap<DeclId, TyId> = params
+                .iter()
+                .zip(&types)
+                .map(|(d, ty)| (DeclId(*d), TyId(*ty)))
+                .collect();
+            (
+                format!(
+                    "t.subst({x}, Subst(params: {}, types: {}))",
+                    ids_literal(&params),
+                    ids_literal(&types)
+                ),
+                t.subst(TyId(x), &map),
+            )
+        }
+        12 => {
+            // The same structure again must give the same id.
+            let x = pick(rng);
+            let ty = t.get(TyId(x)).clone();
+            (format!("t.intern(t.get({x}))"), t.intern(ty))
+        }
+        _ => {
+            let fixed = [Ty::Error, Ty::Never, Ty::Void][rng.next(3)].clone();
+            let tag = match fixed {
+                Ty::Error => "error",
+                Ty::Never => "never",
+                _ => "void",
+            };
+            (format!("t.intern(.{tag})"), t.intern(fixed))
+        }
+    }
+}
+
+/// Generated operations on the type table (every kind of type, tuples
+/// through `tuple`, substitutions, re-interning) give the same ids in
+/// Varde as in Rust, and every type is shown alike, with and without ids,
+/// with the same `has_vars` (plan §7, V10.4.2; D109, D116).
+#[test]
+fn type_display_matches_rust() {
+    const OPS: usize = 2_000;
+    const CHUNK: usize = 200;
+    let mut rng = Lcg(0x5EED_0104_0002_0000);
+    let mut t = varde_types::ty::Types::new();
+    let mut last_fn = LastFn::default();
+    let mut main = String::from(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn no_ids() -> [Int] {\n    []\n}\n\nfn r(id: Int) {\n    print(\"I \\(id)\")\n}\n\n",
+    );
+    let mut expected = format!("FIXED {}\n", t.len());
+    let mut calls = String::new();
+    for chunk in 0..OPS / CHUNK {
+        main.push_str(&format!("fn part{chunk}(t: Types) {{\n"));
+        for _ in 0..CHUNK {
+            let (call, id) = type_op(&mut rng, &mut t, &mut last_fn);
+            main.push_str(&format!("    r({call})\n"));
+            expected.push_str(&format!("I {}\n", id.0));
+        }
+        main.push_str("}\n\n");
+        calls.push_str(&format!("    part{chunk}(t)\n"));
+    }
+    let names: Vec<String> = DECL_NAMES.iter().map(|n| source_literal(n)).collect();
+    main.push_str("fn main() {\n    let t = new_types()\n    print(\"FIXED \\(t.len())\")\n");
+    main.push_str(&calls);
+    main.push_str(&format!(
+        "    let names = [{}]\n    var i = 0\n    while i < t.len() {{\n        print(\"S \\(i) \\(t.has_vars(i)) \\(t.show(i, names, false)) | \\(t.show(i, names, true))\")\n        i += 1\n    }}\n}}\n",
+        names.join(", ")
+    ));
+    let plain = |d: varde_types::ty::DeclId| DECL_NAMES[d.0 as usize].to_string();
+    let with_id = |d: varde_types::ty::DeclId| format!("{}#{}", DECL_NAMES[d.0 as usize], d.0);
+    for i in 0..t.len() {
+        let id = varde_types::ty::TyId(i as u32);
+        expected.push_str(&format!(
+            "S {i} {} {} | {}\n",
+            t.has_vars(id),
+            t.show(id, &plain),
+            t.show(id, &with_id)
+        ));
+    }
+    let actual = varde_driver::run("type_display", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "types: first difference at line {}\n  Varde: {}\n  Rust:  {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>")
+        );
+    }
+    println!("{OPS} operations, {} types, equal ids and text", t.len());
+}
+
+/// The sorted tables give the same contents and order as Rust's ordered
+/// maps, whatever the insertion order: span keys `(file, start, end)` in
+/// number order with the last value winning, names in byte order
+/// (non-ASCII and emoji included), and lookups of present and missing
+/// keys (plan §7, V10.4.2; D110).
+#[test]
+fn table_is_deterministic() {
+    use std::collections::BTreeMap;
+    let mut rng = Lcg(0x0007_AB1E);
+    let spans: Vec<(usize, usize, usize, usize)> = (0..3_000)
+        .map(|i| {
+            let file = rng.next(3);
+            let start = rng.next(400);
+            let end = start + rng.next(30);
+            (file, start, end, i)
+        })
+        .collect();
+    let alphabet = ["a", "b", "Z", "æ", "ø", "å", "é", "😀", "_", "0", "Æ"];
+    let names: Vec<(String, usize)> = (0..1_500)
+        .map(|i| {
+            let len = rng.next(4);
+            let name: String = (0..len)
+                .map(|_| alphabet[rng.next(alphabet.len())])
+                .collect();
+            (name, i)
+        })
+        .collect();
+    let probes: Vec<(usize, usize, usize)> = (0..200)
+        .map(|_| {
+            let start = rng.next(420);
+            (rng.next(4), start, start + rng.next(32))
+        })
+        .collect();
+
+    let mut main = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n");
+    let mut expected = String::new();
+    // Two orders: as generated, and reversed.
+    for (round, forward) in [(0, true), (1, false)] {
+        let order: Vec<usize> = if forward {
+            (0..spans.len()).collect()
+        } else {
+            (0..spans.len()).rev().collect()
+        };
+        let mut rust: BTreeMap<(usize, usize, usize), usize> = BTreeMap::new();
+        main.push_str(&format!(
+            "fn spans{round}() -> SpanInts {{\n    let t = SpanInts()\n"
+        ));
+        for &k in &order {
+            let (f, s, e, v) = spans[k];
+            main.push_str(&format!("    t.insert({f}, {s}, {e}, {v})\n"));
+            rust.insert((f, s, e), v);
+        }
+        main.push_str("    t\n}\n\n");
+        expected.push_str(&format!("SPANS {}\n", rust.len()));
+        for ((f, s, e), v) in &rust {
+            expected.push_str(&format!("{f} {s} {e} {v}\n"));
+        }
+        for (f, s, e) in &probes {
+            match rust.get(&(*f, *s, *e)) {
+                Some(v) => expected.push_str(&format!("GET {v}\n")),
+                None => expected.push_str("GET -\n"),
+            }
+        }
+
+        let mut rust: BTreeMap<String, usize> = BTreeMap::new();
+        let order: Vec<usize> = if forward {
+            (0..names.len()).collect()
+        } else {
+            (0..names.len()).rev().collect()
+        };
+        main.push_str(&format!(
+            "fn names{round}() -> NameTable {{\n    let t = NameTable()\n"
+        ));
+        for &k in &order {
+            let (name, v) = &names[k];
+            main.push_str(&format!("    t.insert({}, {v})\n", source_literal(name)));
+            rust.insert(name.clone(), *v);
+        }
+        main.push_str("    t\n}\n\n");
+        expected.push_str(&format!("NAMES {}\n", rust.len()));
+        for (name, v) in &rust {
+            expected.push_str(&format!("{} {v}\n", hex(name)));
+        }
+        for (name, _) in names.iter().take(50) {
+            let missing = format!("{name}x");
+            expected.push_str(&format!(
+                "HAS {} {}\n",
+                rust.contains_key(name),
+                rust.contains_key(&missing)
+            ));
+        }
+    }
+    main.push_str("fn show(spans: SpanInts, names: NameTable) {\n    print(\"SPANS \\(spans.len())\")\n    var i = 0\n    while i < spans.len() {\n        print(\"\\(spans.index.files[i]) \\(spans.index.starts[i]) \\(spans.index.ends[i]) \\(spans.value_at(i))\")\n        i += 1\n    }\n");
+    for (f, s, e) in &probes {
+        main.push_str(&format!(
+            "    if let v = spans.get({f}, {s}, {e}) {{\n        print(\"GET \\(v)\")\n    }} else {{\n        print(\"GET -\")\n    }}\n"
+        ));
+    }
+    main.push_str("    print(\"NAMES \\(names.len())\")\n    i = 0\n    while i < names.len() {\n        print(\"\\(hex(names.names[i])) \\(names.values[i])\")\n        i += 1\n    }\n");
+    for (name, _) in names.iter().take(50) {
+        main.push_str(&format!(
+            "    print(\"HAS \\(names.contains({0})) \\(names.contains({0} + \"x\"))\")\n",
+            source_literal(name)
+        ));
+    }
+    main.push_str(
+        "}\n\nfn main() {\n    show(spans0(), names0())\n    show(spans1(), names1())\n}\n",
+    );
+    let actual = varde_driver::run("tables", &main, FUEL);
+    if actual != expected {
+        let a: Vec<&str> = actual.lines().collect();
+        let e: Vec<&str> = expected.lines().collect();
+        let i = (0..a.len().max(e.len()))
+            .find(|&i| a.get(i) != e.get(i))
+            .unwrap();
+        panic!(
+            "tables: first difference at line {}\n  Varde: {}\n  Rust:  {}",
+            i + 1,
+            a.get(i).unwrap_or(&"<missing>"),
+            e.get(i).unwrap_or(&"<missing>")
+        );
+    }
+    println!(
+        "{} span inserts and {} name inserts, both orders equal to Rust's ordered maps",
+        spans.len(),
+        names.len()
+    );
+}

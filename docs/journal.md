@@ -1797,3 +1797,38 @@ timeout 2400 just parser-slow  9443.07s user 60.74s system 561% cpu 28:13.83 tot
 slow exit 0
 ```
 `just parser-slow` er grønn med de to endrede filene (`diagnostics.varde` og nye `type_dump.varde`) i parserkorpuset. Den tok 28 min mot ca. 16 før, uten at noe annet kjørte samtidig; tiden føres opp under D102 hvis den holder seg. **V10.4.1 er ferdig.** Neste er V10.4.2: typer og tabeller.
+
+## V10.4.2 – Typer og tabeller (7. desember 2026)
+**Hva:** `compiler/types.varde` er en port av `ty.rs`: `Ty`, `FnTy`, interning med id-er i opprettelsesrekkefølge, `subst`, `has_vars` og `show`. `compiler/table.varde` har sorterte tabeller: `SpanTable` og `SpanInts` for nøkkelen `(fil, start, slutt)`, og `NameTable` for navn i byte-rekkefølge (D110).
+- Interning bruker en nøkkeltekst per type, sortert med binærsøk, slik proben i 4.0 viste.
+- `subst` lages som Rusts `HashMap<DeclId, TyId>`, men med lineært oppslag i to lister (`Subst`). Kartene er små.
+- `show` tar navnelisten og et flagg for `#id` (D116).
+- D109 er rettet: deklarasjons-id-ene sammenlignes direkte (D116).
+
+**Tester** (`types_varde.rs`):
+- `type_display_matches_rust`: 2 000 genererte operasjoner (alle typeslag, `tuple` som blir `()` når den er tom, substitusjoner og ny interning av kjente typer). Halvparten av valgene for `dict` og `subst` tar typer med generiske parametre, og halvparten av funksjonstypene gjenbruker formen til den forrige med nye flagg.
+- `table_is_deterministic`: tabellene sammenlignet med Rusts `BTreeMap`, i begge innsettingsrekkefølger, med oppslag av nøkler som finnes og som mangler.
+
+**Bevisste feil**, satt inn og tatt bort igjen:
+- M1, `dict` substituerer verdien før nøkkelen: først ikke fanget. Generatoren laget sjelden en `dict` der begge sider endres. Den er gjort skarpere, og etter det fanges feilen.
+- M2, ingen parentes rundt valgfri funksjonstype: fanget.
+- M3, nøkkelen uten `throws`-flagget: først ikke fanget, av samme grunn som M1. Etter at generatoren ble skarpere, stopper driveren med trap, fordi id-ene sprikte og en id pekte utenfor tabellen.
+- M4, spennrekkefølge med slutt før start: fanget.
+- M5, `NameTable.insert` overskriver ikke: fanget.
+
+**Fart:** `table_is_deterministic` bruker 17 s i tolken. 3 000 nøkler i tilfeldig rekkefølge koster O(n) flytting per innsetting, som målt i D110. I sjekken kommer nøklene nesten i rekkefølge. Føres under D102 om den blir et problem.
+
+```text
+2000 operations, 1191 types, equal ids and text
+197 entries and 462 messages equal (3 messages read as an earlier entry's code)
+785 checker errors written alike
+3000 span inserts and 1500 name inserts, both orders equal to Rust's ordered maps
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.38s
+timeout 1800 just check  355.88s user 4.92s system 275% cpu 2:11.11 total
+check exit 0
+```
+```text
+timeout 2400 just parser-slow  10011.21s user 25.06s system 678% cpu 24:38.60 total
+slow exit 0
+```
+`just parser-slow` er grønn med de nye filene `types.varde` og `table.varde` i parserkorpuset. **V10.4.2 er ferdig.** Neste er V10.4.3: navn og deklarasjoner.
