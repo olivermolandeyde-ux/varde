@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, enums
+// error: case 'a' has no field named 'y'
+// at: 6:12
+enum E {
+    a(x: Int)
+}
+fn f(e: E) {
+    match e {
+        .a(y: v) => {},
+    }
+}

@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, enums
+// error: a 'B' pattern cannot match a 'A' value
+// at: 9:9
+enum A {
+    x
+}
+enum B {
+    x
+}
+fn f(a: A) {
+    match a {
+        B.x => {},
+        _ => {},
+    }
+}

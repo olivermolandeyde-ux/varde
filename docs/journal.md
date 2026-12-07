@@ -1985,3 +1985,65 @@ timeout 2400 just parser-slow  8167.81s user 26.26s system 826% cpu 16:31.63 tot
 slow exit=0
 ```
 `just parser-slow` er grønn med de 82 nye filene i parserkorpuset. **V10.4.6 er ferdig.** Neste er V10.4.7: full sammenligning med Rust på hele korpuset, kompilatoren som sjekker seg selv, og vaktene for minstetall og meldingsdekning.
+
+## V10.4.7 – Full sammenligning, og kompilatoren sjekker seg selv (8. desember 2026)
+**Hva:** sju nye akseptansetester (og to utvalg av dem) i `crates/varde-cli/tests/types_varde.rs`, 5 nye feilfiler, 12 genererte kilder, en ny `just types-slow` og en fartsretting av tabellen over uttrykkstyper (D120).
+
+**Testene:**
+- `varde_checker_matches_rust_on_corpus_0..3`: resten av korpuset (205 kilder: 22 eksempler, 49 `tests/run`, 110 `tests/parse/ok`, 12 fra spesifikasjonen og app-malen, 12 genererte) gir hele dumpen lik Rust.
+- `type_corpus_meets_the_minimums`: minstetallene i §5, og at hver generert kilde når det den er laget for (50-feilsgrensen fra begge sider, E1094 for mange caser, ellers 0 feil).
+- `varde_checker_checks_the_compiler_itself` (`just types-slow`) og utvalget `varde_checker_checks_compiler_sample` (`just check`).
+- `checker_is_deterministic` (`just types-slow`) og utvalget `checker_is_deterministic_sample` (`just check`): kildene sjekkes to ganger i samme program, andre gang baklengs, og hver dump må være lik Rust begge gangene.
+- `type_error_sites_are_covered`: hver melding fra E1000 og oppover utløses av minst én fil, eller står i `UNREACHABLE_TYPE_ERRORS` med grunn (E1014: leses som E1013, D116; E1106: lages av `varde_cli::check`, bare når biblioteket har feil).
+- `negative_type_files_meet_the_category_minimums`: minstetallene i §6, og `follow`-filene gir nøyaktig én feil.
+
+**Nye feilfiler:** dekningstesten fant 5 meldinger ingen fil utløste: E1046, E1083, E1098, E1099 og E1103. Fem nye filer (`e_opt_method_on_optional`, `e_call_label_on_function_value`, `e_match_case_of_other_enum`, `e_match_case_on_tuple`, `e_match_unknown_field_label`) ble laget som i 4.6, med koden bekreftet av Rust først. Varde ga samme svar på alle med en gang. 87 nye feilfiler i alt.
+
+**Fartsfunnet (D120):** selvsjekken gikk først tom for drivstoff (10^11 instruksjoner). Med midlertidige tellere i Varde-koden (fjernet etterpå) viste det seg at tabellen over uttrykkstyper flyttet 41 846 633 oppføringer for 13 742 innsettinger. Kroppene sjekkes i deklarasjonsrekkefølge, og metodene kommer sist, så nye nøkler havner langt fra slutten av den sorterte lista. Tabellen har nå en sortert sidebuffer på høyst 256 nøkler som slås sammen med hovedlista. Innhold og rekkefølge er uendret, så ingen dump endret seg. Selvsjekken tar nå 65 s alene og ca. 105 s når de andre testene kjører samtidig. Ført i D102 (punkt 10).
+
+**Oppdeling (§9):** selvsjekken og hele determinismetesten er merket `#[ignore]` og kjøres av `just types-slow` (med i `just ci`). Testfila tar ca. 50 s i `just check` (før: ca. 48 s).
+
+**Bevisste feil** (`mutants47`, Varde-koden tilbakestilt etter hver):
+- Fanget med en gang (5): `len()` slår ikke sammen bufferen, oppslaget ser ikke i bufferen, sammenslåingen tar feil nøkkel først, sammenslåingen mister siste nøkkel, og (vakten) fila som når E1103 skjult.
+- Først ikke fanget (1): 50-feilsgrensen flyttet til 51. De genererte kildene hadde enten 50 feil eller mange flere. Den nye kilden `error_cap_one_over` (nøyaktig 51 feil) fanger den nå (`corpus_3` og `checker_is_deterministic`).
+- Determinismetesten kan ikke få en bevisst feil i Varde-koden som «husker» noe mellom to sjekker, fordi Varde ikke har globale variabler; alt sjekken bruker, lages på nytt i `check_program`. Testen er likevel med, fordi den sammenligner begge gangene med Rust.
+
+```text
+CAUGHT Q1 len does not merge the buffer  failing: checker_is_deterministic, checker_is_deterministic_sample, table_is_deterministic, varde_checker_checks_compiler_sample, varde_checker_checks_the_compiler_itself, varde_checker_matches_rust_on_check_ok, varde_checker_matches_rust_on_corpus_0, varde_checker_matches_rust_on_corpus_1, varde_checker_matches_rust_on_corpus_2, varde_checker_matches_rust_on_corpus_3
+CAUGHT Q2 lookup ignores the buffer  failing: (de samme 10)
+CAUGHT Q3 merge takes the wrong key first  failing: table_is_deterministic, varde_checker_checks_compiler_sample, varde_checker_checks_the_compiler_itself, varde_checker_matches_rust_on_corpus_0, varde_checker_matches_rust_on_corpus_1, varde_checker_matches_rust_on_corpus_2, varde_checker_matches_rust_on_corpus_3
+CAUGHT Q4 merge drops the last new key  failing: (de samme 10 som Q1)
+MISSED Q5 error cap at 51  failing:
+CAUGHT G1 file reaching E1103 hidden  failing: type_error_sites_are_covered
+    checker messages no file triggers: ["E1103"]
+(etter `error_cap_one_over`:)
+CAUGHT Q5 error cap at 51  failing: checker_is_deterministic, varde_checker_matches_rust_on_corpus_3
+```
+```text
+part 0 of 4: 52 sources, whole check equal to Rust
+part 1 of 4: 51 sources, whole check equal to Rust
+part 2 of 4: 51 sources, whole check equal to Rust
+part 3 of 4: 51 sources, whole check equal to Rust
+[("tests/check/ok", 114, 114), ("tests/check/err", 293, 266), ("examples", 22, 22), ("tests/run", 49, 49), ("tests/parse/ok", 110, 110), ("spec and app template", 12, 12), ("synthetic", 12, 10)]
+87 new negative files, every category at or above its minimum
+132 checker messages: 130 triggered by 612 files, 2 unreachable with a reason
+compiler files ["table", "unicode", "numbers"], 834 lines: checked by the Varde checker with 0 errors, equal to Rust; 3434 expression and pattern types (12.8 s)
+26 sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's
+```
+```text
+timeout 1200 just check  899.98s user 7.55s system 504% cpu 2:59.86 total
+check exit=0
+```
+```text
+156 sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's
+22 compiler files, 14392 lines: checked by the Varde checker with 0 errors, equal to Rust; 35789 expression and pattern types (71.6 s)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 20 filtered out; finished in 71.78s
+timeout 1200 just types-slow  101.38s user 0.41s system 141% cpu 1:11.88 total
+types-slow exit=0
+```
+```text
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 893.06s
+timeout 2400 just parser-slow  8757.78s user 28.60s system 822% cpu 17:48.09 total
+parser-slow exit=0
+```
+`just parser-slow` er grønn med den nye `table.varde` i parserkorpuset. **V10.4.7 er ferdig.** Neste er V10.4.8: fuzz og robusthet.

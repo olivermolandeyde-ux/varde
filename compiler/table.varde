@@ -5,8 +5,9 @@
 // in a `HashMap`, and its names by text in a `BTreeMap`. Varde keeps both
 // sorted, so lookups are binary searches and iteration is in key order:
 // `(file, start, end)` compared as numbers, names compared byte by byte
-// (Rust's `String` order). The keys checked by span arrive nearly in
-// order, which keeps insertion cheap (measured in V10.4.0).
+// (Rust's `String` order). Span keys do not arrive in order (bodies are
+// checked in declaration order), so `SpanTable` collects new keys in a
+// small side buffer and merges it in from time to time (D120).
 //
 // A table maps a key to a slot: slots are numbered in the order keys were
 // first inserted, so the values can live in a plain array owned by the
@@ -23,17 +24,34 @@ fn span_key_less(fa: Int, sa: Int, ea: Int, fb: Int, sb: Int, eb: Int) -> Bool {
     ea < eb
 }
 
+// How many new keys `SpanTable` keeps in its side buffer before merging
+// them into the main arrays (D120): near the square root of twice the
+// table size for the compiler's own files, where moving keys within the
+// buffer and merging cost about the same.
+const SPAN_PENDING_MAX = 256
+
 class SpanTable {
+    // The keys in order, with their slots. Complete after `flush` (which
+    // `len` calls), so a loop up to `len()` may read them directly.
     var files: [Int] = []
     var starts: [Int] = []
     var ends: [Int] = []
     var slots: [Int] = []
+    // New keys not merged yet, also in order (at most SPAN_PENDING_MAX).
+    var new_files: [Int] = []
+    var new_starts: [Int] = []
+    var new_ends: [Int] = []
+    var new_slots: [Int] = []
+    // Every key ever added: the next slot number.
+    var count: Int = 0
 
     fn len() -> Int {
+        self.flush()
         self.files.antall
     }
 
-    // The first position whose key is not before `(file, start, end)`.
+    // The first position in the main arrays whose key is not before
+    // `(file, start, end)`.
     fn find(file: Int, start: Int, end: Int) -> Int {
         var lo = 0
         var hi = self.files.antall
@@ -48,8 +66,27 @@ class SpanTable {
         lo
     }
 
+    // `find` in the side buffer.
+    fn find_new(file: Int, start: Int, end: Int) -> Int {
+        var lo = 0
+        var hi = self.new_files.antall
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if span_key_less(self.new_files[mid], self.new_starts[mid], self.new_ends[mid], file, start, end) {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
     fn found(at: Int, file: Int, start: Int, end: Int) -> Bool {
         at < self.files.antall && self.files[at] == file && self.starts[at] == start && self.ends[at] == end
+    }
+
+    fn found_new(at: Int, file: Int, start: Int, end: Int) -> Bool {
+        at < self.new_files.antall && self.new_files[at] == file && self.new_starts[at] == start && self.new_ends[at] == end
     }
 
     // The slot of the key, if it is in the table.
@@ -58,33 +95,86 @@ class SpanTable {
         if self.found(at, file, start, end) {
             return self.slots[at]
         }
+        let n = self.find_new(file, start, end)
+        if self.found_new(n, file, start, end) {
+            return self.new_slots[n]
+        }
         nil
     }
 
-    // The slot of the key; a new key gets the next slot number.
+    // The slot of the key; a new key gets the next slot number. Bodies are
+    // checked in declaration order, not source order, so a new key often
+    // belongs far from the end: it goes into the small side buffer, which
+    // is merged into the main arrays when it is full (D120).
     fn slot(file: Int, start: Int, end: Int) -> Int {
-        let at = self.find(file, start, end)
-        if self.found(at, file, start, end) {
-            return self.slots[at]
+        if let s = self.get(file, start, end) {
+            return s
         }
-        let slot = self.files.antall
-        self.files.leggTil(file)
-        self.starts.leggTil(start)
-        self.ends.leggTil(end)
-        self.slots.leggTil(slot)
-        var i = self.files.antall - 1
+        let at = self.find_new(file, start, end)
+        let slot = self.count
+        self.count += 1
+        self.new_files.leggTil(file)
+        self.new_starts.leggTil(start)
+        self.new_ends.leggTil(end)
+        self.new_slots.leggTil(slot)
+        var i = self.new_files.antall - 1
         while i > at {
-            self.files[i] = self.files[i - 1]
-            self.starts[i] = self.starts[i - 1]
-            self.ends[i] = self.ends[i - 1]
-            self.slots[i] = self.slots[i - 1]
+            self.new_files[i] = self.new_files[i - 1]
+            self.new_starts[i] = self.new_starts[i - 1]
+            self.new_ends[i] = self.new_ends[i - 1]
+            self.new_slots[i] = self.new_slots[i - 1]
             i -= 1
         }
-        self.files[at] = file
-        self.starts[at] = start
-        self.ends[at] = end
-        self.slots[at] = slot
+        self.new_files[at] = file
+        self.new_starts[at] = start
+        self.new_ends[at] = end
+        self.new_slots[at] = slot
+        if self.new_files.antall >= SPAN_PENDING_MAX {
+            self.flush()
+        }
         slot
+    }
+
+    // Merges the side buffer into the main arrays, keeping the key order.
+    fn flush() {
+        if self.new_files.antall == 0 {
+            return
+        }
+        var files: [Int] = []
+        var starts: [Int] = []
+        var ends: [Int] = []
+        var slots: [Int] = []
+        var a = 0
+        var b = 0
+        while a < self.files.antall || b < self.new_files.antall {
+            var take_new = false
+            if a == self.files.antall {
+                take_new = true
+            } else if b < self.new_files.antall {
+                take_new = span_key_less(self.new_files[b], self.new_starts[b], self.new_ends[b], self.files[a], self.starts[a], self.ends[a])
+            }
+            if take_new {
+                files.leggTil(self.new_files[b])
+                starts.leggTil(self.new_starts[b])
+                ends.leggTil(self.new_ends[b])
+                slots.leggTil(self.new_slots[b])
+                b += 1
+            } else {
+                files.leggTil(self.files[a])
+                starts.leggTil(self.starts[a])
+                ends.leggTil(self.ends[a])
+                slots.leggTil(self.slots[a])
+                a += 1
+            }
+        }
+        self.files = files
+        self.starts = starts
+        self.ends = ends
+        self.slots = slots
+        self.new_files = []
+        self.new_starts = []
+        self.new_ends = []
+        self.new_slots = []
     }
 }
 

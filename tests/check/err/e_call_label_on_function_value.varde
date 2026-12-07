@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, closures
+// error: 'g' takes no named argument 'a'
+// at: 3:7
+fn f() -> Int {
+    let g = { (x: Int) in x }
+    g(a: 1)
+}

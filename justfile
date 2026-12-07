@@ -42,6 +42,11 @@ parser-slow:
     {{t}} 900 cargo test -q -p varde-cli --test parser_core_varde -- --ignored
     {{t}} 1800 cargo test -q -p varde-cli --test parse_source_varde -- --ignored
 
+# V10.4 checker tests too large for `just check` (plan v10.4 §9): the
+# compiler checking itself and the whole determinism sample.
+types-slow:
+    {{t}} 900 cargo test -q -p varde-cli --test types_varde -- --ignored --nocapture
+
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
     cargo build -q -p varde-selfhost --release --target wasm32-wasip1
@@ -59,4 +64,4 @@ x86-native:
     {{t}} 300 cargo test -p varde-aot --test native_x86 -- --nocapture
 
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
-ci: test fuzz bench slow parser-slow selfhost x86-static
+ci: test fuzz bench slow parser-slow types-slow selfhost x86-static

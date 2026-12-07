@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D119 i `docs/decisions.md`. V10.4.0–V10.4.6 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D120 i `docs/decisions.md`. V10.4.0–V10.4.7 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -22,13 +22,20 @@ STATUS: CONTINUE
     - 82 nye feilfiler (`e_<kategori>_<navn>.varde`) dekker navn, typer, kall, valgfrie verdier, `match`, håndtak, async, UI, tjenester og «bare én feil» (D119). Rust-sjekken bekreftet hver fils feil før den ble skrevet.
     - Kode som når filer, nett, kamera eller mikrofon uten håndtak, og blokkerende kall i UI-kode, avvises av Varde-sjekken med samme kode, linje og kolonne som filen lover.
     - 28 bevisst plantede feil i feilveiene blir alle fanget. 7 av dem ble først ikke fanget; de førte til 7 av de nye filene.
+  - **V10.4.7:** Varde-sjekken er sammenlignet med Rust på hele korpuset, og den sjekker sin egen kompilator.
+    - Resten av korpuset (205 kilder: eksempler, `tests/run`, `tests/parse/ok`, spesifikasjonen, app-malen og 12 genererte kilder med mange navn, skygging, 50-feilsgrensen, dype uttrykk og æøå) gir nøyaktig samme resultat som Rust.
+    - Alle 22 filene i `compiler/` (14 392 linjer) sjekkes av Varde-sjekken med 0 feil og samme typer som Rust. Først gikk den tom for drivstoff, fordi tabellen over uttrykkstyper ble treg når nøklene kom i uorden. Tabellen har nå en liten sorteringsbuffer (D120), og hele sjekken tar ca. 65–105 s (`just types-slow`).
+    - Sjekken gir samme svar når den kjører samme filer to ganger, også baklengs (156 kilder).
+    - 130 av 132 meldinger utløses av minst én fil; de to siste kan ikke nås, og grunnen står i testen. 5 nye feilfiler trengtes for det (87 i alt).
+    - De store testene kjøres av en ny `just types-slow` (med i `just ci`); utvalg av dem går i `just check`.
+    - 5 bevisst plantede feil (4 i den nye tabellen, 1 i 50-feilsgrensen) og én skjult feilfil blir alle fanget. Feilen i grensen ble først ikke fanget; en ny generert kilde med nøyaktig 51 feil fanger den nå.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.7, full sammenligning (planens §7, 4.7, og korpuset i §5).
-    - `varde_checker_matches_rust_on_corpus_0..N`: alle kildene i `checker_sources()` som parser (eksempler, `tests/run`, `tests/parse/ok`, spesifikasjonen, app-malen), delt i biter, med `check_driver`.
-    - `varde_checker_checks_the_compiler_itself`: alle `compiler/*.varde` sjekket som én pakke i Varde, 0 feil og samme typer som Rust.
-    - `checker_is_deterministic`, `type_error_sites_are_covered` (hver E1000-melding utløses av minst én fil, eller står på en liste med grunn) og `negative_type_files_meet_the_category_minimums` (minstetallene i §6).
-    - Store tester merkes `#[ignore]` og kjøres av en ny `just types-slow` (planens §9); `cargo test --workspace` skal holde seg under 240 s.
+  - **Neste konkrete oppgave:** V10.4.8, fuzz og robusthet (planens §7, 4.8).
+    - `checker_differential_fuzz_matches_rust_0..N`: mutanter av korpuset som parser uten feil, pluss typeendringer (bytt navn, bytt literal, fjern et argument); minst 2 000 mutanter (§5), hele dumpen lik Rust.
+    - `checker_survives_bombs`: høyde 1 000, dybde 100, 10 000 funksjoner og 10 000 feil, uten trap og med samme svar som Rust.
+    - `checker_stack_use_is_within_budget`: stakkbruken målt som i V10.3 (D113).
+    - Store deler går i `just types-slow`; `cargo test --workspace` skal holde seg under 240 s.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
@@ -38,7 +45,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). `gitlab` er et privat speil på GitLab, `gitlab.com/konfidensiell/varde`, i gruppen Konfidensiell. Oliver ba om det 7. desember 2026, og Mac-ens SSH-nøkkel («MacBook Air (varde)») er lagt inn på kontoen hans. **Push aldri til noen av dem uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9; mer etter V10.4). `just types-slow` tar ca. 1 min 15 s (V10.4.7); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

@@ -1832,3 +1832,503 @@ fn varde_checker_rejects_blocking_in_ui() {
         cases.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.7: the full differential (plan §5, §7): the rest of the corpus,
+// generated stress sources, the compiler checking itself, determinism and
+// the coverage guards.
+
+/// Generated sources for plan §5's `synthetic` row: large symbol sets,
+/// shadowing, the 50-error cap and deep expressions. Sizes are kept where
+/// the Varde checker runs in seconds on the test engine; the bombs are
+/// V10.4.8.
+fn type_synthetic() -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    // 300 functions, each calling the one before, and 100 structs.
+    let mut s = String::new();
+    for i in 0..100 {
+        s.push_str(&format!(
+            "struct S{i} {{\n    var v: Int\n    fn get() -> Int {{\n        v + {i}\n    }}\n}}\n"
+        ));
+    }
+    s.push_str("fn f0() -> Int {\n    S0(v: 1).get()\n}\n");
+    for i in 1..300 {
+        s.push_str(&format!(
+            "fn f{i}() -> Int {{\n    f{}() + S{}(v: {i}).get()\n}}\n",
+            i - 1,
+            i % 100
+        ));
+    }
+    out.push(("many_symbols".into(), s));
+    // 250 locals in one function, each from the last.
+    let mut s = String::from("fn f() -> Int {\n    let x0 = 1\n");
+    for i in 1..250 {
+        s.push_str(&format!("    let x{i} = x{} + {i}\n", i - 1));
+    }
+    s.push_str("    x249\n}\n");
+    out.push(("many_locals".into(), s));
+    // Shadowing: a global, a type and a parameter hidden by locals, in
+    // nested blocks and closures.
+    out.push((
+        "shadowing".into(),
+        "struct Punkt {\n    var x: Int\n}\nfn verdi() -> Int { 1 }\nfn f(verdi: String, xs: [Int]) -> Int {\n    let n = verdi.antall\n    if n > 0 {\n        let verdi = 2\n        let Punkt = \"skygge\"\n        let m = xs.map { verdi in verdi * 2 }\n        while true {\n            let verdi = true\n            if verdi { break }\n        }\n        return verdi + Punkt.antall + m.antall\n    }\n    let p = Punkt(x: n)\n    p.x\n}\nfn g() -> Int {\n    let verdi = verdi()\n    verdi\n}\n"
+            .into(),
+    ));
+    // The 50-error cap: 60 unknown names, then more errors of other kinds.
+    let mut s = String::from("fn f() {\n");
+    for i in 0..60 {
+        s.push_str(&format!("    let a{i} = ukjent{i}\n"));
+    }
+    s.push_str("}\n");
+    out.push(("error_cap_names".into(), s));
+    // The cap with errors from every phase, so the order is the sort's.
+    let mut s = String::new();
+    for i in 0..20 {
+        s.push_str(&format!(
+            "struct T{i} {{\n    var a: Ukjent{i}\n}}\nfn g{i}(x: Int) -> String {{\n    let y: Bool = x\n    x\n}}\n"
+        ));
+    }
+    out.push(("error_cap_mixed".into(), s));
+    // Exactly 50 errors: no cap message.
+    let mut s = String::from("fn f() {\n");
+    for i in 0..50 {
+        s.push_str(&format!("    let a{i}: String = {i}\n"));
+    }
+    s.push_str("}\n");
+    out.push(("error_cap_exact".into(), s));
+    // Exactly 51 errors: the 51st is replaced by the cap message, so the
+    // boundary is checked from both sides.
+    let mut s = String::from("fn f() {\n");
+    for i in 0..51 {
+        s.push_str(&format!("    let a{i}: String = {i}\n"));
+    }
+    s.push_str("}\n");
+    out.push(("error_cap_one_over".into(), s));
+    // Deep expressions: nested parentheses, a long sum and nested ifs.
+    let mut e = String::from("x");
+    for i in 0..60 {
+        e = format!("({e} + {i})");
+    }
+    let mut sum = String::from("x");
+    for i in 0..200 {
+        sum.push_str(&format!(" + {i}"));
+    }
+    let mut ifs = String::from("x");
+    for i in 0..30 {
+        ifs = format!("if x > {i} {{ {ifs} }} else {{ {i} }}");
+    }
+    out.push((
+        "deep_expressions".into(),
+        format!("fn f(x: Int) -> Int {{\n    let a = {e}\n    let b = {sum}\n    let c = {ifs}\n    a + b + c\n}}\n"),
+    ));
+    // A long chain of closures and optional members.
+    let mut chain = String::from("xs");
+    for i in 0..40 {
+        chain.push_str(&format!(".map {{ v in v + {i} }}"));
+    }
+    out.push((
+        "long_chains".into(),
+        format!("class N {{\n    var neste: N? = nil\n    var v: Int = 0\n}}\nclass K {{\n    var n: N? = nil\n}}\nfn f(xs: [Int], k: K) -> Int? {{\n    let ys = {chain}\n    let z = k.n?.neste?.neste?.neste?.neste?.v\n    z\n}}\n"),
+    ));
+    // An enum with 120 cases and a match that misses two of them.
+    let mut s = String::from("enum Stor {\n");
+    for i in 0..120 {
+        s.push_str(&format!("    c{i}\n"));
+    }
+    s.push_str("}\nfn f(s: Stor) -> Int {\n    match s {\n");
+    for i in 0..118 {
+        s.push_str(&format!("        .c{i} => {i},\n"));
+    }
+    s.push_str("    }\n}\n");
+    out.push(("many_cases".into(), s));
+    // Generic functions with several parameters and bounds, used often.
+    let mut s = String::from(
+        "fn velg<A: Comparable, B, C: Equatable>(a: A, b: B, c: C, d: A) -> (A, B) {\n    if a < d { (a, b) } else { (d, b) }\n}\n",
+    );
+    s.push_str("fn f() -> Int {\n    var n = 0\n");
+    for i in 0..40 {
+        s.push_str(&format!(
+            "    let p{i} = velg({i}, \"t{i}\", true, {})\n    n += p{i}.0\n",
+            i + 1
+        ));
+    }
+    s.push_str("    n\n}\n");
+    out.push(("generics_many_calls".into(), s));
+    // Unicode names everywhere.
+    out.push((
+        "unicode_names".into(),
+        "struct Bøtte {\n    var vannmengde: Int\n    mut fn fyll(liter: Int) {\n        vannmengde += liter\n    }\n}\nenum Årstid {\n    vår\n    sommer\n    høst\n    vinter\n}\nfn ærlig(å: Årstid, bøtte: Bøtte) -> Int {\n    var b = bøtte\n    b.fyll(liter: 3)\n    match å {\n        .vår => b.vannmengde,\n        .sommer => 0,\n        .høst | .vinter => -1,\n    }\n}\n"
+            .into(),
+    ));
+    out
+}
+
+/// The corpus sources the earlier V10.4 tests do not already compare as a
+/// whole check: the examples, the run programs, the parser's valid files,
+/// the spec blocks, the app template and the generated sources (plan §5).
+/// `tests/check/ok` and `tests/check/err` have their own tests above.
+fn corpus_rest() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = corpus::base()
+        .into_iter()
+        .filter(|s| ["examples", "tests/parse/ok", "tests/run"].contains(&s.group))
+        .chain(
+            corpus::extra()
+                .into_iter()
+                .filter(|s| s.group == "spec" || s.group == "templates/app"),
+        )
+        .filter(|s| varde_syntax::parse_all(&s.text).1.is_empty())
+        .map(|s| (s.name, s.text))
+        .collect();
+    for (name, text) in type_synthetic() {
+        assert!(
+            varde_syntax::parse_all(&text).1.is_empty(),
+            "synthetic/{name} does not parse"
+        );
+        found.push((format!("synthetic/{name}"), text));
+    }
+    found
+}
+
+/// Every source of the rest of the corpus gives the same whole-check dump
+/// in Varde as in Rust. `part` of `parts` takes every `parts`-th source.
+fn corpus_part(part: usize, parts: usize) {
+    let cases: Vec<(String, String, bool)> = corpus_rest()
+        .into_iter()
+        .enumerate()
+        .filter(|(i, _)| i % parts == part)
+        .map(|(_, (n, t))| (n, t, false))
+        .collect();
+    let n = cases.len();
+    check_in_parts(&format!("corpus{part}_"), cases, 4);
+    println!("part {part} of {parts}: {n} sources, whole check equal to Rust");
+}
+
+#[test]
+fn varde_checker_matches_rust_on_corpus_0() {
+    corpus_part(0, 4);
+}
+
+#[test]
+fn varde_checker_matches_rust_on_corpus_1() {
+    corpus_part(1, 4);
+}
+
+#[test]
+fn varde_checker_matches_rust_on_corpus_2() {
+    corpus_part(2, 4);
+}
+
+#[test]
+fn varde_checker_matches_rust_on_corpus_3() {
+    corpus_part(3, 4);
+}
+
+/// The plan's group minimums for the corpus the checker is compared on
+/// (§5), and the synthetic row.
+#[test]
+fn type_corpus_meets_the_minimums() {
+    let rest = corpus_rest();
+    let count = |prefix: &str| rest.iter().filter(|(n, _)| n.starts_with(prefix)).count();
+    let ok = corpus::check_cases()
+        .iter()
+        .filter(|s| s.group == "tests/check/ok")
+        .count();
+    let err = check_err_files().len();
+    let groups = [
+        ("tests/check/ok", ok, 114),
+        ("tests/check/err", err, 206 + 60),
+        ("examples", count("examples/"), 22),
+        ("tests/run", count("tests/run/"), 49),
+        ("tests/parse/ok", count("tests/parse/ok/"), 110),
+        (
+            "spec and app template",
+            count("spec") + count("templates/app"),
+            12,
+        ),
+        ("synthetic", count("synthetic/"), 10),
+    ];
+    for (group, n, min) in groups {
+        assert!(n >= min, "{group}: {n} sources, the plan asks for {min}");
+    }
+    // The generated sources reach what they are for.
+    let dump = |name: &str| {
+        let text = type_synthetic()
+            .into_iter()
+            .find(|(n, _)| n == name)
+            .unwrap()
+            .1;
+        type_dump::dump_check(&text, false).unwrap()
+    };
+    let errs = |d: &str| d.lines().filter(|l| l.starts_with("ERR ")).count();
+    for name in ["error_cap_names", "error_cap_mixed"] {
+        let d = dump(name);
+        assert!(d.contains("ERR E0126"), "{name} does not reach the cap");
+        assert_eq!(errs(&d), 51, "{name}");
+    }
+    let exact = dump("error_cap_exact");
+    assert!(!exact.contains("ERR E0126") && errs(&exact) == 50);
+    let one_over = dump("error_cap_one_over");
+    assert!(one_over.contains("ERR E0126") && errs(&one_over) == 51);
+    assert!(dump("many_cases").contains("ERR E1094"));
+    for name in [
+        "many_symbols",
+        "many_locals",
+        "shadowing",
+        "deep_expressions",
+        "long_chains",
+        "generics_many_calls",
+        "unicode_names",
+    ] {
+        assert_eq!(errs(&dump(name)), 0, "{name} has errors");
+    }
+    println!("{groups:?}");
+}
+
+/// The compiler's own files as one package, joined as `varde build` joins
+/// them (`varde_cli::package::load`), and how many files that is.
+fn compiler_package() -> (String, usize) {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compiler");
+    let files = std::fs::read_dir(&root)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .is_some_and(|x| x == "varde")
+        })
+        .count();
+    let source = varde_cli::package::load(&root)
+        .unwrap_or_else(|e| panic!("compiler package: {e}"))
+        .source;
+    (source, files)
+}
+
+/// Some of the compiler's files, joined in the order given. Used by the
+/// sample of the self-check that runs in `just check`.
+fn compiler_files(names: &[&str]) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compiler");
+    names
+        .iter()
+        .map(|n| std::fs::read_to_string(root.join(format!("{n}.varde"))).unwrap())
+        .collect()
+}
+
+/// The Varde checker checks `source` (compiler code) with no errors, and
+/// its whole dump equals Rust's.
+fn self_check(tag: &str, what: &str, source: String) {
+    let lines = source.lines().count();
+    let expected = {
+        let source = source.clone();
+        corpus::big_stack(move || type_dump::dump_check(&source, false).unwrap())
+    };
+    assert!(
+        expected.contains("ERRORS 0\n"),
+        "{what} has type errors in Rust"
+    );
+    let types = expected.lines().filter(|l| l.starts_with("T ")).count();
+    let started = std::time::Instant::now();
+    let (main, expected_text) = check_driver(&[(tag.to_string(), source, false)]);
+    let actual = varde_driver::run(tag, &main, FUEL);
+    if let Some(d) = first_difference("check", &actual, &expected_text) {
+        panic!("{d}");
+    }
+    println!(
+        "{what}, {lines} lines: checked by the Varde checker with 0 errors, equal to Rust; {types} expression and pattern types ({:.1} s)",
+        started.elapsed().as_secs_f64()
+    );
+}
+
+/// Plan V10.4.7, §8.3: the Varde checker checks its own compiler (every
+/// `compiler/*.varde` as one package) without errors, with the same
+/// declarations, expression types and resolutions as Rust. About 100 s,
+/// so it runs in `just types-slow` (§9); the sample below runs always.
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn varde_checker_checks_the_compiler_itself() {
+    let (source, files) = compiler_package();
+    self_check("self_check", &format!("{files} compiler files"), source);
+}
+
+/// The sample of the self-check for `just check` (§9): three compiler files
+/// that check on their own, including the tables of D120.
+#[test]
+fn varde_checker_checks_compiler_sample() {
+    let names = ["table", "unicode", "numbers"];
+    self_check(
+        "self_check_sample",
+        &format!("compiler files {names:?}"),
+        compiler_files(&names),
+    );
+}
+
+/// Plan §8.7: the Varde checker is deterministic. One program checks a
+/// sample twice, the second time in reverse order, so nothing may carry
+/// over from one `check_program` to the next; every dump, ids included,
+/// must equal Rust's both times. `every` thins the sample: 1 takes all of
+/// `tests/check/ok`, every 8th `tests/check/err` file and the cap and
+/// shadowing sources.
+fn deterministic(tag: &str, every: usize) {
+    let mut sample: Vec<(String, String)> = corpus::check_cases()
+        .into_iter()
+        .filter(|s| s.group == "tests/check/ok")
+        .map(|s| (s.name, s.text))
+        .collect();
+    sample.extend(check_err_files().into_iter().step_by(8));
+    sample.extend(
+        type_synthetic()
+            .into_iter()
+            .filter(|(n, _)| n.starts_with("error_cap") || n == "shadowing")
+            .map(|(n, t)| (format!("synthetic/{n}"), t)),
+    );
+    let sample: Vec<(String, String)> = sample.into_iter().step_by(every).collect();
+    let mut cases: Vec<(String, String, bool)> = sample
+        .iter()
+        .map(|(n, t)| (n.clone(), t.clone(), false))
+        .collect();
+    cases.extend(
+        sample
+            .iter()
+            .rev()
+            .map(|(n, t)| (format!("again/{n}"), t.clone(), false)),
+    );
+    let (main, expected) = check_driver(&cases);
+    let actual = varde_driver::run(tag, &main, FUEL);
+    if let Some(d) = first_difference("check", &actual, &expected) {
+        panic!("{d}");
+    }
+    // Rust itself gives the same dump twice.
+    for (name, text) in sample.iter().step_by(10) {
+        let a = type_dump::dump_check(text, false);
+        let b = type_dump::dump_check(text, false);
+        assert_eq!(a, b, "{name}: Rust's dump differs between runs");
+    }
+    println!(
+        "{} sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's",
+        sample.len()
+    );
+}
+
+/// All of the determinism sample (about 60 s): `just types-slow` (§9).
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_is_deterministic() {
+    deterministic("deterministic", 1);
+}
+
+/// Every 6th source of the determinism sample, for `just check` (§9).
+#[test]
+fn checker_is_deterministic_sample() {
+    deterministic("deterministic_sample", 6);
+}
+
+/// Checker messages that no file can trigger, with the reason (as D106
+/// does for the parser).
+const UNREACHABLE_TYPE_ERRORS: [(&str, &str); 2] = [
+    (
+        "E1014",
+        "given by the checker (\"'self' cannot be changed here\"), but its English text also fits E1013's template, and the dump reads messages back with the catalogue's first match, so it is written as E1013 (D116)",
+    ),
+    (
+        "E1106",
+        "made by `varde_cli::check`, not the checker, and only when the standard library itself has errors; every test requires the library to check without errors",
+    ),
+];
+
+/// Plan §6, «Mekanisk dekning»: every checker message (E1000 and later in
+/// the catalogue) is given by Rust for at least one file of the corpus the
+/// Varde checker is compared on, or is listed as unreachable with a reason.
+#[test]
+fn type_error_sites_are_covered() {
+    let mut sources: Vec<(String, String)> = corpus::check_cases()
+        .into_iter()
+        .filter(|s| varde_syntax::parse_all(&s.text).1.is_empty())
+        .map(|s| (s.name, s.text))
+        .collect();
+    sources.extend(corpus_rest());
+    let mut reached = std::collections::BTreeMap::<String, String>::new();
+    for (name, text) in &sources {
+        let dump = corpus::big_stack({
+            let text = text.clone();
+            move || type_dump::dump_check(&text, false).unwrap()
+        });
+        for line in dump.lines().filter(|l| l.starts_with("ERR ")) {
+            reached
+                .entry(line[4..9].to_string())
+                .or_insert(name.clone());
+        }
+    }
+    let codes: Vec<&str> = varde_syntax::messages::catalogue()
+        .map(|(c, _, _)| c)
+        .filter(|c| c.starts_with("E1"))
+        .collect();
+    let unreachable: Vec<&str> = UNREACHABLE_TYPE_ERRORS.iter().map(|(c, _)| *c).collect();
+    let missing: Vec<&str> = codes
+        .iter()
+        .copied()
+        .filter(|c| !reached.contains_key(*c) && !unreachable.contains(c))
+        .collect();
+    assert!(
+        missing.is_empty(),
+        "checker messages no file triggers: {missing:?}"
+    );
+    for c in &unreachable {
+        assert!(codes.contains(c), "{c} is not a checker message");
+        assert!(
+            !reached.contains_key(*c),
+            "{c} is listed as unreachable, but {} triggers it",
+            reached[*c]
+        );
+    }
+    println!(
+        "{} checker messages: {} triggered by {} files, {} unreachable with a reason",
+        codes.len(),
+        codes.len() - unreachable.len(),
+        sources.len(),
+        unreachable.len()
+    );
+}
+
+/// Plan §6: the new negative files (`e_<category>_<name>.varde`, D119)
+/// meet the minimum of each category.
+#[test]
+fn negative_type_files_meet_the_category_minimums() {
+    const MINIMUMS: [(&str, usize); 10] = [
+        ("name", 8),
+        ("type", 8),
+        ("call", 8),
+        ("opt", 6),
+        ("match", 6),
+        ("cap", 6),
+        ("async", 6),
+        ("ui", 4),
+        ("svc", 4),
+        ("follow", 4),
+    ];
+    let files: Vec<(String, String)> = check_err_files()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("tests/check/err/e_"))
+        .collect();
+    let mut total = 0;
+    for (category, min) in MINIMUMS {
+        let prefix = format!("tests/check/err/e_{category}_");
+        let n = files
+            .iter()
+            .filter(|(name, _)| name.starts_with(&prefix))
+            .count();
+        assert!(
+            n >= min,
+            "category {category}: {n} files, the plan asks for {min}"
+        );
+        total += n;
+    }
+    assert_eq!(total, files.len(), "a new file has no known category");
+    assert!(total >= 60, "{total} new negative files");
+    // A `follow` file gives exactly one error.
+    for (name, text) in files.iter().filter(|(n, _)| n.contains("/e_follow_")) {
+        let dump = type_dump::dump_check(text, false).unwrap();
+        let errors = dump.lines().filter(|l| l.starts_with("ERR ")).count();
+        assert_eq!(errors, 1, "{name} gives {errors} errors");
+    }
+    println!("{total} new negative files, every category at or above its minimum");
+}

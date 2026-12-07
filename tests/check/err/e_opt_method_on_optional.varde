@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: optionals, calls
+// error: this value is optional; use '?.' or unwrap it first
+// at: 2:7
+fn f(s: String?) -> String {
+    s.store()
+}

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match
+// error: '(Int, Int)' has no cases to match
+// at: 3:9
+fn f(t: (Int, Int)) {
+    match t {
+        .a => {},
+        _ => {},
+    }
+}
