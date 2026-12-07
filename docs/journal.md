@@ -1684,3 +1684,22 @@ slow exit 0
 ```
 
 **V10.3 er ferdig.** Neste er V10.4: planen for typesjekken i Varde (`docs/milestones/v10.4.md`).
+
+## V10.4 – plan for typesjekken i Varde
+
+Oliver sa ja til å starte V10.4. Han minnet om at fart tas etter V10. Underveis føres trege steder bare opp i D102.
+
+Undersøkelse av Rust-typesjekken (`crates/varde-types`, 5 575 linjer):
+- `expr.rs` er størst (2 527 linjer).
+- Laveringen i `varde-ir` bruker fire ting fra sjekken: `env.types`, deklarasjonsinfo (`ty_info`, `fn_info`, `decl`, `known`, `globals`), `resolved` og uttrykkstypene.
+- Katalogen har 132 E1000-meldinger. `tests/check` har 114 ok-filer og 206 err-filer.
+
+Beslutninger D108–D113:
+- kanonisk dump av feil, typer, oppløsninger og deklarasjoner;
+- id-er i opprettelsesrekkefølge;
+- sorterte tabeller med samme nøkkel som Rust;
+- biblioteket kommer inn som tekst;
+- port funksjon for funksjon;
+- målt stakkbudsjett.
+
+Planen er `docs/milestones/v10.4.md`, med ti delsteg (4.0–4.9). Ingen kode er skrevet. Neste er V10.4.0: grunnlinje og stage0-prober.

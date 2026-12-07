@@ -299,6 +299,38 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D113 – Stakkbudsjett og grenser i typesjekken (V10.4)
+Rust-typesjekken er rekursiv over uttrykkene. Parseren slipper gjennom en høyde på opptil 1 000 (lange kjeder av `+`, `.`, kall) og en dybde på 100. Motoren har 10 000 rammer.
+Alternativer: (a) port rekursjonen rett og mål, (b) skriv alt iterativt fra start, (c) innfør en egen, lavere grense i Varde-sjekken.
+Valg: **(a)**, med en målt grense. Delsteg 4.0 måler rammer per nivå i en stage0-probe. Delsteg 4.8 krever at sjekken av de største lovlige trærne (høyde 1 000, dybde 100) går uten trap, med en målt margin, slik som stakktesten i V10.3. Blir marginen for liten, gjøres akkurat den funksjonen iterativ og føres her. (c) er forbudt: Varde skal godta det Rust godtar.
+
+## D112 – Typesjekken porteres funksjon for funksjon (V10.4)
+Alternativer: (a) port Rust-sjekken én til én med samme funksjonsnavn, (b) skriv en ny sjekk etter spesifikasjonen og sammenlign bare resultatet.
+Valg: **(a)**, slik som parseren (V10.3). Feillisten skal være lik Rust tegn for tegn, også rekkefølgen og oppfølgingsfeilene, og det oppnås bare med samme algoritme: samme rekkefølge på deklarasjon, oppløsning, initialisering og kropper, og samme unifisering (`Var`, `occurs`, `solve`, `fits`). Rapporten får en tabell Rust-funksjon → Varde-funksjon. Endringer som Varde krever (ingen `HashMap`, ingen lånte referanser), står i D109 og D110.
+
+## D111 – Standardbiblioteket gis til sjekken som tekst (V10.4)
+Rust bygger `std/prelude.varde` og `std/tindr.varde` inn i kompilatoren og parser dem som én fil.
+Alternativer: (a) Varde-sjekken får den samme sammenslåtte teksten som parameter og parser den med Varde-parseren, (b) Varde-sjekken leser filene selv, (c) en ferdig tabell med bibliotekets deklarasjoner genereres.
+Valg: **(a)**. I testene gir driveren teksten. I V10.5 bygges den inn som en konstant i Varde-kompilatoren. (b) krever filtilgang i kompilatoren, som ABI-en ikke har. (c) ville vært en skjult kopi av typesjekken. Feil i biblioteket rapporteres for seg, som i Rust, og skal alltid være null.
+
+## D110 – Tabellene i Varde-sjekken er sorterte, med binærsøk (V10.4)
+Rust bruker `HashMap` for typeinterning, uttrykkstyper (`ExprTypes`) og oppløste kall (`resolved`), og `BTreeMap` for globale navn. Varde-ordbøker er lister med lineært oppslag, og rekkefølgen må være deterministisk.
+Alternativer: (a) sorterte tabeller med binærsøk i en egen fil (`compiler/table.varde`), (b) Varde-ordbøker, (c) en hashtabell skrevet i Varde.
+Valg: **(a)**. Det er deterministisk og raskt nok til at testene holder tidsbudsjettet. (b) blir kvadratisk på store filer. (c) er fartsarbeid og kommer etter V10 (D102). Nøkkelen for uttrykkstyper og oppløste kall er den samme som i Rust: `(fil, start, slutt)`. To uttrykk med samme spenn deler dermed oppføring som i Rust, og V10.5 kan slå opp på samme måte som Rust-laveringen.
+
+## D109 – Typer og deklarasjoner har id-er i opprettelsesrekkefølge (V10.4)
+Rust gir `TyId` og `DeclId` i den rekkefølgen typene og deklarasjonene lages. Varde gjør det samme, fordi porten følger samme rekkefølge (D112). Testene sammenligner likevel ikke tallene direkte (D108), slik at et avvik i nummerering ikke skjuler eller lager feil. En egen test sjekker at to kjøringer gir samme id-er (determinisme).
+
+## D108 – Hva Varde-typesjekken leverer, og hvordan den sammenlignes med Rust (V10.4)
+Rust-sjekken gir fire ting som laveringen bruker: feillisten, typen til hvert uttrykk (`ExprTypes`), hva hvert kall og navn viser til (`Env.resolved`) og deklarasjonene med signaturer (`Env.decls`, `globals`, `known`).
+Alternativer: (a) sammenlign bare feillisten, (b) sammenlign alle fire i en kanonisk tekstdump, (c) sammenlign interne strukturer felt for felt.
+Valg: **(b)**. En Rust-dumper (`tests/support/type_dump.rs`) og en Varde-dumper (`compiler/type_dump.varde`) skriver samme tekst:
+- feillinjer som i V10.3 (kode, spenn, argumenter, engelsk og norsk tekst);
+- én linje per uttrykkstype, sortert på spenn, med typen skrevet ut som Rusts `display`;
+- én linje per oppløst kall eller navn, med deklarasjonens fulle navn og løste typeargumenter;
+- én linje per deklarasjon med signatur, generiske parametre, grenser, felt og caser.
+Dumpen bruker navn og utskrevne typer, ikke tall-id-er (D109). (a) ville latt feil typer gå gjennom til V10.5. (c) ville bundet Varde til Rusts minneoppsett. Sammenligneren får feilklasser som i V10.3 (manglende/ekstra feil, feil type, feil oppløsning, feil signatur), og testes selv med mutasjoner.
+
 ## D107 – Varde-lexeren bruker Unicode-tabeller generert fra Rust
 Funn (V10.3.8): differensial-fuzzeren fant tre avvik i V10.2-lexeren. Alle gjelder bare tegn utenfor ASCII.
 1. **Mellomrom:** Rust bruker `char::is_whitespace` (Unicode White_Space). Varde kjente bare til 9 av tegnene; U+2003, U+3000, U+0085 og andre ga «unexpected character».

@@ -141,6 +141,21 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 3.8 | Fuzzing og robusthet | ferdig |
 | 3.9 | Port og rapport | ferdig |
 
+**V10.4 i detalj.** Typesjekken skrives i Varde i ti trinn. Planen er `docs/milestones/v10.4.md`. Typesjekken er kompilatorens kontrollør: den finner ut hva hvert navn betyr og hvilken type hver verdi har, og den sier fra om feil. Den skal gi nøyaktig samme svar og samme feilmeldinger som Rust-versjonen.
+
+| Trinn | Hva | Status |
+|---|---|---|
+| 4.0 | Grunnlinje og prøver av dagens kompilator | neste |
+| 4.1 | Kontrakt, dumper og feilkatalog | planlagt |
+| 4.2 | Typer og sorterte tabeller | planlagt |
+| 4.3 | Navn og deklarasjoner | planlagt |
+| 4.4 | Funksjonskropper og typeslutning | planlagt |
+| 4.5 | Alle uttrykk, kall og mønstre | planlagt |
+| 4.6 | Dekning i `match`, håndtak (capabilities), async og UI | planlagt |
+| 4.7 | Full sammenligning med Rust | planlagt |
+| 4.8 | Fuzzing og robusthet | planlagt |
+| 4.9 | Port og rapport | planlagt |
+
 **Hva kommer etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
 regler»), så V11. Begge først når V10 er ferdig og bevist.
 
