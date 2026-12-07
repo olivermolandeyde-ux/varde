@@ -1703,3 +1703,13 @@ Beslutninger D108–D113:
 - målt stakkbudsjett.
 
 Planen er `docs/milestones/v10.4.md`, med ti delsteg (4.0–4.9). Ingen kode er skrevet. Neste er V10.4.0: grunnlinje og stage0-prober.
+
+## Varde speilet til GitLab (7. desember 2026)
+
+Oliver ba om å få hele Varde pushet til et nytt repo i GitLab-gruppen Konfidensiell før V10.4 starter.
+- Repoet `gitlab.com/konfidensiell/varde` er opprettet privat og tomt, uten README, så historikken kom med uendret.
+- Mac-ens offentlige SSH-nøkkel er lagt inn på Olivers GitLab-konto som «MacBook Air (varde)»; den utløper 7. desember 2027.
+- Remoten heter `gitlab`; `origin` (GitHub) er urørt.
+- Pushet: 17 grener (`main`, `v0`–`v10`, `v8-hardening`, `v8.2`–`v8.5`, `wip/clai-result-abi`) og 15 tagger (`v0`–`v9`, `v8.1`–`v8.5`). Standardgrenen er `main`.
+- `git ls-remote gitlab` gir de samme 32 commit-id-ene som lokalt (`ALL REFS MATCH: 32 refs`).
+- De usporede `varde/` og `examples/varde.lock` er ikke committet og ble ikke med.

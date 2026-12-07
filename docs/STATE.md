@@ -18,7 +18,7 @@ STATUS: CONTINUE
 ## Husk
 - Repoet ligger i `~/Documents/Prosjekter/varde` (tidligere `~/Developer/varde` og `~/Desktop/varde`, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
 - Maskinen er en Mac (Apple Silicon). `qemu-user` finnes ikke. x86-64-koden bevises med vår egen emulator (`crates/varde-aot/tests/emu.rs`, D41) og LLVM-dekoding (`just x86-static`). De 8 nativtestene (`tests/native_x86.rs`) er kjørt på ekte x86-64 Linux i GitHub Actions (`.github/workflows/x86-native.yml`, se `docs/reports/x86-native.md`). ARM64 kjøres direkte.
-- `origin` finnes (GitHub). **Push aldri uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
+- `origin` finnes (GitHub). `gitlab` er et privat speil på GitLab, `gitlab.com/konfidensiell/varde`, i gruppen Konfidensiell. Oliver ba om det 7. desember 2026, og Mac-ens SSH-nøkkel («MacBook Air (varde)») er lagt inn på kontoen hans. **Push aldri til noen av dem uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
 - `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
