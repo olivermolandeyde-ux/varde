@@ -299,10 +299,36 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D115 – Skriving til et tabellelement: all Varde-kode først, så adressen (V10.4.0)
+Funn (V10.4.0, proben `element_write_order`): `t.xs[2] = t.vokse()`, der `vokse` legger til elementer i `t.xs`, mistet skrivingen. Stage0 regnet ut elementets adresse først og kjørte verdien etterpå. Verdien flyttet tabellen til en større blokk og frigjorde den gamle, og skrivingen havnet i den frigjorte blokken. Det bryter spec §6 («no out-of-bounds access»). Det samme kunne skje med en indeks som endrer tabellen, og med argumentene til en `mut`-metode på et element (`t.ds[0].felt.leggTil(t.voksD())`).
+Alternativer: (a) all Varde-kode i skrivingen kjøres før adressen regnes ut, (b) hold en ekstra referanse til blokken mens verdien regnes ut (minnesikkert, men skrivingen går fortsatt tapt), (c) oppdag konflikten og stopp programmet (som Swift), (d) dokumenter det som kjent hull.
+Valg: **(a)**. Rekkefølgen blir:
+1. indeksene og klasseinstansene på veien, fra venstre mot høyre;
+2. verdien, eller argumentene til en muterende metode;
+3. adressen, uten Varde-kode imellom;
+4. skrivingen. Ved `+=` og lignende leses den gamle verdien etter den nye operanden, som i Rust for tall.
+
+Det gjelder bare plasser som går gjennom et tabellelement (`writes_element`). `x = v` og `self.f = v` er uendret. Ordbøker gjorde allerede verdien først (`dict_set`).
+- (b) gir stille tap av data. (c) er strengere enn spec og krever mer kjøretidssjekk. (d) er forbudt, fordi det er minneusikkert, og typesjekken vil skrive slik kode (`self.types[i] = self.lag()`).
+- Synlig endring: et program som skrev til et element og endret tabellen i verdien, får nå riktig resultat (`… 53`, ikke `… 3`). Et program der verdien tømmer tabellen, stopper nå på indekssjekken i stedet for å skrive forbi slutten (`element_write_after_clear_traps`).
+- Kjent hull (`docs/STUBS.md`): en Varde-`mut fn` som kalles på et element, kjører kroppen sin mens elementet er tatt ut. Når kroppen når den samme tabellen gjennom en klassereferanse, er det samme problem som over, og det er ikke løst her.
+
+Bevis: `stage0_element_write_order`, `stage0_element_write_after_clear_traps` og `stage0_field_store_semantics`; `just ci` er grønn.
+
+## D114 – Skriving inne i et felt i en klasse skjer på stedet (V10.4.0)
+Funn (V10.4.0, kostnadsprobene): `self.xs[i] = v` på et tabellfelt i en klasse kopierte hele tabellen ved hver skriving. Med 2 000 elementer kostet én skriving 31 000 instruksjoner, med 20 000 elementer 490 000. `self.decls[i].antall += 1` kostet 1,9 millioner instruksjoner ved 20 000 elementer. En lokal tabell kostet 124 instruksjoner uansett størrelse. Grunnen er den samme som i D93: `unique_at` hentet feltet med en ekstra referanse, så `arr_reserve` og `unique` så to eiere og kopierte. Typesjekken endrer elementer i tabellfelt hele tiden (løste typevariabler, deklarasjoner som fylles ut), så den ville blitt kvadratisk.
+Alternativer: (a) unngå tabellfelt i typesjekken, (b) la feltet gi fra seg referansen i `unique_at`, som D93 gjør for de innebygde metodene.
+Valg: **(b)**. `arr_reserve` og `unique` overtar referansen de får og kjører ingen Varde-kode, så ingenting kan lese feltet mellom henting og tilbakelagring (`put_raw`). Feltet ender med en blokk med én eier, som før. Det er den samme blokken når ingen andre deler den, og ellers en kopi. Gjelder felt i klasseinstanser og celler (`unique: false`), ikke svake felt. (a) er en stille omgåelse og er forbudt (v10.4.md §10).
+Bevis:
+- `stage0_class_field_element_store_cost`: 212 instruksjoner per skriving ved både 2 000 og 20 000 elementer (forhold 1,00).
+- `stage0_class_field_nested_store_cost`: 249 (1,00).
+- `stage0_class_field_nested_append_cost`: 503 (1,00).
+- `stage0_field_store_semantics`: kopier, aliaser, sammensatt tilordning, structs i tabeller, structfelt og ordbøker gir samme logg som stage0 før endringen, utenom den ene linja D115 retter, og ingenting lekker.
+
 ## D113 – Stakkbudsjett og grenser i typesjekken (V10.4)
 Rust-typesjekken er rekursiv over uttrykkene. Parseren slipper gjennom en høyde på opptil 1 000 (lange kjeder av `+`, `.`, kall) og en dybde på 100. Motoren har 10 000 rammer.
 Alternativer: (a) port rekursjonen rett og mål, (b) skriv alt iterativt fra start, (c) innfør en egen, lavere grense i Varde-sjekken.
-Valg: **(a)**, med en målt grense. Delsteg 4.0 måler rammer per nivå i en stage0-probe. Delsteg 4.8 krever at sjekken av de største lovlige trærne (høyde 1 000, dybde 100) går uten trap, med en målt margin, slik som stakktesten i V10.3. Blir marginen for liten, gjøres akkurat den funksjonen iterativ og føres her. (c) er forbudt: Varde skal godta det Rust godtar.
+Valg: **(a)**, med en målt grense. Delsteg 4.0 måler rammer per nivå i en stage0-probe. Målt: hvert Varde-kall bruker én ramme, også metoder med `throws` og `try`. En syklus på tre metoder når 3 332 nivåer (`stage0_recursion_frames_per_call`). Høyde 1 000 tåler dermed opptil ni kall per nivå. Delsteg 4.8 krever at sjekken av de største lovlige trærne (høyde 1 000, dybde 100) går uten trap, med en målt margin, slik som stakktesten i V10.3. Blir marginen for liten, gjøres akkurat den funksjonen iterativ og føres her. (c) er forbudt: Varde skal godta det Rust godtar.
 
 ## D112 – Typesjekken porteres funksjon for funksjon (V10.4)
 Alternativer: (a) port Rust-sjekken én til én med samme funksjonsnavn, (b) skriv en ny sjekk etter spesifikasjonen og sammenlign bare resultatet.
@@ -316,7 +342,7 @@ Valg: **(a)**. I testene gir driveren teksten. I V10.5 bygges den inn som en kon
 ## D110 – Tabellene i Varde-sjekken er sorterte, med binærsøk (V10.4)
 Rust bruker `HashMap` for typeinterning, uttrykkstyper (`ExprTypes`) og oppløste kall (`resolved`), og `BTreeMap` for globale navn. Varde-ordbøker er lister med lineært oppslag, og rekkefølgen må være deterministisk.
 Alternativer: (a) sorterte tabeller med binærsøk i en egen fil (`compiler/table.varde`), (b) Varde-ordbøker, (c) en hashtabell skrevet i Varde.
-Valg: **(a)**. Det er deterministisk og raskt nok til at testene holder tidsbudsjettet. (b) blir kvadratisk på store filer. (c) er fartsarbeid og kommer etter V10 (D102). Nøkkelen for uttrykkstyper og oppløste kall er den samme som i Rust: `(fil, start, slutt)`. To uttrykk med samme spenn deler dermed oppføring som i Rust, og V10.5 kan slå opp på samme måte som Rust-laveringen.
+Valg: **(a)**. Det er deterministisk og raskt nok til at testene holder tidsbudsjettet. (b) blir kvadratisk på store filer. (c) er fartsarbeid og kommer etter V10 (D102). Målt i V10.4.0: innsetting av nøkler som kommer nesten i rekkefølge (spennene til uttrykkstypene, som registreres når hvert uttrykk er ferdig) koster det samme ved 2 000 og 20 000 oppføringer (forhold 1,19). Nøkler i tilfeldig rekkefølge koster omtrent proporsjonalt med tabellen (forhold 8,39 fra 500 til 5 000). Sorterte tabeller brukes derfor bare der nøklene kommer nesten i rekkefølge eller tabellen er liten (internerte typer: hundrevis til noen tusen). Typer sammenlignes gjennom nøkkelteksten, fordi stage0 ikke kan bruke `==` på verdier som inneholder tabeller (`stage0_known_gap_equality_with_arrays`). Nøkkelen for uttrykkstyper og oppløste kall er den samme som i Rust: `(fil, start, slutt)`. To uttrykk med samme spenn deler dermed oppføring som i Rust, og V10.5 kan slå opp på samme måte som Rust-laveringen.
 
 ## D109 – Typer og deklarasjoner har id-er i opprettelsesrekkefølge (V10.4)
 Rust gir `TyId` og `DeclId` i den rekkefølgen typene og deklarasjonene lages. Varde gjør det samme, fordi porten følger samme rekkefølge (D112). Testene sammenligner likevel ikke tallene direkte (D108), slik at et avvik i nummerering ikke skjuler eller lager feil. En egen test sjekker at to kjøringer gir samme id-er (determinisme).

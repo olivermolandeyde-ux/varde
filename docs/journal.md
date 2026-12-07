@@ -1713,3 +1713,48 @@ Oliver ba om å få hele Varde pushet til et nytt repo i GitLab-gruppen Konfiden
 - Pushet: 17 grener (`main`, `v0`–`v10`, `v8-hardening`, `v8.2`–`v8.5`, `wip/clai-result-abi`) og 15 tagger (`v0`–`v9`, `v8.1`–`v8.5`). Standardgrenen er `main`.
 - `git ls-remote gitlab` gir de samme 32 commit-id-ene som lokalt (`ALL REFS MATCH: 32 refs`).
 - De usporede `varde/` og `examples/varde.lock` er ikke committet og ble ikke med.
+
+## V10.4.0 – grunnlinje og stage0-prober
+
+**Inventar:** Rust-sjekken har 160 funksjoner og 132 E1000-meldinger (tabell i `docs/milestones/v10.4.md` §2.1.1).
+
+**Nye prober:** `tests/stage0_v10_4/` (fire programmer) og `crates/varde-cli/tests/stage0_v10_4.rs` (14 tester). De ligger i en egen mappe, slik at V10.3-probene og listen deres er urørt.
+
+**To hull i stage0 funnet og rettet** (`crates/varde-ir/src/lower.rs`):
+- **D114, skriving i klassefelt:** `self.xs[i] = v` på et tabellfelt i en klasse kopierte hele tabellen ved hver skriving. Rettet på samme måte som D93: feltet gir fra seg referansen i `unique_at`, og resultatet legges tilbake rått. Tall per skriving (instruksjoner, 2 000 → 20 000 elementer):
+  - element: før 31 120 → 491 931, nå 212 → 212;
+  - struct i tabell (`self.decls[i].antall += 1`): før 175 177 → 1 931 987, nå 249 → 249;
+  - tabell i struct i tabell (`.felt.leggTil`): før 175 431 → 1 932 241, nå 503 → 503.
+- **D115, rekkefølge ved skriving til element:** `t.xs[2] = t.vokse()` mistet skrivingen. Adressen ble regnet før verdien, verdien flyttet tabellen, og skrivingen havnet i en frigjort blokk. Nå kjøres indekser, verdi og argumenter til muterende metoder først, og deretter regnes adressen ut uten Varde-kode imellom. `element_write_order` gir nå `verdi 43 ny43 v39` og `sammensatt 83 any83`; før ga den `c` og `a` (skrivingen gikk tapt). En verdi som tømmer tabellen, gir nå indeksfelle i stedet for skriving forbi slutten.
+- `field_store_semantics` gir samme logg som stage0 før endringene, utenom den ene linja D115 retter (`… 3 49` → `… 53 49`), og ingenting lekker.
+
+**Målinger for planen:**
+- Rekursjon: én motorramme per Varde-kall, også med `throws`/`try`. Tre metoder per nivå gir 3 332 nivåer (D113).
+- Sortert innsetting: nesten sorterte nøkler har forhold 1,19 (2 000 → 20 000), tilfeldige nøkler 8,39 (500 → 5 000). D110 er presisert.
+- Kjente hull, låst av prober og ført i STUBS:
+  - `==` på verdier med tabeller gir E0294;
+  - Varde-`mut fn` på et klassefelt kopierer (forhold 8,01);
+  - `mut fn`-kropp på et tabellelement (eksklusiv tilgang).
+
+```text
+local_store: 128 instructions per operation at 2000 elements, 128 at 20000 (ratio 1.00)
+element_store: 217 instructions per operation at 2000 elements, 217 at 20000 (ratio 1.00)
+nested_store: 254 instructions per operation at 2000 elements, 254 at 20000 (ratio 1.00)
+nested_append: 508 instructions per operation at 2000 elements, 508 at 20000 (ratio 1.00)
+recursion: 3332 levels of three calls, 3.00 frames per level
+sorted_insert_in_order: 2473 instructions per operation at 2000 elements, 2950 at 20000 (ratio 1.19)
+sorted_insert_random: 76944 instructions per operation at 500 elements, 645262 at 5000 (ratio 8.39)
+mut_fn_on_field: 15416 instructions per operation at 500 elements, 123409 at 5000 (ratio 8.01)
+just check  304.76s user 34.67s system 227% cpu 2:29.35 total
+check exit 0
+```
+(Tallene for skriving er 4–5 instruksjoner høyere enn rett etter D114, fordi D115 holder verdien i en lokal variabel.)
+```text
+timeout 3600 just ci  8299.65s user 30.09s system 705% cpu 19:40.16 total
+ci exit 0
+bench: worst kernel is 1.34x Rust, goal 2x
+just check  346.33s user 5.56s system 316% cpu 1:51.28 total
+check exit 0
+timeout 900 cargo test --release -q -p varde-aot  42.88s user 1.80s system 163% cpu 27.287 total
+```
+`just ci` (med `just parser-slow`) er grønn etter endringen i `varde-ir`, så parseren, lexeren, eksemplene og self-host-testene oppfører seg som før. **V10.4.0 er ferdig.** Neste er V10.4.1: kontrakt og dumper.

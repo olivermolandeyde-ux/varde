@@ -3,15 +3,19 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D113 i `docs/decisions.md`. Ingen kode er skrevet ennå.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D115 i `docs/decisions.md`. V10.4.0 er levert.
 - **Sist gjort:**
-  - **V10.3 er ferdig.** Parseren i Varde gir samme tre og samme feilliste som Rust på hele korpuset (530 kilder), på 2 600 tilfeldig endrede filer og på 23 768 avkortede filer. Den leser sine egne 13 filer (7 059 linjer) uten feil, den er deterministisk, og store «bomber» gir ingen krasj. Rapporten med karakterer er `docs/reports/v10.3.md`: alle oppgavene fikk 5, rapporten 4.
-  - **Tid** (på strøm): `just check` 1 min 39 s, `just parser-slow` 15 min, `just ci` 19 min.
+  - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
+  - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
+  - **Probene fant to feil i stage0, og begge er rettet:**
+    - Skriving i et tabellfelt i en klasse kopierte hele tabellen hver gang (D114). Nå skjer det på stedet: 212 instruksjoner per skriving, også med 20 000 elementer.
+    - En skriving til et element ble borte når verdien endret den samme tabellen (D115).
+  - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.0, grunnlinje og prober (planens §7).
-    - Skriv tabellen over alle funksjonene i `crates/varde-types/src` og de 132 E1000-meldingene inn i planen.
-    - Lag stage0-prober i `tests/stage0/` med en ny testfil `crates/varde-cli/tests/stage0_v10_4.rs`: rekursiv enum `Ty` med lister, en sortert tabell med 100 000 oppføringer og binærsøk, og rammer per nivå i en rekursiv sjekk (D113).
-    - Commit når `just check` er grønn; oppdater STATE og journal.
+  - **Neste konkrete oppgave:** V10.4.1, kontrakt og dumper (planens §4 og §7).
+    - `tests/support/type_dump.rs`: Rusts dump av feil, uttrykkstyper, oppløsninger og deklarasjoner (D108).
+    - `tests/support/type_compare.rs`: sammenligner med feilklasser, testet med mutasjoner (`type_comparator_detects_every_error_class`).
+    - E1000-katalogen portes til `compiler/diagnostics.varde` (`type_catalogue_matches_rust_catalogue`).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

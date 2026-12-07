@@ -1,0 +1,71 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.0 (D115): Varde code that runs during a write to an array element
+// (the value, an index, the arguments of a mutating method) may change the
+// same array. The write must land in the array as it is after that code
+// ran, never in a block that was freed or moved, and nothing may leak.
+
+struct Decl {
+    var navn: String
+    var felt: [String]
+
+    mut fn merk(tekst: String) {
+        self.navn = self.navn + tekst
+    }
+}
+
+class T {
+    var xs: [String] = []
+    var ds: [Decl] = []
+
+    fn vokse() -> String {
+        var i = 0
+        while i < 40 {
+            self.xs.leggTil("v\(i)")
+            i += 1
+        }
+        "ny\(self.xs.antall)"
+    }
+
+    fn voksD() -> String {
+        var i = 0
+        while i < 40 {
+            self.ds.leggTil(Decl(navn: "d\(i)", felt: []))
+            i += 1
+        }
+        "arg\(self.ds.antall)"
+    }
+
+    fn indeks() -> Int {
+        self.vokse()
+        1
+    }
+}
+
+fn main() {
+    let t = T()
+    t.xs.leggTil("a")
+    t.xs.leggTil("b")
+    t.xs.leggTil("c")
+
+    // The value grows the array.
+    t.xs[2] = t.vokse()
+    print("verdi \(t.xs.antall) \(t.xs[2]) \(t.xs[42])")
+
+    // A compound assignment whose value grows the array.
+    t.xs[0] += t.vokse()
+    print("sammensatt \(t.xs.antall) \(t.xs[0])")
+
+    // The index grows the array.
+    t.xs[t.indeks()] = "i"
+    print("indeks \(t.xs.antall) \(t.xs[1])")
+
+    // A built-in mutating method on an element, whose argument grows the
+    // array of elements.
+    t.ds.leggTil(Decl(navn: "x", felt: []))
+    t.ds[0].felt.leggTil(t.voksD())
+    print("metode \(t.ds.antall) \(t.ds[0].felt.antall) \(t.ds[0].felt[0])")
+
+    // A Varde mutating method on an element, whose argument grows the array.
+    t.ds[0].merk(tekst: t.voksD())
+    print("mut \(t.ds.antall) \(t.ds[0].navn)")
+}

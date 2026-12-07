@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// expect-trap: unreachable
+// V10.4.0 (D115): the value of a write runs before the element's place is
+// found. Here it empties the array, so index 0 is out of bounds and the
+// write traps (spec §6: indexing traps), instead of writing past the end.
+
+class T {
+    var xs: [String] = []
+
+    fn tøm() -> String {
+        self.xs.fjernAlle()
+        "ny"
+    }
+}
+
+fn main() {
+    let t = T()
+    t.xs.leggTil("a")
+    print("før \(t.xs.antall)")
+    t.xs[0] = t.tøm()
+    print("etter \(t.xs.antall)")
+}

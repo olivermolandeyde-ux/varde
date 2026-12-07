@@ -1,0 +1,87 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.0 (D114): writing into an array or struct held by a field of a
+// class keeps value semantics: a copy taken before the write does not
+// change, writes through another reference to the instance are seen, and
+// nothing leaks.
+
+struct Decl {
+    var navn: String
+    var antall: Int
+    var felt: [Int]
+}
+
+class T {
+    var xs: [Int] = []
+    var decls: [Decl] = []
+    var ord: [String: Int] = [:]
+    var punkt: Decl = Decl(navn: "p", antall: 0, felt: [])
+
+    fn vokse() -> Int {
+        var i = 0
+        while i < 50 {
+            self.xs.leggTil(i)
+            i += 1
+        }
+        self.xs.antall
+    }
+
+}
+
+fn vis(xs: [Int]) -> String {
+    var s = ""
+    for x in xs {
+        s += "\(x),"
+    }
+    s
+}
+
+fn main() {
+    let t = T()
+    t.xs.leggTil(1)
+    t.xs.leggTil(2)
+    t.xs.leggTil(3)
+
+    // A copy is not changed by a write through the field.
+    let kopi = t.xs
+    t.xs[0] = 10
+    print("kopi \(vis(xs: kopi)) felt \(vis(xs: t.xs))")
+
+    // Writes through another reference to the same instance.
+    let u = t
+    u.xs[1] = 20
+    print("t \(vis(xs: t.xs))")
+
+    // The value changes the same field while the write is in progress.
+    t.xs[2] = t.vokse()
+    print("vokse \(t.xs.antall) \(t.xs[0]) \(t.xs[1]) \(t.xs[2]) \(t.xs[52])")
+
+    // Compound assignment.
+    t.xs[0] += 5
+    t.xs[1] *= 2
+    print("sammensatt \(t.xs[0]) \(t.xs[1])")
+
+    // Structs inside an array field.
+    t.decls.leggTil(Decl(navn: "a", antall: 0, felt: []))
+    t.decls.leggTil(Decl(navn: "b", antall: 0, felt: [1]))
+    let d0 = t.decls[0]
+    let alle = t.decls
+    t.decls[0].antall += 1
+    t.decls[0].felt.leggTil(9)
+    t.decls[1].navn = "B"
+    t.decls[1].felt[0] = 100
+    print("d0 \(d0.antall) \(vis(xs: d0.felt)) alle \(alle[0].antall) \(alle[1].navn) \(vis(xs: alle[1].felt))")
+    print("decls \(t.decls[0].antall) \(vis(xs: t.decls[0].felt)) \(t.decls[1].navn) \(vis(xs: t.decls[1].felt))")
+
+    // A struct field of the class.
+    let p = t.punkt
+    t.punkt.antall = 4
+    t.punkt.felt.leggTil(3)
+    print("punkt \(p.antall) \(t.punkt.antall) \(vis(xs: t.punkt.felt))")
+
+    // A dictionary field.
+    t.ord["a"] = 1
+    let ordkopi = t.ord
+    t.ord["a"] = 2
+    t.ord["b"] = 3
+    print("ord \(ordkopi["a"] ?? -1) \(t.ord["a"] ?? -1) \(t.ord["b"] ?? -1) \(ordkopi.antall)")
+}

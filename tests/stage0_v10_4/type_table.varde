@@ -1,0 +1,121 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.0: what the type checker's type table needs from stage0. An enum
+// with array and struct payloads, a key string per type, and interning
+// through a sorted table with binary search, kept in a class and changed
+// in place (D110, D114).
+
+struct FnTy {
+    var params: [Int]
+    var ret: Int
+    var isAsync: Bool
+    var kaster: Bool
+}
+
+enum Ty {
+    error
+    prim(Int)
+    tuple([Int])
+    optional(Int)
+    named(Int, [Int])
+    funksjon(FnTy)
+}
+
+fn liste(xs: [Int]) -> String {
+    var s = ""
+    var first = true
+    for x in xs {
+        if !first {
+            s += ","
+        }
+        s += "\(x)"
+        first = false
+    }
+    s
+}
+
+fn nøkkel(t: Ty) -> String {
+    match t {
+        .error => "E",
+        .prim(p) => "P\(p)",
+        .tuple(xs) => "T(\(liste(xs: xs)))",
+        .optional(x) => "O\(x)",
+        .named(d, args) => "N\(d)<\(liste(xs: args))>",
+        .funksjon(f) => "F(\(liste(xs: f.params)))\(f.ret)\(f.isAsync)\(f.kaster)",
+    }
+}
+
+class Types {
+    var list: [Ty] = []
+    // Sorted by key: (key, id).
+    var keys: [String] = []
+    var ids: [Int] = []
+
+    fn finn(key: String) -> Int {
+        var lo = 0
+        var hi = self.keys.antall
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if self.keys[mid] < key {
+                lo = mid + 1
+            } else {
+                hi = mid
+            }
+        }
+        lo
+    }
+
+    fn intern(t: Ty) -> Int {
+        let key = nøkkel(t: t)
+        let at = self.finn(key: key)
+        if at < self.keys.antall && self.keys[at] == key {
+            return self.ids[at]
+        }
+        let id = self.list.antall
+        self.list.leggTil(t)
+        // Insert at `at`: append, then shift the tail one step.
+        self.keys.leggTil(key)
+        self.ids.leggTil(id)
+        var i = self.keys.antall - 1
+        while i > at {
+            self.keys[i] = self.keys[i - 1]
+            self.ids[i] = self.ids[i - 1]
+            i -= 1
+        }
+        self.keys[at] = key
+        self.ids[at] = id
+        id
+    }
+}
+
+fn main() {
+    // Types are compared through their keys (stage0 cannot compare values
+    // that hold arrays with `==`; see stage0_known_gap_equality_with_arrays).
+    let a: Ty = .named(3, [1, 2])
+    let b: Ty = .named(3, [1, 2])
+    let c: Ty = .named(3, [2, 1])
+    print("lik \(nøkkel(t: a) == nøkkel(t: b)) \(nøkkel(t: a) == nøkkel(t: c))")
+
+    let t = Types()
+    let int = t.intern(t: .prim(0))
+    let str = t.intern(t: .prim(13))
+    let opt = t.intern(t: .optional(int))
+    let pair = t.intern(t: .tuple([int, str]))
+    let again = t.intern(t: .tuple([int, str]))
+    let fun = t.intern(t: .funksjon(FnTy(params: [int, opt], ret: pair, isAsync: true, kaster: false)))
+    print("ids \(int) \(str) \(opt) \(pair) \(again) \(fun) \(t.list.antall)")
+    var n = 0
+    while n < 300 {
+        t.intern(t: .named(n % 7, [n % 5, int]))
+        n += 1
+    }
+    print("antall \(t.list.antall) \(t.keys.antall)")
+    var sortert = true
+    var i = 1
+    while i < t.keys.antall {
+        if !(t.keys[i - 1] < t.keys[i]) {
+            sortert = false
+        }
+        i += 1
+    }
+    print("sortert \(sortert) \(t.keys[0]) \(nøkkel(t: t.list[fun]))")
+}

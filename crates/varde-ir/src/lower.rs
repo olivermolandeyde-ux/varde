@@ -101,6 +101,8 @@ pub fn lower_unit(
         rt,
         instances: HashMap::new(),
         queue: VecDeque::new(),
+        pre: HashMap::new(),
+        hold_args: false,
         strings: HashMap::new(),
         failed: None,
         type_fns: HashMap::new(),
@@ -187,6 +189,13 @@ struct Lowerer<'c, 'a> {
     rt: Rt,
     instances: HashMap<InstanceKey, FuncId>,
     queue: VecDeque<(FuncId, DeclId, HashMap<DeclId, TyId>)>,
+    /// Operands of a write evaluated before its place (D115), by the
+    /// address of their expression: an index (an `Int` local) or the class
+    /// instance a field is written in (an owned local). `place` takes them.
+    pre: HashMap<usize, u32>,
+    /// Set for one `arguments` call: keep every argument in a local and
+    /// return them, for the caller to put on the stack later (D115).
+    hold_args: bool,
     strings: HashMap<String, u32>,
     /// The first construct that cannot be lowered yet.
     failed: Option<Diagnostic>,
@@ -1942,6 +1951,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
             return;
         }
+        if self.writes_element(f, target) {
+            self.assign_element(f, target, bin, value);
+            return;
+        }
         let Some(place) = self.place(f, Some(target)) else {
             self.not_yet(f, target.span);
             return;
@@ -1989,6 +2002,150 @@ impl<'a> Lowerer<'_, 'a> {
         self.end_place(f, &place);
     }
 
+    /// A write into an array element (D115): the indices and the class
+    /// instances on the way, then the value, then the place, so no Varde
+    /// code runs between computing the element's address and the write.
+    /// A compound assignment reads the old value after the new operand.
+    fn assign_element(
+        &mut self,
+        f: &mut Fx<'a>,
+        target: &'a Expr,
+        bin: Option<BinOp>,
+        value: &'a Expr,
+    ) {
+        let ty = self.type_at(f, target.span);
+        let owned = self.pre_place(f, target);
+        let operand = match self.repr(ty).val() {
+            Some(_) => {
+                let t = self.expr(f, value);
+                self.coerce(f, t, ty, value.span);
+                self.hold(f, ty, true)
+            }
+            None => None,
+        };
+        let found = self.place(f, Some(target));
+        self.end_pre(f, target, &owned);
+        let Some(place) = found else {
+            self.not_yet(f, target.span);
+            return;
+        };
+        let Some(vt) = self.repr(ty).val() else {
+            self.end_place(f, &place);
+            return;
+        };
+        let v = f.b.local(vt);
+        if let Some(bin) = bin {
+            self.take(f, &place);
+            Self::unhold(f, operand);
+            self.arith(f, bin, ty, target.span);
+            f.b.set(v);
+            self.put(f, &place, v, false);
+        } else {
+            Self::unhold(f, operand);
+            f.b.set(v);
+            // The old value goes after the new one exists: `s = s + "x"`.
+            self.put(f, &place, v, true);
+        }
+        self.end_place(f, &place);
+    }
+
+    /// Whether the place `target` names is (inside) an array element, so a
+    /// write through it uses an address into the array's block.
+    fn writes_element(&mut self, f: &Fx<'a>, target: &'a Expr) -> bool {
+        match &target.kind {
+            ExprKind::Paren(inner) => self.writes_element(f, inner),
+            ExprKind::Member(base, _) => {
+                let bt = self.type_at(f, base.span);
+                !self.is_class(bt) && self.writes_element(f, base)
+            }
+            ExprKind::Index(base, _) => {
+                let bt = self.type_at(f, base.span);
+                matches!(self.env.types.get(bt), Ty::Array(_))
+            }
+            _ => false,
+        }
+    }
+
+    /// Evaluates the Varde code inside the place `target` names, left to
+    /// right, before the place itself (D115): every array index, and the
+    /// class instance a field is written in. `place` then runs no Varde
+    /// code between computing an element's address and the write, so the
+    /// code cannot move or free the block the address points into. Returns
+    /// the owned instance locals; they wait in `f.temps` until `place`
+    /// takes them (`end_pre`).
+    fn pre_place(&mut self, f: &mut Fx<'a>, target: &'a Expr) -> Vec<u32> {
+        let mut owned = Vec::new();
+        self.pre_walk(f, target, &mut owned);
+        owned
+    }
+
+    fn pre_walk(&mut self, f: &mut Fx<'a>, target: &'a Expr, owned: &mut Vec<u32>) {
+        match &target.kind {
+            ExprKind::Paren(inner) => self.pre_walk(f, inner, owned),
+            ExprKind::Member(base, _) => {
+                let bt = self.type_at(f, base.span);
+                if self.is_class(bt) {
+                    self.expr(f, base);
+                    let l = f.b.local(ValType::I32);
+                    f.b.set(l);
+                    f.temps.push(l);
+                    owned.push(l);
+                    self.pre.insert(key(base), l);
+                } else {
+                    self.pre_walk(f, base, owned);
+                }
+            }
+            ExprKind::Index(base, index) => {
+                let bt = self.type_at(f, base.span);
+                if !matches!(self.env.types.get(bt), Ty::Array(_)) {
+                    return;
+                }
+                self.pre_walk(f, base, owned);
+                self.expr(f, index);
+                let l = f.b.local(ValType::I64);
+                f.b.set(l);
+                self.pre.insert(key(index), l);
+            }
+            _ => {}
+        }
+    }
+
+    /// The owned instance locals of `pre_place` stop waiting in `f.temps`:
+    /// the place now owns them (or, if `place` failed, they are released).
+    fn end_pre(&mut self, f: &mut Fx<'a>, target: &'a Expr, owned: &[u32]) {
+        for l in owned {
+            if let Some(i) = f.temps.iter().rposition(|t| t == l) {
+                f.temps.remove(i);
+            }
+        }
+        // Anything `place` did not take (it gave up on the target).
+        let mut left = Vec::new();
+        Self::pre_keys(target, &mut left);
+        for k in left {
+            if let Some(l) = self.pre.remove(&k)
+                && owned.contains(&l)
+            {
+                f.b.get(l);
+                f.b.call(self.rt.release);
+            }
+        }
+    }
+
+    fn pre_keys(target: &'a Expr, out: &mut Vec<usize>) {
+        match &target.kind {
+            ExprKind::Paren(inner) => Self::pre_keys(inner, out),
+            ExprKind::Member(base, _) => {
+                out.push(key(base));
+                Self::pre_keys(base, out);
+            }
+            ExprKind::Index(base, index) => {
+                out.push(key(index));
+                Self::pre_keys(base, out);
+            }
+            _ => {}
+        }
+    }
+
     fn place_ty(&self, p: &Place<'a>) -> TyId {
         match p {
             Place::Local(v) => v.ty,
@@ -2023,9 +2180,15 @@ impl<'a> Lowerer<'_, 'a> {
                 let slot = self.slot(bt, &name.name)?;
                 if self.is_class(bt) {
                     // A class instance is shared; write into it directly.
-                    self.expr(f, base);
-                    let parent = f.b.local(ValType::I32);
-                    f.b.set(parent);
+                    let parent = match self.pre.remove(&key(base)) {
+                        Some(l) => l,
+                        None => {
+                            self.expr(f, base);
+                            let parent = f.b.local(ValType::I32);
+                            f.b.set(parent);
+                            parent
+                        }
+                    };
                     return Some(Place::Field {
                         parent,
                         owned: true,
@@ -2046,7 +2209,12 @@ impl<'a> Lowerer<'_, 'a> {
                 self.end_place(f, &base_place);
                 let arr = f.b.local(ValType::I32);
                 f.b.set(arr);
-                self.expr(f, index);
+                match self.pre.remove(&key(index)) {
+                    Some(l) => f.b.get(l),
+                    None => {
+                        self.expr(f, index);
+                    }
+                }
                 let addr = self.elem_addr(f, arr);
                 Some(Place::Elem {
                     addr,
@@ -2180,7 +2348,25 @@ impl<'a> Lowerer<'_, 'a> {
     /// (borrowed: `p` still owns it).
     fn unique_at(&mut self, f: &mut Fx<'a>, p: &Place<'a>, ty: TyId) {
         let v = f.b.local(ValType::I32);
-        self.take(f, p);
+        // A field of a class instance (`self.xs[i] = v`,
+        // `self.decls[i].n += 1`): `take` would copy the field's reference,
+        // so the block would have two owners and `arr_reserve` or `unique`
+        // would copy it on every write. Both take over the reference they
+        // are given and run no Varde code, so the field hands over its own
+        // reference here and the result is stored back raw: nothing can
+        // read the field in between. The field ends up holding a block with
+        // one owner, as before; it is the same block when nothing else
+        // shares it (D114, stage0 probe `stage0_class_field_element_store_cost`).
+        let steal = matches!(
+            p,
+            Place::Field { unique: false, slot, .. } if !slot.weak && slot.repr == Repr::Ptr
+        );
+        if steal && let Place::Field { parent, slot, .. } = p {
+            f.b.get(*parent);
+            f.b.load(Mem::I32, slot.offset);
+        } else {
+            self.take(f, p);
+        }
         // Arrays and dictionaries (lists of pairs) share one layout.
         if let Some(elem) = self.arr_elem(ty) {
             f.b.i32(0);
@@ -2191,7 +2377,11 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.call(unique);
         }
         f.b.tee(v);
-        self.put(f, p, v, false);
+        if steal {
+            self.put_raw(f, p, v);
+        } else {
+            self.put(f, p, v, false);
+        }
     }
 
     /// Moves the value out of the place, leaving it to be `put` back. A
@@ -6300,17 +6490,40 @@ impl<'a> Lowerer<'_, 'a> {
         // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
         let receiver = receiver.filter(|_| self_ty.is_some());
         let mut place = None;
+        let mut args_done = false;
         match self_ty {
             None => {}
             Some(_) if info.mutating => {
-                // The callee gets `self` and gives it back, maybe copied.
-                let Some(p) = self.place(f, receiver) else {
+                // The arguments of a method that changes an array element
+                // run before the element's place is found (D115): they may
+                // grow or free the array.
+                let early = match receiver {
+                    Some(r) if !args.is_empty() && self.writes_element(f, r) => {
+                        let owned = self.pre_place(f, r);
+                        self.hold_args = true;
+                        f.trailing = trailing;
+                        let held = self.arguments(f, &info.params, info.file, &subst, args, None);
+                        Some((r, owned, held))
+                    }
+                    _ => None,
+                };
+                let found = self.place(f, receiver);
+                if let Some((r, owned, _)) = &early {
+                    self.end_pre(f, r, owned);
+                }
+                let Some(p) = found else {
                     self.not_yet(f, span);
                     self.zero(f, ty);
                     return ty;
                 };
                 self.take(f, &p);
                 place = Some(p);
+                if let Some((_, _, held)) = early {
+                    for h in held {
+                        Self::unhold(f, h);
+                    }
+                    args_done = true;
+                }
             }
             Some(st) => match receiver {
                 // Already evaluated and unwrapped by `chained_call`.
@@ -6357,8 +6570,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
             _ => None,
         };
-        f.trailing = trailing;
-        self.arguments(f, &info.params, info.file, &subst, args, lead);
+        if !args_done {
+            f.trailing = trailing;
+            self.arguments(f, &info.params, info.file, &subst, args, lead);
+        }
         // A built-in array method that mutates a field of a class instance
         // (`self.items.leggTil(x)`): `take` copied the field's reference, so
         // the block has two owners and `arr_reserve` would copy the whole
@@ -6676,7 +6891,8 @@ impl<'a> Lowerer<'_, 'a> {
         subst: &HashMap<DeclId, TyId>,
         args: &'a [Arg],
         lead: Option<u32>,
-    ) {
+    ) -> Vec<Option<u32>> {
+        let keep = std::mem::take(&mut self.hold_args);
         let names: Vec<&str> = params.iter().map(|p| p.name.as_str()).collect();
         let trailing = f.trailing.take();
         let last = params.len().saturating_sub(1);
@@ -6694,7 +6910,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let h = self.hold(
                     f,
                     pty,
-                    throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
+                    keep || throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
                 );
                 held.push(h);
                 continue;
@@ -6718,9 +6934,12 @@ impl<'a> Lowerer<'_, 'a> {
             let h = self.hold(
                 f,
                 pty,
-                throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
+                keep || throws_after[j] || lead.is_some() || held.iter().any(Option::is_some),
             );
             held.push(h);
+        }
+        if keep {
+            return held;
         }
         // The receiver goes back first, then the arguments in order.
         if let Some(l) = lead {
@@ -6729,6 +6948,7 @@ impl<'a> Lowerer<'_, 'a> {
         for h in held {
             Self::unhold(f, h);
         }
+        Vec::new()
     }
 
     /// A library function the compiler implements. `self` (if any) and
@@ -6993,4 +7213,10 @@ impl<'a> Lowerer<'_, 'a> {
             }
         }
     }
+}
+
+/// The key of an expression in `Lowerer::pre`: its address, stable while
+/// the AST is borrowed.
+fn key(e: &Expr) -> usize {
+    e as *const Expr as usize
 }
