@@ -17,9 +17,10 @@
 mod ast_dump;
 #[path = "support/body_cases.rs"]
 mod body_cases;
-#[allow(dead_code)] // only `big_stack` is used here.
+#[allow(dead_code)] // only `compare` and `Class` are used here.
 #[path = "support/compare.rs"]
 mod compare;
+#[allow(dead_code)] // not every corpus helper is used here.
 #[path = "support/corpus.rs"]
 mod corpus;
 #[path = "support/lex_dump.rs"]
@@ -69,8 +70,6 @@ struct File {
     source: String,
 }
 
-/// Runs every file through Varde's `parse_source` in one driver and
-/// compares with Rust's `dump_parse`.
 /// The dump lines of one file in a `check` output: the lines after the
 /// marker `name` (`--- i`) up to the next marker.
 fn section(output: &str, name: &str) -> String {
@@ -101,6 +100,8 @@ fn check_sections_are_classified() {
     assert_eq!(m.class, compare::Class::TreeValue, "{m}");
 }
 
+/// Runs every file through Varde's `parse_source` in one driver and
+/// compares with Rust's `dump_parse`.
 fn check(tag: &str, files: &[File]) {
     let mut main = String::from(DRIVER);
     main.push_str("\nfn main() {\n");
@@ -1778,9 +1779,6 @@ fn parser_differential_fuzz_matches_rust_3() {
     differential_fuzz("fuzz3", 2800..3400);
 }
 
-/// Plan §12, V10.3.8: two runs of the same seeds give the same mutants and
-/// the same results, and no mutant breaks an invariant (§10.2; checked
-/// in Varde, without Rust).
 /// Plan §10.1 point 1: every file of `tests/parse/ok` and
 /// `tests/parse/err` cut after each of its tokens, through Varde and Rust.
 fn truncations(k: usize) {
@@ -1865,6 +1863,9 @@ fn parser_truncations_match_rust_7() {
     truncations(7);
 }
 
+/// Plan §12, V10.3.8: two runs of the same seeds give the same mutants and
+/// the same results, and no mutant breaks an invariant (§10.2; checked
+/// in Varde, without Rust).
 #[test]
 fn parser_fuzz_is_deterministic_and_keeps_invariants() {
     corpus::big_stack(|| {
@@ -2066,9 +2067,16 @@ fn parser_stack_use_at_max_depth_is_within_budget() {
     // `main`, `burn`'s first call and `sjekk` take a frame each.
     let burn = 10_000 - FRAMES_LEFT - 3;
     assert!(stack_run("stack", burn).is_ok());
+    let control = stack_run("stack_control", 10_000 - 50)
+        .expect_err("the control run with 50 frames left did not trap");
+    let message = control
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| control.downcast_ref::<&str>().map(|m| m.to_string()))
+        .unwrap_or_default();
     assert!(
-        stack_run("stack_control", 10_000 - 50).is_err(),
-        "the control run with 50 frames left did not trap"
+        message.contains("call stack exhausted"),
+        "the control run failed for another reason: {message}"
     );
     // The parser's own use: the fewest frames left that still pass.
     let (mut low, mut high) = (50, FRAMES_LEFT);

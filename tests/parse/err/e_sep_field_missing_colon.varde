@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: field
+// error: expected ':' between the name and its type
+// at: 2:11
+struct Punkt {
+    let x Int
+}

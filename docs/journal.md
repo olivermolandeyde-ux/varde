@@ -1660,3 +1660,27 @@ ci exit 0
 bench: worst kernel is 1.34x Rust, goal 2x
 timeout 900 cargo test --release -q -p varde-aot  17.41s user 0.14s system 100% cpu 17.544 total
 ```
+
+### V10.3.9 – karakterer og lukking av gaten
+
+En ny fersk underagent kjørte `just check`, fuzz del 0, avkorting del 3, determinisme del 1, hint del 5 og stakktesten selv. Den fikk nøyaktig tallene i rapporten og satte inn to bevisste feil, som begge ble fanget. Karakterer: 3.0–3.8 fikk 5, 3.9 (rapporten) fikk 4. Ingenting under 4.
+
+Små funn rettet før lukking:
+- **E0127 manglet i de navngitte feilfilene.** Nye filer: `e_sep_field_missing_colon` og `e_sep_let_missing_colon`. Minstetallet for feilfiler er nå 295. Bevisst feil i forslaget (`":"` → `": "`): `corpus0`/`corpus1` feiler nå med `class: WrongSuggestion`. Fila er tilbakestilt.
+- **Stakktesten:** kontrollkjøringen må nå stoppe av `call stack exhausted`, ikke av en hvilken som helst panikk.
+- Tre doc-kommentarer som havnet på feil funksjon i `30939f5`, er flyttet tilbake.
+- Rapporten sier at avkortingen bare gjelder ok- og err-filene. En løs «.» er fjernet fra utskriften.
+- `STATE.md` er oppdatert, også tidene.
+
+```text
+just check  299.60s user 7.53s system 309% cpu 1:39.26 total
+check exit 0
+total: 530
+cut0..cut7: 8 × 2971 files equal (23 768 avkortede filer)
+fuzz0: 600 mutants of 511 sources equal to Rust (599 changed, 570 with errors), no invariant broken
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 974.88s
+just parser-slow  7490.14s user 18.00s system 828% cpu 15:05.85 total
+slow exit 0
+```
+
+**V10.3 er ferdig.** Neste er V10.4: planen for typesjekken i Varde (`docs/milestones/v10.4.md`).

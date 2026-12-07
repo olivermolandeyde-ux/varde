@@ -47,7 +47,7 @@ pub const SYNTHETIC: [(&str, &str); 4] = [
 pub const MINIMUM: [(&str, usize); 9] = [
     ("examples", 22),
     ("tests/parse/ok", 110),
-    ("tests/parse/err", 293),
+    ("tests/parse/err", 295),
     ("tests/run", 49),
     ("synthetic", 4),
     ("spec", 11),

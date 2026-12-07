@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: stmt
+// error: expected ':' between the name and its type
+// at: 2:11
+fn f() {
+    let a Int = 1
+}

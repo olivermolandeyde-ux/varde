@@ -2,19 +2,17 @@ STATUS: CONTINUE
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
-- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D107 i `docs/decisions.md`. Trinn 3.0–3.8 er ferdige. 3.9 (gate og rapport) er neste.
+- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er ikke skrevet ennå; den skal ligge i `docs/milestones/v10.4.md`.
 - **Sist gjort:**
-  - **V10.3.0–V10.3.8 er ferdige.** Hele korpuset (528 kilder), 2 600 tilfeldig endrede filer og 23 750 avkortede filer gir samme tre og feilliste i Varde som i Rust. Parseren leser sine egne 13 filer (7 059 linjer) uten feil, den er deterministisk, og store «bomber» gir ingen krasj.
-  - **V10.3.9 (gaten) pågår.** Rapporten `docs/reports/v10.3.md` er skrevet. En fersk underagent satte karakterer på første utkast: rapporten fikk 3, resten 4–5. Funnene er rettet: hevede minstegrenser, vern per feilkategori, klasse på avvik, flyttallsvern for parserfilene, bedre fuzz-tilfeldighet, avkortingstester og ærlige avsnitt om avvik fra planen.
-  - **Tid** (på strøm): `just check` 1 min 42 s, `just parser-slow` 16 min (avkortingstestene er tunge, D102 punkt 9).
+  - **V10.3 er ferdig.** Parseren i Varde gir samme tre og samme feilliste som Rust på hele korpuset (530 kilder), på 2 600 tilfeldig endrede filer og på 23 768 avkortede filer. Den leser sine egne 13 filer (7 059 linjer) uten feil, den er deterministisk, og store «bomber» gir ingen krasj. Rapporten med karakterer er `docs/reports/v10.3.md`: alle oppgavene fikk 5, rapporten 4.
+  - **Tid** (på strøm): `just check` 1 min 39 s, `just parser-slow` 15 min, `just ci` 19 min.
 - **Neste steg:**
-  - **Neste konkrete oppgave:** gjør ferdig V10.3.9.
-    - Lim `just ci`-utskriften inn i rapporten der det står `CI_PLACEHOLDER`.
-    - La en fersk underagent kjøre testene selv og sette karakterer 1–6 på nytt (AGENTS.md §3). Alt under 4 rettes.
-    - Fyll inn karakterene, kryss av 3.9 i `docs/milestones/v10.3.md`, `docs/milestones/v10.md` og `docs/ROADMAP.md`, og commit.
-  - Etterpå: start V10.4 (typesjekk i Varde) med en plan i `docs/milestones/v10.4.md`.
-- **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
+  - **Neste konkrete oppgave:** skriv planen `docs/milestones/v10.4.md` for typesjekken i Varde.
+    - Grunnlag: Rust-typesjekken i `crates/varde-types` (ca. 5 600 linjer: `env.rs`, `expr.rs`, `body.rs`, `check.rs`, `exhaust.rs`, `ty.rs`) og avsnittet «V10.4 – Navn, moduler og typesjekk» i `docs/analysis/v10-compiler-architecture.md` (delt i 4a navn, 4b kjernetyper og 4c capabilities, async og UI).
+    - Planen skal ha mål, kort design, 5–15 avkryssbare delsteg og navngitte akseptansetester, med differensialtest mot Rust som i V10.3, og tidsbudsjettet for testene (D98, D102).
+    - Skriv åpne valg i `docs/decisions.md` (D108 og videre) før koding starter.
+- **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
 ## Husk
 - Repoet ligger i `~/Documents/Prosjekter/varde` (tidligere `~/Developer/varde` og `~/Desktop/varde`, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
@@ -22,7 +20,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). **Push aldri uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 9–10 minutter og `just check` ca. 3,5 minutter; kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.
