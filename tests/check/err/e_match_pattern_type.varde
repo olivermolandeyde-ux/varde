@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match
+// error: this pattern is 'String', but the value is 'Int'
+// at: 3:9
+fn f(x: Int) {
+    match x {
+        "a" => {},
+        _ => {},
+    }
+}

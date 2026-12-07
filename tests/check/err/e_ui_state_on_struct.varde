@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: views, structs
+// error: '@tilstand' is only for the fields of an app or a component
+// at: 2:19
+struct S {
+    @tilstand var n = 0
+}

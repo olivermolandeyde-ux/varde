@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: errors
+// error: nothing here can throw; remove 'try'
+// at: 2:5
+fn f() throws -> Int {
+    try 1
+}

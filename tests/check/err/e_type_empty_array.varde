@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, collections
+// error: cannot tell the type of this value; write it: let name: Type = ...
+// at: 2:9
+fn f() {
+    let a = []
+}

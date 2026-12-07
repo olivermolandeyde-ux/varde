@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: members, follow-up
+// error: 'S' has no member 'a'
+// at: 3:7
+struct S {}
+fn f(s: S) -> Int {
+    s.a.b.c + 1
+}

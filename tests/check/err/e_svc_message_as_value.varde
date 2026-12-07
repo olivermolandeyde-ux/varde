@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: services
+// error: 'm' is a message; call it: await m(...)
+// at: 4:17
+tjeneste S {
+    melding m() -> Int { 1 }
+    fn g() {
+        let x = m
+    }
+}

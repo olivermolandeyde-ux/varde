@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, closures
+// error: wrong number of closure parameters: expected 2, found 1
+// at: 5:10
+fn kjør(f: (Int, Int) -> Int) -> Int {
+    f(1, 2)
+}
+fn g() -> Int {
+    kjør { x in x }
+}

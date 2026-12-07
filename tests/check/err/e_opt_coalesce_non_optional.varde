@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: optionals
+// error: '??' needs an optional value on the left; this is 'Int'
+// at: 2:5
+fn f(a: Int) -> Int {
+    a ?? 0
+}

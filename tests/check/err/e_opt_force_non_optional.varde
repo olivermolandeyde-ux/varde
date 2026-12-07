@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: optionals
+// error: '!' is only for optional values; this is 'Int'
+// at: 2:5
+fn f(a: Int) -> Int {
+    a!
+}

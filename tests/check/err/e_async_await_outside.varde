@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: async
+// error: 'await' can only be used in an async function, a message handler or an event closure
+// at: 3:5
+async fn g() -> Int { 1 }
+fn f() -> Int {
+    await g()
+}

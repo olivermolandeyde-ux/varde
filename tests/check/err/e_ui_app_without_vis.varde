@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: views, apps
+// error: app 'A' has no 'vis' block
+// at: 1:1
+app A {
+    var n = 0
+}

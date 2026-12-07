@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: async
+// error: 'g' is async, so the call must be awaited
+// at: 3:5
+async fn g() -> Int { 1 }
+async fn f() -> Int {
+    g()
+}

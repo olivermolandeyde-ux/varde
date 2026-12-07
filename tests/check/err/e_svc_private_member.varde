@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: services, apps
+// error: 'n' is private to the service 'S'; from outside, only its messages can be used
+// at: 7:22
+tjeneste S {
+    var n = 0
+    melding m() {}
+}
+app A {
+    uses s: S
+    vis { Tekst("\(s.n)") }
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities
+// error: 'Files' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter
+// at: 2:19
+fn f() {
+    let d = Files.hjem()
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names, closures
+// error: unknown name 'forskyvning'
+// at: 2:23
+fn f(xs: [Int]) -> [Int] {
+    xs.map { x in x + forskyvning }
+}

@@ -1950,3 +1950,38 @@ timeout 2400 just parser-slow  8192.76s user 25.86s system 753% cpu 18:11.16 tot
 slow exit 0
 ```
 `just parser-slow` er grønn med `expr_call.varde` og `exhaust.varde` i parserkorpuset. En første `just check` som kjørte samtidig med `parser-slow`, nådde 300-sekundersgrensen for `cargo test` (signal 14); alene er den grønn. **V10.4.5 er ferdig.** Neste er V10.4.6: feilsiden.
+
+## V10.4.6 – Feilsiden (7. desember 2026)
+**Hva:** tre nye tester i `crates/varde-cli/tests/types_varde.rs` og 82 nye feilfiler i `tests/check/err/`. Varde-koden trengte ingen retting: sjekken fra 4.5 ga samme feilliste som Rust på alle filene med en gang.
+
+**De nye feilfilene (D119):**
+- 82 filer `e_<kategori>_<navn>.varde`: name 9, type 13, call 11, opt 9, match 9, cap 8, async 9, ui 5, svc 5, follow 4. Det er over minstetallene i planens §6.
+- Hver fil ble skrevet med en tiltenkt feilkode. Et skript kjørte Rust-sjekken (`varde check`), krevde at første feil hadde den koden, og skrev `// error:` og `// at:` fra Rust. `follow`-filene må gi nøyaktig én feil.
+- Fire ganger var hensikten min feil, ikke Rust. Å kalle en metode på et håndtaks typenavn (`Files.mappe(...)`) gir «not static» (E1051), ikke E1052, og E1030 gjelder bare innebygde typer. Disse ble rettet i filene. En fil (`e_type_implicit_member_unknown`) har E1115 som første feil; E1053, som den er laget for, kommer som feil nummer to, og testen sammenligner hele listen.
+
+**Testene:**
+- `varde_checker_matches_rust_on_check_err`: alle feilfilene som parser, hele dumpen (feilliste, argumenter, forslag, begge språk, typer og oppløsninger) lik Rust.
+- `varde_checker_rejects_file_without_handle`: alle `capabilities`-filene i `tests/check/err`. Varde-sjekken må gi den første feilen overskriften lover, med samme kode, linje og kolonne, og hele dumpen må være lik Rust. Testen krever at filene for fil, nett, kamera og mikrofon er med, og at minst 5 avvises med E1052.
+- `varde_checker_rejects_blocking_in_ui`: filene med regelen `blocking` og `views` eller `apps`. Alle må avvises med E1073 der overskriften sier.
+
+**Bevisste feil** (28, i feilveiene):
+- Fanget med en gang (21): async uten `await`, kast uten `try`, blokkerende closure-farge, tjenesteprivat for meldinger, `comptime` med håndtak, håndtak fra typenavn, `as` mellom urelaterte typer, hoppet argument, standardverdier telt som manglende, grenser ikke sjekket, `sendable` godtar klasser, `sendable` ser ikke i lister, krav med standardkropp krevd, andre inngangspunkt meldt ved det første, selvinneholdende klasser, bare første manglende tilfelle listet, arm med vakt teller som dekning, `catch` uten fang-alt, ukjent felttype godtatt, `uses` godtar struct, app uten `vis` godtatt.
+- Først ikke fanget (7): `comptime spawn` godtatt, instansmetode brukt som verdi fra typenavn, `mut` i protokollkrav oversett, `.none` ikke lest som `nil`, feiltypene i E1092 usortert, for få closureparametre godtatt, `.navn` med ukjent type godtatt. Ingen fil brukte disse veiene. Syv nye filer dekker dem, og alle syv fanges nå.
+
+```text
+5 blocking calls in UI code rejected by the Varde checker as promised
+119 sources (tests/check/ok, one also with the library, and 4 hand-written): whole check equal to Rust; 901 expression and pattern types in the check/ok files
+27 capability files rejected by the Varde checker as promised (7 with E1052)
+288 sources (tests/check/err): whole check equal to Rust; 355 errors with 125 codes
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 10.27s
+```
+```text
+timeout 1200 just check  812.94s user 6.66s system 474% cpu 2:52.69 total
+check exit=0
+```
+```text
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 829.21s
+timeout 2400 just parser-slow  8167.81s user 26.26s system 826% cpu 16:31.63 total
+slow exit=0
+```
+`just parser-slow` er grønn med de 82 nye filene i parserkorpuset. **V10.4.6 er ferdig.** Neste er V10.4.7: full sammenligning med Rust på hele korpuset, kompilatoren som sjekker seg selv, og vaktene for minstetall og meldingsdekning.

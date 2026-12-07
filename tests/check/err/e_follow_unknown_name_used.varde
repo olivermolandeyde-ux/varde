@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names, follow-up
+// error: unknown name 'qzwx'
+// at: 2:13
+fn f() -> Int {
+    let x = qzwx
+    let y = x + 1
+    y * 2
+}

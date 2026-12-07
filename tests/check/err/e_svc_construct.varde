@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: services
+// error: 'S' is a service; Tindr starts it, it cannot be created with ()
+// at: 5:13
+tjeneste S {
+    melding m() {}
+}
+fn f() {
+    let s = S()
+}

@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, protocols
+// error: 'øk' in 'S' does not match the requirement in 'P': expected '() -> ()', found '() -> ()'
+// at: 6:8
+protocol P {
+    mut fn øk()
+}
+struct S: P {
+    var n: Int
+    fn øk() {}
+}

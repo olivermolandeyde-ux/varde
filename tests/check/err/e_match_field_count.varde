@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, enums
+// error: wrong number of fields in the pattern for case 'a': expected 2, found 1
+// at: 6:9
+enum E {
+    a(Int, Int)
+}
+fn f(e: E) {
+    match e {
+        .a(x) => {},
+    }
+}

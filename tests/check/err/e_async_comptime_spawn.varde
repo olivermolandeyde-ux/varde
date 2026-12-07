@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: async, comptime
+// error: 'comptime' code cannot print or start tasks
+// at: 2:22
+fn f() {
+    let t = comptime spawn { 1 }
+}

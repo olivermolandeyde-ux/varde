@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities, apps
+// error: 'uses data' needs a capability handle or a service, not 'Data'
+// at: 3:10
+struct Data {}
+app A {
+    uses data: Data
+    vis { Tekst("x") }
+}

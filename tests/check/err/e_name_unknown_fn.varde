@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names
+// error: unknown name 'skrivNoe'
+// at: 2:5
+fn f() {
+    skrivNoe("x")
+}

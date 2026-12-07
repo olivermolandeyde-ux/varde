@@ -151,8 +151,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 4.3 | Navn og deklarasjoner | ferdig |
 | 4.4 | Funksjonskropper og typeslutning | ferdig |
 | 4.5 | Alle uttrykk, kall og mønstre, og hele sjekken | ferdig |
-| 4.6 | Feilsiden: alle feilfilene, håndtak (capabilities), async og UI | neste |
-| 4.7 | Full sammenligning med Rust | planlagt |
+| 4.6 | Feilsiden: alle feilfilene, håndtak (capabilities), async og UI | ferdig |
+| 4.7 | Full sammenligning med Rust | neste |
 | 4.8 | Fuzzing og robusthet | planlagt |
 | 4.9 | Port og rapport | planlagt |
 

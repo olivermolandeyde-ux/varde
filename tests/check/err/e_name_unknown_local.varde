@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names
+// error: unknown name 'antal'; did you mean 'antall'?
+// at: 3:5
+fn f() -> Int {
+    let antall = 1
+    antal + 1
+}

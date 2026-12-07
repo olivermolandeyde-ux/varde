@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, follow-up
+// error: unknown type 'Qzwx'
+// at: 1:9
+fn f(a: Qzwx) -> Int {
+    a.n + a.m()
+}

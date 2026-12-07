@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, enums
+// error: case 'a' has no fields; write it without ()
+// at: 5:15
+enum E {
+    a
+}
+fn f() {
+    let e = E.a()
+}

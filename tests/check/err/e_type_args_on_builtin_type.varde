@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, generics
+// error: 'Int' takes no type arguments
+// at: 1:9
+fn f(x: Int<String>) {}

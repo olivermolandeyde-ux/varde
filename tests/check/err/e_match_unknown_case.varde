@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, enums
+// error: 'E' has no case 'b'; its cases are: a
+// at: 6:10
+enum E {
+    a
+}
+fn f(e: E) {
+    match e {
+        .b => {},
+        _ => {},
+    }
+}

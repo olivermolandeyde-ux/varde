@@ -299,6 +299,14 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D119 – De nye negative filene (§6) lages i V10.4.6; vaktene står i 4.7 (V10.4.6)
+Planens §6 krever minst 60 nye feilfiler i `tests/check/err/` (`e_<kategori>_<navn>.varde`, med minstetall per kategori), men sier ikke i hvilket delsteg. Vakttestene for dem (`negative_type_files_meet_the_category_minimums`, `type_error_sites_are_covered`) står i akseptansen for 4.7. Alternativer:
+- (a) Lag filene i 4.6, som er «Feilsiden: dekning»; `varde_checker_matches_rust_on_check_err` sammenligner dem med Rust med en gang. Vaktene kommer i 4.7, som planlagt.
+- (b) Lag både filene og vaktene i 4.7. Da blir 4.6-testen bare de 206 gamle filene, og en prøvekjøring viste at de alt er like.
+- (c) Lag filene og vaktene i 4.6. Det flytter akseptansetester mellom delsteg uten grunn.
+
+Valg: **(a)**. Feilsiden er stedet for nye feilfiler, og 4.6-testen blir da noe mer enn en bekreftelse av det prøvekjøringen viste. Hver ny fil skrives med en tiltenkt feilkode; et skript kjører Rust-sjekken, krever at første feil har den koden, og skriver `// error:` og `// at:` fra den. Filene i `follow` skal gi nøyaktig én feil. Planens akseptanseliste endres ikke.
+
 ## D118 – Hele sjekken porteres i V10.4.5; 4.6 blir feilsiden (V10.4.5)
 Akseptansen for 4.5 er `varde_checker_matches_rust_on_check_ok`: alle filene i `tests/check/ok` skal gi samme dump som Rust. Men planen la `exhaust.rs` og resten av `check.rs` i 4.6, og mange `check/ok`-filer trenger dem: `match` bruker `exhaust` (manglende tilfeller), og feltstartverdier, konstanter, `vis`-blokker og `restart` sjekkes av `initialisers` og typedelen av `bodies` i `check.rs`. Alternativer:
 - (a) Port alt som gjenstår av sjekken i 4.5: resten av `expr.rs`, hele `exhaust.rs` og resten av `check.rs` (`check_program`). 4.5-testen tar da hele `check/ok` uten filter. 4.6 blir feilsiden: hele `check/err`, testene for fil uten håndtak og blokkering i UI, og rettingene de fører til.

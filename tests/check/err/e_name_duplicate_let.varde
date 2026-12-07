@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names
+// error: 'x' is already declared in this block
+// at: 3:9
+fn f() {
+    let x = 1
+    let x = 2
+}

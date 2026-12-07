@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: names, structs
+// error: 'a' is declared more than once in this type
+// at: 3:9
+struct S {
+    var a: Int
+    var a: Int
+}

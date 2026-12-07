@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities
+// error: 'Log' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter
+// at: 2:20
+fn f() {
+    let logg = Log.standard()
+    logg.skriv("hei")
+}

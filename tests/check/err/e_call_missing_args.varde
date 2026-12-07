@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls
+// error: missing arguments for 'g': b
+// at: 3:8
+fn g(a: Int, b: Int) {}
+fn f() {
+    g(1)
+}

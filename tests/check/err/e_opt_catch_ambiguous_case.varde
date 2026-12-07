@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: errors
+// error: '.tom' is a case of several error types; write one of: A.tom, B.tom
+// at: 11:14
+enum B: Error {
+    tom
+}
+enum A: Error {
+    tom
+}
+fn g() throws {}
+fn f() {
+    do {
+        try g()
+    } catch .tom {
+    } catch {
+    }
+}

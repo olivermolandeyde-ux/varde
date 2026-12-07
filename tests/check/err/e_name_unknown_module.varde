@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: modules
+// error: module 'foo.bar' not found; only 'tindr' and 'varde' modules exist until packages arrive (V8)
+// at: 1:8
+import foo.bar
+fn f() {}

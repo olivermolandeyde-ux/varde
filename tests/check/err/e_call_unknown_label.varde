@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls
+// error: 'g' has no parameter named 'b'; it has: a
+// at: 3:7
+fn g(a: Int) {}
+fn f() {
+    g(b: 1)
+}

@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, generics
+// error: wrong number of type arguments for 'S': expected 0, found 1
+// at: 2:9
+struct S {}
+fn f(x: S<Int>) {}

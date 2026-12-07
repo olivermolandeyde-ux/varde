@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities
+// error: 'Camera' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter
+// at: 2:25
+async fn f() throws {
+    let kamera = Camera.standard
+    let s = try await kamera.åpne(bredde: 640, høyde: 480)
+}

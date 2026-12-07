@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities, comptime
+// error: 'comptime' code cannot use capability handles
+// at: 2:22
+fn f(filer: Files) {
+    let d = comptime filer.mappe("x")
+}

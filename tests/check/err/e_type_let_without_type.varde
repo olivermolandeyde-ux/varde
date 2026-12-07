@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types
+// error: a 'let' or 'var' without a value needs a type
+// at: 2:9
+fn f() {
+    let x
+}

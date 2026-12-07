@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, members
+// error: 'S' has no member 'hop'; did you mean 'hopp'?
+// at: 5:7
+struct S {
+    fn hopp() {}
+}
+fn f(s: S) {
+    s.hop()
+}

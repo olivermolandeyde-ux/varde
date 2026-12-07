@@ -1,0 +1,15 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match
+// error: this 'match' does not cover every value; missing: .c
+// at: 7:11
+enum E {
+    a
+    b
+    c
+}
+fn f(e: E) -> Int {
+    match e {
+        .a => 1,
+        .b => 2,
+    }
+}

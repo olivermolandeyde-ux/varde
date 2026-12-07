@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match
+// error: the arms of this 'match' have different types: 'Int' and 'String'
+// at: 4:18
+fn f(b: Bool) {
+    let x = match b {
+        true => 1,
+        false => "en",
+    }
+}

@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: optionals
+// error: this value is optional ('S?'); use '?.' or unwrap it first
+// at: 5:7
+struct S {
+    var n: Int
+}
+fn f(s: S?) -> Int {
+    s.n
+}

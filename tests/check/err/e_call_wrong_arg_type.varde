@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls
+// error: expected 'Int', found 'String'
+// at: 3:7
+fn g(a: Int) {}
+fn f() {
+    g("x")
+}

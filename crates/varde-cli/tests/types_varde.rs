@@ -1657,3 +1657,178 @@ fn varde_checker_matches_rust_on_check_ok() {
         CHECK_SYNTHETIC.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.6: the error side. Every file of `tests/check/err`, the files
+// without a capability handle and the blocking calls in UI code (D119).
+
+/// The files of `tests/check/err` that parse (a syntax error is the
+/// parser's, and only files without one are checked).
+fn check_err_files() -> Vec<(String, String)> {
+    corpus::check_cases()
+        .into_iter()
+        .filter(|s| s.group == "tests/check/err")
+        .filter(|s| varde_syntax::parse_all(&s.text).1.is_empty())
+        .map(|s| (s.name, s.text))
+        .collect()
+}
+
+/// What a `tests/check/err` header promises about the first error: its
+/// code, line and column, counted in the whole file as the dump counts.
+fn header_promise(text: &str) -> (String, usize, usize) {
+    let mut lines = 0;
+    let mut message = None;
+    let mut at = None;
+    for line in text.lines() {
+        let Some((key, value)) = line.strip_prefix("// ").and_then(|l| l.split_once(": ")) else {
+            break;
+        };
+        match key {
+            "SPDX-License-Identifier" | "rule" => {}
+            "error" => message = Some(value.to_string()),
+            "at" => {
+                let (l, c) = value.split_once(':').expect("at: line:col");
+                at = Some((l.parse::<usize>().unwrap(), c.parse::<usize>().unwrap()));
+            }
+            _ => break,
+        }
+        lines += 1;
+    }
+    let message = message.expect("// error:");
+    let (line, col) = at.expect("// at:");
+    let code = varde_syntax::messages::lookup(&message).code.to_string();
+    (code, line + lines, col)
+}
+
+/// The rules a file's header lists.
+fn header_rules(text: &str) -> Vec<String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("// rule: "))
+        .flat_map(|r| r.split(", ").map(str::to_string))
+        .collect()
+}
+
+/// Runs the Varde checker on `cases` as one program, requires the same
+/// dump as Rust, and requires that the first error Varde gives for each
+/// file is the one its header promises. Returns the first codes.
+fn varde_rejects_as_promised(tag: &str, cases: &[(String, String)]) -> Vec<String> {
+    let with_std: Vec<(String, String, bool)> = cases
+        .iter()
+        .map(|(n, t)| (n.clone(), t.clone(), false))
+        .collect();
+    let (main, expected) = check_driver(&with_std);
+    let actual = varde_driver::run(tag, &main, FUEL);
+    if let Some(d) = first_difference("check", &actual, &expected) {
+        panic!("{d}");
+    }
+    let mut firsts = Vec::new();
+    for (name, text) in cases {
+        let (code, line, col) = header_promise(text);
+        let start = actual
+            .find(&format!("FILE {name}\n"))
+            .unwrap_or_else(|| panic!("{name} missing from the output"));
+        let first = actual[start..]
+            .lines()
+            .find(|l| l.starts_with("ERR "))
+            .unwrap_or_else(|| panic!("{name}: the Varde checker gave no error"));
+        let want = format!("ERR {code} {line}:{col} ");
+        assert!(
+            first.starts_with(&want),
+            "{name}: Varde's first error is {first:?}, the header promises {want:?}"
+        );
+        firsts.push(code);
+    }
+    firsts
+}
+
+/// Plan V10.4.6: every file of `tests/check/err` that parses gives the
+/// same dump in Varde as in Rust: the whole error list in order, with
+/// arguments, suggestions and both languages, and the types and
+/// resolutions around the errors.
+#[test]
+fn varde_checker_matches_rust_on_check_err() {
+    let err = check_err_files();
+    assert!(
+        err.len() >= 206 + 60,
+        "{} files in tests/check/err",
+        err.len()
+    );
+    let mut reached = std::collections::BTreeSet::new();
+    let mut errors = 0;
+    for (name, text) in &err {
+        let dump = type_dump::dump_check(text, false).unwrap();
+        let lines: Vec<&str> = dump.lines().filter(|l| l.starts_with("ERR ")).collect();
+        assert!(!lines.is_empty(), "{name} has no error in Rust");
+        errors += lines.len();
+        reached.extend(lines.iter().map(|l| l[4..9].to_string()));
+    }
+    let cases: Vec<(String, String, bool)> = err
+        .iter()
+        .map(|(n, t)| (n.clone(), t.clone(), false))
+        .collect();
+    let total = cases.len();
+    check_in_parts("check_err", cases, 8);
+    println!(
+        "{total} sources (tests/check/err): whole check equal to Rust; {errors} errors with {} codes",
+        reached.len()
+    );
+}
+
+/// Plan V10.4.6, §8.4: code that reaches files, the network, the camera or
+/// the microphone without a capability handle does not compile with the
+/// Varde checker either: every `capabilities` file of `tests/check/err` is
+/// rejected with the code, line and column its header promises, and the
+/// whole dump equals Rust's.
+#[test]
+fn varde_checker_rejects_file_without_handle() {
+    let cases: Vec<(String, String)> = check_err_files()
+        .into_iter()
+        .filter(|(_, t)| header_rules(t).iter().any(|r| r == "capabilities"))
+        .collect();
+    let names: Vec<&str> = cases.iter().map(|(n, _)| n.as_str()).collect();
+    for wanted in [
+        "tests/check/err/file_without_handle.varde",
+        "tests/check/err/net_without_handle.varde",
+        "tests/check/err/e_cap_files_from_type.varde",
+        "tests/check/err/e_cap_net_constructor.varde",
+        "tests/check/err/e_cap_camera_from_type.varde",
+        "tests/check/err/e_cap_microphone_constructor.varde",
+    ] {
+        assert!(names.contains(&wanted), "{wanted} is not among the cases");
+    }
+    let firsts = varde_rejects_as_promised("no_handle", &cases);
+    let handle_errors = firsts.iter().filter(|c| *c == "E1052").count();
+    assert!(
+        handle_errors >= 5,
+        "only {handle_errors} files are rejected with E1052"
+    );
+    println!(
+        "{} capability files rejected by the Varde checker as promised ({handle_errors} with E1052)",
+        cases.len()
+    );
+}
+
+/// Plan V10.4.6, §8.4: a blocking call in UI code (a `vis` block, an event
+/// closure or an app method) is an error in the Varde checker too, with
+/// the code, line and column the header promises (E1073).
+#[test]
+fn varde_checker_rejects_blocking_in_ui() {
+    let cases: Vec<(String, String)> = check_err_files()
+        .into_iter()
+        .filter(|(_, t)| {
+            let rules = header_rules(t);
+            rules.iter().any(|r| r == "blocking")
+                && rules.iter().any(|r| r == "views" || r == "apps")
+        })
+        .collect();
+    assert!(cases.len() >= 5, "{} blocking UI files", cases.len());
+    let firsts = varde_rejects_as_promised("blocking_ui", &cases);
+    assert!(
+        firsts.iter().all(|c| c == "E1073"),
+        "not every first error is E1073: {firsts:?}"
+    );
+    println!(
+        "{} blocking calls in UI code rejected by the Varde checker as promised",
+        cases.len()
+    );
+}

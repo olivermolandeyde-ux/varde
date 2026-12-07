@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, members
+// error: 'g' is not static; call it on a value of the type
+// at: 5:15
+struct S {
+    fn g() {}
+}
+fn f() {
+    let x = S.g
+}

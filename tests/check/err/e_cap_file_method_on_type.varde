@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: capabilities
+// error: 'mappe' is not static; call it on a value of the type
+// at: 2:19
+fn f() {
+    let d = Files.mappe("x")
+}

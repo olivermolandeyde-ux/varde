@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, enums
+// error: this 'match' does not cover every value; missing: .sirkel(.blå)
+// at: 10:11
+enum Farge {
+    rød
+    blå
+}
+enum Form {
+    sirkel(Farge)
+    punkt
+}
+fn f(x: Form) -> Int {
+    match x {
+        .sirkel(.rød) => 1,
+        .punkt => 2,
+    }
+}

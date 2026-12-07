@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types
+// error: unknown type 'Strng'; did you mean 'String'?
+// at: 1:9
+fn f(x: Strng) {}

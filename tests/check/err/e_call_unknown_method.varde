@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: calls, members
+// error: 'S' has no member 'qzwx'
+// at: 3:7
+struct S {}
+fn f(s: S) {
+    s.qzwx()
+}

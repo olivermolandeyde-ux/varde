@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: errors
+// error: 'try' needs a function marked 'throws' or a surrounding 'do' with 'catch'; or use 'try?'
+// at: 3:5
+fn g() throws -> Int { 1 }
+fn f() -> Int {
+    try g()
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, operators
+// error: cannot mix 'Int' and 'Float' in arithmetic; convert one of them
+// at: 2:5
+fn f(a: Int, b: Float) -> Float {
+    a + b
+}

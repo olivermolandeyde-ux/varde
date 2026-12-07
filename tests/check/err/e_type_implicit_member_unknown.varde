@@ -1,0 +1,10 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, enums
+// error: cannot tell the type of this value; write it: let name: Type = ...
+// at: 5:9
+enum R {
+    nord
+}
+fn f() {
+    let a = [.nord]
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: async
+// error: there is nothing to await here; 'await' is for calls to async functions
+// at: 2:5
+async fn f() -> Int {
+    await 1
+}

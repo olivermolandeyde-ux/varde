@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, optionals
+// error: this 'match' does not cover every value; missing: .some(_)
+// at: 2:11
+fn f(x: Int?) -> Int {
+    match x {
+        .none => 0,
+    }
+}

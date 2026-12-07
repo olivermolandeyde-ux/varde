@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D118 i `docs/decisions.md`. V10.4.0–V10.4.5 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D119 i `docs/decisions.md`. V10.4.0–V10.4.6 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -18,14 +18,17 @@ STATUS: CONTINUE
   - **V10.4.5:** hele typesjekken finnes nå i Varde. Kall, medlemmer, `match`, `do`/`catch`, closures og resten er portet (`compiler/expr.varde`, `compiler/expr_call.varde`), sjekken av at en `match` dekker alle verdier (`compiler/exhaust.varde`) og hele «sjekk programmet»-delen (`compiler/check.varde`). Den interne feilen E9999 er borte (D118).
     - Alle 114 gyldige testfiler (`tests/check/ok`) gir nøyaktig samme resultat i Varde som i Rust, én av dem også med hele standardbiblioteket, pluss 4 håndskrevne kilder (`varde_checker_matches_rust_on_check_ok`).
     - 19 bevisst plantede feil i den nye koden blir alle fanget.
-    - En prøvekjøring (ikke en test ennå) viste at også alle 206 feilfilene (`tests/check/err`) gir samme feilliste som Rust.
+  - **V10.4.6:** feilsiden er bevist. Alle feilfilene (`tests/check/err`) gir nøyaktig samme feilliste i Varde som i Rust (`varde_checker_matches_rust_on_check_err`).
+    - 82 nye feilfiler (`e_<kategori>_<navn>.varde`) dekker navn, typer, kall, valgfrie verdier, `match`, håndtak, async, UI, tjenester og «bare én feil» (D119). Rust-sjekken bekreftet hver fils feil før den ble skrevet.
+    - Kode som når filer, nett, kamera eller mikrofon uten håndtak, og blokkerende kall i UI-kode, avvises av Varde-sjekken med samme kode, linje og kolonne som filen lover.
+    - 28 bevisst plantede feil i feilveiene blir alle fanget. 7 av dem ble først ikke fanget; de førte til 7 av de nye filene.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.6, feilsiden (planens §7, 4.6).
-    - Legg til `varde_checker_matches_rust_on_check_err` i `crates/varde-cli/tests/types_varde.rs`: alle filene i `tests/check/err` som parser, med `check_driver` (full feilliste, typer og oppløsninger likt med Rust). En prøvekjøring i 4.5 ga 0 avvik av 206, så testen ventes grønn med en gang.
-    - Legg til `varde_checker_rejects_file_without_handle` og `varde_checker_rejects_blocking_in_ui`: Varde-sjekken skal selv gi feilen (fil uten håndtak, blokkering i `vis`), sjekket mot Rust-dumpen og mot den ventede koden.
-    - Plant feil i feilveiene (`effects`, `sendable`, `requirements`, `exhaust_missing`, `catch_pattern`, `comptime_pure`, `capability_error`) og vis at testene fanger dem; mangler noe, legg til håndskrevne kilder.
-    - `varde_bodies_match_rust_sample` og `varde_checker_matches_rust_on_check_ok` skal fortsatt være grønne.
+  - **Neste konkrete oppgave:** V10.4.7, full sammenligning (planens §7, 4.7, og korpuset i §5).
+    - `varde_checker_matches_rust_on_corpus_0..N`: alle kildene i `checker_sources()` som parser (eksempler, `tests/run`, `tests/parse/ok`, spesifikasjonen, app-malen), delt i biter, med `check_driver`.
+    - `varde_checker_checks_the_compiler_itself`: alle `compiler/*.varde` sjekket som én pakke i Varde, 0 feil og samme typer som Rust.
+    - `checker_is_deterministic`, `type_error_sites_are_covered` (hver E1000-melding utløses av minst én fil, eller står på en liste med grunn) og `negative_type_files_meet_the_category_minimums` (minstetallene i §6).
+    - Store tester merkes `#[ignore]` og kjøres av en ny `just types-slow` (planens §9); `cargo test --workspace` skal holde seg under 240 s.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
