@@ -1616,3 +1616,47 @@ Målt på strøm. Grensen for testene i arbeidsområdet er 240 s.
 **Fart (D102 punkt 8):** dybdebombene på 10 000 nivåer tar opptil 120 s i Varde.
 
 **V10.3.8 er ferdig.** Neste er V10.3.9: sluttkontrollen (`just ci`) og rapporten.
+
+## V10.3.9 – gate: rettelser etter første karaktersetting
+
+En fersk underagent kjørte testene selv og satte karakterer på utkastet til rapporten (commit `f9c41fb`). Oppgave 1–6 fikk 5, oppgave 7–9 fikk 4 og rapporten fikk 3. Alt under 4 skal rettes (AGENTS.md §3), og funnene bak 4-erne er også tatt:
+
+- **Minstegrensene i korpuset er hevet** til dagens tall (`support/corpus.rs`): ok 110, err 293, compiler 13, stage0 23. Et korpus som krymper, gir nå rødt.
+- **Nytt vern per kategori i §9:** `negative_files_meet_the_category_minimums` teller `e_<kategori>_`-filene og krever planens minstetall.
+- **Avvik får klasse:** når `check()` finner et avvik, sier feilmeldingen nå hvilken klasse avviket har (`support/compare.rs`). `check_sections_are_classified` tester dette.
+- **Flyttallsvernet dekker parseren:** `numbers_use_no_float` sjekker nå også `parser_core`, `parser_expr` og `parser_item`.
+- **`merge_errors_matches_rust_merge` er dokumentert:** den sammenligner med en avskrift av flettingen i Rusts `parse_marked`, fordi den ikke er en egen funksjon. Den ekte flettingen sammenlignes ende til ende av korpus-, fuzz- og avkortingstestene.
+- **Fuzzerens valg brukte de svake lave bitene i LCG-en.** `fuzz_pick(state, n)` bruker nå `(state / 65536) % n`, også i V10.2-fuzzen. Mutantene er derfor nye, og fuzztestene er kjørt på nytt.
+- **Nye avkortingstester:** `parser_truncations_match_rust_0..7` kutter hver fil i `tests/parse/ok` og `tests/parse/err` etter hvert token og sammenligner med Rust (i `just parser-slow`).
+- **Stakktesten** krever nå at et budsjett under 5 000 rammer faktisk passerte.
+
+**Bevis** (på strøm, før commit):
+```text
+just check  299.65s user 17.14s system 309% cpu 1:42.23 total
+check exit 0
+just parser-slow  7900.07s user 15.67s system 835% cpu 15:47.94 total
+slow exit 0
+total: 528
+compiler: 13 files equal (7059 lines, 0 errors)
+.80 sites in parser.rs give 63 messages; 665 files trigger 59 of them (4 unreachable)
+incomplete expressions: 31 (at least 25)   … structure: 12 (at least 8)
+fuzz0: 600 mutants of 509 sources equal to Rust (597 changed, 573 with errors), no invariant broken
+fuzz1: 600 mutants of 509 sources equal to Rust (596 changed, 566 with errors), no invariant broken
+fuzz2: 600 mutants of 509 sources equal to Rust (598 changed, 582 with errors), no invariant broken
+fuzz3: 600 mutants of 509 sources equal to Rust (596 changed, 575 with errors), no invariant broken
+fuzz_sample: 200 mutants of 509 sources equal to Rust (199 changed, 193 with errors), no invariant broken
+fuzz_det: 300 mutants, the same twice, no invariant broken
+cut0..cut7: 23 750 avkortede filer like Rust (cut0: 2969 files equal (19100 lines, 7636 errors))
+test result: ok. 56 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 940.14s
+```
+Med de nye mutantene fant fuzzen ingen nye avvik.
+
+**Tid:** `parse_source_varde` tok 798 s i `just parser-slow`, nær grensen på 900 s. Grensen er hevet til 1 800 s (D102 punkt 9); ingen test er gjort mindre.
+
+**Dekningsvern (§14):** `cargo test --workspace -- --list` gir 628 tester (før: 618), og `--list --ignored` gir 82 (før: 74). Ingen test er fjernet.
+```text
+timeout 3600 just ci  7946.49s user 28.57s system 705% cpu 18:51.05 total
+ci exit 0
+bench: worst kernel is 1.34x Rust, goal 2x
+timeout 900 cargo test --release -q -p varde-aot  17.41s user 0.14s system 100% cpu 17.544 total
+```

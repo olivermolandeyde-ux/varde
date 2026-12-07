@@ -18,6 +18,8 @@ mod ast_dump;
 #[path = "support/body_cases.rs"]
 mod body_cases;
 #[allow(dead_code)] // only `big_stack` is used here.
+#[path = "support/compare.rs"]
+mod compare;
 #[path = "support/corpus.rs"]
 mod corpus;
 #[path = "support/lex_dump.rs"]
@@ -69,6 +71,36 @@ struct File {
 
 /// Runs every file through Varde's `parse_source` in one driver and
 /// compares with Rust's `dump_parse`.
+/// The dump lines of one file in a `check` output: the lines after the
+/// marker `name` (`--- i`) up to the next marker.
+fn section(output: &str, name: &str) -> String {
+    let mut out = String::new();
+    let mut inside = false;
+    for line in output.lines() {
+        if line.starts_with("--- ") {
+            inside = line == name;
+        } else if inside {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// A mismatch report names the class of the first difference in the
+/// failing file (review finding c of V10.3.9).
+#[test]
+fn check_sections_are_classified() {
+    let rust = ast_dump::dump_parse("fn f() { let a = 1 }\n");
+    let varde = ast_dump::dump_parse("fn f() { let a = 2 }\n");
+    let expected = format!("--- 0\nX\n--- 1\n{rust}");
+    let actual = format!("--- 0\nX\n--- 1\n{varde}");
+    assert_eq!(section(&expected, "--- 1"), rust);
+    assert_eq!(section(&expected, "--- 0"), "X\n");
+    let m = compare::compare(&section(&actual, "--- 1"), &section(&expected, "--- 1")).unwrap_err();
+    assert_eq!(m.class, compare::Class::TreeValue, "{m}");
+}
+
 fn check(tag: &str, files: &[File]) {
     let mut main = String::from(DRIVER);
     main.push_str("\nfn main() {\n");
@@ -100,8 +132,12 @@ fn check(tag: &str, files: &[File]) {
             .copied()
             .unwrap_or("?");
         let index: usize = name.trim_start_matches("--- ").parse().unwrap_or(0);
+        let class = match compare::compare(&section(&actual, name), &section(&expected, name)) {
+            Ok(()) => "no difference inside the file (the file markers differ)".to_string(),
+            Err(m) => m.to_string(),
+        };
         panic!(
-            "{tag}: first difference in file {} ({:?}), line {}\n  Varde: {}\n  Rust:  {}",
+            "{tag}: first difference in file {} ({:?}), line {}\n  Varde: {}\n  Rust:  {}\n  class: {class}",
             files.get(index).map_or("?", |f| f.name.as_str()),
             files.get(index).map(|f| f.source.as_str()),
             i + 1,
@@ -1400,6 +1436,39 @@ fn parser_corpus_has_minimum_counts() {
     println!("total: {}", sources.len());
 }
 
+/// Plan §9: the new negative files per category, named
+/// `e_<category>_<name>.varde`, are at least the plan's minimums.
+#[test]
+fn negative_files_meet_the_category_minimums() {
+    let minimums = [
+        ("inc", "incomplete expressions", 25),
+        ("sep", "missing or extra separators", 15),
+        ("kw", "misplaced keywords", 20),
+        ("typo", "mistyped keywords", 15),
+        ("type", "invalid types", 15),
+        ("pat", "patterns", 12),
+        ("str", "strings and interpolation", 12),
+        ("partial", "partial trees", 12),
+        ("rec", "recovery", 15),
+        ("lim", "limits", 14),
+        ("num", "numbers", 14),
+        ("struct", "structure", 8),
+    ];
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/parse/err");
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    for (prefix, what, minimum) in minimums {
+        let n = names
+            .iter()
+            .filter(|f| f.starts_with(&format!("e_{prefix}_")))
+            .count();
+        println!("{what}: {n} (at least {minimum})");
+        assert!(n >= minimum, "{what}: {n} files, fewer than {minimum}");
+    }
+}
+
 /// Plan §12, V10.3.7: the Varde parser reads every file of `compiler/`,
 /// its own files included, without errors and with Rust's tree.
 #[test]
@@ -1712,6 +1781,90 @@ fn parser_differential_fuzz_matches_rust_3() {
 /// Plan §12, V10.3.8: two runs of the same seeds give the same mutants and
 /// the same results, and no mutant breaks an invariant (§10.2; checked
 /// in Varde, without Rust).
+/// Plan §10.1 point 1: every file of `tests/parse/ok` and
+/// `tests/parse/err` cut after each of its tokens, through Varde and Rust.
+fn truncations(k: usize) {
+    corpus::big_stack(move || {
+        let mut files = Vec::new();
+        for s in corpus::base() {
+            if s.group != "tests/parse/ok" && s.group != "tests/parse/err" {
+                continue;
+            }
+            let (lexed, _) = varde_syntax::lex_all(&s.text);
+            let mut cuts: Vec<usize> = lexed.tokens.iter().map(|t| t.span.end).collect();
+            cuts.dedup();
+            for end in cuts {
+                if end < s.text.len() {
+                    files.push(File {
+                        name: format!("{}@{end}", s.name),
+                        source: s.text[..end].to_string(),
+                    });
+                }
+            }
+        }
+        let total = files.len();
+        let part: Vec<File> = files
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| i % TRUNCATION_PARTS == k)
+            .map(|(_, f)| f)
+            .collect();
+        println!("truncation part {k}: {} of {total} cuts", part.len());
+        check(&format!("cut{k}"), &part);
+    });
+}
+
+/// Number of parallel parts of the truncations.
+const TRUNCATION_PARTS: usize = 8;
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_0() {
+    truncations(0);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_1() {
+    truncations(1);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_2() {
+    truncations(2);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_3() {
+    truncations(3);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_4() {
+    truncations(4);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_5() {
+    truncations(5);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_6() {
+    truncations(6);
+}
+
+#[test]
+#[ignore = "large: run by `just parser-slow`"]
+fn parser_truncations_match_rust_7() {
+    truncations(7);
+}
+
 #[test]
 fn parser_fuzz_is_deterministic_and_keeps_invariants() {
     corpus::big_stack(|| {
@@ -1928,5 +2081,10 @@ fn parser_stack_use_at_max_depth_is_within_budget() {
         }
     }
     println!("the depth bombs need {high} frames of the {FRAMES_LEFT} allowed");
-    assert!(high <= FRAMES_LEFT);
+    // `high` always passes; below `FRAMES_LEFT` means a smaller budget was
+    // enough, so the margin is real and not just the starting value.
+    assert!(
+        high < FRAMES_LEFT,
+        "no budget below {FRAMES_LEFT} frames passed"
+    );
 }

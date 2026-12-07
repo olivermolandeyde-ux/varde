@@ -845,6 +845,11 @@ fn random_errors(src: &str, state: &mut u64) -> (Vec<Err>, Vec<Err>) {
     (lex, parse)
 }
 
+/// Compares the Varde merge with `rust_merge`, an in-test transcription of
+/// the merge inside Rust's `parse_marked` (that merge is not a separate
+/// function, so it cannot be called with made-up error lists). The real Rust
+/// merge is compared end to end by the corpus, fuzz and truncation
+/// differentials in `parse_source_varde.rs`.
 #[test]
 fn merge_errors_matches_rust_merge() {
     let sources: Vec<String> = corpus::full()

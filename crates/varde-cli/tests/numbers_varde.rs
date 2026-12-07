@@ -573,7 +573,13 @@ fn numbers_nat_divide_is_exact() {
 fn numbers_use_no_float() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compiler");
     let mut checked = Vec::new();
-    for name in ["numbers.varde", "parse.varde"] {
+    for name in [
+        "numbers.varde",
+        "parse.varde",
+        "parser_core.varde",
+        "parser_expr.varde",
+        "parser_item.varde",
+    ] {
         let Ok(text) = std::fs::read_to_string(dir.join(name)) else {
             continue;
         };
@@ -586,7 +592,7 @@ fn numbers_use_no_float() {
         }
         checked.push(name);
     }
-    assert!(checked.contains(&"numbers.varde"));
+    assert_eq!(checked.len(), 5, "a parser file is missing: {checked:?}");
     println!("no Float in {checked:?}");
 }
 

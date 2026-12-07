@@ -19,12 +19,12 @@ fn fuzz_input(seed: Int) -> String {
         "\\u{", "\\(", "språk", "fn", "let", "match", "app"
     ]
     var state = fuzz_seed_next(seed)
-    let length = state % 64
+    let length = fuzz_pick(state, 64)
     var out = ""
     var i = 0
     while i < length {
         state = fuzz_seed_next(state)
-        out += pool[state % pool.antall]
+        out += pool[fuzz_pick(state, pool.antall)]
         i += 1
     }
     out
@@ -115,6 +115,13 @@ fn fuzz_pieces() -> [String] {
     pieces
 }
 
+// A choice in [0, n) from an LCG state. The low bits of `fuzz_seed_next`
+// have short periods (the lowest one alternates), so the choice takes the
+// high bits; otherwise every later choice would be tied to the first.
+fn fuzz_pick(state: Int, n: Int) -> Int {
+    (state / 65536) % n
+}
+
 // One edit of `source` chosen by `state`.
 fn fuzz_edit(source: String, state: Int, pieces: [String]) -> String {
     let bytes = source.bytes
@@ -123,28 +130,29 @@ fn fuzz_edit(source: String, state: Int, pieces: [String]) -> String {
     // Every token but the end of file.
     let count = tokens.antall - 1
     var s = fuzz_seed_next(state)
-    let kind = s % 6
+    let kind = fuzz_pick(s, 6)
     s = fuzz_seed_next(s)
     if count == 0 || kind == 3 || kind == 5 {
         // Insert a piece at a token boundary (or at the end).
         var at = length
         if count > 0 {
-            let t = tokens[s % count]
+            let t = tokens[fuzz_pick(s, count)]
             s = fuzz_seed_next(s)
-            if s % 2 == 0 {
+            if fuzz_pick(s, 2) == 0 {
                 at = t.start
             } else {
                 at = t.end
             }
         }
         s = fuzz_seed_next(s)
-        var piece = pieces[s % pieces.antall]
+        var piece = pieces[fuzz_pick(s, pieces.antall)]
         if kind == 3 {
             piece = " " + piece + " "
         }
         return bytes_string(bytes_slice(bytes, 0, at)) + piece + bytes_string(bytes_slice(bytes, at, length))
     }
-    let t = tokens[s % count]
+    let index = fuzz_pick(s, count)
+    let t = tokens[index]
     let before = bytes_string(bytes_slice(bytes, 0, t.start))
     let text = bytes_string(bytes_slice(bytes, t.start, t.end))
     let after = bytes_string(bytes_slice(bytes, t.end, length))
@@ -159,7 +167,6 @@ fn fuzz_edit(source: String, state: Int, pieces: [String]) -> String {
         return before + text + text + after
     }
     // Swap with the next token, if there is one.
-    let index = s % count
     if index + 1 >= count {
         return before + after
     }
@@ -173,7 +180,7 @@ fn fuzz_edit(source: String, state: Int, pieces: [String]) -> String {
 // The mutant of `source` for `seed`: one to three edits.
 fn fuzz_mutant(source: String, seed: Int, pieces: [String]) -> String {
     var state = fuzz_seed_next(seed * 7 + 3)
-    let edits = 1 + state % 3
+    let edits = 1 + fuzz_pick(state, 3)
     var out = source
     var i = 0
     while i < edits {

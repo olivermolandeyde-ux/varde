@@ -43,20 +43,22 @@ pub const SYNTHETIC: [(&str, &str); 4] = [
 ];
 
 /// Lower bounds per group (plan §8.6). They may only be raised.
+/// Raised to the counts at the end of V10.3 (V10.3.9).
 pub const MINIMUM: [(&str, usize); 9] = [
     ("examples", 22),
-    ("tests/parse/ok", 107),
-    ("tests/parse/err", 75),
+    ("tests/parse/ok", 110),
+    ("tests/parse/err", 293),
     ("tests/run", 49),
     ("synthetic", 4),
     ("spec", 11),
-    ("compiler", 4),
+    ("compiler", 13),
     ("std", 2),
     ("templates/app", 1),
 ];
 
-/// Minimum number of stage0 probes (V10.3.0 delivered 22).
-pub const MINIMUM_STAGE0: usize = 22;
+/// Minimum number of stage0 probes (V10.3.0 delivered 22, V10.3 ends
+/// with 23).
+pub const MINIMUM_STAGE0: usize = 23;
 
 fn varde_files(dir: &str, group: &'static str) -> Vec<Source> {
     let path = root().join(dir);

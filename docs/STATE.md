@@ -5,16 +5,15 @@ STATUS: CONTINUE
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a og V10.2 (lexer) ferdige. V10.3 (parser og AST) pågår. V10.1b, «hello»-porten, venter på V10.2–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
 - **Oppgave:** V10.3, parseren i Varde. Planen er `docs/milestones/v10.3.md` (revisjon 2, godkjent av Oliver), med beslutningene D86–D107 i `docs/decisions.md`. Trinn 3.0–3.8 er ferdige. 3.9 (gate og rapport) er neste.
 - **Sist gjort:**
-  - **V10.3.6 og V10.3.7 er ferdige.** Hele korpuset (519 kilder) og alle feilfilene gir samme tre og feilliste i Varde som i Rust. Parseren leser sine egne filer, og den er deterministisk.
-  - **V10.3.8 er ferdig.** 2 600 tilfeldige endringer av korpusfiler («mutanter») gir samme svar som Rust. Dybde- og høydegrensene er like. Store «bomber» (10 000 nivåer, 1 MB på én linje) gir ingen krasj. Stakkbruken er 1 814 av 5 000 tillatte rammer.
-  - Fuzzeren fant fire avvik i lexeren for tegn utenfor ASCII. De er rettet med Unicode-tabeller generert fra Rust (D107).
-  - **Tid** (på strøm): `just check` 1 min 44 s, testene i arbeidsområdet 99 s (grensen er 240 s), `just parser-slow` 10 min.
+  - **V10.3.0–V10.3.8 er ferdige.** Hele korpuset (528 kilder), 2 600 tilfeldig endrede filer og 23 750 avkortede filer gir samme tre og feilliste i Varde som i Rust. Parseren leser sine egne 13 filer (7 059 linjer) uten feil, den er deterministisk, og store «bomber» gir ingen krasj.
+  - **V10.3.9 (gaten) pågår.** Rapporten `docs/reports/v10.3.md` er skrevet. En fersk underagent satte karakterer på første utkast: rapporten fikk 3, resten 4–5. Funnene er rettet: hevede minstegrenser, vern per feilkategori, klasse på avvik, flyttallsvern for parserfilene, bedre fuzz-tilfeldighet, avkortingstester og ærlige avsnitt om avvik fra planen.
+  - **Tid** (på strøm): `just check` 1 min 42 s, `just parser-slow` 16 min (avkortingstestene er tunge, D102 punkt 9).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.3.9, gaten.
-    - Kjør `just ci` i bakgrunnen med logg og sjekk hvert punkt i planens §15.
-    - Skriv `docs/reports/v10.3.md` på enkel norsk med ekte testutdata, tabellen Rust-funksjon → Varde-funksjon og kjente svakheter.
-    - La en fersk underagent kjøre testene selv og sette karakterer 1–6 (AGENTS.md §3). Alt under 4 rettes.
-  - Etterpå: merk V10.3 som ferdig i `ROADMAP.md` (arbeidet ligger allerede på grenen `v10`), og start V10.4 (typesjekk) med en plan i `docs/milestones/v10.4.md`.
+  - **Neste konkrete oppgave:** gjør ferdig V10.3.9.
+    - Lim `just ci`-utskriften inn i rapporten der det står `CI_PLACEHOLDER`.
+    - La en fersk underagent kjøre testene selv og sette karakterer 1–6 på nytt (AGENTS.md §3). Alt under 4 rettes.
+    - Fyll inn karakterene, kryss av 3.9 i `docs/milestones/v10.3.md`, `docs/milestones/v10.md` og `docs/ROADMAP.md`, og commit.
+  - Etterpå: start V10.4 (typesjekk i Varde) med en plan i `docs/milestones/v10.4.md`.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.3–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.3.
 
 ## Husk

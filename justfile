@@ -40,7 +40,7 @@ parser-slow:
     {{t}} 1200 cargo test -q -p varde-cli --test numbers_varde -- --ignored
     {{t}} 600 cargo test -q -p varde-cli --test parser_expr_varde -- --ignored
     {{t}} 900 cargo test -q -p varde-cli --test parser_core_varde -- --ignored
-    {{t}} 900 cargo test -q -p varde-cli --test parse_source_varde -- --ignored
+    {{t}} 1800 cargo test -q -p varde-cli --test parse_source_varde -- --ignored
 
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
