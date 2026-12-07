@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.1: the canonical dump of the type checker's result (plan v10.4 §4,
+// D108, D116), as `crates/varde-cli/tests/support/type_dump.rs` writes it
+// for the Rust checker. This file has the error sections; the writers for
+// declarations, expression types and resolutions come with the tables
+// they read (V10.4.2-V10.4.3).
+
+// One error of the type checker: the code of the template the checker
+// used, the bytes `start..end` it points at, the parts that fill the
+// template, and an optional fix.
+struct TypeError {
+    var code: String
+    var start: Int
+    var end: Int
+    var args: [String]
+    var suggestion: Suggestion?
+}
+
+// A section header: the name and the number of entries under it.
+fn dump_header(name: String, count: Int) -> String {
+    "\(name) \(count)"
+}
+
+// `header` (ERRORS or STD_ERRORS) with its count, then one line per error:
+// `ERR code line:col @s..e args=[…] sugg=… en="…" no="…"`. As in Rust, the
+// code and the arguments written are those of the first catalogue template
+// the English text fits (`lookup_full`), and the Norwegian text is that
+// template's, filled with those arguments. `source` gives line and column.
+fn dump_type_errors(header: String, source: String, errors: [TypeError]) -> [String] {
+    var lines = [dump_header(header, errors.antall)]
+    let file = SourceFile(path: "", text: source, line_starts: line_starts_of(source))
+    for e in errors {
+        let (line, col) = line_col(file, e.start)
+        let english = message_text(e.code, "en", e.args)
+        var (code, parts) = lookup_full(english)
+        var norwegian = english
+        if code == "E0000" {
+            // No template fits: Rust writes no arguments and the English
+            // text as the Norwegian one.
+            parts = []
+        } else {
+            norwegian = message_text(code, "no", parts)
+        }
+        var args = ""
+        var first = true
+        for a in parts {
+            if !first {
+                args += ","
+            }
+            args += dump_quote(a)
+            first = false
+        }
+        var sugg = "-"
+        if let s = e.suggestion {
+            sugg = dump_span(Span(start: s.start, end: s.end)) + dump_quote(s.replacement)
+        }
+        lines.leggTil("ERR \(code) \(line):\(col) \(dump_span(Span(start: e.start, end: e.end))) args=[\(args)] sugg=\(sugg) en=\(dump_quote(english)) no=\(dump_quote(norwegian))")
+    }
+    lines
+}

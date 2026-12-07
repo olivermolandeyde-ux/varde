@@ -3,19 +3,21 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D115 i `docs/decisions.md`. V10.4.0 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D116 i `docs/decisions.md`. V10.4.0 og V10.4.1 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
-  - **Probene fant to feil i stage0, og begge er rettet:**
-    - Skriving i et tabellfelt i en klasse kopierte hele tabellen hver gang (D114). Nå skjer det på stedet: 212 instruksjoner per skriving, også med 20 000 elementer.
-    - En skriving til et element ble borte når verdien endret den samme tabellen (D115).
+  - **Probene fant to feil i stage0, og begge er rettet** (D114, D115).
+  - **V10.4.1:** kontrakten for sammenligningen er på plass.
+    - Rust-sjekken skriver nå en fast tekst («dump») med feil, deklarasjoner, navn, uttrykkstyper og oppløsninger (`tests/support/type_dump.rs`, D116). Varde-sjekken skal skrive nøyaktig den samme teksten.
+    - En sammenligner sier hva slags avvik det er (12 klasser), og den er testet med over 6 000 bevisst ødelagte dumper (`type_compare.rs`).
+    - Hele feilkatalogen fra Rust (197 meldinger, også E1000–E1131) finnes nå i Varde, og Varde skriver alle 785 sjekkfeil i korpuset likt med Rust (`types_varde.rs`).
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.1, kontrakt og dumper (planens §4 og §7).
-    - `tests/support/type_dump.rs`: Rusts dump av feil, uttrykkstyper, oppløsninger og deklarasjoner (D108).
-    - `tests/support/type_compare.rs`: sammenligner med feilklasser, testet med mutasjoner (`type_comparator_detects_every_error_class`).
-    - E1000-katalogen portes til `compiler/diagnostics.varde` (`type_catalogue_matches_rust_catalogue`).
+  - **Neste konkrete oppgave:** V10.4.2, typer og tabeller (planens §7).
+    - `compiler/table.varde`: sorterte tabeller med binærsøk (D110), nøkkel `(fil, start, slutt)`.
+    - `compiler/types.varde`: `Prim`, `Ty`, `FnTy`, interning med id-er i opprettelsesrekkefølge (D109), `subst`, `has_vars` og utskrift som i Rust, med `#id` bak deklarerte navn (D116).
+    - Akseptanse: `type_display_matches_rust` (genererte typer mot Rusts `Types::show`) og `table_is_deterministic`.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

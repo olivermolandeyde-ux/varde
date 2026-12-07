@@ -2,6 +2,9 @@
 // V10.2: one catalogue for every lexer and source-envelope diagnostic.
 // V10.3.3: the parser codes E0100-E0128 and the phrases of E0100, with
 // several arguments per message.
+// V10.4.1: the rest of Rust's catalogue (`later_catalogue`), with the type
+// checker's codes E1000-E1131, and `lookup_full`, which reads an English
+// message back exactly as Rust's `messages::lookup` does (D116).
 //
 // The lexer and the parser store a stable code and the parts that vary
 // (for example the character in E0001), never a finished localized
@@ -139,6 +142,11 @@ fn template(entry: CatalogueEntry, norwegian: Bool) -> String {
 
 fn find_entry(code: String) -> CatalogueEntry? {
     for entry in catalogue() {
+        if entry.code == code {
+            return entry
+        }
+    }
+    for entry in later_catalogue() {
         if entry.code == code {
             return entry
         }
@@ -324,7 +332,204 @@ fn expected_phrases() -> [ExpectedPhrase] {
     ]
 }
 
+// The entries of Rust's catalogue after the parser's: the formatter
+// (E0501-E0502), contract files (E0401-E0407), the first checker
+// (E0201-E0206), the driver (E0294-E0297), the type checker (E1000-E1131)
+// and lowering (E0301-E0303), in Rust's order. Generated from
+// `crates/varde-syntax/src/messages.rs`;
+// `type_catalogue_matches_rust_catalogue` keeps them equal.
+fn later_catalogue() -> [CatalogueEntry] {
+    [
+        catalogue_entry("E0501", "formatting would change the meaning of this file; the file was left as it is (this is a bug in varde fmt)", "formatering ville endret betydningen av fila; fila er ikke endret (dette er en feil i varde fmt)"),
+        catalogue_entry("E0502", "'{}' is a keyword in Norwegian mode; rename it before switching", "'{}' er et nøkkelord i norsk modus; gi det nytt navn før du bytter"),
+        catalogue_entry("E0401", "expected a version number like 0.2", "forventet et versjonsnummer som 0.2"),
+        catalogue_entry("E0402", "expected a line break before this declaration", "forventet linjeskift før denne deklarasjonen"),
+        catalogue_entry("E0403", "handle '{}' is declared twice", "håndtaket '{}' er deklarert to ganger"),
+        catalogue_entry("E0404", "'{}' is declared twice", "'{}' er deklarert to ganger"),
+        catalogue_entry("E0405", "expected 'handle', 'fn', 'async fn', 'blocking fn' or 'event'", "forventet 'handle', 'fn', 'async fn', 'blocking fn' eller 'event'"),
+        catalogue_entry("E0406", "host function '{}' must take a handle as its first parameter", "vertsfunksjonen '{}' må ta et håndtak som første parameter"),
+        catalogue_entry("E0407", "unknown type '{}'; declare it with 'handle {}'", "ukjent type '{}'; deklarer den med 'handle {}'"),
+        catalogue_entry("E0201", "'print' is built in and cannot be redefined", "'print' er innebygd og kan ikke defineres på nytt"),
+        catalogue_entry("E0202", "function '{}' is defined more than once", "funksjonen '{}' er definert mer enn én gang"),
+        catalogue_entry("E0203", "no 'main' function; add: fn main() { }", "ingen 'main'-funksjon; legg til: fn main() { }"),
+        catalogue_entry("E0204", "'print' takes exactly one string", "'print' tar nøyaktig én streng"),
+        catalogue_entry("E0205", "unknown function '{}'", "ukjent funksjon '{}'"),
+        catalogue_entry("E0206", "function '{}' takes no arguments", "funksjonen '{}' tar ingen argumenter"),
+        catalogue_entry("E0294", "this is valid Varde, but the compiler cannot generate code for it yet", "dette er gyldig Varde, men kompilatoren kan ikke lage kode for det ennå"),
+        catalogue_entry("E0295", "this file has several units ({}); choose one with --unit", "denne filen har flere enheter ({}); velg én med --unit"),
+        catalogue_entry("E0296", "no app or service named '{}'", "ingen app eller tjeneste heter '{}'"),
+        catalogue_entry("E0297", "services are not compiled yet", "tjenester kompileres ikke ennå"),
+        catalogue_entry("E1000", "expected '{}', found '{}'", "forventet '{}', fant '{}'"),
+        catalogue_entry("E1001", "a 'let' or 'var' without a value needs a type", "en 'let' eller 'var' uten verdi trenger en type"),
+        catalogue_entry("E1002", "this expression has no value to store", "dette uttrykket har ingen verdi som kan lagres"),
+        catalogue_entry("E1003", "this function must return a value of type '{}'", "denne funksjonen må returnere en verdi av typen '{}'"),
+        catalogue_entry("E1004", "'break' and 'continue' can only be used inside a loop", "'break' og 'continue' kan bare brukes inne i en løkke"),
+        catalogue_entry("E1005", "'throw' needs a function marked 'throws' or a surrounding 'do' with 'catch'", "'throw' krever en funksjon merket 'throws' eller en omsluttende 'do' med 'catch'"),
+        catalogue_entry("E1006", "the 'else' of a 'guard' must leave the scope (return, throw, break or continue)", "'else' i en 'guard' må forlate skopet (return, throw, break eller continue)"),
+        catalogue_entry("E1007", "a 'vis' block can only contain views; this is '{}'", "en 'vis'-blokk kan bare inneholde visninger; dette er '{}'"),
+        catalogue_entry("E1008", "'{}' cannot be thrown; error types must conform to 'Error'", "'{}' kan ikke kastes; feiltyper må følge 'Error'"),
+        catalogue_entry("E1009", "'{}' cannot be used in a 'for' loop; it is not a sequence", "'{}' kan ikke brukes i en 'for'-løkke; det er ikke en sekvens"),
+        catalogue_entry("E1010", "a 'vis' block cannot change state; do it in an event closure such as Knapp(\"...\") { ... }", "en 'vis'-blokk kan ikke endre tilstand; gjør det i en hendelses-closure som Knapp(\"...\") { ... }"),
+        catalogue_entry("E1011", "'{}' is a 'let' constant and cannot be changed; declare it with 'var'", "'{}' er en 'let'-konstant og kan ikke endres; deklarer den med 'var'"),
+        catalogue_entry("E1012", "field '{}' is a 'let' and cannot be changed", "feltet '{}' er en 'let' og kan ikke endres"),
+        catalogue_entry("E1013", "'{}' cannot be changed here; mark the method 'mut fn'", "'{}' kan ikke endres her; merk metoden 'mut fn'"),
+        catalogue_entry("E1014", "'self' cannot be changed here; mark the method 'mut fn'", "'self' kan ikke endres her; merk metoden 'mut fn'"),
+        catalogue_entry("E1015", "this cannot be assigned to", "dette kan ikke tilordnes"),
+        catalogue_entry("E1016", "cannot tell the type of field '{}'; write it: var {}: Type", "kan ikke avgjøre typen til feltet '{}'; skriv den: var {}: Type"),
+        catalogue_entry("E1017", "'{}' must return a value of type '{}'; its last statement gives none", "'{}' må returnere en verdi av typen '{}'; den siste setningen gir ingen"),
+        catalogue_entry("E1018", "'uses {}' needs a capability handle or a service, not '{}'", "'uses {}' trenger et håndtak eller en tjeneste, ikke '{}'"),
+        catalogue_entry("E1019", "'@tilstand' is only for the fields of an app or a component", "'@tilstand' er bare for felt i en app eller en komponent"),
+        catalogue_entry("E1020", "message '{}' cannot send '{}'; messages carry values and handles, not class instances or closures", "meldingen '{}' kan ikke sende '{}'; meldinger bærer verdier og håndtak, ikke klasseinstanser eller closures"),
+        catalogue_entry("E1021", "'{}' is declared more than once in this type", "'{}' er deklarert mer enn én gang i denne typen"),
+        catalogue_entry("E1022", "'{}' is declared more than once", "'{}' er deklarert mer enn én gang"),
+        catalogue_entry("E1023", "module '{}' not found; only 'tindr' and 'varde' modules exist until packages arrive (V8)", "fant ikke modulen '{}'; bare 'tindr'- og 'varde'-moduler finnes før pakker kommer (V8)"),
+        catalogue_entry("E1024", "field '{}' needs a type or an initial value", "feltet '{}' trenger en type eller en startverdi"),
+        catalogue_entry("E1025", "cannot extend '{}'", "kan ikke utvide '{}'"),
+        catalogue_entry("E1026", "an extension cannot add stored fields", "en utvidelse kan ikke legge til lagrede felt"),
+        catalogue_entry("E1027", "unknown module '{}'; import it first", "ukjent modul '{}'; importer den først"),
+        catalogue_entry("E1028", "type parameter '{}' takes no type arguments", "typeparameteren '{}' tar ingen typeargumenter"),
+        catalogue_entry("E1029", "wrong number of type arguments for '{}': expected {}, found {}", "feil antall typeargumenter for '{}': forventet {}, fant {}"),
+        catalogue_entry("E1030", "'{}' takes no type arguments", "'{}' tar ingen typeargumenter"),
+        catalogue_entry("E1031", "'{}' is not a type", "'{}' er ikke en type"),
+        catalogue_entry("E1032", "unknown type '{}'; did you mean '{}'?", "ukjent type '{}'; mente du '{}'?"),
+        catalogue_entry("E1033", "unknown type '{}'", "ukjent type '{}'"),
+        catalogue_entry("E1034", "'self' can only be used inside the methods of a type", "'self' kan bare brukes i metodene til en type"),
+        catalogue_entry("E1035", "'{}' cannot be a dictionary key; keys must conform to 'Hashable'", "'{}' kan ikke være nøkkel i en ordbok; nøkler må følge 'Hashable'"),
+        catalogue_entry("E1036", "'{}' cannot be indexed with [...]", "'{}' kan ikke indekseres med [...]"),
+        catalogue_entry("E1037", "'!' is only for optional values; this is '{}'", "'!' er bare for valgfrie verdier; dette er '{}'"),
+        catalogue_entry("E1038", "all elements must have the same type: expected '{}', found '{}'", "alle elementene må ha samme type: forventet '{}', fant '{}'"),
+        catalogue_entry("E1039", "'{}' cannot be shown as text", "'{}' kan ikke vises som tekst"),
+        catalogue_entry("E1040", "'{}' is a module; use a name from it, like {}.Navn", "'{}' er en modul; bruk et navn fra den, som {}.Navn"),
+        catalogue_entry("E1041", "unknown name '{}'; did you mean '{}'?", "ukjent navn '{}'; mente du '{}'?"),
+        catalogue_entry("E1042", "unknown name '{}'", "ukjent navn '{}'"),
+        catalogue_entry("E1043", "'{}' is a message; call it: await {}(...)", "'{}' er en melding; kall den: await {}(...)"),
+        catalogue_entry("E1044", "'?.' is only for optional values; this is '{}', use '.'", "'?.' er bare for valgfrie verdier; dette er '{}', bruk '.'"),
+        catalogue_entry("E1045", "this value is optional ('{}'); use '?.' or unwrap it first", "denne verdien er valgfri ('{}'); bruk '?.' eller pakk den ut først"),
+        catalogue_entry("E1046", "this value is optional; use '?.' or unwrap it first", "denne verdien er valgfri; bruk '?.' eller pakk den ut først"),
+        catalogue_entry("E1047", "this tuple has {} items; '.{}' does not exist", "dette tuppelet har {} elementer; '.{}' finnes ikke"),
+        catalogue_entry("E1048", "'{}' has no member '{}'; did you mean '{}'?", "'{}' har ikke medlemmet '{}'; mente du '{}'?"),
+        catalogue_entry("E1049", "'{}' has no member '{}'", "'{}' har ikke medlemmet '{}'"),
+        catalogue_entry("E1050", "'{}' has no static member '{}'", "'{}' har ikke det statiske medlemmet '{}'"),
+        catalogue_entry("E1051", "'{}' is not static; call it on a value of the type", "'{}' er ikke statisk; kall den på en verdi av typen"),
+        catalogue_entry("E1052", "'{}' is a capability handle and cannot be created or reached from a type name; ask for it with 'uses' or take it as a parameter", "'{}' er et håndtak og kan ikke lages eller nås fra et typenavn; be om det med 'uses' eller ta det som parameter"),
+        catalogue_entry("E1053", "cannot tell which type '.{}' belongs to; write the type name first", "kan ikke avgjøre hvilken type '.{}' tilhører; skriv typenavnet først"),
+        catalogue_entry("E1054", "'~' needs an integer, found '{}'", "'~' trenger et heltall, fant '{}'"),
+        catalogue_entry("E1055", "'await' can only be used in an async function, a message handler or an event closure", "'await' kan bare brukes i en asynkron funksjon, en meldingsbehandler eller en hendelses-closure"),
+        catalogue_entry("E1056", "there is nothing to await here; 'await' is for calls to async functions", "det er ingenting å vente på her; 'await' er for kall til asynkrone funksjoner"),
+        catalogue_entry("E1057", "'try' needs a function marked 'throws' or a surrounding 'do' with 'catch'; or use 'try?'", "'try' krever en funksjon merket 'throws' eller en omsluttende 'do' med 'catch'; eller bruk 'try?'"),
+        catalogue_entry("E1058", "nothing here can throw; remove 'try'", "ingenting her kan kaste; fjern 'try'"),
+        catalogue_entry("E1059", "expected a number, found '{}'", "forventet et tall, fant '{}'"),
+        catalogue_entry("E1060", "'%' needs integers; for floats use a library function", "'%' trenger heltall; for flyttall, bruk en bibliotekfunksjon"),
+        catalogue_entry("E1061", "cannot mix '{}' and '{}' in arithmetic; convert one of them", "kan ikke blande '{}' og '{}' i regning; konverter den ene"),
+        catalogue_entry("E1062", "cannot add '{}' and '{}'", "kan ikke legge sammen '{}' og '{}'"),
+        catalogue_entry("E1063", "cannot do arithmetic on '{}' and '{}'", "kan ikke regne med '{}' og '{}'"),
+        catalogue_entry("E1064", "'??' needs an optional value on the left; this is '{}'", "'??' trenger en valgfri verdi til venstre; dette er '{}'"),
+        catalogue_entry("E1065", "cannot compare '{}' with '{}'", "kan ikke sammenligne '{}' med '{}'"),
+        catalogue_entry("E1066", "'{}' cannot be compared with this operator; it does not conform to '{}'", "'{}' kan ikke sammenlignes med denne operatoren; den følger ikke '{}'"),
+        catalogue_entry("E1067", "a range needs integers, found '{}'", "et område trenger heltall, fant '{}'"),
+        catalogue_entry("E1068", "bit operators need integers, found '{}'", "bitoperatorer trenger heltall, fant '{}'"),
+        catalogue_entry("E1069", "'{}' cannot be converted to '{}' with 'as'; use 'as?' to test at run time", "'{}' kan ikke konverteres til '{}' med 'as'; bruk 'as?' for å teste mens programmet kjører"),
+        catalogue_entry("E1070", "'comptime' code cannot print or start tasks", "'comptime'-kode kan ikke skrive ut eller starte oppgaver"),
+        catalogue_entry("E1071", "'{}' is async, so the call must be awaited", "'{}' er asynkron, så kallet må ha 'await'"),
+        catalogue_entry("E1072", "'{}' can throw, so the call must be marked with 'try'", "'{}' kan kaste, så kallet må merkes med 'try'"),
+        catalogue_entry("E1073", "'{}' may block, so it can only be called from a 'blocking fn' or from service code; use an async variant, or move the work into a 'tjeneste'", "'{}' kan blokkere, så den kan bare kalles fra en 'blocking fn' eller fra tjenestekode; bruk en asynkron variant, eller flytt arbeidet til en 'tjeneste'"),
+        catalogue_entry("E1074", "'{}' is '{}', which cannot be called", "'{}' er '{}', som ikke kan kalles"),
+        catalogue_entry("E1075", "'{}' is a protocol and has no values of its own; create a type that conforms to it", "'{}' er en protokoll og har ingen egne verdier; lag en type som følger den"),
+        catalogue_entry("E1076", "enum values are made from their cases, like {}.case or .case", "enum-verdier lages av tilfellene sine, som {}.tilfelle eller .tilfelle"),
+        catalogue_entry("E1077", "'{}' is an app; Tindr starts it, it cannot be created with ()", "'{}' er en app; Tindr starter den, den kan ikke lages med ()"),
+        catalogue_entry("E1078", "'{}' is a service; Tindr starts it, it cannot be created with ()", "'{}' er en tjeneste; Tindr starter den, den kan ikke lages med ()"),
+        catalogue_entry("E1079", "case '{}' has no fields; write it without ()", "tilfellet '{}' har ingen felt; skriv det uten ()"),
+        catalogue_entry("E1080", "too many arguments for '{}': it takes {}", "for mange argumenter til '{}': den tar {}"),
+        catalogue_entry("E1081", "argument '{}' is missing before '{}'", "argumentet '{}' mangler før '{}'"),
+        catalogue_entry("E1082", "argument '{}' is in the wrong place; arguments keep the order of the parameters", "argumentet '{}' står på feil plass; argumentene følger rekkefølgen til parametrene"),
+        catalogue_entry("E1083", "'{}' takes no named argument '{}'", "'{}' tar ikke det navngitte argumentet '{}'"),
+        catalogue_entry("E1084", "'{}' has no parameter named '{}'; it has: {}", "'{}' har ingen parameter som heter '{}'; den har: {}"),
+        catalogue_entry("E1085", "'{}' does not take a trailing closure here", "'{}' tar ikke en avsluttende closure her"),
+        catalogue_entry("E1086", "missing arguments for '{}': {}", "mangler argumenter til '{}': {}"),
+        catalogue_entry("E1087", "'{}' does not conform to '{}', which '{}' requires here", "'{}' følger ikke '{}', som '{}' krever her"),
+        catalogue_entry("E1088", "'if let' and 'guard let' need an optional value; this is '{}'", "'if let' og 'guard let' trenger en valgfri verdi; dette er '{}'"),
+        catalogue_entry("E1089", "the branches of this 'if' have different types: '{}' and '{}'", "grenene i denne 'if' har ulike typer: '{}' og '{}'"),
+        catalogue_entry("E1090", "errors that no 'catch' matches would escape; add a final 'catch { ... }' or mark the function 'throws'", "feil som ingen 'catch' fanger, ville sluppet ut; legg til en siste 'catch { ... }' eller merk funksjonen 'throws'"),
+        catalogue_entry("E1091", "no error type has a case '{}'", "ingen feiltype har tilfellet '{}'"),
+        catalogue_entry("E1126", "'{}' is not an error type", "'{}' er ikke en feiltype"),
+        catalogue_entry("E1127", "a 'defer' block cannot 'return'; it runs while the scope is being left", "en 'defer'-blokk kan ikke bruke 'return'; den kjører mens skopet forlates"),
+        catalogue_entry("E1128", "a 'defer' block cannot 'break' or 'continue' out of its scope", "en 'defer'-blokk kan ikke bruke 'break' eller 'continue' ut av skopet sitt"),
+        catalogue_entry("E1129", "'nil' only matches an optional value; this is '{}'", "'nil' passer bare til en valgfri verdi; dette er '{}'"),
+        catalogue_entry("E1130", "'{}' is not a protocol, so it cannot be a bound", "'{}' er ikke en protokoll, så den kan ikke være en grense"),
+        catalogue_entry("E1092", "'.{}' is a case of several error types; write one of: {}", "'.{}' er et tilfelle i flere feiltyper; skriv én av: {}"),
+        catalogue_entry("E1093", "the arms of this 'match' have different types: '{}' and '{}'", "armene i denne 'match' har ulike typer: '{}' og '{}'"),
+        catalogue_entry("E1094", "this 'match' does not cover every value; missing: {}", "denne 'match' dekker ikke alle verdier; mangler: {}"),
+        catalogue_entry("E1095", "a literal can only be matched in 'match' or 'catch', not bound with 'let'", "en literal kan bare matches i 'match' eller 'catch', ikke bindes med 'let'"),
+        catalogue_entry("E1096", "this pattern is '{}', but the value is '{}'", "dette mønsteret er '{}', men verdien er '{}'"),
+        catalogue_entry("E1097", "a tuple pattern with {} items cannot match '{}'", "et tuppelmønster med {} elementer kan ikke matche '{}'"),
+        catalogue_entry("E1098", "a '{}' pattern cannot match a '{}' value", "et '{}'-mønster kan ikke matche en '{}'-verdi"),
+        catalogue_entry("E1099", "'{}' has no cases to match", "'{}' har ingen tilfeller å matche"),
+        catalogue_entry("E1100", "'{}' is not an enum; '.{}' cannot match it", "'{}' er ikke en enum; '.{}' kan ikke matche den"),
+        catalogue_entry("E1101", "'{}' has no case '{}'; its cases are: {}", "'{}' har ikke tilfellet '{}'; tilfellene er: {}"),
+        catalogue_entry("E1102", "wrong number of fields in the pattern for case '{}': expected {}, found {}", "feil antall felt i mønsteret for tilfellet '{}': forventet {}, fant {}"),
+        catalogue_entry("E1103", "case '{}' has no field named '{}'", "tilfellet '{}' har ikke et felt som heter '{}'"),
+        catalogue_entry("E1104", "a view block takes no parameters", "en visningsblokk tar ingen parametre"),
+        catalogue_entry("E1105", "wrong number of closure parameters: expected {}, found {}", "feil antall parametre i closure: forventet {}, fant {}"),
+        catalogue_entry("E1106", "internal compiler error in the standard library: {}", "intern kompilatorfeil i standardbiblioteket: {}"),
+        catalogue_entry("E1107", "'{}' is static; call it on the type: {}.{}()", "'{}' er statisk; kall den på typen: {}.{}()"),
+        catalogue_entry("E1108", "'{}' says it conforms to '{}', but has no function '{}'", "'{}' sier den følger '{}', men har ingen funksjon '{}'"),
+        catalogue_entry("E1109", "'{}' in '{}' does not match the requirement in '{}': expected '{}', found '{}'", "'{}' i '{}' passer ikke med kravet i '{}': forventet '{}', fant '{}'"),
+        catalogue_entry("E1110", "'{}' can only conform to protocols; '{}' is not one", "'{}' kan bare følge protokoller; '{}' er ikke en"),
+        catalogue_entry("E1111", "'@{}' is only for the standard library", "'@{}' er bare for standardbiblioteket"),
+        catalogue_entry("E1112", "'{}' is private to the service '{}'; from outside, only its messages can be used", "'{}' er privat for tjenesten '{}'; utenfra kan bare meldingene brukes"),
+        catalogue_entry("E1113", "'comptime' code cannot use capability handles", "'comptime'-kode kan ikke bruke håndtak"),
+        catalogue_entry("E1114", "'comptime' code cannot call '{}': it prints, starts tasks, uses a handle, or may block or wait", "'comptime'-kode kan ikke kalle '{}': den skriver ut, starter oppgaver, bruker et håndtak, eller kan blokkere eller vente"),
+        catalogue_entry("E1115", "cannot tell the type of this value; write it: let name: Type = ...", "kan ikke avgjøre typen til denne verdien; skriv den: let navn: Type = ..."),
+        catalogue_entry("E1116", "cannot tell what '{}' is in this call to '{}'; give it more to go on, such as a type on the variable", "kan ikke avgjøre hva '{}' er i dette kallet til '{}'; gi mer å gå på, som en type på variabelen"),
+        catalogue_entry("E1117", "'{}' is already declared in this block", "'{}' er allerede deklarert i denne blokken"),
+        catalogue_entry("E1118", "'{}' contains itself, so it would never end; use a class, an array or an optional class reference", "'{}' inneholder seg selv og ville aldri ta slutt; bruk en klasse, en liste eller en valgfri klassereferanse"),
+        catalogue_entry("E1119", "protocol '{}' cannot conform to itself", "protokollen '{}' kan ikke følge seg selv"),
+        catalogue_entry("E1120", "the value of '{}' is not known here: it depends on itself or comes later; give it a type: const {}: Type = ...", "verdien av '{}' er ikke kjent her: den avhenger av seg selv eller kommer senere; gi den en type: const {}: Type = ..."),
+        catalogue_entry("E1121", "a program has one entry: one 'fn main' or one 'app'; this file has {}", "et program har ett inngangspunkt: én 'fn main' eller én 'app'; denne fila har {}"),
+        catalogue_entry("E1122", "the number {} does not fit in '{}'", "tallet {} får ikke plass i '{}'"),
+        catalogue_entry("E1123", "'{}' cannot be negative", "'{}' kan ikke være negativ"),
+        catalogue_entry("E1124", "app '{}' has no 'vis' block", "appen '{}' har ingen 'vis'-blokk"),
+        catalogue_entry("E1125", "a '{}' can never be a '{}'; 'as?' and 'is' test protocol values and numbers", "en '{}' kan aldri være en '{}'; 'as?' og 'is' tester protokollverdier og tall"),
+        catalogue_entry("E1131", "'{}' cannot be weak: only a reference to a class can be weak", "'{}' kan ikke være weak: bare en referanse til en klasse kan være weak"),
+        catalogue_entry("E0301", "file uses declarations that are not supported yet", "fila bruker deklarasjoner som ikke er støttet ennå"),
+        catalogue_entry("E0302", "statement is not supported yet", "setningen er ikke støttet ennå"),
+        catalogue_entry("E0303", "no 'main' function", "ingen 'main'-funksjon")
+    ]
+}
+
+// Rust's whole catalogue in its order: the lexer and parser entries, the
+// later entries, and E0100 last.
+fn rust_catalogue() -> [CatalogueEntry] {
+    var out: [CatalogueEntry] = []
+    var last: CatalogueEntry? = nil
+    for entry in catalogue() {
+        if entry.code == "E0100" {
+            last = entry
+        } else {
+            out.leggTil(entry)
+        }
+    }
+    for entry in later_catalogue() {
+        out.leggTil(entry)
+    }
+    if let e = last {
+        out.leggTil(e)
+    }
+    out
+}
+
 // ---- from an English message to its code (Rust's `messages::lookup`)
+
+// Like `lookup_message`, over Rust's whole catalogue: the code and parts
+// Rust's `lookup` and the test dumper's `message_args` give any message.
+fn lookup_full(message: String) -> (String, [String]) {
+    for entry in rust_catalogue() {
+        if let args = fit_template(entry.english, message) {
+            return (entry.code, args)
+        }
+    }
+    ("E0000", [message])
+}
 
 // The code and the varying parts of an English message: the first entry
 // whose template fits, in the catalogue's order (specific entries before

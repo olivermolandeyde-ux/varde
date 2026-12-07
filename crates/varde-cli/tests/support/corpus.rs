@@ -126,6 +126,13 @@ pub fn extra() -> Vec<Source> {
     found
 }
 
+/// The type checker's table-driven cases (plan v10.4 §5).
+pub fn check_cases() -> Vec<Source> {
+    let mut found = varde_files("tests/check/ok", "tests/check/ok");
+    found.extend(varde_files("tests/check/err", "tests/check/err"));
+    found
+}
+
 /// Base plus extra corpus.
 pub fn full() -> Vec<Source> {
     let mut found = base();

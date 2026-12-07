@@ -1758,3 +1758,42 @@ check exit 0
 timeout 900 cargo test --release -q -p varde-aot  42.88s user 1.80s system 163% cpu 27.287 total
 ```
 `just ci` (med `just parser-slow`) er grønn etter endringen i `varde-ir`, så parseren, lexeren, eksemplene og self-host-testene oppfører seg som før. **V10.4.0 er ferdig.** Neste er V10.4.1: kontrakt og dumper.
+
+## V10.4.1 – Kontrakt og dumper (7. desember 2026)
+**Hva:** Grunnlaget for å sammenligne Varde-typesjekken med Rust-typesjekken tegn for tegn (planens §4, D108, D116).
+- **Rust-dumpen** (`crates/varde-cli/tests/support/type_dump.rs`) skriver seks seksjoner:
+  - `ERRORS` og `STD_ERRORS` (samme linjer som parserdumpen);
+  - `DECLS` (alle felt i `TypeInfo`, `FnInfo`, `ConstInfo` og generiske parametre);
+  - `GLOBALS`, `TYPES` og `RES`.
+  - Typer skrives med `#id` bak hvert deklarert navn (`Punkt#149`), slik at to typer med samme navn ikke ser like ut.
+  - Typeargumentene i en oppløst funksjon sorteres på id, fordi Rust lagrer dem i rekkefølgen fra en `HashMap`.
+- **Sammenligneren** (`type_compare.rs`) deler dumpen i seksjoner. Feilseksjonen klassifiseres som i V10.3, og resten får `StdError`, `WrongDecl`, `WrongType` eller `WrongResolution`.
+- **Varde:** `compiler/diagnostics.varde` har fått resten av Rust-katalogen (154 oppføringer, generert fra `messages.rs` med et skript) og `lookup_full`, som slår opp i hele katalogen i Rusts rekkefølge. `compiler/type_dump.varde` skriver feilseksjonene.
+- **Funn:**
+  - Rust-sjekken gir bare koder i E1000–E1131 (og E0126) på korpuset.
+  - Dumpen er lik mellom to kjøringer i samme prosess, så hash-rekkefølge påvirker ikke noe dumpen viser.
+  - E1014 kan aldri vises med sin egen kode, fordi meldingen passer i E1013 først. Det er ført i D116, og Rust-katalogen er ikke endret.
+- **Bevisste feil** i Varde-koden, satt inn og tatt bort igjen:
+  - M1, én norsk tekst endret: fanget av begge testene.
+  - M2, `lookup_full` bare over parserkatalogen: fanget (koden blir E0000).
+  - M3, norsk tekst fra den lagrede koden i stedet for den oppslåtte: gir samme tekst, fordi det eneste tilfellet (E1014/E1013) har lik norsk tekst. Mutanten er ekvivalent.
+  - M4, argumentene fra den lagrede koden: fanget av det syntetiske tilfellet `synthetic/captured`, som ble lagt til for dette.
+
+```text
+125 codes seen, 430 errors; codes outside E1000-E1131: []
+513 files dumped {"check/err": 206, "check/ok": 114, "other": 193}: 1068 declarations, 9255 expression types, 1159 resolutions
+hello world with the library: 150 declarations, 28 types, 5 resolutions
+513 dumps; mutants per class: {MissingError: 266, ExtraError: 513, WrongOrder: 228, WrongSpan: 266, WrongCode: 266, WrongArgument: 237, WrongSuggestion: 266, WrongText: 532, StdError: 513, WrongDecl: 1154, WrongType: 1356, WrongResolution: 454}
+513 files, twice, equal
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+197 entries and 462 messages equal (3 messages read as an earlier entry's code)
+785 checker errors written alike
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.75s
+timeout 1800 just check  329.32s user 9.24s system 298% cpu 1:53.24 total
+check exit 0
+```
+```text
+timeout 2400 just parser-slow  9443.07s user 60.74s system 561% cpu 28:13.83 total
+slow exit 0
+```
+`just parser-slow` er grønn med de to endrede filene (`diagnostics.varde` og nye `type_dump.varde`) i parserkorpuset. Den tok 28 min mot ca. 16 før, uten at noe annet kjørte samtidig; tiden føres opp under D102 hvis den holder seg. **V10.4.1 er ferdig.** Neste er V10.4.2: typer og tabeller.
