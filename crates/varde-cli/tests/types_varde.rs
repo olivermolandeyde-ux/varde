@@ -926,3 +926,607 @@ fn varde_env_matches_rust_on_corpus() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     println!("{total} sources: declaration phases equal to Rust");
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.4: `compiler/body.varde`, the first part of `compiler/expr.varde`
+// and `check_fn_body` against Rust's whole `check_program` (D117).
+
+/// Field names of the generated struct and class, for `self` members.
+const POINT_FIELDS: [&str; 3] = ["x", "y", "navn"];
+const COUNTER_FIELDS: [&str; 1] = ["n"];
+
+/// Types for parameters, annotations and results.
+const BODY_TYPES: [&str; 18] = [
+    "Int",
+    "Int8",
+    "UInt8",
+    "Float",
+    "Float32",
+    "String",
+    "Bool",
+    "[Int]",
+    "[String]",
+    "[String: Int]",
+    "Int?",
+    "String?",
+    "(Int, String)",
+    "Punkt",
+    "Teller",
+    "Form",
+    "Feil",
+    "Tekstbar",
+];
+
+const BIG_NUMBERS: [&str; 8] = [
+    "127",
+    "128",
+    "255",
+    "256",
+    "32768",
+    "9223372036854775807",
+    "9223372036854775808",
+    "18446744073709551615",
+];
+
+const BINARY_OPS: [&str; 21] = [
+    "+", "-", "*", "/", "%", "==", "!=", "<", "<=", ">", ">=", "&&", "||", "??", "..<", "...", "&",
+    "|", "^", "<<", ">>",
+];
+
+const UNARY_OPS: [&str; 7] = ["-", "!", "~", "await ", "try ", "try? ", "try! "];
+
+/// Writes function bodies that use every statement form and only the
+/// expressions ported in V10.4.4 (D117): no calls, members, implicit
+/// members, `as`, `is`, `match`, `do` or closures.
+struct BodyGen {
+    rng: Lcg,
+    names: Vec<String>,
+    marks: Vec<usize>,
+    fields: &'static [&'static str],
+    fresh: usize,
+}
+
+impl BodyGen {
+    fn pick(&mut self, items: &[&str]) -> String {
+        items[self.rng.next(items.len())].to_string()
+    }
+
+    fn new_name(&mut self) -> String {
+        self.fresh += 1;
+        format!("v{}", self.fresh)
+    }
+
+    fn push(&mut self) {
+        self.marks.push(self.names.len());
+    }
+
+    fn pop(&mut self) {
+        let m = self.marks.pop().unwrap();
+        self.names.truncate(m);
+    }
+
+    /// A name to read: a local, a field of `self`, a global, a near miss
+    /// (for the suggestion) or an unknown name.
+    fn name(&mut self) -> String {
+        let r = self.rng.next(12);
+        if r < 6 && !self.names.is_empty() {
+            let i = self.rng.next(self.names.len());
+            return self.names[i].clone();
+        }
+        if r < 8 && !self.fields.is_empty() {
+            let fields = self.fields;
+            return self.pick(fields);
+        }
+        if r < 9 {
+            return self.pick(&["id", "Punkt", "Int", "Form", "Feil", "Teller", "par", "tid"]);
+        }
+        if r < 11 && !self.names.is_empty() {
+            let i = self.rng.next(self.names.len());
+            let mut n = self.names[i].clone();
+            n.push('x');
+            return n;
+        }
+        self.pick(&["zzz", "verdi", "Punkk"])
+    }
+
+    fn leaf(&mut self) -> String {
+        match self.rng.next(14) {
+            0 | 1 => format!("{}", self.rng.next(10)),
+            2 => self.pick(&BIG_NUMBERS),
+            3 => "1.5".to_string(),
+            4 => "\"tekst\"".to_string(),
+            5 => self.pick(&["true", "false"]),
+            6 => "nil".to_string(),
+            7 => "self".to_string(),
+            _ => self.name(),
+        }
+    }
+
+    /// An operand: compound expressions get parentheses.
+    fn operand(&mut self, depth: usize) -> String {
+        if depth == 0 || self.rng.next(3) == 0 {
+            self.leaf()
+        } else {
+            format!("({})", self.expr(depth - 1, false))
+        }
+    }
+
+    /// An expression. `top` allows an `if` expression (it is not an
+    /// operand).
+    fn expr(&mut self, depth: usize, top: bool) -> String {
+        if depth == 0 {
+            return self.leaf();
+        }
+        match self.rng.next(16) {
+            0..=3 => {
+                let a = self.operand(depth - 1);
+                let op = self.pick(&BINARY_OPS);
+                let b = self.operand(depth - 1);
+                format!("{a} {op} {b}")
+            }
+            4 => {
+                let op = self.pick(&UNARY_OPS);
+                format!("{op}{}", self.operand(depth - 1))
+            }
+            5 => format!(
+                "({}, {})",
+                self.expr(depth - 1, false),
+                self.expr(depth - 1, false)
+            ),
+            6 => {
+                let n = self.rng.next(3);
+                let items: Vec<String> = (0..n).map(|_| self.expr(depth - 1, false)).collect();
+                format!("[{}]", items.join(", "))
+            }
+            7 => {
+                if self.rng.flag() {
+                    "[:]".to_string()
+                } else {
+                    let k = self.expr(depth - 1, false);
+                    let v = self.expr(depth - 1, false);
+                    format!("[{k}: {v}]")
+                }
+            }
+            8 => format!(
+                "{}[{}]",
+                self.operand(depth - 1),
+                self.expr(depth - 1, false)
+            ),
+            9 => format!("{}!", self.operand(depth - 1)),
+            10 => format!("\"v \\({})\"", self.expr(depth - 1, false)),
+            11 if top => {
+                let c = self.cond(depth - 1);
+                let a = self.expr(depth - 1, false);
+                let b = self.expr(depth - 1, false);
+                self.pop();
+                format!("if {c} {{ {a} }} else {{ {b} }}")
+            }
+            12 => format!("-{}", self.pick(&BIG_NUMBERS)),
+            _ => self.leaf(),
+        }
+    }
+
+    /// A condition; opens a scope for its bindings, which the caller
+    /// closes.
+    fn cond(&mut self, depth: usize) -> String {
+        self.push();
+        if self.rng.next(3) == 0 {
+            let e = self.expr(depth, false);
+            let n = self.new_name();
+            self.names.push(n.clone());
+            format!("let {n} = {e}")
+        } else if self.rng.next(4) == 0 && !self.names.is_empty() {
+            let i = self.rng.next(self.names.len());
+            format!("{} != nil", self.names[i])
+        } else {
+            self.expr(depth, false)
+        }
+    }
+
+    /// A pattern for `let`, `var` and `for`, with the names it binds.
+    fn pattern(&mut self) -> (String, Vec<String>) {
+        match self.rng.next(12) {
+            0 => ("_".to_string(), vec![]),
+            1 => {
+                let (a, b) = (self.new_name(), self.new_name());
+                (format!("({a}, {b})"), vec![a, b])
+            }
+            2 if self.rng.next(3) == 0 => (self.pick(&["1", "nil", "\"a\""]), vec![]),
+            3 if self.rng.next(2) == 0 => {
+                let n = self.new_name();
+                let p = self.pick(&[
+                    ".sirkel(radius: N)",
+                    ".sirkel(N)",
+                    ".sirkel(r: N)",
+                    "Form.punkt",
+                    ".kode(N)",
+                    ".mangler(N)",
+                    ".punkt(N)",
+                ]);
+                (p.replace('N', &n), vec![n])
+            }
+            4 if !self.names.is_empty() && self.rng.next(3) == 0 => {
+                // Declared twice in the same block.
+                let i = self.rng.next(self.names.len());
+                let n = self.names[i].clone();
+                (n.clone(), vec![n])
+            }
+            _ => {
+                let n = self.new_name();
+                (n.clone(), vec![n])
+            }
+        }
+    }
+
+    fn block(&mut self, depth: usize, indent: usize, out: &mut String) {
+        self.push();
+        let n = 1 + self.rng.next(3);
+        for _ in 0..n {
+            self.stmt(depth, indent, out);
+        }
+        self.pop();
+    }
+
+    fn line(&mut self, indent: usize, text: &str, out: &mut String) {
+        out.push_str(&"    ".repeat(indent));
+        out.push_str(text);
+        out.push('\n');
+    }
+
+    fn stmt(&mut self, depth: usize, indent: usize, out: &mut String) {
+        let d = depth.min(2);
+        match self.rng.next(18) {
+            0..=2 => {
+                let kw = self.pick(&["let", "var"]);
+                let (pat, bound) = self.pattern();
+                let ty = if self.rng.next(3) == 0 {
+                    format!(": {}", self.pick(&BODY_TYPES))
+                } else {
+                    String::new()
+                };
+                let init = if self.rng.next(8) == 0 {
+                    String::new()
+                } else {
+                    format!(" = {}", self.expr(d, true))
+                };
+                self.line(indent, &format!("{kw} {pat}{ty}{init}"), out);
+                self.names.extend(bound);
+            }
+            3..=5 => {
+                let target = match self.rng.next(8) {
+                    0..=2 => self.name(),
+                    3 => format!("{}[{}]", self.name(), self.expr(0, false)),
+                    4 => format!("({})", self.name()),
+                    5 => "self".to_string(),
+                    6 => self.pick(&["1", "(a, b)", "\"s\""]),
+                    _ => self.name(),
+                };
+                let op = self.pick(&["=", "=", "+=", "-=", "*=", "/=", "%="]);
+                let value = self.expr(d, false);
+                self.line(indent, &format!("{target} {op} {value}"), out);
+            }
+            6 => {
+                let text = if self.rng.flag() {
+                    format!("return {}", self.expr(d, true))
+                } else {
+                    "return".to_string()
+                };
+                self.line(indent, &text, out);
+            }
+            7 => {
+                let kw = self.pick(&["break", "continue"]);
+                self.line(indent, &kw, out);
+            }
+            8 => {
+                let e = self.expr(d, false);
+                self.line(indent, &format!("throw {e}"), out);
+            }
+            9 if depth > 0 => {
+                let c = self.cond(d);
+                self.line(indent, &format!("while {c} {{"), out);
+                self.block(depth - 1, indent + 1, out);
+                self.pop();
+                self.line(indent, "}", out);
+            }
+            10 if depth > 0 => {
+                let seq = self.expr(d, false);
+                self.push();
+                let (pat, bound) = self.pattern();
+                self.names.extend(bound);
+                self.line(indent, &format!("for {pat} in {seq} {{"), out);
+                self.block(depth - 1, indent + 1, out);
+                self.pop();
+                self.line(indent, "}", out);
+            }
+            11 if depth > 0 => {
+                // The bindings of a guard stay in scope after it.
+                let c = self.cond(d);
+                let kept: Vec<String> = self.names[*self.marks.last().unwrap()..].to_vec();
+                self.pop();
+                self.line(indent, &format!("guard {c} else {{"), out);
+                self.block(depth - 1, indent + 1, out);
+                if self.rng.next(3) != 0 {
+                    let leave = self.pick(&["return", "break", "throw 1"]);
+                    self.line(indent + 1, &leave, out);
+                }
+                self.line(indent, "}", out);
+                self.names.extend(kept);
+            }
+            12 if depth > 0 => {
+                self.line(indent, "defer {", out);
+                self.block(depth - 1, indent + 1, out);
+                self.line(indent, "}", out);
+            }
+            13 if depth > 0 => {
+                let c = self.cond(d);
+                self.line(indent, &format!("if {c} {{"), out);
+                self.block(depth - 1, indent + 1, out);
+                self.pop();
+                if self.rng.flag() {
+                    self.line(indent, "} else {", out);
+                    self.block(depth - 1, indent + 1, out);
+                }
+                self.line(indent, "}", out);
+            }
+            _ => {
+                let e = self.expr(d, true);
+                self.line(indent, &e, out);
+            }
+        }
+    }
+
+    /// A function with a generated signature and body.
+    fn function(
+        &mut self,
+        header: &str,
+        params: &[(String, String)],
+        indent: usize,
+        out: &mut String,
+    ) {
+        self.names = params.iter().map(|(n, _)| n.clone()).collect();
+        self.marks.clear();
+        let list: Vec<String> = params.iter().map(|(n, t)| format!("{n}: {t}")).collect();
+        let ret = if self.rng.next(3) == 0 {
+            String::new()
+        } else {
+            format!(" -> {}", self.pick(&BODY_TYPES))
+        };
+        let throws = if self.rng.next(3) == 0 { " throws" } else { "" };
+        let open = header.replace("PARAMS", &list.join(", "));
+        self.line(indent, &format!("{open}{throws}{ret} {{"), out);
+        self.block(2, indent + 1, out);
+        if self.rng.flag() {
+            let e = self.expr(2, true);
+            self.line(indent + 1, &e, out);
+        }
+        self.line(indent, "}", out);
+    }
+
+    fn params(&mut self) -> Vec<(String, String)> {
+        let n = self.rng.next(4);
+        let mut out = Vec::new();
+        for i in 0..n {
+            let name = if i > 0 && self.rng.next(10) == 0 {
+                "a0".to_string()
+            } else {
+                format!("a{i}")
+            };
+            out.push((name, self.pick(&BODY_TYPES)));
+        }
+        out
+    }
+
+    /// A whole program: the fixed types, generated methods and functions.
+    fn program(&mut self) -> String {
+        let mut out = String::from("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n");
+        if self.rng.flag() {
+            out.push_str("import tindr.tid\n");
+        }
+        out.push_str("struct Punkt {\n    var x: Int\n    let y: Int\n    var navn: String\n");
+        self.fields = &POINT_FIELDS;
+        let mods = self.pick(&["mut fn", "fn", "static fn"]);
+        let ps = self.params();
+        self.function(&format!("{mods} flytt(PARAMS)"), &ps, 1, &mut out);
+        out.push_str("}\nclass Teller {\n    var n: Int\n");
+        self.fields = &COUNTER_FIELDS;
+        let ps = self.params();
+        self.function("fn øk(PARAMS)", &ps, 1, &mut out);
+        out.push_str("}\nenum Form {\n    sirkel(radius: Float)\n    punkt\n}\nenum Feil: Error {\n    tom\n    kode(Int)\n}\n");
+        out.push_str("fn id<T>(x: T) -> T {\n    x\n}\nfn par<T: Comparable>(a: T, b: T) -> Bool {\n    a < b\n}\n");
+        self.fields = &[];
+        for i in 0..2 + self.rng.next(3) {
+            let ps = self.params();
+            let header = if self.rng.next(4) == 0 {
+                format!("async fn f{i}(PARAMS)")
+            } else {
+                format!("fn f{i}(PARAMS)")
+            };
+            self.function(&header, &ps, 0, &mut out);
+        }
+        out
+    }
+}
+
+/// Hand-written bodies for the messages of `body.rs` and the first part of
+/// `expr.rs` that random programs reach rarely.
+const BODY_SYNTHETIC: [(&str, &str); 12] = [
+    (
+        "statements",
+        "fn f(a: Int) -> Int {\n    let b\n    let c = if a > 0 { 1 }\n    let d = []\n    let e = nil\n    let f = 1\n    let f = 2\n    while true {\n        defer {\n            return\n            break\n        }\n    }\n    break\n    guard a > 0 else { a }\n    for x in 5 {}\n    throw 1\n    return\n}\nfn g() -> Int {\n    let a = 1\n}\nfn h(a: Int, a: String) {}\n",
+    ),
+    (
+        "mutability",
+        "struct S {\n    var a: Int\n    let b: Int\n    fn f(p: Int) {\n        a = 1\n        b = 2\n        self = self\n        p = 3\n        let q = [1]\n        q[0] = 2\n        (q) = [3]\n        1 = 2\n    }\n    mut fn g() {\n        a += 1\n        b += 1\n        self = self\n    }\n}\nclass K {\n    var n: Int\n    fn f() {\n        n = 1\n        self = self\n    }\n}\n",
+    ),
+    (
+        "hints",
+        "fn f(o: Int?, x: Float, n: Int) -> Int {\n    let a: Int = o\n    let b: Int = x\n    let c: Float = n\n    let d = n + x\n    let e: String = 1\n    x\n}\n",
+    ),
+    (
+        "names",
+        "import tindr.tid\nfn verdi() {}\nfn f(lengde: Int) {\n    let a = lengd\n    let b = verdj\n    let c = tid\n    let d = qqqqqqq\n    let e = self\n    let g = Int\n    let h = verdi\n}\n",
+    ),
+    (
+        "literals",
+        "fn f() {\n    let a: Int8 = 128\n    let b: Int8 = -128\n    let c: Int8 = -129\n    let d: UInt8 = -1\n    let e: Float32 = 1.5\n    let g = 18446744073709551615\n    let h = -9223372036854775808\n    let i: Int? = 3\n    let j = \"v \\(f)\"\n}\n",
+    ),
+    (
+        "collections",
+        "struct S {}\nfn f(a: [Int], d: [String: Int], s: S) {\n    let x = a[\"y\"]\n    let y = d[1]\n    let z = s[0]\n    let w = [1, \"a\"]\n    let v = [s: 1]\n    let u = [1: \"a\", \"b\": 2]\n    let t: [Int] = [1, 2]\n    let r = (1, \"a\")\n    let q: (Int, String) = (1, 2)\n    let p = a!\n}\n",
+    ),
+    (
+        "operators",
+        "enum E { a, b }\nenum P { c(Int) }\nstruct S {}\nfn f(i: Int, x: Float, s: String, o: Int?, e: E, p: P, t: S, u: UInt8) {\n    let a = ~x\n    let b = !i\n    let c = -s\n    let d = -u\n    let g = x % x\n    let h = s + s\n    let j = s - s\n    let k = t + t\n    let l = i ?? 1\n    let m = o ?? 1\n    let n = o ?? o\n    let q = i == s\n    let r = e == e\n    let v = p == p\n    let w = t < t\n    let y = x ..< x\n    let z = x & x\n    let aa = i << x\n    let bb = i & x\n    let cc = 1 + x\n    let dd = o == nil\n    let ee = i && s\n}\n",
+    ),
+    (
+        "effects",
+        "fn f(i: Int) throws {\n    let a = await i\n    let b = try i\n    let c = try? i\n    let d = try! i\n    let e = try try i\n}\nfn g(i: Int) {\n    let a = try i\n    let b = try? try i\n}\nasync fn h(i: Int) {\n    let a = await i\n}\n",
+    ),
+    (
+        "conditions",
+        "fn f(o: Int?, i: Int, s: String) -> Int {\n    if let a = o {\n        let b = a + 1\n    }\n    if let c = i {}\n    guard let d = o else { return 0 }\n    let e = d + 1\n    if o != nil {\n        let g = o + 1\n    }\n    var v: Int? = 1\n    if v != nil {\n        let h = v + 1\n    }\n    let j = if i > 0 { 1 } else { \"a\" }\n    let k: Int = if i > 0 { 1 } else { \"a\" }\n    let l: Int = if i > 0 { \"b\" } else { 2 }\n    if i > 0 { 1 } else { \"a\" }\n    let m = if i > 0 { return 1 } else { 2 }\n    let n = if i > 0 { 1 } else { return 2 }\n    let p = if i > 0 { nil } else { 1 }\n    let q = if i > 0 { 1 } else { nil }\n    if s {}\n    i\n}\n",
+    ),
+    (
+        "occurs",
+        "fn f() {\n    var a = []\n    a = [a]\n    let e = a[0] == a\n    var b = nil\n    b = (b, 1)\n    let c = [:]\n    let d = c == [c: c]\n}\n",
+    ),
+    (
+        "protocols",
+        "struct S {}\nfn f<T: Tekstbar, U>(o: Int?, a: [Int?], t: (Int, String), s: S, so: S?, sa: [S], st: (Int, S), d: [String: Int], x: T, u: U) {\n    let a1: Tekstbar = o\n    let a2: Tekstbar = a\n    let a3: Tekstbar = t\n    let a4: Tekstbar = s\n    let a5: Tekstbar = so\n    let a6: Tekstbar = sa\n    let a7: Tekstbar = st\n    let a8: Tekstbar = d\n    let a9: Tekstbar = x\n    let b1: Tekstbar = u\n    let b2: Equatable = 1\n    let b3: Hashable = \"a\"\n    let b4: Comparable = s\n    let b5 = [s: 1]\n    let b6 = [o: 1]\n    let b7 = x == x\n    let b8 = so == so\n}\n",
+    ),
+    (
+        "patterns",
+        "enum Form {\n    sirkel(radius: Float)\n    punkt\n}\nenum G<T> {\n    boks(T)\n}\nstruct S {}\nfn f(t: (Int, String), f: Form, g: G<Int>, s: S, i: Int, o: Int?) {\n    let (a, b) = t\n    let (c, d, e) = t\n    let (h, j) = i\n    let () = i\n    let 1 = i\n    let nil = i\n    let nil = o\n    let \"x\" = i\n    let .sirkel(radius: r) = f\n    let .sirkel(z: r2) = f\n    let .sirkel(r3, r4) = f\n    let .ukjent(x) = f\n    let .punkt = s\n    let .punkt = i\n    let Form.punkt = f\n    let S.punkt = f\n    let .boks(v) = g\n    let G.boks(w) = g\n    for (k, l) in [\"a\": 1] {}\n    for ch in \"abc\" {}\n    for n in 0 ..< 3 {}\n    for m in [1, 2] {}\n    let (_, _) = t\n}\n",
+    ),
+];
+
+/// A driver that parses the library once, then for each source parses
+/// it, declares the program and checks the body of every function of the
+/// user's file in id order (`check_fn_body`), and prints `dump_env` with
+/// the expression types. The expected text is Rust's whole
+/// `check_program` (D117).
+fn body_driver(cases: &[(String, String)]) -> (String, String) {
+    let std = type_dump::std_source();
+    let mut main = format!(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\n",
+        source_literal(&std)
+    );
+    let mut expected = String::new();
+    let mut calls = String::new();
+    for (i, (name, src)) in cases.iter().enumerate() {
+        main.push_str(&format!(
+            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let src = {}\n    let parsed = parse_source(src)\n    let env = declare_program(std_ast, parsed.ast)\n    let table = SpanInts()\n    var id = 0\n    while id < env.decls.antall {{\n        if env.decl_file(id) == USER_FILE {{\n            check_fn_body(env, table, id)\n        }}\n        id += 1\n    }}\n    for l in dump_env(env, src, std_text(), table, false) {{\n        print(l)\n    }}\n}}\n\n",
+            source_literal(src)
+        ));
+        calls.push_str(&format!("    case{i}(std.ast)\n"));
+        let dump = {
+            let src = src.clone();
+            corpus::big_stack(move || type_dump::dump_check(&src, false).unwrap())
+        };
+        expected.push_str(&format!("FILE {name}\n{dump}"));
+    }
+    main.push_str("fn main() {\n    let std = parse_source(std_text())\n");
+    main.push_str(&calls);
+    main.push_str("}\n");
+    (main, expected)
+}
+
+/// The codes of `body.rs` and of the first part of `expr.rs` that a body
+/// without `vis`, field initialisers or calls can give (D117). The sample
+/// must reach every one, so coverage cannot shrink unnoticed. E1014 is
+/// written as E1013 (D116).
+const BODY_CODES: [&str; 56] = [
+    "E1000", "E1001", "E1002", "E1003", "E1004", "E1005", "E1006", "E1008", "E1009", "E1011",
+    "E1012", "E1013", "E1015", "E1017", "E1034", "E1035", "E1036", "E1037", "E1038", "E1039",
+    "E1040", "E1041", "E1042", "E1054", "E1055", "E1056", "E1057", "E1058", "E1059", "E1060",
+    "E1061", "E1062", "E1063", "E1064", "E1065", "E1066", "E1067", "E1068", "E1088", "E1089",
+    "E1095", "E1096", "E1097", "E1098", "E1099", "E1100", "E1101", "E1102", "E1103", "E1115",
+    "E1117", "E1122", "E1123", "E1127", "E1128", "E1129",
+];
+
+/// `compiler/body.varde`, the first part of `compiler/expr.varde` and
+/// `check_fn_body` give the same dump as Rust's `check_program` on
+/// generated programs and on hand-written bodies: errors, expression and
+/// pattern types, resolutions and declarations.
+#[test]
+fn varde_bodies_match_rust_sample() {
+    const PROGRAMS: usize = 400;
+    let mut generator = BodyGen {
+        rng: Lcg(0x0B0D_1E50_0104_0004),
+        names: vec![],
+        marks: vec![],
+        fields: &[],
+        fresh: 0,
+    };
+    let mut cases: Vec<(String, String)> = Vec::new();
+    let mut rejected = 0;
+    for i in 0..PROGRAMS {
+        let text = generator.program();
+        if varde_syntax::parse_all(&text).1.is_empty() {
+            cases.push((format!("generated/{i}"), text));
+        } else {
+            rejected += 1;
+        }
+    }
+    assert!(
+        cases.len() >= PROGRAMS * 9 / 10,
+        "only {} of {PROGRAMS} generated programs parse",
+        cases.len()
+    );
+    for (name, text) in BODY_SYNTHETIC {
+        assert!(
+            varde_syntax::parse_all(text).1.is_empty(),
+            "{name} does not parse"
+        );
+        cases.push((format!("synthetic/{name}"), text.to_string()));
+    }
+    // Every expected code is reached by the Rust checker on the sample.
+    let mut reached = std::collections::BTreeMap::<String, usize>::new();
+    let mut types = 0;
+    let mut capped = 0;
+    for (_, text) in &cases {
+        let dump = type_dump::dump_check(text, false).unwrap();
+        if dump.contains("ERR E0126") {
+            capped += 1;
+        }
+        for line in dump.lines() {
+            if let Some(rest) = line.strip_prefix("ERR ") {
+                *reached.entry(rest[..5].to_string()).or_default() += 1;
+            }
+            if line.starts_with("T ") {
+                types += 1;
+            }
+        }
+    }
+    let missing: Vec<&str> = BODY_CODES
+        .iter()
+        .copied()
+        .filter(|c| !reached.contains_key(*c))
+        .collect();
+    assert!(missing.is_empty(), "codes not reached: {missing:?}");
+    let total = cases.len();
+    let parts = 8;
+    let chunk = total.div_ceil(parts);
+    let handles: Vec<_> = cases
+        .chunks(chunk)
+        .enumerate()
+        .map(|(p, part)| {
+            let part = part.to_vec();
+            std::thread::spawn(move || {
+                let (main, expected) = body_driver(&part);
+                let actual = varde_driver::run(&format!("bodies{p}"), &main, FUEL);
+                first_difference("bodies", &actual, &expected)
+            })
+        })
+        .collect();
+    let failures: Vec<String> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    let errors: usize = reached.values().sum();
+    println!(
+        "{total} sources ({rejected} generated programs did not parse, {capped} stopped at 50 errors): bodies equal to Rust; {errors} errors with {} codes, {types} expression and pattern types\ncodes: {reached:?}",
+        reached.len()
+    );
+}

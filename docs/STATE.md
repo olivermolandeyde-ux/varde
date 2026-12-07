@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D116 i `docs/decisions.md`. V10.4.0–V10.4.3 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D117 i `docs/decisions.md`. V10.4.0–V10.4.4 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -14,11 +14,13 @@ STATUS: CONTINUE
     - Hele feilkatalogen fra Rust (197 meldinger, også E1000–E1131) finnes nå i Varde, og Varde skriver alle 785 sjekkfeil i korpuset likt med Rust (`types_varde.rs`).
   - **V10.4.2:** typene og de sorterte tabellene finnes nå i Varde (`compiler/types.varde`, `compiler/table.varde`). 2 000 tilfeldige operasjoner gir de samme typene, med samme nummer og samme tekst, som i Rust, og tabellene sorterer akkurat som Rust.
   - **V10.4.3:** Varde-sjekken registrerer nå alle navn og deklarasjoner og finner ut hva typenavnene betyr (`compiler/env.varde`). For alle 526 kildene i testen gir det nøyaktig samme resultat og samme feilmeldinger som Rust etter de samme stegene.
+  - **V10.4.4:** Varde-sjekken kan nå sjekke funksjonskropper og regne ut typer den ikke får oppgitt (`compiler/body.varde`, første del av `compiler/expr.varde`, `compiler/check.varde`). På 400 genererte programmer og 12 håndskrevne gir den nøyaktig samme feil og typer som Rust. Kall, medlemmer, `match`, closures og noen få andre uttrykk er ikke portet ennå; de gir en tydelig intern feil (E9999) til V10.4.5 (D117).
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.4, funksjonskropper og typeslutning (planens §7, `body.rs` → `compiler/body.varde`).
-    - `Body` med skop, lokale navn, `fresh`/`resolve`/`occurs`/`unify`/`solve`/`fits`/`expect`, `record`/`resolution`/`finish`, blokker, setninger og tilordning.
-    - Uttrykkene selv kommer i 4.5. Akseptansetesten `varde_bodies_match_rust_sample` trenger derfor et utvalg kropper som bare bruker de enkleste uttrykkene (litteraler, navn, `let`, `return`, `if`/`while`), eller en midlertidig `expr` som bare dekker dem. Velg og før det i `docs/decisions.md` før koden skrives.
+  - **Neste konkrete oppgave:** V10.4.5, resten av uttrykkene (planens §7, `expr.rs` → `compiler/expr.varde`).
+    - Erstatt hver `unported`/`not_ported` i `expr.varde` med den ekte porten: `implicit_member`, `cast`, `is` (`is_protocol_value`), `call` med `callable`, `value_callable`, `fn_value_callable`, `fn_callable`, `constructor`, `conversion`, `static_callable`, `arguments`, `check_bounds`, `argument` og `effects`; `member_expr` med `value_member`, `sealed`, `no_member`, `member_names`, `static_member`, `capability_error`; `comptime_pure` med `impure_name`, `impure_fn`, `mentions_handle`, `visit_exprs`; `match_expr`, `do_expr`, `catch_pattern` og `closure`.
+    - Akseptanse: `varde_checker_matches_rust_on_check_ok` (alle `tests/check/ok`-filer gir samme dump som Rust). `varde_bodies_match_rust_sample` skal fortsatt være grønn; generatoren kan da få kall og medlemmer.
+    - **Avgjør først (i `docs/decisions.md`):** mange `check/ok`-filer har feltstartverdier, konstanter, `vis`-blokker eller tjenester. De trenger delene av `check_program` som planen legger i 4.6 (`initialisers`, typedelen av `bodies`, `sendable`). Velg om de delene flyttes fram til 4.5, eller om 4.5-testen tar bare filene som ikke trenger dem (med et minstetall) og resten kommer i 4.6.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

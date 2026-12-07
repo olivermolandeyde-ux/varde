@@ -299,6 +299,20 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D117 – Hvordan kroppene testes før uttrykkene er portet (V10.4.4)
+V10.4.4 porterer `body.rs` (skop, setninger, blokker, unifisering, tilordning). Men hver setning sjekker uttrykk, og uttrykkene (`expr.rs`) er V10.4.5. Kroppene kan derfor ikke sammenlignes med Rust uten at noe av `expr.rs` finnes. Alternativer:
+- (a) Vente med testen til 4.5. Da er 4.4 ikke bevist når den committes, og planen sier at hvert delsteg har sin egen akseptanse.
+- (b) En midlertidig, forenklet `expr` bare for testen. Da testes kode som kastes, og ikke den som skal brukes.
+- (c) Portere hele `body.rs` og den første delen av `expr.rs` nå, med de ekte funksjonene: literaler, navn (`ident`, `found_type`, `self_member`, `member`, `member_seen`, `instantiate`), `self`, parenteser, tupler, lister, ordbøker, unære og binære operatorer (`unary`, `numeric`, `arith`, `binary`), indeks, `!`, `if` (`if_expr`), `conds` og alle mønstre (`pattern`, `case_pattern`). Resten av `expr_inner` (kall, medlemmer, `.navn`, `as`, `is`, `match`, `do`, closures) og hjelperne `comptime_pure`, `effects` og `sendable` gir en tydelig intern feil (`E9999 not ported`) til de portes i 4.5 og 4.6. Hullet føres i `docs/STUBS.md`.
+
+Valg: **(c)**. Funksjonene som portes nå, er de endelige, så testen beviser kode som blir stående. Testen `varde_bodies_match_rust_sample` sammenligner hele dumpen (feil, uttrykkstyper, oppløsninger, deklarasjoner) med Rusts `check_program` på:
+1. Genererte programmer (fast LCG-frø) med frie funksjoner, generiske funksjoner, en struct, en klasse, en enum og en feiltype, der kroppene bruker alle setningsformene og bare uttrykkene i (c). Mange av dem har feil med vilje.
+2. Håndskrevne kilder som når hver melding i `body.rs` som kan nås uten `vis`-blokker. Testen krever at Rust faktisk gir hver av disse kodene på utvalget, så dekningen ikke kan forsvinne i stillhet.
+
+På Varde-siden kjører driveren i testen `declare_program` og så `check_fn_body` for hver funksjon i brukerfila, i id-rekkefølge, slik Rusts `bodies` gjør. Programmene har ikke felt med startverdi, konstanter, `vis`, tjenester eller protokollkrav, så de andre delene av `check_program` gir ingenting for dem (Rust kjører dem likevel, og en forskjell ville vist seg som avvik). Bibliotekets kropper sjekkes ikke i Varde ennå; de bruker kall og gir ingenting i dumpen uten bibliotek. Det kommer i 4.6.
+
+Meldingene om `vis` (E1007, E1010) og om felt (E1016) nås fra delene av `check_program` som kommer i 4.6, og testes der. Tilordning til medlemmer (`p.x = 1`) går gjennom `member_expr` og testes i 4.5.
+
 ## D116 – Formatet på typedumpen og hvordan feilkoder leses (V10.4.1)
 Dumpen fra D108 er skrevet ut i `crates/varde-cli/tests/support/type_dump.rs` (Rust) og `compiler/type_dump.varde` (Varde). Tre valg måtte tas:
 **1. Hvordan typer skrives.** Alternativer: (a) bare Rusts visning (`Punkt`), (b) visningen med id bak hvert deklarert navn (`Punkt#149`), (c) en egen strukturform med id-er (`Named(149,[])`).

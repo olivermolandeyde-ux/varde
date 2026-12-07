@@ -1,0 +1,1210 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.4: expressions, ported from Rust's
+// `crates/varde-types/src/expr.rs` function by function (D112). This is
+// the first part (D117): literals, names, `self`, parentheses, tuples,
+// lists, dictionaries, unary and binary operators, indexing, `!`, `if`,
+// conditions and patterns. Calls, members, implicit members, `as`, `is`,
+// `match`, `do`/`catch` and closures come in V10.4.5; until then they give
+// the internal error E9999 (`not_ported`, docs/STUBS.md).
+
+// A member found on a type (Rust's `Found`).
+enum Found {
+    fieldFound(ty: Int, mutable: Bool)
+    methodFound(id: Int, subst: Subst)
+    constFound(id: Int)
+}
+
+// The declarations `member_seen` has searched (Rust's `&mut Vec<DeclId>`).
+class SeenDecls {
+    var ids: [Int] = []
+
+    fn contains(d: Int) -> Bool {
+        for x in self.ids {
+            if x == d {
+                return true
+            }
+        }
+        false
+    }
+}
+
+fn literal_fits(value: UInt64, p: Int, negative: Bool) -> Bool {
+    var max: UInt64 = 18446744073709551615
+    if p == PRIM_INT8 {
+        max = 127
+    } else if p == PRIM_INT16 {
+        max = 32767
+    } else if p == PRIM_INT32 {
+        max = 2147483647
+    } else if p == PRIM_INT || p == PRIM_INT64 {
+        max = 9223372036854775807
+    } else if p == PRIM_UINT8 {
+        max = 255
+    } else if p == PRIM_UINT16 {
+        max = 65535
+    } else if p == PRIM_UINT32 {
+        max = 4294967295
+    }
+    let signed = prim_is_integer(p) && !prim_name(p).starterMed("U")
+    if value <= max {
+        return true
+    }
+    // Only signed types get here with `negative`, and their maximum is at
+    // most `Int64`'s, so `max + 1` cannot overflow.
+    negative && signed && value == max + 1
+}
+
+fn binop_is_add(op: BinOp) -> Bool {
+    match op {
+        .add => true,
+        _ => false,
+    }
+}
+
+fn binop_is_rem(op: BinOp) -> Bool {
+    match op {
+        .rem => true,
+        _ => false,
+    }
+}
+
+extend Body {
+    // Checks an expression and records its type.
+    fn expr(e: ExprId, expected: Int?) -> Int {
+        let ty = self.expr_inner(e, expected)
+        let span = self.span_of(e.node)
+        self.record(SpanKey(file: self.env.file, start: span.start, end: span.end), ty)
+        ty
+    }
+
+    fn expr_inner(e: ExprId, expected: Int?) -> Int {
+        var want: Int? = nil
+        if let x = expected {
+            want = self.resolve(x)
+        }
+        let span = self.span_of(e.node)
+        match self.expr_kind(e) {
+            .errorExpr => TY_ERROR,
+            .intLit(value) => {
+                var t = prim_ty(PRIM_INT)
+                if let w = want {
+                    match self.env.types.get(w) {
+                        .prim(p) => {
+                            if prim_is_number(p) {
+                                t = w
+                            }
+                        }
+                        .optional(x) => {
+                            match self.env.types.get(x) {
+                                .prim(p) => {
+                                    if prim_is_number(p) {
+                                        t = x
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                match self.env.types.get(t) {
+                    .prim(p) => {
+                        if !literal_fits(value, p, self.negating) {
+                            var sign = ""
+                            if self.negating {
+                                sign = "-"
+                            }
+                            self.error(span, "E1122", ["\(sign)\(value)", prim_name(p)])
+                        }
+                    }
+                    _ => {}
+                }
+                t
+            }
+            .floatLit(_) => {
+                if let w = want {
+                    if w == prim_ty(PRIM_FLOAT32) {
+                        return prim_ty(PRIM_FLOAT32)
+                    }
+                }
+                prim_ty(PRIM_FLOAT)
+            }
+            .strLit(parts) => {
+                for part in parts {
+                    match part {
+                        .interp(inner) => {
+                            let t = self.expr(inner, nil)
+                            self.require_text(t, self.span_of(inner.node))
+                        }
+                        _ => {}
+                    }
+                }
+                prim_ty(PRIM_STRING)
+            }
+            .boolLit(_) => prim_ty(PRIM_BOOL),
+            .nilLit => {
+                if let w = want {
+                    match self.env.types.get(w) {
+                        .optional(_) => {
+                            return w
+                        }
+                        _ => {}
+                    }
+                }
+                let v = self.fresh()
+                self.env.types.optional(v)
+            }
+            .selfRef => {
+                if let t = self.ctx.self_ty {
+                    return t
+                }
+                self.error(span, "E1034", [])
+                TY_ERROR
+            }
+            .identExpr(name) => self.ident(name, span),
+            .paren(inner) => self.expr(inner, expected),
+            .tupleExpr(items) => {
+                var wanted: [Int] = []
+                if let w = want {
+                    match self.env.types.get(w) {
+                        .tuple(ts) => {
+                            if ts.antall == items.antall {
+                                wanted = ts
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                var types: [Int] = []
+                var i = 0
+                while i < items.antall {
+                    if wanted.antall > 0 {
+                        types.leggTil(self.expr(items[i], wanted[i]))
+                    } else {
+                        types.leggTil(self.expr(items[i], nil))
+                    }
+                    i += 1
+                }
+                self.env.types.tuple(types)
+            }
+            .arrayExpr(items) => {
+                var elem = -1
+                if let w = want {
+                    match self.env.types.get(w) {
+                        .array(t) => {
+                            elem = t
+                        }
+                        _ => {}
+                    }
+                }
+                if elem < 0 {
+                    elem = self.fresh()
+                }
+                for item in items {
+                    let t = self.expr(item, elem)
+                    self.element(t, elem, self.span_of(item.node))
+                }
+                self.env.types.array(elem)
+            }
+            .dictExpr(pairs) => {
+                var k = -1
+                var v = -1
+                if let w = want {
+                    match self.env.types.get(w) {
+                        .dict(wk, wv) => {
+                            k = wk
+                            v = wv
+                        }
+                        _ => {}
+                    }
+                }
+                if k < 0 {
+                    k = self.fresh()
+                    v = self.fresh()
+                }
+                for pair in pairs {
+                    let kt = self.expr(pair.key, k)
+                    self.element(kt, k, self.span_of(pair.key.node))
+                    let vt = self.expr(pair.value, v)
+                    self.element(vt, v, self.span_of(pair.value.node))
+                }
+                if let h = self.env.known.get("Hashable") {
+                    let rk = self.resolve(k)
+                    if !self.is_var(rk) && !self.conforms(k, h) {
+                        let shown = self.show(k)
+                        self.error(span, "E1035", [shown])
+                    }
+                }
+                self.env.types.intern(.dict(k, v))
+            }
+            .implicitMember(_) => self.unported(span, "implicit members"),
+            .unary(op, operand) => self.unary(op, operand, expected, span),
+            .binary(op, left, right) => self.binary(op, left, right, expected, span),
+            .cast(_, _, _) => self.unported(span, "'as'"),
+            .isExpr(_, _) => self.unported(span, "'is'"),
+            .call(_, _, _) => self.unported(span, "calls"),
+            .index(base, index) => {
+                let bt = self.expr(base, nil)
+                let b = self.resolve(bt)
+                let index_span = self.span_of(index.node)
+                match self.env.types.get(b) {
+                    .array(t) => {
+                        let int_ty = prim_ty(PRIM_INT)
+                        let i = self.expr(index, int_ty)
+                        self.expect(i, int_ty, index_span)
+                        t
+                    }
+                    .dict(k, v) => {
+                        let i = self.expr(index, k)
+                        self.expect(i, k, index_span)
+                        self.env.types.optional(v)
+                    }
+                    .error => TY_ERROR,
+                    _ => {
+                        self.expr(index, nil)
+                        let shown = self.show(b)
+                        self.error(span, "E1036", [shown])
+                        TY_ERROR
+                    }
+                }
+            }
+            .member(_, _) => self.unported(span, "members"),
+            .optMember(_, _) => self.unported(span, "'?.'"),
+            .force(inner) => {
+                let ft = self.expr(inner, nil)
+                let t = self.resolve(ft)
+                match self.env.types.get(t) {
+                    .optional(v) => v,
+                    .error => TY_ERROR,
+                    _ => {
+                        let shown = self.show(t)
+                        let fix = Suggestion(start: span.end - 1, end: span.end, replacement: "")
+                        self.env.error_with(TypeError(code: "E1037", start: span.start, end: span.end, args: [shown], suggestion: fix))
+                        t
+                    }
+                }
+            }
+            .ifExpr(conds, then, els) => self.if_expr(conds, then, els, expected),
+            .blockExpr(b) => self.block(b, expected),
+            .matchExpr(_, _) => self.unported(span, "'match'"),
+            .doExpr(_, _) => self.unported(span, "'do'"),
+            .closureExpr(_) => self.unported(span, "closures"),
+        }
+    }
+
+    // `not_ported` for an expression: its type is unknown.
+    fn unported(span: Span, what: String) -> Int {
+        self.not_ported(span, what)
+        TY_ERROR
+    }
+
+    fn element(actual: Int, element: Int, span: Span) {
+        if !self.fits(actual, element) {
+            let a = self.show(actual)
+            let w = self.show(element)
+            self.error(span, "E1038", [w, a])
+        }
+    }
+
+    // Any value can be shown in "\(...)" (§2), except nothing and functions.
+    fn require_text(t: Int, span: Span) {
+        let r = self.resolve(t)
+        if r == TY_VOID || self.env.types.is_func(r) {
+            let shown = self.show(r)
+            self.error(span, "E1039", [shown])
+        }
+    }
+
+    // ---- names
+
+    fn ident(name: String, span: Span) -> Int {
+        if let l = self.lookup_local(name) {
+            return l
+        }
+        if let found = self.self_member(name) {
+            return self.found_type(found, span, name)
+        }
+        if let id = self.env.globals.get(name) {
+            match self.env.decls[id] {
+                .fnDecl(f) => {
+                    let subst = self.instantiate(f.generics)
+                    self.resolution(span, .fnRes(id: id, params: subst.params, types: subst.types))
+                    var params: [Int] = []
+                    for p in f.params {
+                        params.leggTil(self.env.types.subst(p.ty, subst))
+                    }
+                    let ret = self.env.types.subst(f.ret, subst)
+                    return self.env.types.func(FnTy(params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+                }
+                .typeDecl(t) => {
+                    var args: [Int] = []
+                    for g in t.generics {
+                        args.leggTil(self.fresh())
+                    }
+                    let ty = self.env.types.intern(.named(id, args))
+                    return self.env.types.intern(.meta(ty))
+                }
+                .constDecl(c) => {
+                    if let t = c.ty {
+                        return t
+                    }
+                    self.error(span, "E1120", [name, name])
+                    return TY_ERROR
+                }
+                .genericDecl(_) => {
+                    return TY_ERROR
+                }
+            }
+        }
+        var p = 0
+        while p < PRIM_COUNT {
+            if prim_name(p) == name {
+                return self.env.types.intern(.meta(prim_ty(p)))
+            }
+            p += 1
+        }
+        if contains_name(self.env.modules, name) {
+            self.error(span, "E1040", [name, name])
+            return TY_ERROR
+        }
+        var hint: String? = nil
+        var best = 0
+        for n in self.local_names() {
+            if let d = near(name, n) {
+                if hint == nil || d < best || (d == best && n < hint!) {
+                    hint = n
+                    best = d
+                }
+            }
+        }
+        if hint == nil {
+            hint = self.env.closest_name(name)
+        }
+        if let h = hint {
+            let fix = Suggestion(start: span.start, end: span.end, replacement: h)
+            self.env.error_with(TypeError(code: "E1041", start: span.start, end: span.end, args: [name, h], suggestion: fix))
+        } else {
+            self.error(span, "E1042", [name])
+        }
+        TY_ERROR
+    }
+
+    // A fresh unknown for each generic parameter, in order.
+    fn instantiate(generics: [Int]) -> Subst {
+        var out = empty_subst()
+        for g in generics {
+            out = subst_insert(out, g, self.fresh())
+        }
+        out
+    }
+
+    fn found_type(found: Found, span: Span, name: String) -> Int {
+        match found {
+            .fieldFound(ty, _) => ty,
+            .constFound(id) => {
+                if let c = self.env.const_info(id) {
+                    if let t = c.ty {
+                        return t
+                    }
+                }
+                TY_ERROR
+            }
+            .methodFound(id, owner_subst) => {
+                if let f = self.env.fn_info(id) {
+                    var subst = owner_subst
+                    let more = self.instantiate(f.generics)
+                    var i = 0
+                    while i < more.params.antall {
+                        subst = subst_insert(subst, more.params[i], more.types[i])
+                        i += 1
+                    }
+                    let ret = self.env.types.subst(f.ret, subst)
+                    if f.property {
+                        // Reading a property runs it: the same rules as a
+                        // call (`effects`, V10.4.5).
+                        self.resolution(span, .fnRes(id: id, params: subst.params, types: subst.types))
+                        self.awaited = false
+                        self.not_ported(span, "effects of a property")
+                        return ret
+                    }
+                    if f.message {
+                        self.error(span, "E1043", [name, name])
+                    }
+                    var params: [Int] = []
+                    for p in f.params {
+                        params.leggTil(self.env.types.subst(p.ty, subst))
+                    }
+                    return self.env.types.func(FnTy(params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+                }
+                TY_ERROR
+            }
+        }
+    }
+
+    // A field, method or constant of `self`, found without writing `self.`.
+    fn self_member(name: String) -> Found? {
+        if let t = self.ctx.self_ty {
+            return self.member(t, name)
+        }
+        nil
+    }
+
+    // Looks `name` up on a value of type `ty`.
+    fn member(ty: Int, name: String) -> Found? {
+        self.member_seen(ty, name, SeenDecls())
+    }
+
+    // `member`, remembering the declarations already searched, so a cycle
+    // of protocols (an error reported elsewhere) cannot loop forever.
+    fn member_seen(ty: Int, name: String, seen: SeenDecls) -> Found? {
+        let t = self.resolve(ty)
+        match self.env.types.get(t) {
+            .param(g) => {
+                var bounds: [Int] = []
+                match self.env.decls[g] {
+                    .genericDecl(info) => {
+                        bounds = info.bounds
+                    }
+                    _ => {}
+                }
+                for b in bounds {
+                    if let found = self.member_seen(b, name, seen) {
+                        return found
+                    }
+                }
+                return nil
+            }
+            _ => {}
+        }
+        if let r = self.env.decl_of(t) {
+            if seen.contains(r.decl) {
+                return nil
+            }
+            seen.ids.leggTil(r.decl)
+            if let info = self.env.ty_info(r.decl) {
+                var subst = empty_subst()
+                var i = 0
+                while i < info.generics.antall && i < r.args.antall {
+                    subst = subst_insert(subst, info.generics[i], r.args[i])
+                    i += 1
+                }
+                for f in info.fields {
+                    if f.name == name {
+                        return Found.fieldFound(ty: self.env.types.subst(f.ty, subst), mutable: f.mutable)
+                    }
+                }
+                for u in info.uses {
+                    if u.name == name {
+                        return Found.fieldFound(ty: u.ty, mutable: false)
+                    }
+                }
+                if let id = info.members.get(name) {
+                    // A method of `extend [Int]` does not exist on `[String]`.
+                    if let f = self.env.fn_info(id) {
+                        if let recv = f.receiver {
+                            if !self.unify(t, recv) {
+                                return nil
+                            }
+                        }
+                    }
+                    match self.env.decls[id] {
+                        .constDecl(_) => {
+                            return Found.constFound(id: id)
+                        }
+                        _ => {
+                            return Found.methodFound(id: id, subst: subst)
+                        }
+                    }
+                }
+                // Default methods from protocols the type conforms to.
+                for c in info.conforms {
+                    let ct = self.env.types.subst(c, subst)
+                    if let found = self.member_seen(ct, name, seen) {
+                        return found
+                    }
+                }
+            }
+        }
+        nil
+    }
+
+    fn optional_of(t: Int) -> Int {
+        let r = self.resolve(t)
+        match self.env.types.get(r) {
+            .optional(_) => r,
+            .error => r,
+            _ => self.env.types.optional(r),
+        }
+    }
+
+    // ---- operators
+
+    fn is_integer_ty(t: Int) -> Bool {
+        match self.env.types.get(t) {
+            .prim(p) => prim_is_integer(p),
+            _ => false,
+        }
+    }
+
+    fn is_number_ty(t: Int) -> Bool {
+        match self.env.types.get(t) {
+            .prim(p) => prim_is_number(p),
+            _ => false,
+        }
+    }
+
+    fn is_int_literal(e: ExprId) -> Bool {
+        match self.expr_kind(e) {
+            .intLit(_) => true,
+            _ => false,
+        }
+    }
+
+    fn is_nil_literal(e: ExprId) -> Bool {
+        match self.expr_kind(e) {
+            .nilLit => true,
+            _ => false,
+        }
+    }
+
+    fn unary(op: UnOp, inner: ExprId, expected: Int?, span: Span) -> Int {
+        let inner_span = self.span_of(inner.node)
+        match op {
+            .neg => {
+                self.negating = self.is_int_literal(inner)
+                let t = self.expr(inner, expected)
+                self.negating = false
+                self.numeric(t, inner_span)
+                let r = self.resolve(t)
+                match self.env.types.get(r) {
+                    .prim(p) => {
+                        if prim_is_integer(p) && prim_name(p).starterMed("U") {
+                            self.error(span, "E1123", [prim_name(p)])
+                        }
+                    }
+                    _ => {}
+                }
+                t
+            }
+            .bitNot => {
+                let t = self.expr(inner, expected)
+                let r = self.resolve(t)
+                if !self.is_integer_ty(r) && r != TY_ERROR {
+                    let shown = self.show(r)
+                    self.error(inner_span, "E1054", [shown])
+                }
+                t
+            }
+            .not => {
+                let bool_ty = prim_ty(PRIM_BOOL)
+                let t = self.expr(inner, bool_ty)
+                self.expect(t, bool_ty, inner_span)
+                bool_ty
+            }
+            .awaitOp => {
+                if !self.ctx.is_async {
+                    self.error(span, "E1055", [])
+                }
+                self.awaited = true
+                let t = self.expr(inner, expected)
+                let left = self.awaited
+                self.awaited = false
+                if left {
+                    self.error(span, "E1056", [])
+                }
+                t
+            }
+            .comptimeOp => {
+                let t = self.expr(inner, expected)
+                self.not_ported(inner_span, "comptime_pure")
+                t
+            }
+            _ => self.try_expr(op, inner, expected, span),
+        }
+    }
+
+    // `try`, `try?` and `try!` (one arm of Rust's `unary`).
+    fn try_expr(op: UnOp, inner: ExprId, expected: Int?, span: Span) -> Int {
+        var plain = false
+        var optional = false
+        match op {
+            .tryOp => {
+                plain = true
+            }
+            .tryOpt => {
+                optional = true
+            }
+            _ => {}
+        }
+        // A `try` inside `try?`/`try!` is covered by the outer one.
+        if plain && !self.ctx.can_throw && self.tries == 0 {
+            self.error(span, "E1057", [])
+        }
+        self.tries += 1
+        let threw_before = self.threw
+        self.threw = false
+        var inner_expected = expected
+        if optional {
+            if let e = expected {
+                match self.env.types.get(e) {
+                    .optional(t) => {
+                        inner_expected = t
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let t = self.expr(inner, inner_expected)
+        self.tries -= 1
+        let threw = self.threw
+        self.threw = threw_before
+        if !threw {
+            self.error(span, "E1058", [])
+        }
+        if optional {
+            return self.optional_of(t)
+        }
+        t
+    }
+
+    fn numeric(t: Int, span: Span) {
+        let r = self.resolve(t)
+        if r != TY_ERROR && !self.is_number_ty(r) {
+            let shown = self.show(r)
+            self.error(span, "E1059", [shown])
+        }
+    }
+
+    fn arith(op: BinOp, a: Int, b: Int, span: Span) -> Int {
+        let ra = self.resolve(a)
+        let rb = self.resolve(b)
+        if ra == TY_ERROR || rb == TY_ERROR {
+            return TY_ERROR
+        }
+        let string = prim_ty(PRIM_STRING)
+        if binop_is_add(op) && ra == string && rb == string {
+            return string
+        }
+        match self.env.types.get(ra) {
+            .prim(p) => {
+                if prim_is_number(p) {
+                    if ra == rb {
+                        if binop_is_rem(op) && prim_is_float(p) {
+                            self.error(span, "E1060", [])
+                        }
+                        return ra
+                    }
+                    let x = self.show(ra)
+                    let y = self.show(rb)
+                    var fix: Suggestion? = nil
+                    if let hint = self.conversion_hint(rb, ra) {
+                        fix = Suggestion(start: span.end, end: span.end, replacement: hint)
+                    }
+                    self.env.error_with(TypeError(code: "E1061", start: span.start, end: span.end, args: [x, y], suggestion: fix))
+                    return TY_ERROR
+                }
+            }
+            _ => {}
+        }
+        let x = self.show(ra)
+        let y = self.show(rb)
+        if binop_is_add(op) {
+            self.error(span, "E1062", [x, y])
+        } else {
+            self.error(span, "E1063", [x, y])
+        }
+        TY_ERROR
+    }
+
+    fn binary(op: BinOp, a: ExprId, b: ExprId, expected: Int?, span: Span) -> Int {
+        let a_span = self.span_of(a.node)
+        let b_span = self.span_of(b.node)
+        match op {
+            .and => self.logic(a, b),
+            .or => self.logic(a, b),
+            .coalesce => {
+                let ta = self.expr(a, nil)
+                let ra = self.resolve(ta)
+                var inner = ra
+                match self.env.types.get(ra) {
+                    .optional(t) => {
+                        inner = t
+                    }
+                    .error => {
+                        return TY_ERROR
+                    }
+                    _ => {
+                        let shown = self.show(ra)
+                        self.error(a_span, "E1064", [shown])
+                    }
+                }
+                let tb = self.expr(b, inner)
+                let rb = self.resolve(tb)
+                // `a ?? b` where b is optional too stays optional.
+                match self.env.types.get(rb) {
+                    .optional(_) => {
+                        if self.fits(rb, ra) {
+                            return ra
+                        }
+                    }
+                    _ => {}
+                }
+                self.expect(tb, inner, b_span)
+                inner
+            }
+            .eq => self.compare(op, true, a, b, span),
+            .ne => self.compare(op, true, a, b, span),
+            .lt => self.compare(op, false, a, b, span),
+            .le => self.compare(op, false, a, b, span),
+            .gt => self.compare(op, false, a, b, span),
+            .ge => self.compare(op, false, a, b, span),
+            .rangeExcl => self.range(a, b, span),
+            .rangeIncl => self.range(a, b, span),
+            .bitAnd => self.bits(false, a, b, expected, span),
+            .bitOr => self.bits(false, a, b, expected, span),
+            .bitXor => self.bits(false, a, b, expected, span),
+            .shl => self.bits(true, a, b, expected, span),
+            .shr => self.bits(true, a, b, expected, span),
+            _ => {
+                let ta0 = self.expr(a, expected)
+                let tb = self.expr(b, ta0)
+                var ta = ta0
+                // `1 + x` where x is Float: the literal takes x's type.
+                if self.is_int_literal(a) && !self.is_int_literal(b) {
+                    let rb = self.resolve(tb)
+                    if self.is_number_ty(rb) {
+                        // Again with the new type: records it for code
+                        // generation and checks that the number fits.
+                        ta = self.expr(a, rb)
+                    }
+                }
+                self.arith(op, ta, tb, span)
+            }
+        }
+    }
+
+    // `&&` and `||` (one arm of Rust's `binary`).
+    fn logic(a: ExprId, b: ExprId) -> Int {
+        let bool_ty = prim_ty(PRIM_BOOL)
+        let ta = self.expr(a, bool_ty)
+        self.expect(ta, bool_ty, self.span_of(a.node))
+        let tb = self.expr(b, bool_ty)
+        self.expect(tb, bool_ty, self.span_of(b.node))
+        bool_ty
+    }
+
+    // `==`, `!=`, `<`, `<=`, `>` and `>=` (one arm of Rust's `binary`).
+    fn compare(op: BinOp, equality: Bool, a: ExprId, b: ExprId, span: Span) -> Int {
+        let bool_ty = prim_ty(PRIM_BOOL)
+        let ta = self.expr(a, nil)
+        let tb = self.expr(b, ta)
+        if !self.fits(tb, ta) && !self.fits(ta, tb) {
+            let x = self.show(ta)
+            let y = self.show(tb)
+            self.error(span, "E1065", [x, y])
+            return bool_ty
+        }
+        // `x == nil` only asks whether there is a value: any type.
+        if equality && (self.is_nil_literal(a) || self.is_nil_literal(b)) {
+            return bool_ty
+        }
+        var needed = "Comparable"
+        if equality {
+            needed = "Equatable"
+        }
+        let ra = self.resolve(ta)
+        var subject = ra
+        if equality {
+            match self.env.types.get(ra) {
+                .optional(t) => {
+                    subject = t
+                }
+                _ => {}
+            }
+        }
+        // Enums without data compare by case.
+        var simple_enum = false
+        if let r = self.env.decl_of(subject) {
+            if let info = self.env.ty_info(r.decl) {
+                if info.kind == KIND_ENUM {
+                    simple_enum = true
+                    for c in info.cases {
+                        if c.fields.antall > 0 {
+                            simple_enum = false
+                        }
+                    }
+                }
+            }
+        }
+        var unknown = false
+        match self.env.types.get(subject) {
+            .variable(_) => {
+                unknown = true
+            }
+            .error => {
+                unknown = true
+            }
+            _ => {}
+        }
+        if let p = self.env.known.get(needed) {
+            if !unknown && !(simple_enum && needed == "Equatable") && !self.conforms(subject, p) {
+                let shown = self.show(subject)
+                self.error(span, "E1066", [shown, needed])
+            }
+        }
+        bool_ty
+    }
+
+    // `..<` and `...` (one arm of Rust's `binary`).
+    fn range(a: ExprId, b: ExprId, span: Span) -> Int {
+        let ta = self.expr(a, nil)
+        let tb = self.expr(b, ta)
+        self.expect(tb, ta, self.span_of(b.node))
+        let r = self.resolve(ta)
+        if r != TY_ERROR && !self.is_integer_ty(r) {
+            let shown = self.show(r)
+            self.error(span, "E1067", [shown])
+        }
+        if let range = self.env.known.get("Range") {
+            return self.env.types.intern(.named(range, [ta]))
+        }
+        TY_ERROR
+    }
+
+    // `&`, `|`, `^`, `<<` and `>>` (one arm of Rust's `binary`).
+    fn bits(shift: Bool, a: ExprId, b: ExprId, expected: Int?, span: Span) -> Int {
+        let ta = self.expr(a, expected)
+        let tb = self.expr(b, ta)
+        let r = self.resolve(ta)
+        if r != TY_ERROR && !self.is_integer_ty(r) {
+            let shown = self.show(r)
+            self.error(span, "E1068", [shown])
+            return TY_ERROR
+        }
+        if !shift {
+            let _ = self.expect(tb, ta, self.span_of(b.node))
+        } else {
+            // The amount may be any integer type, but an integer.
+            let rb = self.resolve(tb)
+            if rb != TY_ERROR && !self.is_integer_ty(rb) {
+                let shown = self.show(rb)
+                self.error(self.span_of(b.node), "E1068", [shown])
+            }
+        }
+        ta
+    }
+
+    // ---- conditions and `if`
+
+    fn conds(list: [Cond]) {
+        let bool_ty = prim_ty(PRIM_BOOL)
+        for c in list {
+            match c {
+                .letCond(pattern, value) => {
+                    let vt = self.expr(value, nil)
+                    let t = self.resolve(vt)
+                    var inner = TY_ERROR
+                    match self.env.types.get(t) {
+                        .optional(i) => {
+                            inner = i
+                        }
+                        .error => {}
+                        _ => {
+                            let shown = self.show(t)
+                            self.error(self.span_of(value.node), "E1088", [shown])
+                        }
+                    }
+                    self.pattern(pattern, inner, false, false)
+                }
+                .exprCond(e) => {
+                    let t = self.expr(e, bool_ty)
+                    self.expect(t, bool_ty, self.span_of(e.node))
+                    self.smart_cast(e)
+                }
+            }
+        }
+    }
+
+    // Smart cast: `x != nil` on a constant makes x non-optional (part of
+    // Rust's `conds`).
+    fn smart_cast(e: ExprId) {
+        match self.expr_kind(e) {
+            .binary(op, a, b) => {
+                match op {
+                    .ne => {}
+                    _ => {
+                        return
+                    }
+                }
+                if !self.is_nil_literal(b) {
+                    return
+                }
+                match self.expr_kind(a) {
+                    .identExpr(name) => {
+                        let i = self.lookup(name)
+                        if i >= 0 && !self.scope_muts[i] {
+                            let r = self.resolve(self.scope_tys[i])
+                            match self.env.types.get(r) {
+                                .optional(inner) => self.bind_again(name, inner, false),
+                                _ => {}
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn if_expr(conds: [Cond], then: BlockId, els: ExprId?, expected: Int?) -> Int {
+        self.push_scope()
+        self.conds(conds)
+        var then_expected: Int? = nil
+        if els != nil {
+            then_expected = expected
+        }
+        let t = self.block(then, then_expected)
+        self.pop_scope()
+        if els == nil {
+            return TY_VOID
+        }
+        let other = els!
+        var else_expected = expected
+        if else_expected == nil {
+            else_expected = t
+        }
+        let e = self.expr(other, else_expected)
+        let rt = self.resolve(t)
+        let re = self.resolve(e)
+        if rt == TY_NEVER {
+            return re
+        }
+        if re == TY_NEVER || self.fits(re, rt) {
+            return rt
+        }
+        if self.fits(rt, re) {
+            return re
+        }
+        if let w = expected {
+            if w == TY_VOID {
+                // A statement: the values are not used.
+                return TY_VOID
+            }
+            // The expected type only guided the branches; check them now,
+            // each where its value comes from.
+            if !self.fits(rt, w) {
+                self.expect(rt, w, self.tail_span(then))
+            }
+            if !self.fits(re, w) {
+                var at = self.span_of(other.node)
+                match self.expr_kind(other) {
+                    .blockExpr(b) => {
+                        at = self.tail_span(b)
+                    }
+                    _ => {}
+                }
+                self.expect(re, w, at)
+            }
+            return w
+        }
+        let x = self.show(rt)
+        let y = self.show(re)
+        self.error(self.span_of(other.node), "E1089", [x, y])
+        TY_ERROR
+    }
+
+    // Where a block's value comes from: its last expression, or the block.
+    fn tail_span(b: BlockId) -> Span {
+        let stmts = self.block_of(b).stmts
+        if stmts.antall > 0 {
+            match stmts[stmts.antall - 1] {
+                .exprStmt(e) => {
+                    return self.span_of(e.node)
+                }
+                _ => {}
+            }
+        }
+        self.span_of(b.node)
+    }
+
+    // ---- patterns
+
+    fn pattern(p: PatId, ty: Int, mutable: Bool, refutable: Bool) {
+        let t = self.resolve(ty)
+        let span = self.span_of(p.node)
+        // Code generation needs the type each pattern matches.
+        self.record(SpanKey(file: self.env.file, start: span.start, end: span.end), t)
+        match self.pat_kind(p) {
+            .wildcardPat => {}
+            .bindPat(name) => {
+                self.bind(name, t, mutable)
+                self.report_duplicate(span)
+            }
+            .literalPat(e) => {
+                if !refutable {
+                    self.error(span, "E1095", [])
+                }
+                let lt = self.expr(e, t)
+                // `nil` matches only an optional value.
+                let rty = self.resolve(t)
+                let is_nil = self.is_nil_literal(e)
+                var nil_ok = false
+                if is_nil {
+                    match self.env.types.get(rty) {
+                        .optional(_) => {
+                            nil_ok = true
+                        }
+                        .variable(_) => {
+                            nil_ok = true
+                        }
+                        .error => {
+                            nil_ok = true
+                        }
+                        _ => {}
+                    }
+                }
+                if is_nil && !nil_ok {
+                    let y = self.show(t)
+                    self.error(span, "E1129", [y])
+                } else if !self.fits(lt, t) && !nil_ok {
+                    let x = self.show(lt)
+                    let y = self.show(t)
+                    self.error(span, "E1096", [x, y])
+                }
+            }
+            .rangePat(low, high, _) => {
+                for e in [low, high] {
+                    let x = self.expr(e, t)
+                    self.expect(x, t, self.span_of(e.node))
+                }
+            }
+            .tuplePat(items) => {
+                if items.antall == 0 && t == TY_VOID {
+                    return
+                }
+                match self.env.types.get(t) {
+                    .tuple(ts) => {
+                        if ts.antall == items.antall {
+                            var i = 0
+                            while i < items.antall {
+                                self.pattern(items[i], ts[i], mutable, refutable)
+                                i += 1
+                            }
+                            return
+                        }
+                    }
+                    .error => {
+                        for item in items {
+                            self.pattern(item, TY_ERROR, mutable, refutable)
+                        }
+                        return
+                    }
+                    _ => {}
+                }
+                let shown = self.show(t)
+                self.error(span, "E1097", ["\(items.antall)", shown])
+                for item in items {
+                    self.pattern(item, TY_ERROR, mutable, refutable)
+                }
+            }
+            .isPat(written) => {
+                let _ = self.env.resolve_type(written, self.generic_scope)
+            }
+            .casePat(path, name, args) => {
+                var target = t
+                if path.antall > 0 {
+                    let none: [TypeId] = []
+                    let named = self.env.resolve_named(path, none, self.generic_scope, span)
+                    // `Form.punkt` against a `Form` value: same type, maybe generic.
+                    if !self.fits(t, named) && !self.fits(named, t) {
+                        let x = self.show(named)
+                        let y = self.show(t)
+                        self.error(span, "E1098", [x, y])
+                    }
+                    if t == TY_ERROR {
+                        target = named
+                    }
+                }
+                self.case_pattern(target, name, args, mutable, span)
+            }
+        }
+    }
+
+    fn case_pattern(ty: Int, name: Ident, args: [PatArg], mutable: Bool, span: Span) {
+        if ty == TY_ERROR {
+            for a in args {
+                self.pattern(a.pattern, TY_ERROR, mutable, true)
+            }
+            return
+        }
+        if let r = self.env.decl_of(ty) {
+            var info: TypeInfo? = nil
+            if let i = self.env.ty_info(r.decl) {
+                if i.kind == KIND_ENUM {
+                    info = i
+                }
+            }
+            if info == nil {
+                let shown = self.show(ty)
+                self.error(span, "E1100", [shown, name.name])
+                return
+            }
+            let e = info!
+            var index = -1
+            var i = 0
+            while i < e.cases.antall {
+                if e.cases[i].name == name.name {
+                    index = i
+                    break
+                }
+                i += 1
+            }
+            if index < 0 {
+                var names: [String] = []
+                for c in e.cases {
+                    names.leggTil(c.name)
+                }
+                self.error(name.span, "E1101", [e.name, name.name, names.sammen(skille: ", ")])
+                for a in args {
+                    self.pattern(a.pattern, TY_ERROR, mutable, true)
+                }
+                return
+            }
+            let found_case = e.cases[index]
+            var subst = empty_subst()
+            var g = 0
+            while g < e.generics.antall && g < r.args.antall {
+                subst = subst_insert(subst, e.generics[g], r.args[g])
+                g += 1
+            }
+            if args.antall > 0 && args.antall != found_case.fields.antall {
+                self.error(span, "E1102", [found_case.name, "\(found_case.fields.antall)", "\(args.antall)"])
+            }
+            var k = 0
+            while k < args.antall && k < found_case.fields.antall {
+                let a = args[k]
+                let field = found_case.fields[k]
+                if let label = a.label {
+                    var same = false
+                    if let f = field.label {
+                        same = f == label.name
+                    }
+                    if !same {
+                        self.error(label.span, "E1103", [found_case.name, label.name])
+                    }
+                }
+                let t = self.env.types.subst(field.ty, subst)
+                self.pattern(a.pattern, t, mutable, true)
+                k += 1
+            }
+            while k < args.antall {
+                self.pattern(args[k].pattern, TY_ERROR, mutable, true)
+                k += 1
+            }
+            return
+        }
+        let shown = self.show(ty)
+        self.error(span, "E1099", [shown])
+    }
+}

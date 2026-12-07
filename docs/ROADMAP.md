@@ -149,8 +149,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 4.1 | Kontrakt, dumper og feilkatalog | ferdig |
 | 4.2 | Typer og sorterte tabeller | ferdig |
 | 4.3 | Navn og deklarasjoner | ferdig |
-| 4.4 | Funksjonskropper og typeslutning | neste |
-| 4.5 | Alle uttrykk, kall og mønstre | planlagt |
+| 4.4 | Funksjonskropper og typeslutning | ferdig |
+| 4.5 | Alle uttrykk, kall og mønstre | neste |
 | 4.6 | Dekning i `match`, håndtak (capabilities), async og UI | planlagt |
 | 4.7 | Full sammenligning med Rust | planlagt |
 | 4.8 | Fuzzing og robusthet | planlagt |

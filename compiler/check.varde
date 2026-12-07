@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.4: the whole-program check, ported from Rust's
+// `crates/varde-types/src/check.rs` (D112). So far: `self_type` and the
+// function arm of `bodies` (`check_fn_body`). The rest of `check_program`
+// (initialisers, the type arm of `bodies`, `sendable`, `requirements`,
+// `entries`, cycles) comes in V10.4.6 (D117).
+
+// `self` inside a type: the type with its own generic parameters.
+fn self_type(env: Env, owner: Int) -> Int {
+    var generics: [Int] = []
+    if let info = env.ty_info(owner) {
+        generics = info.generics
+    }
+    var args: [Int] = []
+    for g in generics {
+        args.leggTil(env.types.intern(.param(g)))
+    }
+    // The library declarations behind built-in types stand for those types.
+    let name = env.name_of(owner)
+    if let known = env.known.get(name) {
+        if known == owner {
+            var p = 0
+            while p < PRIM_COUNT {
+                if prim_name(p) == name {
+                    return prim_ty(p)
+                }
+                p += 1
+            }
+            if name == "Array" && args.antall == 1 {
+                return env.types.array(args[0])
+            }
+            if name == "Optional" && args.antall == 1 {
+                return env.types.optional(args[0])
+            }
+            if name == "Dictionary" && args.antall == 2 {
+                return env.types.intern(.dict(args[0], args[1]))
+            }
+        }
+    }
+    env.types.intern(.named(owner, args))
+}
+
+// The body of function `id`: one arm of Rust's `bodies`, which visits the
+// declarations in id order.
+fn check_fn_body(env: Env, table: SpanInts, id: Int) {
+    guard let f = env.fn_info(id) else {
+        return
+    }
+    if f.builtin {
+        return
+    }
+    guard let block = f.body else {
+        return
+    }
+    env.file = f.file
+    var owner_kind = -1
+    var generic_scope: [Int] = []
+    var self_ty: Int? = nil
+    if let o = f.owner {
+        if let info = env.ty_info(o) {
+            owner_kind = info.kind
+            generic_scope = info.generics
+        }
+        if let r = f.receiver {
+            self_ty = r
+        } else if !f.is_static {
+            self_ty = self_type(env, o)
+        }
+    }
+    for g in f.generics {
+        generic_scope.leggTil(g)
+    }
+    let service = owner_kind == KIND_SERVICE
+    let reference = owner_kind == KIND_CLASS || owner_kind == KIND_APP || owner_kind == KIND_SERVICE
+    let ctx = BodyCtx(ret: f.ret, is_async: f.is_async || f.message, can_block: f.blocks || service, can_throw: f.throwing, in_view: false, self_ty: self_ty, self_mut: f.mutating || reference, loops: 0, closure_blocks: nil, in_defer: false)
+    if f.message {
+        // `sendable` (V10.4.6).
+        env.error(f.span, "E9999", ["not ported yet: sendable"])
+    }
+    let body = new_body(env, table, ctx)
+    body.generic_scope = generic_scope
+    for p in f.params {
+        body.bind(p.name, p.ty, false)
+        body.report_duplicate(f.span)
+        if let d = p.default {
+            // A default is evaluated where the call is made, so it may not
+            // block, wait, throw or use `self`.
+            let saved = body.ctx
+            body.ctx = plain_ctx(TY_VOID)
+            let t = body.expr(d, p.ty)
+            body.expect(t, p.ty, body.span_of(d.node))
+            body.ctx = saved
+        }
+    }
+    let found = body.block(block, f.ret)
+    let ret = body.resolve(f.ret)
+    let value = body.resolve(found)
+    if ret != TY_VOID && value != TY_NEVER {
+        let block_span = body.span_of(block.node)
+        if value == TY_VOID {
+            let shown = body.show(ret)
+            body.error(block_span, "E1017", [f.name, shown])
+        } else {
+            // Report at the value itself, not the whole body.
+            var at = block_span
+            let stmts = body.block_of(block).stmts
+            if stmts.antall > 0 {
+                match stmts[stmts.antall - 1] {
+                    .exprStmt(e) => {
+                        at = body.span_of(e.node)
+                    }
+                    _ => {}
+                }
+            }
+            let _ = body.expect(value, ret, at)
+        }
+    }
+    body.finish()
+}

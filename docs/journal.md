@@ -1866,3 +1866,39 @@ timeout 2400 just parser-slow  8916.43s user 22.55s system 822% cpu 18:06.96 tot
 slow exit 0
 ```
 `just parser-slow` er grønn med `env.varde` i parserkorpuset. **V10.4.3 er ferdig.** Neste er V10.4.4: funksjonskropper og typeslutning.
+
+## V10.4.4 – Kropper og unifisering (7. desember 2026)
+**Hva:** `compiler/body.varde` er hele `body.rs`:
+- skop og lokale navn;
+- typeslutning: `fresh`, `resolve`, `occurs`, `unify`, `solve`, `fits`, `expect` og `conforms`;
+- `record`, `resolution` og `finish`;
+- blokker, alle setninger, tilordning og `check_mutable`.
+
+**Testvalget (D117):** setningene sjekker uttrykk, og uttrykkene er 4.5. Derfor er den første delen av `expr.rs` portet nå, med de endelige funksjonene (`compiler/expr.varde`): literaler, navn, `self`, parenteser, tupler, lister, ordbøker, unære og binære operatorer, indeks, `!`, `if`, betingelser og alle mønstre. Kall, medlemmer, `.navn`, `as`, `is`, `match`, `do` og closures gir den interne feilen E9999 til de portes (`docs/STUBS.md`). `compiler/check.varde` har `self_type` og funksjonsdelen av `bodies` (`check_fn_body`).
+
+**Hvordan Varde skiller seg fra Rust** (bare der Varde krever det):
+- Skopene er tre flate lister med starten på hvert skop, i samme rekkefølge som Rust.
+- Ukjente typer som ikke er løst, står som -1.
+- `Ctx` heter `BodyCtx`, fordi parseren alt har en `Ctx`.
+- Metodene i `expr.varde` ligger i `extend Body`, slik Rust har `impl Body` i to filer.
+
+**Testen** `varde_bodies_match_rust_sample`:
+- 400 genererte programmer (fast frø) med struct, klasse, enum, feiltype, generiske funksjoner, metoder og frie funksjoner. Kroppene bruker alle setningsformene og bare uttrykkene som er portet, og mange har feil med vilje.
+- 12 håndskrevne kilder for meldinger som tilfeldige programmer sjelden når.
+- Varde kjører `declare_program` og `check_fn_body` for hver funksjon i brukerfila. Rust kjører hele `check_program`. Dumpene må være like tegn for tegn.
+- Testen krever at Rust gir alle 56 kodene denne delen kan gi, så dekningen ikke kan forsvinne uten at testen feiler.
+
+**Bevisste feil** (13):
+- Fanget med en gang (10): `Optional` passer ikke i `Optional`, byttede konverteringsforslag, avslutning (`Never`) oversett, skop ikke lukket, dobbeltnavn sjekket i alle skop, `self`-endring snudd, grensen for negative tall, smart cast fjernet, `finish` lar ukjente typer stå, løkke over tekst gir `String`.
+- Først ikke fanget (3): occurs-sjekken fjernet (begge sider) og at valgfrie verdier er `Tekstbar`. Ingen program laget en type som inneholder seg selv, eller spurte om en valgfri verdi er tekst. Kildene `occurs` og `protocols` og typen `Tekstbar` i generatoren dekker det nå, og alle tre fanges. Uten occurs-sjekken blir typen uendelig, og Varde-kjøringen stopper.
+
+```text
+412 sources (0 generated programs did not parse, 10 stopped at 50 errors): bodies equal to Rust; 11383 errors with 58 codes, 27106 expression and pattern types
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 38.10s
+timeout 1800 just check  690.80s user 6.11s system 454% cpu 2:33.32 total
+```
+```text
+timeout 2400 just parser-slow  7925.92s user 16.71s system 817% cpu 16:11.23 total
+slow exit 0
+```
+`just parser-slow` er grønn med `body.varde`, `expr.varde` og `check.varde` i parserkorpuset. **V10.4.4 er ferdig.** Neste er V10.4.5: resten av uttrykkene. Før den starter, må det avgjøres om delene av `check_program` fra 4.6 flyttes fram (se `docs/STATE.md`).

@@ -1,0 +1,1081 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.4: function bodies, ported from Rust's
+// `crates/varde-types/src/body.rs` function by function (D112): local
+// names and scopes, blocks and statements, assignment, and the inference
+// that solves unknowns by unification (`occurs`, `unify`, `solve`, `fits`,
+// `expect`, `conforms`). Expressions are in `expr.varde`.
+//
+// Checking is bidirectional: `expr` gets the type the context expects (if
+// any) and returns the type it found. Unknowns (`Ty.variable`) are solved by
+// unification, which is how closure parameters and generic arguments are
+// inferred (docs/spec.md §4).
+//
+// Differences that Varde needs, and nothing else:
+// - Rust's `scopes: Vec<Vec<(String, Local)>>` is three flat lists with the
+//   start of each scope in `scope_starts`. The order of the entries is the
+//   same, so `lookup` and `local_names` see what Rust sees.
+// - `vars: Vec<Option<TyId>>` is a list of ids with -1 for "unsolved".
+// - Rust's `Ctx` is `BodyCtx` (the parser already has a `Ctx`).
+// - Rust's closures for `scoped` are a `push_scope`/`pop_scope` pair.
+
+// What the code being checked may do (Rust's `Ctx`).
+struct BodyCtx {
+    var ret: Int
+    var is_async: Bool
+    // Blocking calls are allowed (a `blocking fn`, or service code).
+    var can_block: Bool
+    // Errors may escape (a `throws` function, or a `do` that catches all).
+    var can_throw: Bool
+    // Inside a `vis` block or a view builder: only views, no assignments.
+    var in_view: Bool
+    // The type `self` has, if any.
+    var self_ty: Int?
+    // `self` may be changed (a `mut fn`, a class, app or service method).
+    var self_mut: Bool
+    var loops: Int
+    // Set while checking a closure with no expected blocking colour: a
+    // blocking call then makes the closure blocking instead of an error.
+    var closure_blocks: Bool?
+    // Inside a `defer` block, which may not leave the scope it runs in.
+    var in_defer: Bool
+}
+
+// Rust's `Ctx::plain`.
+fn plain_ctx(ret: Int) -> BodyCtx {
+    BodyCtx(ret: ret, is_async: false, can_block: false, can_throw: false, in_view: false, self_ty: nil, self_mut: false, loops: 0, closure_blocks: nil, in_defer: false)
+}
+
+// A key of the expression-type table and of the resolutions:
+// `(file, start, end)`.
+struct SpanKey {
+    var file: Int
+    var start: Int
+    var end: Int
+}
+
+// Generic bounds to check once a call's arguments are known.
+struct PendingBounds {
+    var generics: [Int]
+    var subst: Subst
+}
+
+class Body {
+    var env: Env
+    // Rust's `ExprTypes`: the type of every checked expression and pattern.
+    var table: SpanInts
+    // The local names, oldest first, with their types and whether they
+    // may change; `scope_starts` holds where each open scope begins.
+    var scope_names: [String] = []
+    var scope_tys: [Int] = []
+    var scope_muts: [Bool] = []
+    var scope_starts: [Int] = [0]
+    var ctx: BodyCtx
+    // The solution of each type variable; -1 is unsolved.
+    var vars: [Int] = []
+    // The next call is the operand of `await` / inside `try`.
+    var awaited: Bool = false
+    var tries: Int = 0
+    // Generic parameters visible here (of the function and its type).
+    var generic_scope: [Int] = []
+    // Something inside the current `try` can throw.
+    var threw: Bool = false
+    // A name the last `bind` declared twice, reported by the caller that
+    // knows where it is written.
+    var pending_duplicate: String? = nil
+    // The operand of a unary minus is being checked (for literal ranges).
+    var negating: Bool = false
+    var pending_bounds: [PendingBounds] = []
+    // Expressions recorded by this body, resolved when it is finished.
+    var recorded: [SpanKey] = []
+    var resolved_keys: [SpanKey] = []
+
+    // ---- the AST of the current file
+
+    fn span_of(node: Int) -> Span {
+        self.env.node_span(node)
+    }
+
+    fn expr_kind(e: ExprId) -> ExprKind {
+        match self.env.asts[self.env.file].nodes[e.node].kind {
+            .exprNode(kind) => kind,
+            _ => ExprKind.errorExpr,
+        }
+    }
+
+    fn block_of(b: BlockId) -> Block {
+        match self.env.asts[self.env.file].nodes[b.node].kind {
+            .blockNode(block) => block,
+            _ => {
+                let none: [Stmt] = []
+                Block(stmts: none)
+            }
+        }
+    }
+
+    fn pat_kind(p: PatId) -> PatternKind {
+        match self.env.asts[self.env.file].nodes[p.node].kind {
+            .patNode(kind) => kind,
+            _ => PatternKind.wildcardPat,
+        }
+    }
+
+    // ---- errors
+
+    fn error(span: Span, code: String, args: [String]) {
+        self.env.error(span, code, args)
+    }
+
+    fn show(ty: Int) -> String {
+        let r = self.resolve(ty)
+        self.env.show(r)
+    }
+
+    // A part of the checker that is ported in a later step of V10.4
+    // (D117, docs/STUBS.md). It can never match Rust, so a test that
+    // reaches it fails.
+    fn not_ported(span: Span, what: String) {
+        self.error(span, "E9999", ["not ported yet: \(what)"])
+    }
+
+    // ---- scopes
+
+    // Declares a name. Declaring it twice in the same block is an error
+    // (a new block, a closure or a `match` arm may reuse it).
+    fn bind(name: String, ty: Int, mutable: Bool) {
+        if name == "_" {
+            return
+        }
+        if self.scope_starts.antall > 0 {
+            var i = self.scope_starts[self.scope_starts.antall - 1]
+            while i < self.scope_names.antall {
+                if self.scope_names[i] == name {
+                    self.pending_duplicate = name
+                    break
+                }
+                i += 1
+            }
+        }
+        self.bind_again(name, ty, mutable)
+    }
+
+    fn report_duplicate(span: Span) {
+        if let name = self.pending_duplicate {
+            self.pending_duplicate = nil
+            self.error(span, "E1117", [name])
+        }
+    }
+
+    // Declares a name that may already exist in this block: the narrowed
+    // type of `x` after `x != nil`.
+    fn bind_again(name: String, ty: Int, mutable: Bool) {
+        if self.scope_starts.antall > 0 {
+            self.scope_names.leggTil(name)
+            self.scope_tys.leggTil(ty)
+            self.scope_muts.leggTil(mutable)
+        }
+    }
+
+    // The position of the newest local called `name`, or -1.
+    fn lookup(name: String) -> Int {
+        var i = self.scope_names.antall - 1
+        while i >= 0 {
+            if self.scope_names[i] == name {
+                return i
+            }
+            i -= 1
+        }
+        -1
+    }
+
+    fn lookup_local(name: String) -> Int? {
+        let i = self.lookup(name)
+        if i < 0 {
+            return nil
+        }
+        self.scope_tys[i]
+    }
+
+    fn local_names() -> [String] {
+        self.scope_names
+    }
+
+    fn push_scope() {
+        self.scope_starts.leggTil(self.scope_names.antall)
+    }
+
+    fn pop_scope() {
+        if let start = self.scope_starts.fjernSiste() {
+            while self.scope_names.antall > start {
+                self.scope_names.fjernSiste()
+                self.scope_tys.fjernSiste()
+                self.scope_muts.fjernSiste()
+            }
+        }
+    }
+
+    // Replaces every recorded expression type, and every type in a
+    // recorded resolution, by its final solution.
+    fn finish() {
+        let keys = self.resolved_keys
+        self.resolved_keys = []
+        for key in keys {
+            if let slot = self.env.resolved_index.get(key.file, key.start, key.end) {
+                var res = self.env.resolved[slot]
+                match res {
+                    .fnRes(id, params, types) => {
+                        var solved: [Int] = []
+                        for t in types {
+                            solved.leggTil(self.resolve(t))
+                        }
+                        res = .fnRes(id: id, params: params, types: solved)
+                    }
+                    .constructRes(t) => {
+                        res = .constructRes(ty: self.resolve(t))
+                    }
+                    .caseRes(t, index) => {
+                        res = .caseRes(ty: self.resolve(t), index: index)
+                    }
+                    .convertRes(t) => {
+                        res = .convertRes(ty: self.resolve(t))
+                    }
+                    _ => {}
+                }
+                self.env.resolved[slot] = res
+            }
+        }
+        let recorded = self.recorded
+        self.recorded = []
+        for key in recorded {
+            if let t = self.table.get(key.file, key.start, key.end) {
+                let r = self.resolve(t)
+                self.table.insert(key.file, key.start, key.end, r)
+            }
+        }
+    }
+
+    fn resolution(span: Span, res: Res) {
+        let file = self.env.file
+        let slot = self.env.resolved_index.slot(file, span.start, span.end)
+        if slot == self.env.resolved.antall {
+            self.env.resolved.leggTil(res)
+        } else {
+            self.env.resolved[slot] = res
+        }
+        self.resolved_keys.leggTil(SpanKey(file: file, start: span.start, end: span.end))
+    }
+
+    fn record(key: SpanKey, ty: Int) {
+        self.table.insert(key.file, key.start, key.end, ty)
+        self.recorded.leggTil(key)
+    }
+
+    // ---- inference
+
+    fn fresh() -> Int {
+        self.vars.leggTil(-1)
+        self.env.types.intern(.variable(self.vars.antall - 1))
+    }
+
+    // `ty` with every solved variable replaced by its solution.
+    fn resolve(ty: Int) -> Int {
+        match self.env.types.get(ty) {
+            .variable(v) => {
+                let s = self.vars[v]
+                if s >= 0 {
+                    return self.resolve(s)
+                }
+                ty
+            }
+            .tuple(items) => {
+                var out: [Int] = []
+                for t in items {
+                    out.leggTil(self.resolve(t))
+                }
+                self.env.types.intern(.tuple(out))
+            }
+            .optional(t) => {
+                let r = self.resolve(t)
+                self.env.types.optional(r)
+            }
+            .array(t) => {
+                let r = self.resolve(t)
+                self.env.types.array(r)
+            }
+            .dict(k, v) => {
+                let rk = self.resolve(k)
+                let rv = self.resolve(v)
+                self.env.types.intern(.dict(rk, rv))
+            }
+            .func(f) => {
+                var params: [Int] = []
+                for t in f.params {
+                    params.leggTil(self.resolve(t))
+                }
+                let ret = self.resolve(f.ret)
+                self.env.types.func(FnTy(params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+            }
+            .named(d, args) => {
+                var out: [Int] = []
+                for t in args {
+                    out.leggTil(self.resolve(t))
+                }
+                self.env.types.intern(.named(d, out))
+            }
+            .meta(t) => {
+                let r = self.resolve(t)
+                self.env.types.intern(.meta(r))
+            }
+            _ => ty,
+        }
+    }
+
+    fn occurs(v: Int, ty: Int) -> Bool {
+        let t = self.resolve(ty)
+        match self.env.types.get(t) {
+            .variable(w) => v == w,
+            .tuple(items) => {
+                for x in items {
+                    if self.occurs(v, x) {
+                        return true
+                    }
+                }
+                false
+            }
+            .optional(x) => self.occurs(v, x),
+            .array(x) => self.occurs(v, x),
+            .meta(x) => self.occurs(v, x),
+            .dict(k, w) => self.occurs(v, k) || self.occurs(v, w),
+            .func(f) => {
+                for x in f.params {
+                    if self.occurs(v, x) {
+                        return true
+                    }
+                }
+                self.occurs(v, f.ret)
+            }
+            .named(_, args) => {
+                for x in args {
+                    if self.occurs(v, x) {
+                        return true
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // Whether `ty` is an unknown (`Ty.variable`).
+    fn is_var(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .variable(_) => true,
+            _ => false,
+        }
+    }
+
+    // Unifies the items of two lists of the same length, left to right,
+    // stopping at the first that does not unify (Rust's `zip(..).all(..)`).
+    fn unify_all(xs: [Int], ys: [Int]) -> Bool {
+        var i = 0
+        while i < xs.antall {
+            if !self.unify(xs[i], ys[i]) {
+                return false
+            }
+            i += 1
+        }
+        true
+    }
+
+    // Makes two types equal by solving variables. No conversions.
+    fn unify(a: Int, b: Int) -> Bool {
+        let ra = self.resolve(a)
+        let rb = self.resolve(b)
+        if ra == rb {
+            return true
+        }
+        let ta = self.env.types.get(ra)
+        let tb = self.env.types.get(rb)
+        if ra == TY_ERROR || rb == TY_ERROR {
+            return true
+        }
+        match ta {
+            .variable(v) => {
+                return !self.occurs(v, rb) && self.solve(v, rb)
+            }
+            _ => {}
+        }
+        match tb {
+            .variable(v) => {
+                return !self.occurs(v, ra) && self.solve(v, ra)
+            }
+            _ => {}
+        }
+        match ta {
+            .tuple(x) => {
+                match tb {
+                    .tuple(y) => x.antall == y.antall && self.unify_all(x, y),
+                    _ => false,
+                }
+            }
+            .optional(x) => {
+                match tb {
+                    .optional(y) => self.unify(x, y),
+                    _ => false,
+                }
+            }
+            .array(x) => {
+                match tb {
+                    .array(y) => self.unify(x, y),
+                    _ => false,
+                }
+            }
+            .meta(x) => {
+                match tb {
+                    .meta(y) => self.unify(x, y),
+                    _ => false,
+                }
+            }
+            .dict(k1, v1) => {
+                match tb {
+                    .dict(k2, v2) => self.unify(k1, k2) && self.unify(v1, v2),
+                    _ => false,
+                }
+            }
+            .func(f) => {
+                match tb {
+                    .func(g) => f.params.antall == g.params.antall && f.is_async == g.is_async && f.blocks == g.blocks && f.throwing == g.throwing && self.unify_all(f.params, g.params) && self.unify(f.ret, g.ret),
+                    _ => false,
+                }
+            }
+            .named(d, x) => {
+                match tb {
+                    .named(e, y) => d == e && x.antall == y.antall && self.unify_all(x, y),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn solve(v: Int, ty: Int) -> Bool {
+        self.vars[v] = ty
+        true
+    }
+
+    // Whether a value of type `actual` may be used where `expected` is
+    // wanted. Besides equality: `Never` fits anything, `T` fits `T?`, a
+    // type fits a protocol it conforms to, and a non-blocking, non-async,
+    // non-throwing function fits a function type that allows more.
+    fn fits(actual: Int, expected: Int) -> Bool {
+        let a = self.resolve(actual)
+        let e = self.resolve(expected)
+        if a == e || a == TY_NEVER || a == TY_ERROR || e == TY_ERROR {
+            return true
+        }
+        let ta = self.env.types.get(a)
+        let te = self.env.types.get(e)
+        if self.is_var(a) || self.is_var(e) {
+            return self.unify(a, e)
+        }
+        // A type name passed to `comptime` code (§13).
+        match ta {
+            .meta(_) => {
+                match te {
+                    .named(d, _) => {
+                        if let k = self.env.known.get("Type") {
+                            if k == d {
+                                return true
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        match ta {
+            .optional(x) => {
+                match te {
+                    .optional(y) => {
+                        return self.fits(x, y)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        match te {
+            .optional(y) => {
+                return self.fits(a, y)
+            }
+            _ => {}
+        }
+        match ta {
+            .func(f) => {
+                match te {
+                    .func(g) => {
+                        return f.params.antall == g.params.antall && (!f.is_async || g.is_async) && (!f.blocks || g.blocks) && (!f.throwing || g.throwing) && self.unify_all(f.params, g.params) && self.fits(f.ret, g.ret)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        match te {
+            .named(p, args) => {
+                if args.antall == 0 && self.is_protocol(p) {
+                    return self.conforms(a, p) || self.unify(a, e)
+                }
+            }
+            _ => {}
+        }
+        match ta {
+            .tuple(x) => {
+                match te {
+                    .tuple(y) => {
+                        if x.antall != y.antall {
+                            return false
+                        }
+                        var i = 0
+                        while i < x.antall {
+                            if !self.fits(x[i], y[i]) {
+                                return false
+                            }
+                            i += 1
+                        }
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+            // `[Int]` is not `[Int?]` or `[Form]`: a list is stored as it
+            // is. A list literal is checked element by element instead.
+            .array(x) => {
+                match te {
+                    .array(y) => {
+                        return self.unify(x, y)
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        self.unify(a, e)
+    }
+
+    // `fits`, or an error saying what was found and what was wanted.
+    fn expect(actual: Int, expected: Int, span: Span) -> Int {
+        if !self.fits(actual, expected) {
+            let a = self.show(actual)
+            let e = self.show(expected)
+            var fix: Suggestion? = nil
+            if let hint = self.conversion_hint(actual, expected) {
+                fix = Suggestion(start: span.end, end: span.end, replacement: hint)
+            }
+            self.env.error_with(TypeError(code: "E1000", start: span.start, end: span.end, args: [e, a], suggestion: fix))
+            return TY_ERROR
+        }
+        expected
+    }
+
+    fn conversion_hint(actual: Int, expected: Int) -> String? {
+        let a = self.resolve(actual)
+        let e = self.resolve(expected)
+        match self.env.types.get(a) {
+            .optional(x) => {
+                if x == e {
+                    return "!"
+                }
+            }
+            .prim(p) => {
+                match self.env.types.get(e) {
+                    .prim(q) => {
+                        if prim_is_number(p) && prim_is_number(q) {
+                            if q == PRIM_FLOAT {
+                                return ".somFloat()"
+                            }
+                            if q == PRIM_INT {
+                                return ".somInt()"
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    fn is_protocol(d: Int) -> Bool {
+        if let info = self.env.ty_info(d) {
+            return info.kind == KIND_PROTOCOL
+        }
+        false
+    }
+
+    // Whether `ty` conforms to protocol `p`, directly, through an
+    // extension, through a protocol it conforms to, or through the bounds
+    // of a generic parameter.
+    fn conforms(ty: Int, p: Int) -> Bool {
+        let t = self.resolve(ty)
+        if t == TY_ERROR {
+            return true
+        }
+        var direct: [Int] = []
+        match self.env.types.get(t) {
+            .param(g) => {
+                match self.env.decls[g] {
+                    .genericDecl(info) => {
+                        direct = info.bounds
+                    }
+                    _ => {}
+                }
+            }
+            .tuple(_) => {}
+            .func(_) => {}
+            .variable(_) => {}
+            .void => {}
+            .never => {}
+            .meta(_) => {}
+            .error => {}
+            _ => {
+                if let r = self.env.decl_of(t) {
+                    if r.decl == p {
+                        return true
+                    }
+                    if let info = self.env.ty_info(r.decl) {
+                        // Components are views by definition.
+                        if info.kind == KIND_COMPONENT {
+                            if let v = self.env.known.get("Visning") {
+                                if v == p {
+                                    return true
+                                }
+                            }
+                        }
+                        direct = info.conforms
+                    }
+                }
+            }
+        }
+        // Optionals, arrays and dictionaries of text are text.
+        if let text = self.env.known.get("Tekstbar") {
+            if text == p {
+                match self.env.types.get(t) {
+                    .optional(x) => {
+                        return self.conforms(x, p)
+                    }
+                    .array(x) => {
+                        return self.conforms(x, p)
+                    }
+                    .tuple(items) => {
+                        for x in items {
+                            if !self.conforms(x, p) {
+                                return false
+                            }
+                        }
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for c in direct {
+            match self.env.types.get(c) {
+                .named(d, _) => {
+                    if d == p {
+                        return true
+                    }
+                    if self.protocol_extends(d, p) {
+                        return true
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    // Iterative with a visited list: protocol cycles are reported as
+    // errors, but must not hang the checker first.
+    fn protocol_extends(q: Int, p: Int) -> Bool {
+        var stack = [q]
+        var seen: [Int] = []
+        while stack.antall > 0 {
+            let d = stack.fjernSiste()!
+            var done = false
+            for s in seen {
+                if s == d {
+                    done = true
+                }
+            }
+            if !done {
+                seen.leggTil(d)
+                if let info = self.env.ty_info(d) {
+                    for c in info.conforms {
+                        match self.env.types.get(c) {
+                            .named(e, _) => {
+                                if e == p {
+                                    return true
+                                }
+                                stack.leggTil(e)
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    // ---- blocks and statements
+
+    // Checks a block and returns its value: the last statement, if it is
+    // an expression, otherwise `()`.
+    fn block(b: BlockId, expected: Int?) -> Int {
+        self.push_scope()
+        let t = self.block_inner(b, expected)
+        self.pop_scope()
+        t
+    }
+
+    fn block_inner(b: BlockId, expected: Int?) -> Int {
+        let stmts = self.block_of(b).stmts
+        var value = TY_VOID
+        var diverged = false
+        var last = stmts.antall - 1
+        if last < 0 {
+            last = 0
+        }
+        var i = 0
+        while i < stmts.antall {
+            let s = stmts[i]
+            let is_last = i == last
+            var expr_stmt: ExprId? = nil
+            match s {
+                .exprStmt(e) => {
+                    expr_stmt = e
+                }
+                _ => {}
+            }
+            var ty = TY_VOID
+            if is_last && expr_stmt != nil && !self.ctx.in_view {
+                ty = self.expr(expr_stmt!, expected)
+            } else {
+                ty = self.stmt(s)
+            }
+            if ty == TY_NEVER {
+                diverged = true
+            }
+            if is_last && expr_stmt != nil && !self.ctx.in_view {
+                value = ty
+            } else {
+                value = TY_VOID
+            }
+            i += 1
+        }
+        if diverged && value == TY_VOID {
+            TY_NEVER
+        } else {
+            value
+        }
+    }
+
+    // Returns `Never` for statements that never finish.
+    fn stmt(s: Stmt) -> Int {
+        match s {
+            .letStmt(mutable, pattern, ty, init) => {
+                var declared: Int? = nil
+                if let t = ty {
+                    declared = self.env.resolve_type(t, self.generic_scope)
+                }
+                let pattern_span = self.span_of(pattern.node)
+                var value = TY_ERROR
+                if let e = init {
+                    if let d = declared {
+                        let t = self.expr(e, d)
+                        value = self.expect(t, d, self.span_of(e.node))
+                    } else {
+                        value = self.expr(e, nil)
+                    }
+                } else if let d = declared {
+                    value = d
+                } else {
+                    self.error(pattern_span, "E1001", [])
+                    value = TY_ERROR
+                }
+                value = self.resolve(value)
+                if value == TY_VOID && init != nil {
+                    self.error(pattern_span, "E1002", [])
+                }
+                // `let a = []` or `let a = nil`: nothing says what it holds.
+                if self.env.types.has_vars(value) {
+                    self.error(pattern_span, "E1115", [])
+                }
+                self.pattern(pattern, value, mutable, false)
+                TY_VOID
+            }
+            .returnStmt(value, span) => {
+                if self.ctx.in_defer {
+                    self.error(span, "E1127", [])
+                }
+                let ret = self.ctx.ret
+                if let e = value {
+                    let t = self.expr(e, ret)
+                    let _ = self.expect(t, ret, self.span_of(e.node))
+                } else {
+                    if !self.fits(TY_VOID, ret) {
+                        let r = self.show(ret)
+                        self.error(span, "E1003", [r])
+                    }
+                }
+                TY_NEVER
+            }
+            .breakStmt(span) => self.leave_loop(span),
+            .continueStmt(span) => self.leave_loop(span),
+            .throwStmt(e) => {
+                let t = self.expr(e, nil)
+                let span = self.span_of(e.node)
+                self.require_error_type(t, span)
+                if !self.ctx.can_throw {
+                    self.error(span, "E1005", [])
+                }
+                TY_NEVER
+            }
+            .whileStmt(conds, body) => {
+                self.push_scope()
+                self.conds(conds)
+                self.ctx.loops += 1
+                self.block(body, nil)
+                self.ctx.loops -= 1
+                self.pop_scope()
+                TY_VOID
+            }
+            .forStmt(pattern, seq, body) => {
+                let s = self.expr(seq, nil)
+                let element = self.element_type(s, self.span_of(seq.node))
+                self.push_scope()
+                self.pattern(pattern, element, false, false)
+                self.ctx.loops += 1
+                self.block(body, nil)
+                self.ctx.loops -= 1
+                self.pop_scope()
+                TY_VOID
+            }
+            .guardStmt(conds, body) => {
+                // The bindings of a guard stay in scope after it: they go
+                // into the current scope, and the 'else' must leave it.
+                self.conds(conds)
+                let t = self.block(body, nil)
+                if t != TY_NEVER {
+                    self.error(self.span_of(body.node), "E1006", [])
+                }
+                TY_VOID
+            }
+            .deferStmt(body) => {
+                // It runs while the scope is being left: it cannot leave
+                // it again, nor throw out of it.
+                let saved_defer = self.ctx.in_defer
+                let saved_loops = self.ctx.loops
+                let saved_throw = self.ctx.can_throw
+                self.ctx.in_defer = true
+                self.ctx.loops = 0
+                self.ctx.can_throw = false
+                self.block(body, nil)
+                self.ctx.in_defer = saved_defer
+                self.ctx.loops = saved_loops
+                self.ctx.can_throw = saved_throw
+                TY_VOID
+            }
+            .assignStmt(target, op, value) => {
+                self.assign(target, op, value)
+                TY_VOID
+            }
+            .exprStmt(e) => {
+                let t = self.expr(e, nil)
+                if self.ctx.in_view {
+                    self.view_child(t, self.span_of(e.node))
+                }
+                t
+            }
+        }
+    }
+
+    // `break` and `continue` (one arm in Rust).
+    fn leave_loop(span: Span) -> Int {
+        if self.ctx.loops == 0 {
+            if self.ctx.in_defer {
+                self.error(span, "E1128", [])
+            } else {
+                self.error(span, "E1004", [])
+            }
+        }
+        TY_NEVER
+    }
+
+    fn view_child(t: Int, span: Span) {
+        let r = self.resolve(t)
+        if r == TY_VOID || r == TY_NEVER || r == TY_ERROR {
+            return
+        }
+        if let visning = self.env.known.get("Visning") {
+            if !self.conforms(r, visning) {
+                let shown = self.show(r)
+                self.error(span, "E1007", [shown])
+            }
+        }
+    }
+
+    fn require_error_type(t: Int, span: Span) {
+        if let e = self.env.known.get("Error") {
+            if !self.conforms(t, e) {
+                let shown = self.show(t)
+                self.error(span, "E1008", [shown])
+            }
+        }
+    }
+
+    fn element_type(seq: Int, span: Span) -> Int {
+        let s = self.resolve(seq)
+        match self.env.types.get(s) {
+            .error => {
+                return TY_ERROR
+            }
+            .array(e) => {
+                return e
+            }
+            .dict(k, v) => {
+                return self.env.types.tuple([k, v])
+            }
+            .prim(p) => {
+                if p == PRIM_STRING {
+                    return prim_ty(PRIM_CHAR)
+                }
+            }
+            .named(d, args) => {
+                if let range = self.env.known.get("Range") {
+                    if range == d {
+                        return args[0]
+                    }
+                }
+            }
+            _ => {}
+        }
+        let shown = self.show(s)
+        self.error(span, "E1009", [shown])
+        TY_ERROR
+    }
+
+    fn assign(target: ExprId, op: AssignOp, value: ExprId) {
+        let target_span = self.span_of(target.node)
+        let value_span = self.span_of(value.node)
+        if self.ctx.in_view {
+            self.error(target_span, "E1010", [])
+        }
+        let t = self.expr(target, nil)
+        self.check_mutable(target)
+        let v = self.expr(value, t)
+        match op {
+            .set => {
+                let _ = self.expect(v, t, value_span)
+            }
+            _ => {
+                var bin = BinOp.rem
+                match op {
+                    .add => {
+                        bin = BinOp.add
+                    }
+                    .sub => {
+                        bin = BinOp.sub
+                    }
+                    .mul => {
+                        bin = BinOp.mul
+                    }
+                    .div => {
+                        bin = BinOp.div
+                    }
+                    _ => {}
+                }
+                let r = self.arith(bin, t, v, value_span)
+                let _ = self.expect(r, t, value_span)
+            }
+        }
+    }
+
+    // Reports an assignment to something that cannot change.
+    fn check_mutable(target: ExprId) {
+        let span = self.span_of(target.node)
+        match self.expr_kind(target) {
+            .identExpr(name) => {
+                let i = self.lookup(name)
+                if i >= 0 {
+                    if !self.scope_muts[i] {
+                        self.error(span, "E1011", [name])
+                    }
+                } else if let found = self.self_member(name) {
+                    match found {
+                        .fieldFound(_, mutable) => {
+                            if !mutable {
+                                self.error(span, "E1012", [name])
+                            } else if !self.ctx.self_mut {
+                                self.error(span, "E1013", [name])
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            .member(base, name) => {
+                let bt = self.type_of(base)
+                let is_class = self.is_reference(bt)
+                var fixed = false
+                if let found = self.member(bt, name.name) {
+                    match found {
+                        .fieldFound(_, mutable) => {
+                            fixed = !mutable
+                        }
+                        _ => {}
+                    }
+                }
+                if fixed {
+                    self.error(name.span, "E1012", [name.name])
+                } else if !is_class {
+                    self.check_mutable(base)
+                }
+            }
+            .index(base, _) => self.check_mutable(base),
+            .selfRef => {
+                if !self.ctx.self_mut {
+                    self.error(span, "E1014", [])
+                }
+            }
+            .paren(inner) => self.check_mutable(inner),
+            _ => self.error(span, "E1015", []),
+        }
+    }
+
+    fn is_reference(t: Int) -> Bool {
+        let r = self.resolve(t)
+        if let d = self.env.decl_of(r) {
+            if let info = self.env.ty_info(d.decl) {
+                let k = info.kind
+                return k == KIND_CLASS || k == KIND_HANDLE || k == KIND_APP || k == KIND_SERVICE
+            }
+        }
+        false
+    }
+
+    fn type_of(e: ExprId) -> Int {
+        let span = self.span_of(e.node)
+        if let t = self.table.get(self.env.file, span.start, span.end) {
+            return t
+        }
+        TY_ERROR
+    }
+}
+
+// Rust's `Body::new`.
+fn new_body(env: Env, table: SpanInts, ctx: BodyCtx) -> Body {
+    Body(env: env, table: table, ctx: ctx)
+}
