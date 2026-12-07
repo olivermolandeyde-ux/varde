@@ -30,7 +30,9 @@
 //! without `_`, so a new field or variant in `varde_types` does not build
 //! here.
 
-use varde_syntax::{Block, Expr, Span};
+use varde_syntax::{Block, Diagnostic, Expr, Span};
+use varde_types::body::ExprTypes;
+use varde_types::env::STD;
 use varde_types::env::{
     CaseInfo, ConstInfo, Decl, Env, FieldInfo, FnInfo, Kind, ParamInfo, Res, TypeInfo,
 };
@@ -331,6 +333,19 @@ pub fn dump_checked(src: &str, checked: &Checked, with_std: bool) -> String {
         errors,
         std_errors,
     } = checked;
+    dump_parts(src, env, types, errors, std_errors, with_std)
+}
+
+/// The dump of an environment, its expression types and its two error
+/// lists.
+pub fn dump_parts(
+    src: &str,
+    env: &Env,
+    types: &ExprTypes,
+    errors: &[Diagnostic],
+    std_errors: &[Diagnostic],
+    with_std: bool,
+) -> String {
     let mut errs = Dumper::new();
     errs.errors(src, errors);
     let mut out = errs.out;
@@ -401,4 +416,67 @@ pub fn dump_check(src: &str, with_std: bool) -> Option<String> {
     }
     let checked = varde_types::check_program(&file);
     Some(dump_checked(src, &checked, with_std))
+}
+
+/// Rust's `KNOWN` list (private in `check.rs`), read from its source text.
+pub fn known_names() -> Vec<&'static str> {
+    let src = include_str!("../../../varde-types/src/check.rs");
+    let start = src.find("const KNOWN").expect("KNOWN");
+    let end = start + src[start..].find("];").expect("end of KNOWN");
+    src[start..end]
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .map(|s| &*Box::leak(s.to_string().into_boxed_str()))
+        .collect()
+}
+
+/// The first two phases of `check_program` through the public `Env`
+/// methods (plan §7, V10.4.3): declare and resolve the library, record the
+/// known names, declare and resolve the user's file. The errors are split
+/// and ordered as `check_program` does.
+pub fn env_phases(user: &varde_syntax::File) -> (Env<'_>, Vec<Diagnostic>, Vec<Diagnostic>) {
+    let mut env = Env::new();
+    let std_pending = env.declare(STD, varde_types::std_file());
+    for name in known_names() {
+        if let Some(&id) = env.globals.get(name) {
+            env.known.insert(name, id);
+        }
+    }
+    env.resolve(STD, std_pending);
+    let user_pending = env.declare(USER, user);
+    env.resolve(USER, user_pending);
+    let (mut errors, mut std_errors) = (Vec::new(), Vec::new());
+    for e in std::mem::take(&mut env.errors) {
+        if e.file == USER {
+            errors.push(e.diagnostic)
+        } else {
+            std_errors.push(e.diagnostic)
+        }
+    }
+    errors.sort_by_key(|d| d.span.start);
+    if errors.len() > 50 {
+        let at = errors[50].span;
+        errors.truncate(50);
+        errors.push(Diagnostic::new(at, "too many errors; stopping after 50"));
+    }
+    (env, errors, std_errors)
+}
+
+/// The dump after the declaration phases, or `None` if `src` does not
+/// parse. There are no expression types yet.
+pub fn dump_env_phases(src: &str, with_std: bool) -> Option<String> {
+    let (file, errors) = varde_syntax::parse_all(src);
+    if !errors.is_empty() {
+        return None;
+    }
+    let (env, errors, std_errors) = env_phases(&file);
+    Some(dump_parts(
+        src,
+        &env,
+        &ExprTypes::new(),
+        &errors,
+        &std_errors,
+        with_std,
+    ))
 }

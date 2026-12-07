@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.4.1: the canonical dump of the type checker's result (plan v10.4 §4,
 // D108, D116), as `crates/varde-cli/tests/support/type_dump.rs` writes it
-// for the Rust checker. This file has the error sections; the writers for
-// declarations, expression types and resolutions come with the tables
-// they read (V10.4.2-V10.4.3).
+// for the Rust checker: the error sections (V10.4.1) and the declarations,
+// names, expression types and resolutions (V10.4.3).
 
 // One error of the type checker: the code of the template the checker
 // used, the bytes `start..end` it points at, the parts that fill the
@@ -57,4 +56,282 @@ fn dump_type_errors(header: String, source: String, errors: [TypeError]) -> [Str
         lines.leggTil("ERR \(code) \(line):\(col) \(dump_span(Span(start: e.start, end: e.end))) args=[\(args)] sugg=\(sugg) en=\(dump_quote(english)) no=\(dump_quote(norwegian))")
     }
     lines
+}
+
+// ---- declarations, names and tables (V10.4.3)
+
+fn dump_flag(b: Bool) -> String {
+    if b {
+        "1"
+    } else {
+        "0"
+    }
+}
+
+// `#id` of a declaration.
+fn dump_id(d: Int) -> String {
+    "#\(d)"
+}
+
+fn dump_opt_id(d: Int?) -> String {
+    if let x = d {
+        dump_id(x)
+    } else {
+        "-"
+    }
+}
+
+// The full dump of an environment and its expression types: both error
+// sections, then `DECLS`, `GLOBALS`, `TYPES` and `RES`. Without the
+// library (`with_std` false) only the user's part is written, as in Rust.
+fn dump_env(env: Env, user_source: String, std_source: String, types: SpanInts, with_std: Bool) -> [String] {
+    let split = split_errors(env.errors)
+    var lines = dump_type_errors("ERRORS", user_source, split.user)
+    for l in dump_type_errors("STD_ERRORS", std_source, split.library) {
+        lines.leggTil(l)
+    }
+    let d = TypeDumper(env: env, with_std: with_std)
+    d.decls()
+    d.globals()
+    d.types(types)
+    d.resolutions()
+    for l in d.out {
+        lines.leggTil(l)
+    }
+    lines
+}
+
+class TypeDumper {
+    var env: Env
+    var with_std: Bool
+    var out: [String] = []
+
+    // A type with every declared name followed by its id (D116).
+    fn ty(t: Int) -> String {
+        self.env.types.show(t, self.env.names, true)
+    }
+
+    fn opt_ty(t: Int?) -> String {
+        if let x = t {
+            self.ty(x)
+        } else {
+            "-"
+        }
+    }
+
+    fn tys(list: [Int]) -> String {
+        var parts: [String] = []
+        for t in list {
+            parts.leggTil(self.ty(t))
+        }
+        "[" + parts.sammen(skille: ",") + "]"
+    }
+
+    // The span of a node in the AST of `file`.
+    fn span_in(file: Int, node: Int) -> String {
+        dump_span(self.env.asts[file].nodes[node].span)
+    }
+
+    fn opt_expr(file: Int, e: ExprId?) -> String {
+        if let x = e {
+            self.span_in(file, x.node)
+        } else {
+            "-"
+        }
+    }
+
+    // The first declaration made for the user's file.
+    fn first_user() -> Int {
+        var i = 0
+        while i < self.env.decls.antall {
+            if self.env.decl_file(i) == USER_FILE {
+                return i
+            }
+            i += 1
+        }
+        self.env.decls.antall
+    }
+
+    fn first() -> Int {
+        if self.with_std {
+            0
+        } else {
+            self.first_user()
+        }
+    }
+
+    fn decls() {
+        let first = self.first()
+        self.out.leggTil(dump_header("DECLS", self.env.decls.antall - first))
+        var i = first
+        while i < self.env.decls.antall {
+            match self.env.decls[i] {
+                .typeDecl(t) => self.type_info(i, t)
+                .fnDecl(f) => self.fn_info(i, f)
+                .constDecl(c) => self.const_info(i, c)
+                .genericDecl(g) => {
+                    self.out.leggTil("D \(dump_id(i)) generic \(dump_quote(g.name)) bounds=\(self.tys(g.bounds))")
+                }
+            }
+            i += 1
+        }
+    }
+
+    fn type_info(id: Int, t: TypeInfo) {
+        self.out.leggTil("D \(dump_id(id)) type \(kind_name(t.kind)) \(dump_quote(t.name)) file=\(t.file) \(dump_span(t.span))")
+        for g in t.generics {
+            self.out.leggTil("  generic \(dump_id(g))")
+        }
+        for f in t.fields {
+            self.out.leggTil("  field \(dump_quote(f.name)) \(self.ty(f.ty)) mut=\(dump_flag(f.mutable)) weak=\(dump_flag(f.is_weak)) state=\(dump_flag(f.state)) init=\(self.opt_expr(t.file, f.init)) \(dump_span(f.span))")
+        }
+        for c in t.cases {
+            var parts: [String] = []
+            for f in c.fields {
+                var label = "-"
+                if let l = f.label {
+                    label = dump_quote(l)
+                }
+                parts.leggTil(label + ":" + self.ty(f.ty))
+            }
+            self.out.leggTil("  case \(dump_quote(c.name)) [\(parts.sammen(skille: ","))]")
+        }
+        var i = 0
+        while i < t.members.len() {
+            self.out.leggTil("  member \(dump_quote(t.members.names[i])) \(dump_id(t.members.values[i]))")
+            i += 1
+        }
+        for c in t.conforms {
+            self.out.leggTil("  conforms \(self.ty(c))")
+        }
+        for u in t.uses {
+            self.out.leggTil("  uses \(dump_quote(u.name)) \(self.ty(u.ty)) \(dump_span(u.span))")
+        }
+        for v in t.views {
+            self.out.leggTil("  view \(self.span_in(v.file, v.block.node))")
+        }
+        var restart = "-"
+        if let r = t.restart {
+            restart = self.span_in(r.file, r.expr.node)
+        }
+        self.out.leggTil("  restart \(restart)")
+    }
+
+    fn fn_info(id: Int, f: FnInfo) {
+        self.out.leggTil("D \(dump_id(id)) fn \(dump_quote(f.name)) owner=\(dump_opt_id(f.owner)) file=\(f.file) \(dump_span(f.span))")
+        for g in f.generics {
+            self.out.leggTil("  generic \(dump_id(g))")
+        }
+        for p in f.params {
+            self.out.leggTil("  param \(dump_quote(p.name)) \(self.ty(p.ty)) default=\(self.opt_expr(f.file, p.default))")
+        }
+        var body = "-"
+        if let b = f.body {
+            body = self.span_in(f.file, b.node)
+        }
+        self.out.leggTil("  ret \(self.ty(f.ret)) async=\(dump_flag(f.is_async)) blocking=\(dump_flag(f.blocks)) throws=\(dump_flag(f.throwing)) mutating=\(dump_flag(f.mutating)) static=\(dump_flag(f.is_static)) comptime=\(dump_flag(f.is_comptime)) builtin=\(dump_flag(f.builtin)) message=\(dump_flag(f.message)) property=\(dump_flag(f.property)) receiver=\(self.opt_ty(f.receiver)) body=\(body)")
+    }
+
+    fn const_info(id: Int, c: ConstInfo) {
+        self.out.leggTil("D \(dump_id(id)) const \(dump_quote(c.name)) owner=\(dump_opt_id(c.owner)) ty=\(self.opt_ty(c.ty)) value=\(self.span_in(c.file, c.value.node)) file=\(c.file) \(dump_span(c.span))")
+    }
+
+    fn globals() {
+        let first = self.first()
+        var lines: [String] = []
+        var i = 0
+        while i < self.env.globals.len() {
+            if self.env.globals.values[i] >= first {
+                lines.leggTil("G \(dump_quote(self.env.globals.names[i])) \(dump_id(self.env.globals.values[i]))")
+            }
+            i += 1
+        }
+        for m in self.env.modules {
+            lines.leggTil("M \(dump_quote(m))")
+        }
+        for m in self.env.missing_modules {
+            lines.leggTil("MISSING \(dump_quote(m))")
+        }
+        if self.with_std {
+            i = 0
+            while i < self.env.known.len() {
+                lines.leggTil("K \(dump_quote(self.env.known.names[i])) \(dump_id(self.env.known.values[i]))")
+                i += 1
+            }
+        }
+        self.out.leggTil(dump_header("GLOBALS", lines.antall))
+        for l in lines {
+            self.out.leggTil(l)
+        }
+    }
+
+    fn shown_file(file: Int) -> Bool {
+        self.with_std || file == USER_FILE
+    }
+
+    fn types(table: SpanInts) {
+        var lines: [String] = []
+        var i = 0
+        while i < table.len() {
+            let f = table.index.files[i]
+            if self.shown_file(f) {
+                lines.leggTil("T \(f) @\(table.index.starts[i])..\(table.index.ends[i]) \(self.ty(table.value_at(i)))")
+            }
+            i += 1
+        }
+        self.out.leggTil(dump_header("TYPES", lines.antall))
+        for l in lines {
+            self.out.leggTil(l)
+        }
+    }
+
+    fn res(r: Res) -> String {
+        match r {
+            .fnRes(id, params, types) => {
+                // Sorted by parameter id, as the Rust dump writes them.
+                var order: [Int] = []
+                var k = 0
+                while k < params.antall {
+                    var at = order.antall
+                    while at > 0 && params[order[at - 1]] > params[k] {
+                        at -= 1
+                    }
+                    order.leggTil(k)
+                    var j = order.antall - 1
+                    while j > at {
+                        order[j] = order[j - 1]
+                        j -= 1
+                    }
+                    order[at] = k
+                    k += 1
+                }
+                var parts: [String] = []
+                for o in order {
+                    parts.leggTil(dump_id(params[o]) + "=" + self.ty(types[o]))
+                }
+                "fn \(dump_id(id)) [\(parts.sammen(skille: ","))]"
+            }
+            .constructRes(ty) => "construct \(self.ty(ty))",
+            .caseRes(ty, index) => "case \(self.ty(ty)) \(index)",
+            .convertRes(ty) => "convert \(self.ty(ty))",
+            .valueRes => "value",
+        }
+    }
+
+    fn resolutions() {
+        let idx = self.env.resolved_index
+        var lines: [String] = []
+        var i = 0
+        while i < idx.len() {
+            let f = idx.files[i]
+            if self.shown_file(f) {
+                lines.leggTil("R \(f) @\(idx.starts[i])..\(idx.ends[i]) \(self.res(self.env.resolved[idx.slots[i]]))")
+            }
+            i += 1
+        }
+        self.out.leggTil(dump_header("RES", lines.antall))
+        for l in lines {
+            self.out.leggTil(l)
+        }
+    }
 }

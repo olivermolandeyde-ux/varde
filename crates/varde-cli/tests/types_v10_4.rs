@@ -16,6 +16,7 @@ mod compare;
 mod corpus;
 #[path = "support/type_compare.rs"]
 mod type_compare;
+#[allow(dead_code)] // each test binary uses a subset of the type dumper.
 #[path = "support/type_dump.rs"]
 mod type_dump;
 

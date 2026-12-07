@@ -735,3 +735,194 @@ fn table_is_deterministic() {
         names.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.3: `compiler/env.varde` (declare and resolve) against the same
+// phases of Rust's `Env`.
+
+/// The sources the checker contract runs on (as in `types_v10_4.rs`):
+/// the checker's own cases, the examples, the run programs, the parser's
+/// valid files, the spec blocks and the app template.
+fn checker_sources() -> Vec<corpus::Source> {
+    let mut found = corpus::check_cases();
+    found.extend(
+        corpus::base()
+            .into_iter()
+            .filter(|s| s.group != "tests/parse/err" && s.group != "synthetic"),
+    );
+    found.extend(
+        corpus::extra()
+            .into_iter()
+            .filter(|s| s.group == "spec" || s.group == "templates/app"),
+    );
+    found
+}
+
+/// A driver that parses the library once with the Varde parser, then for
+/// each source parses it, runs `declare_program` and prints `dump_env`.
+/// The expected text is Rust's dump after the same phases.
+fn env_driver(cases: &[(String, String, bool)]) -> (String, String) {
+    let std = type_dump::std_source();
+    let mut main = format!(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\n",
+        source_literal(&std)
+    );
+    let mut expected = String::new();
+    let mut calls = String::new();
+    for (i, (name, src, with_std)) in cases.iter().enumerate() {
+        main.push_str(&format!(
+            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let src = {}\n    let parsed = parse_source(src)\n    let env = declare_program(std_ast, parsed.ast)\n    for l in dump_env(env, src, std_text(), SpanInts(), {with_std}) {{\n        print(l)\n    }}\n}}\n\n",
+            source_literal(src)
+        ));
+        calls.push_str(&format!("    case{i}(std.ast)\n"));
+        let dump = {
+            let src = src.clone();
+            let with_std = *with_std;
+            corpus::big_stack(move || type_dump::dump_env_phases(&src, with_std).unwrap())
+        };
+        expected.push_str(&format!("FILE {name}\n{dump}"));
+    }
+    main.push_str("fn main() {\n    let std = parse_source(std_text())\n");
+    main.push_str(&calls);
+    main.push_str("}\n");
+    (main, expected)
+}
+
+fn first_difference(what: &str, actual: &str, expected: &str) -> Option<String> {
+    if actual == expected {
+        return None;
+    }
+    let a: Vec<&str> = actual.lines().collect();
+    let e: Vec<&str> = expected.lines().collect();
+    let i = (0..a.len().max(e.len()))
+        .find(|&i| a.get(i) != e.get(i))
+        .unwrap_or(0);
+    let file = e[..i.min(e.len())]
+        .iter()
+        .rev()
+        .find(|l| l.starts_with("FILE "))
+        .unwrap_or(&"?");
+    Some(format!(
+        "{what}: {file}: first difference at line {}\n  Varde: {}\n  Rust:  {}",
+        i + 1,
+        a.get(i).unwrap_or(&"<missing>"),
+        e.get(i).unwrap_or(&"<missing>")
+    ))
+}
+
+/// Signatures that reach the error paths of the declaration phases no
+/// corpus file reaches: type-name suggestions (also a tie between two
+/// names at the same distance), module prefixes, wrong numbers of type
+/// arguments, library attributes in user code, members declared twice,
+/// weak fields and extensions.
+const ENV_SYNTHETIC: [(&str, &str); 12] = [
+    (
+        "suggest_type",
+        "struct Punkt {\n    var x: Int\n}\nfn f(p: Pnukt, s: Strin) -> Boool {\n    true\n}\n",
+    ),
+    (
+        "suggest_tie",
+        "struct Abcd {}\nstruct Abce {}\nfn f(x: Abcf) {}\nfn g(x: Abc) {}\nfn h(x: Q) {}\n",
+    ),
+    (
+        "module_prefix",
+        "import tindr.tid\nimport mangler.modul as m\nfn f(a: tid.Klokke, b: m.Ting, c: ukjent.Ting, d: tindr.tid.Klokke) {}\n",
+    ),
+    (
+        "type_arguments",
+        "struct Boks<T> {\n    var verdi: T\n}\nfn f<T>(a: Array<Int, Int>, b: Dictionary<Int>, c: Int<Bool>, d: T<Int>, e: Void<Int>, g: Boks, h: Boks<Int, Int>, i: Optional<Int>, j: Never) {}\n",
+    ),
+    (
+        "library_attributes",
+        "@builtin fn f() -> Int {\n    1\n}\n@handle class Falsk {}\n@alias(\"annen\") struct S {\n    @property fn p() -> Int {\n        1\n    }\n    @builtin fn q() {}\n}\n",
+    ),
+    (
+        "members_twice",
+        "struct S {\n    var a: Int\n    fn a() {}\n    const a = 1\n    var b\n    fn c() {}\n    fn c() {}\n}\nservice T {\n    uses klokke: Clock\n    uses klokke: Clock\n}\n",
+    ),
+    (
+        "weak_fields",
+        "class K {}\nstruct S {\n    weak var a: K?\n    weak var b: Int?\n    weak var c: K\n    weak var d: [K]\n}\n",
+    ),
+    (
+        "extensions",
+        "protocol P {\n    fn p() -> Int\n}\nstruct S {}\nextend S: P, Int {\n    var lagret: Int = 1\n    fn p() -> Int {\n        1\n    }\n}\nextend [Int] {\n    fn sum() -> Int {\n        0\n    }\n}\nextend Array {\n    fn tom() -> Bool {\n        true\n    }\n}\nextend Ukjent {}\napp A {\n    vis {}\n}\nextend A {}\nextend Int? {\n    fn x() {}\n}\n",
+    ),
+    (
+        "bounds",
+        "protocol P {}\nstruct S<T: P, U: Int, V: T> {}\nfn f<T: P, U: Ukjent>(t: T, u: U) {}\n",
+    ),
+    (
+        "shadow_and_twice",
+        "struct String {}\nfn f() {}\nfn f() {}\nstruct f {}\nconst f = 1\n",
+    ),
+    (
+        "component_params",
+        "component Kort(tittel: String, antall: Int = 0) {\n    @tilstand var åpen = false\n    vis {}\n}\n",
+    ),
+    (
+        "not_a_type",
+        "fn hjelp() {}\nconst K = 1\nfn f(a: hjelp, b: K, c: print) {}\n",
+    ),
+];
+
+/// Varde's `known_names` is Rust's `KNOWN`.
+#[test]
+fn known_names_match_rust() {
+    let main = "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn main() {\n    for n in known_names() {\n        print(n)\n    }\n}\n";
+    let actual = varde_driver::run("known", main, FUEL);
+    let expected: String = type_dump::known_names()
+        .iter()
+        .map(|n| format!("{n}\n"))
+        .collect();
+    assert_eq!(actual, expected);
+}
+
+/// Plan §7, V10.4.3: for every source of the corpus that parses, the
+/// declaration phases in Varde give the same dump as Rust's: errors from
+/// these phases, every declaration with its resolved signature, global
+/// names and modules. One source is also compared with the library's
+/// declarations and the known names.
+#[test]
+fn varde_env_matches_rust_on_corpus() {
+    let sources: Vec<(String, String)> = checker_sources()
+        .into_iter()
+        .filter(|s| varde_syntax::parse_all(&s.text).1.is_empty())
+        .map(|s| (s.name, s.text))
+        .collect();
+    assert!(sources.len() >= 500, "{} sources", sources.len());
+    let mut cases: Vec<(String, String, bool)> = vec![(
+        "with-library/hello".to_string(),
+        "fn main() {\n    print(\"hei\")\n}\n".to_string(),
+        true,
+    )];
+    cases.extend(sources.iter().map(|(n, t)| (n.clone(), t.clone(), false)));
+    for (name, text) in ENV_SYNTHETIC {
+        assert!(
+            varde_syntax::parse_all(text).1.is_empty(),
+            "{name} does not parse"
+        );
+        cases.push((format!("synthetic/{name}"), text.to_string(), false));
+    }
+    let total = cases.len();
+    let parts = 8;
+    let chunk = total.div_ceil(parts);
+    let handles: Vec<_> = cases
+        .chunks(chunk)
+        .enumerate()
+        .map(|(p, part)| {
+            let part = part.to_vec();
+            std::thread::spawn(move || {
+                let (main, expected) = env_driver(&part);
+                let actual = varde_driver::run(&format!("env{p}"), &main, FUEL);
+                first_difference("env", &actual, &expected)
+            })
+        })
+        .collect();
+    let failures: Vec<String> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+    println!("{total} sources: declaration phases equal to Rust");
+}

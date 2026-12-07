@@ -1832,3 +1832,37 @@ timeout 2400 just parser-slow  10011.21s user 25.06s system 678% cpu 24:38.60 to
 slow exit 0
 ```
 `just parser-slow` er grønn med de nye filene `types.varde` og `table.varde` i parserkorpuset. **V10.4.2 er ferdig.** Neste er V10.4.3: navn og deklarasjoner.
+
+## V10.4.3 – Navn og deklarasjoner (7. desember 2026)
+**Hva:** `compiler/env.varde` er en port av `env.rs`:
+- fase 1 (`declare`): importer, elementer, generiske parametre, globale navn med alias, attributter fra biblioteket;
+- fase 2 (`resolve`): signaturer, grenser, medlemmer, felt, caser, `uses`, visninger, `extend` med mottaker, og oppløsning av typenavn med forslag.
+
+`declare_program` kjører de to første fasene i `check_program`, og `split_errors` sorterer og kutter feilene som Rust. `type_dump.varde` har fått `dump_env` med `DECLS`, `GLOBALS`, `TYPES` og `RES`.
+
+**Hvordan Varde skiller seg fra Rust** (bare der Varde krever det):
+- Deklarasjonene er klasseobjekter, så en signatur kan fylles inn etterpå, som med `&mut` i Rust.
+- Visninger og `restart` husker hvilken fil de kommer fra. `extend` i brukerfila kan legge dem til en bibliotekstype, og AST-en er en arena per fil.
+- Feltene `weak` og `comptime` heter `is_weak` og `is_comptime`, fordi de er nøkkelord.
+
+**Rust-oraklet:** `env_phases` i `type_dump.rs` kjører `declare`/`resolve` via de offentlige `Env`-metodene. `KNOWN`-listen leses fra kildeteksten til `check.rs`, fordi den er privat.
+
+**Bevisste feil** (8):
+- Fanget med en gang: brukerens navn skjuler ikke biblioteket, dobbelsjekk etter innsetting, ingen mottaker for `extend [Int]`, grenser som godtar alt, bibliotekattributter tillatt i brukerkode, `weak` som overser `?`.
+- Først ikke fanget: forslag til typenavn borte, og feil vinner ved likt forslag. Ingen kilde i korpuset har en ukjent type i en signatur. Tolv syntetiske kilder (`ENV_SYNTHETIC`) dekker nå forslag (også likt forslag), modulprefiks, antall typeargumenter, bibliotekattributter, doble medlemmer, `weak`-felt, `extend`, grenser, skygging og navn som ikke er typer. Etter det fanges begge.
+
+**Lærdom om Varde-syntaks:**
+- En linje som starter med `.` fortsetter forrige uttrykk. Et enum-tilfelle etter en `let` må derfor skrives med typenavnet foran (`Pending.pendingType(...)`).
+- `import` kan ikke være et variabelnavn.
+
+```text
+526 sources: declaration phases equal to Rust
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 7.29s
+timeout 1800 just check  456.60s user 5.58s system 345% cpu 2:13.91 total
+check exit 0
+```
+```text
+timeout 2400 just parser-slow  8916.43s user 22.55s system 822% cpu 18:06.96 total
+slow exit 0
+```
+`just parser-slow` er grønn med `env.varde` i parserkorpuset. **V10.4.3 er ferdig.** Neste er V10.4.4: funksjonskropper og typeslutning.
