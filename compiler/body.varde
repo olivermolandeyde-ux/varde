@@ -96,14 +96,14 @@ class Body {
     }
 
     fn expr_kind(e: ExprId) -> ExprKind {
-        match self.env.asts[self.env.file].nodes[e.node].kind {
+        match self.env.asts[self.env.ast_of()].nodes[e.node].kind {
             .exprNode(kind) => kind,
             _ => ExprKind.errorExpr,
         }
     }
 
     fn block_of(b: BlockId) -> Block {
-        match self.env.asts[self.env.file].nodes[b.node].kind {
+        match self.env.asts[self.env.ast_of()].nodes[b.node].kind {
             .blockNode(block) => block,
             _ => {
                 let none: [Stmt] = []
@@ -113,7 +113,7 @@ class Body {
     }
 
     fn pat_kind(p: PatId) -> PatternKind {
-        match self.env.asts[self.env.file].nodes[p.node].kind {
+        match self.env.asts[self.env.ast_of()].nodes[p.node].kind {
             .patNode(kind) => kind,
             _ => PatternKind.wildcardPat,
         }
@@ -128,13 +128,6 @@ class Body {
     fn show(ty: Int) -> String {
         let r = self.resolve(ty)
         self.env.show(r)
-    }
-
-    // A part of the checker that is ported in a later step of V10.4
-    // (D117, docs/STUBS.md). It can never match Rust, so a test that
-    // reaches it fails.
-    fn not_ported(span: Span, what: String) {
-        self.error(span, "E9999", ["not ported yet: \(what)"])
     }
 
     // ---- scopes

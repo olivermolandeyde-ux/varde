@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 1), med beslutningene D108–D117 i `docs/decisions.md`. V10.4.0–V10.4.4 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D118 i `docs/decisions.md`. V10.4.0–V10.4.5 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -14,13 +14,18 @@ STATUS: CONTINUE
     - Hele feilkatalogen fra Rust (197 meldinger, også E1000–E1131) finnes nå i Varde, og Varde skriver alle 785 sjekkfeil i korpuset likt med Rust (`types_varde.rs`).
   - **V10.4.2:** typene og de sorterte tabellene finnes nå i Varde (`compiler/types.varde`, `compiler/table.varde`). 2 000 tilfeldige operasjoner gir de samme typene, med samme nummer og samme tekst, som i Rust, og tabellene sorterer akkurat som Rust.
   - **V10.4.3:** Varde-sjekken registrerer nå alle navn og deklarasjoner og finner ut hva typenavnene betyr (`compiler/env.varde`). For alle 526 kildene i testen gir det nøyaktig samme resultat og samme feilmeldinger som Rust etter de samme stegene.
-  - **V10.4.4:** Varde-sjekken kan nå sjekke funksjonskropper og regne ut typer den ikke får oppgitt (`compiler/body.varde`, første del av `compiler/expr.varde`, `compiler/check.varde`). På 400 genererte programmer og 12 håndskrevne gir den nøyaktig samme feil og typer som Rust. Kall, medlemmer, `match`, closures og noen få andre uttrykk er ikke portet ennå; de gir en tydelig intern feil (E9999) til V10.4.5 (D117).
+  - **V10.4.4:** Varde-sjekken kan nå sjekke funksjonskropper og regne ut typer den ikke får oppgitt (`compiler/body.varde`, første del av `compiler/expr.varde`, `compiler/check.varde`). På 400 genererte programmer og 12 håndskrevne gir den nøyaktig samme feil og typer som Rust.
+  - **V10.4.5:** hele typesjekken finnes nå i Varde. Kall, medlemmer, `match`, `do`/`catch`, closures og resten er portet (`compiler/expr.varde`, `compiler/expr_call.varde`), sjekken av at en `match` dekker alle verdier (`compiler/exhaust.varde`) og hele «sjekk programmet»-delen (`compiler/check.varde`). Den interne feilen E9999 er borte (D118).
+    - Alle 114 gyldige testfiler (`tests/check/ok`) gir nøyaktig samme resultat i Varde som i Rust, én av dem også med hele standardbiblioteket, pluss 4 håndskrevne kilder (`varde_checker_matches_rust_on_check_ok`).
+    - 19 bevisst plantede feil i den nye koden blir alle fanget.
+    - En prøvekjøring (ikke en test ennå) viste at også alle 206 feilfilene (`tests/check/err`) gir samme feilliste som Rust.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.5, resten av uttrykkene (planens §7, `expr.rs` → `compiler/expr.varde`).
-    - Erstatt hver `unported`/`not_ported` i `expr.varde` med den ekte porten: `implicit_member`, `cast`, `is` (`is_protocol_value`), `call` med `callable`, `value_callable`, `fn_value_callable`, `fn_callable`, `constructor`, `conversion`, `static_callable`, `arguments`, `check_bounds`, `argument` og `effects`; `member_expr` med `value_member`, `sealed`, `no_member`, `member_names`, `static_member`, `capability_error`; `comptime_pure` med `impure_name`, `impure_fn`, `mentions_handle`, `visit_exprs`; `match_expr`, `do_expr`, `catch_pattern` og `closure`.
-    - Akseptanse: `varde_checker_matches_rust_on_check_ok` (alle `tests/check/ok`-filer gir samme dump som Rust). `varde_bodies_match_rust_sample` skal fortsatt være grønn; generatoren kan da få kall og medlemmer.
-    - **Avgjør først (i `docs/decisions.md`):** mange `check/ok`-filer har feltstartverdier, konstanter, `vis`-blokker eller tjenester. De trenger delene av `check_program` som planen legger i 4.6 (`initialisers`, typedelen av `bodies`, `sendable`). Velg om de delene flyttes fram til 4.5, eller om 4.5-testen tar bare filene som ikke trenger dem (med et minstetall) og resten kommer i 4.6.
+  - **Neste konkrete oppgave:** V10.4.6, feilsiden (planens §7, 4.6).
+    - Legg til `varde_checker_matches_rust_on_check_err` i `crates/varde-cli/tests/types_varde.rs`: alle filene i `tests/check/err` som parser, med `check_driver` (full feilliste, typer og oppløsninger likt med Rust). En prøvekjøring i 4.5 ga 0 avvik av 206, så testen ventes grønn med en gang.
+    - Legg til `varde_checker_rejects_file_without_handle` og `varde_checker_rejects_blocking_in_ui`: Varde-sjekken skal selv gi feilen (fil uten håndtak, blokkering i `vis`), sjekket mot Rust-dumpen og mot den ventede koden.
+    - Plant feil i feilveiene (`effects`, `sendable`, `requirements`, `exhaust_missing`, `catch_pattern`, `comptime_pure`, `capability_error`) og vis at testene fanger dem; mangler noe, legg til håndskrevne kilder.
+    - `varde_bodies_match_rust_sample` og `varde_checker_matches_rust_on_check_ok` skal fortsatt være grønne.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
@@ -30,7 +35,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). `gitlab` er et privat speil på GitLab, `gitlab.com/konfidensiell/varde`, i gruppen Konfidensiell. Oliver ba om det 7. desember 2026, og Mac-ens SSH-nøkkel («MacBook Air (varde)») er lagt inn på kontoen hans. **Push aldri til noen av dem uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

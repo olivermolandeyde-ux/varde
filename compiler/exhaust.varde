@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.5: does a `match` cover every value? (docs/spec.md §4), ported
+// from Rust's `crates/varde-types/src/exhaust.rs` function by function
+// (D112, D118).
+//
+// Patterns are reduced to constructors and wildcards, and a value no row
+// matches is searched for, column by column. Types with finitely many
+// constructors (enums, `Bool`, optionals, tuples) can be covered case by
+// case; numbers and strings only by a wildcard or a binding.
+
+enum Pat {
+    anyPat
+    ctorPat(index: Int, subs: [Pat])
+    // A literal, range or `is` test: never covers a whole type.
+    partialPat
+}
+
+struct Ctor {
+    var name: String
+    var fields: [Int]
+}
+
+fn pat_is_any(p: Pat) -> Bool {
+    match p {
+        .anyPat => true,
+        _ => false,
+    }
+}
+
+fn ctor_position(cs: [Ctor], name: String) -> Int {
+    var i = 0
+    while i < cs.antall {
+        if cs[i].name == name {
+            return i
+        }
+        i += 1
+    }
+    -1
+}
+
+// `n` wildcards.
+fn any_pats(n: Int) -> [Pat] {
+    var out: [Pat] = []
+    var i = 0
+    while i < n {
+        out.leggTil(Pat.anyPat)
+        i += 1
+    }
+    out
+}
+
+// `row[from..]`.
+fn pats_from(row: [Pat], from: Int) -> [Pat] {
+    var out: [Pat] = []
+    var i = from
+    while i < row.antall {
+        out.leggTil(row[i])
+        i += 1
+    }
+    out
+}
+
+// `a` followed by `b[from..]`.
+fn pats_join(a: [Pat], b: [Pat], from: Int) -> [Pat] {
+    var out = a
+    var i = from
+    while i < b.antall {
+        out.leggTil(b[i])
+        i += 1
+    }
+    out
+}
+
+fn ints_join(a: [Int], b: [Int], from: Int) -> [Int] {
+    var out = a
+    var i = from
+    while i < b.antall {
+        out.leggTil(b[i])
+        i += 1
+    }
+    out
+}
+
+fn strings_range(xs: [String], from: Int, to: Int) -> [String] {
+    var out: [String] = []
+    var i = from
+    while i < to && i < xs.antall {
+        out.leggTil(xs[i])
+        i += 1
+    }
+    out
+}
+
+extend Body {
+    // The constructors of a type, or nil if it has too many to list.
+    fn ctors(ty0: Int) -> [Ctor]? {
+        let ty = self.resolve(ty0)
+        let none: [Int] = []
+        match self.env.types.get(ty) {
+            .prim(p) => {
+                if p == PRIM_BOOL {
+                    let out: [Ctor] = [Ctor(name: "true", fields: none), Ctor(name: "false", fields: none)]
+                    return out
+                }
+                nil
+            }
+            .optional(t) => {
+                let out: [Ctor] = [Ctor(name: ".some", fields: [t]), Ctor(name: "nil", fields: none)]
+                out
+            }
+            .void => {
+                let out: [Ctor] = [Ctor(name: "", fields: none)]
+                out
+            }
+            .tuple(items) => {
+                let out: [Ctor] = [Ctor(name: "", fields: items)]
+                out
+            }
+            .named(d, args) => {
+                guard let info = self.env.ty_info(d) else {
+                    return nil
+                }
+                if info.kind != KIND_ENUM {
+                    return nil
+                }
+                let subst = self.zip_subst(info.generics, args)
+                var out: [Ctor] = []
+                for c in info.cases {
+                    var fields: [Int] = []
+                    for f in c.fields {
+                        fields.leggTil(self.env.types.subst(f.ty, subst))
+                    }
+                    out.leggTil(Ctor(name: ".\(c.name)", fields: fields))
+                }
+                out
+            }
+            _ => nil,
+        }
+    }
+
+    fn exhaust_lower(p: PatId, ty0: Int) -> Pat {
+        let ty = self.resolve(ty0)
+        match self.pat_kind(p) {
+            .wildcardPat => Pat.anyPat,
+            .bindPat(_) => Pat.anyPat,
+            .literalPat(e) => {
+                guard let cs = self.ctors(ty) else {
+                    return Pat.partialPat
+                }
+                let kind = self.expr_kind(e)
+                var is_nil = false
+                match kind {
+                    .nilLit => {
+                        is_nil = true
+                    }
+                    _ => {}
+                }
+                // `true` against a `Bool?` means `.some(true)`.
+                if !is_nil {
+                    match self.env.types.get(ty) {
+                        .optional(inner) => {
+                            let sub = self.exhaust_lower(p, inner)
+                            return Pat.ctorPat(index: 0, subs: [sub])
+                        }
+                        _ => {}
+                    }
+                }
+                var name = ""
+                match kind {
+                    .boolLit(v) => {
+                        if v {
+                            name = "true"
+                        } else {
+                            name = "false"
+                        }
+                    }
+                    .nilLit => {
+                        name = "nil"
+                    }
+                    _ => {
+                        return Pat.partialPat
+                    }
+                }
+                let i = ctor_position(cs, name)
+                if i < 0 {
+                    return Pat.partialPat
+                }
+                let no_subs: [Pat] = []
+                Pat.ctorPat(index: i, subs: no_subs)
+            }
+            .rangePat(_, _, _) => Pat.partialPat,
+            .isPat(_) => Pat.partialPat,
+            .tuplePat(items) => {
+                guard let cs = self.ctors(ty) else {
+                    return Pat.partialPat
+                }
+                var fields: [Int] = []
+                if cs.antall > 0 {
+                    fields = cs[0].fields
+                }
+                if fields.antall != items.antall {
+                    return Pat.partialPat
+                }
+                var subs: [Pat] = []
+                var i = 0
+                while i < items.antall {
+                    subs.leggTil(self.exhaust_lower(items[i], fields[i]))
+                    i += 1
+                }
+                Pat.ctorPat(index: 0, subs: subs)
+            }
+            .casePat(_, name, args) => {
+                guard let cs = self.ctors(ty) else {
+                    return Pat.partialPat
+                }
+                var wanted = ".\(name.name)"
+                if name.name == "none" {
+                    wanted = "nil"
+                }
+                let i = ctor_position(cs, wanted)
+                if i < 0 {
+                    return Pat.partialPat
+                }
+                let fields = cs[i].fields
+                if args.antall == 0 {
+                    return Pat.ctorPat(index: i, subs: any_pats(fields.antall))
+                }
+                // A wrong number of fields is reported elsewhere; here the
+                // row must still have one entry per field.
+                var subs: [Pat] = []
+                var k = 0
+                while k < args.antall && k < fields.antall {
+                    subs.leggTil(self.exhaust_lower(args[k].pattern, fields[k]))
+                    k += 1
+                }
+                while subs.antall < fields.antall {
+                    subs.leggTil(Pat.anyPat)
+                }
+                Pat.ctorPat(index: i, subs: subs)
+            }
+        }
+    }
+
+    // A value vector no row matches, as written patterns, or nil.
+    fn witness(tys: [Int], rows: [[Pat]], depth: Int) -> [String]? {
+        if tys.antall == 0 {
+            if rows.antall == 0 {
+                let empty: [String] = []
+                return empty
+            }
+            return nil
+        }
+        // No row left: any value is uncovered.
+        if rows.antall == 0 {
+            var all: [String] = []
+            for t in tys {
+                all.leggTil("_")
+            }
+            return all
+        }
+        // Very deep nesting: give up proving and assume it is covered.
+        if depth > 32 {
+            return nil
+        }
+        let first = tys[0]
+        // Only wildcards in this column: splitting it into cases cannot
+        // help, and doing so anyway is exponential for recursive enums.
+        var only_wildcards = true
+        for r in rows {
+            if !pat_is_any(r[0]) {
+                only_wildcards = false
+            }
+        }
+        var found: [Ctor]? = nil
+        if !only_wildcards {
+            found = self.ctors(first)
+        }
+        if let cs = found {
+            var i = 0
+            while i < cs.antall {
+                let c = cs[i]
+                let arity = c.fields.antall
+                var specialised: [[Pat]] = []
+                for row in rows {
+                    match row[0] {
+                        .anyPat => {
+                            specialised.leggTil(pats_join(any_pats(arity), row, 1))
+                        }
+                        .ctorPat(j, subs) => {
+                            if j == i {
+                                specialised.leggTil(pats_join(subs, row, 1))
+                            }
+                        }
+                        .partialPat => {}
+                    }
+                }
+                let sub_tys = ints_join(c.fields, tys, 1)
+                if let w = self.witness(sub_tys, specialised, depth + 1) {
+                    let fields = strings_range(w, 0, arity)
+                    var shown = c.name
+                    if c.name == "" {
+                        shown = "(\(fields.sammen(skille: ", ")))"
+                    } else if arity > 0 {
+                        shown = "\(c.name)(\(fields.sammen(skille: ", ")))"
+                    }
+                    var out: [String] = [shown]
+                    var k = arity
+                    while k < w.antall {
+                        out.leggTil(w[k])
+                        k += 1
+                    }
+                    return out
+                }
+                i += 1
+            }
+            return nil
+        }
+        var defaults: [[Pat]] = []
+        for r in rows {
+            if pat_is_any(r[0]) {
+                defaults.leggTil(pats_from(r, 1))
+            }
+        }
+        var rest: [Int] = []
+        var k = 1
+        while k < tys.antall {
+            rest.leggTil(tys[k])
+            k += 1
+        }
+        if let w = self.witness(rest, defaults, depth + 1) {
+            var out: [String] = ["_"]
+            for s in w {
+                out.leggTil(s)
+            }
+            return out
+        }
+        nil
+    }
+
+    // The values of type `ty` that no arm covers, one entry per top-level
+    // case (empty if the `match` is complete). Arms with a guard do not
+    // count.
+    fn exhaust_missing(ty0: Int, arms: [Arm]) -> [String] {
+        let ty = self.resolve(ty0)
+        var out: [String] = []
+        if ty == TY_ERROR || self.is_var(ty) {
+            return out
+        }
+        var rows: [[Pat]] = []
+        for arm in arms {
+            if arm.guard_expr == nil {
+                for p in arm.patterns {
+                    rows.leggTil([self.exhaust_lower(p, ty)])
+                }
+            }
+        }
+        // List every uncovered top-level case, not just the first.
+        if let cs = self.ctors(ty) {
+            if cs.antall > 1 {
+                var i = 0
+                while i < cs.antall {
+                    let c = cs[i]
+                    let arity = c.fields.antall
+                    var specialised: [[Pat]] = []
+                    for row in rows {
+                        match row[0] {
+                            .anyPat => {
+                                specialised.leggTil(any_pats(arity))
+                            }
+                            .ctorPat(j, subs) => {
+                                if j == i {
+                                    specialised.leggTil(subs)
+                                }
+                            }
+                            .partialPat => {}
+                        }
+                    }
+                    if let w = self.witness(c.fields, specialised, 1) {
+                        if arity == 0 {
+                            out.leggTil(c.name)
+                        } else {
+                            out.leggTil("\(c.name)(\(w.sammen(skille: ", ")))")
+                        }
+                    }
+                    i += 1
+                }
+                return out
+            }
+        }
+        if let w = self.witness([ty], rows, 0) {
+            return w
+        }
+        out
+    }
+}

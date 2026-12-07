@@ -1,0 +1,1315 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.4.5: members, calls, effects and `comptime`, ported from Rust's
+// `crates/varde-types/src/expr.rs` function by function (D112). Rust keeps
+// these in the same file as the other expressions; here they are a second
+// `extend Body` only to keep the files a readable size.
+//
+// Differences that Varde needs, and nothing else:
+// - Rust builds a new `Expr::Ident` for `modul.f(...)` and calls `callable`
+//   on it. Varde cannot add nodes to the tree, so the identifier arm of
+//   `callable` takes the name and its span (`callable_ident`), and
+//   `ident_expr` does what `expr` does for an identifier node.
+// - `visit_exprs` and `visit_stmt` fill a list instead of calling a closure.
+
+// One parameter of something callable: label, type, and whether it may
+// be left out.
+struct CallParam {
+    var label: String?
+    var ty: Int
+    var has_default: Bool
+}
+
+// Something that can be called, after generic arguments are instantiated
+// (Rust's `Callable`).
+struct Callable {
+    var target: Res
+    var name: String
+    var params: [CallParam]
+    var ret: Int
+    var is_async: Bool
+    var blocks: Bool
+    var throwing: Bool
+}
+
+// The expressions `visit_exprs` found, in visiting order.
+class ExprList {
+    var ids: [ExprId] = []
+}
+
+// A tuple member name as a number (Rust's `name.parse::<usize>()`), or -1.
+fn tuple_index(name: String) -> Int {
+    let bytes = name.bytes
+    if bytes.antall == 0 {
+        return -1
+    }
+    var value: UInt64 = 0
+    let max: UInt64 = 18446744073709551615
+    var i = 0
+    if bytes[0] == 43 {
+        // `usize::from_str` takes a leading '+'.
+        i = 1
+        if bytes.antall == 1 {
+            return -1
+        }
+    }
+    while i < bytes.antall {
+        let b = bytes[i] as Int
+        if b < 48 || b > 57 {
+            return -1
+        }
+        let d = UInt64(b - 48)
+        if value > (max - d) / 10 {
+            return -1
+        }
+        value = value * 10 + d
+        i += 1
+    }
+    // A tuple has far fewer items; anything larger is out of range anyway.
+    if value > 1000000000 {
+        return 1000000000
+    }
+    Int(value)
+}
+
+extend Body {
+    // `self.expr` on an identifier node: the name's type, recorded at its
+    // span.
+    fn ident_expr(name: String, span: Span) -> Int {
+        let t = self.ident(name, span)
+        self.record(SpanKey(file: self.env.file, start: span.start, end: span.end), t)
+        t
+    }
+
+    // The identifier of an expression, if it is one.
+    fn ident_name(e: ExprId) -> String? {
+        match self.expr_kind(e) {
+            .identExpr(name) => name,
+            _ => nil,
+        }
+    }
+
+    // `modul.navn` where `modul` is an imported module, not a local.
+    fn is_module_ref(base: ExprId) -> Bool {
+        if let m = self.ident_name(base) {
+            return self.lookup(m) < 0 && contains_name(self.env.modules, m)
+        }
+        false
+    }
+
+    // Whether `e` is part of an optional chain started by `?.`.
+    fn in_chain(e: ExprId) -> Bool {
+        match self.expr_kind(e) {
+            .optMember(_, _) => true,
+            .member(b, _) => self.in_chain(b),
+            .index(b, _) => self.in_chain(b),
+            .call(callee, _, _) => self.in_chain(callee),
+            _ => false,
+        }
+    }
+
+    // A name for a callee in messages: `f`, `t.mk`, `f(...)`.
+    fn callee_label(e: ExprId) -> String {
+        match self.expr_kind(e) {
+            .identExpr(n) => n,
+            .member(_, n) => n.name,
+            .optMember(_, n) => n.name,
+            .call(callee, _, _) => "\(self.callee_label(callee))(...)",
+            .paren(x) => self.callee_label(x),
+            _ => "(...)",
+        }
+    }
+
+    // ---- members
+
+    fn member_expr(base: ExprId, name: String, span: Span, optional: Bool) -> Int {
+        // `former.areal` where `former` is an imported module.
+        if self.is_module_ref(base) {
+            return self.ident(name, span)
+        }
+        let bt = self.expr(base, nil)
+        let b = self.resolve(bt)
+        var recv = b
+        var wrap = false
+        match self.env.types.get(b) {
+            .optional(t) => {
+                if optional {
+                    recv = t
+                    wrap = true
+                } else if self.in_chain(base) {
+                    // `s?.n.antall`: the chain after `?.` stays optional.
+                    recv = t
+                    wrap = true
+                } else {
+                    let shown = self.show(b)
+                    let fix = Suggestion(start: span.start - 1, end: span.start - 1, replacement: "?")
+                    self.env.error_with(TypeError(code: "E1045", start: span.start, end: span.end, args: [shown], suggestion: fix))
+                    return TY_ERROR
+                }
+            }
+            .error => {
+                return TY_ERROR
+            }
+            _ => {
+                if optional {
+                    let shown = self.show(b)
+                    self.error(span, "E1044", [shown])
+                }
+            }
+        }
+        let t = self.value_member(recv, name, span)
+        if wrap {
+            return self.optional_of(t)
+        }
+        t
+    }
+
+    fn value_member(recv_ty: Int, name: String, span: Span) -> Int {
+        let recv = self.resolve(recv_ty)
+        match self.env.types.get(recv) {
+            .meta(t) => {
+                return self.static_member(t, name, span)
+            }
+            .tuple(items) => {
+                let i = tuple_index(name)
+                if i >= 0 {
+                    if i < items.antall {
+                        return items[i]
+                    }
+                    self.error(span, "E1047", ["\(items.antall)", name])
+                    return TY_ERROR
+                }
+            }
+            _ => {}
+        }
+        if let found = self.member(recv, name) {
+            if self.sealed(recv, found, name, span) {
+                return TY_ERROR
+            }
+            return self.found_type(found, span, name)
+        }
+        self.no_member(recv, name, span)
+        TY_ERROR
+    }
+
+    // Only messages reach a service from outside (§10). Its fields and
+    // plain functions are private: they run as service code (they may
+    // block), so letting app code call them would let it block too.
+    fn sealed(recv: Int, found: Found, name: String, span: Span) -> Bool {
+        guard let r = self.env.decl_of(recv) else {
+            return false
+        }
+        var service = false
+        if let info = self.env.ty_info(r.decl) {
+            service = info.kind == KIND_SERVICE
+        }
+        if !service {
+            return false
+        }
+        var inside = false
+        if let t = self.ctx.self_ty {
+            if let s = self.env.decl_of(t) {
+                inside = s.decl == r.decl
+            }
+        }
+        var message = false
+        match found {
+            .methodFound(id, _) => {
+                if let f = self.env.fn_info(id) {
+                    message = f.message
+                }
+            }
+            _ => {}
+        }
+        if inside || message {
+            return false
+        }
+        self.error(span, "E1112", [name, self.env.name_of(r.decl)])
+        true
+    }
+
+    fn no_member(recv: Int, name: String, span: Span) {
+        let shown = self.show(recv)
+        let names = self.member_names(recv)
+        var hint: String? = nil
+        var best = 0
+        for n in names {
+            if let d = near(name, n) {
+                if hint == nil || d < best || (d == best && n < hint!) {
+                    hint = n
+                    best = d
+                }
+            }
+        }
+        if let h = hint {
+            let fix = Suggestion(start: span.start, end: span.end, replacement: h)
+            self.env.error_with(TypeError(code: "E1048", start: span.start, end: span.end, args: [shown, name, h], suggestion: fix))
+        } else {
+            self.error(span, "E1049", [shown, name])
+        }
+    }
+
+    fn member_names(ty: Int) -> [String] {
+        var out: [String] = []
+        if let r = self.env.decl_of(ty) {
+            if let info = self.env.ty_info(r.decl) {
+                for f in info.fields {
+                    out.leggTil(f.name)
+                }
+                for n in info.members.names {
+                    out.leggTil(n)
+                }
+            }
+        }
+        out
+    }
+
+    // The substitution of a type's generic parameters by `args` (Rust's
+    // `generics.zip(args).collect()`).
+    fn zip_subst(generics: [Int], args: [Int]) -> Subst {
+        var subst = empty_subst()
+        var i = 0
+        while i < generics.antall && i < args.antall {
+            subst = subst_insert(subst, generics[i], args[i])
+            i += 1
+        }
+        subst
+    }
+
+    // `Type.name`: a case without fields, a static function, a constant.
+    fn static_member(t: Int, name: String, span: Span) -> Int {
+        guard let r = self.env.decl_of(t) else {
+            let shown = self.show(t)
+            self.error(span, "E1050", [shown, name])
+            return TY_ERROR
+        }
+        if let info = self.env.ty_info(r.decl) {
+            for c in info.cases {
+                if c.name == name {
+                    if c.fields.antall == 0 {
+                        return t
+                    }
+                    // A case with fields used without arguments is a function.
+                    let subst = self.zip_subst(info.generics, r.args)
+                    var params: [Int] = []
+                    for f in c.fields {
+                        params.leggTil(self.env.types.subst(f.ty, subst))
+                    }
+                    return self.env.types.func(FnTy(params: params, ret: t, is_async: false, blocks: false, throwing: false))
+                }
+            }
+            if let id = info.members.get(name) {
+                match self.env.decls[id] {
+                    .constDecl(c) => {
+                        if let ct = c.ty {
+                            return ct
+                        }
+                        return TY_ERROR
+                    }
+                    .fnDecl(f) => {
+                        if f.is_static {
+                            let subst = self.zip_subst(info.generics, r.args)
+                            return self.found_type(Found.methodFound(id: id, subst: subst), span, name)
+                        }
+                        self.error(span, "E1051", [name])
+                        return TY_ERROR
+                    }
+                    _ => {}
+                }
+            }
+            if info.kind == KIND_HANDLE {
+                self.capability_error(info.name, span)
+                return TY_ERROR
+            }
+        }
+        let shown = self.show(t)
+        self.error(span, "E1050", [shown, name])
+        TY_ERROR
+    }
+
+    fn capability_error(handle: String, span: Span) {
+        self.error(span, "E1052", [handle])
+    }
+
+    // The type `.name` belongs to: the expected type, or what it is an
+    // optional of (except for `.some` and `.none`).
+    fn implicit_target(name: String, want: Int) -> Int {
+        match self.env.types.get(want) {
+            .optional(t) => {
+                if name != "some" && name != "none" {
+                    return t
+                }
+            }
+            _ => {}
+        }
+        want
+    }
+
+    // `.name` with the type taken from context.
+    fn implicit_member(name: String, span: Span, want: Int?) -> Int {
+        guard let w = want else {
+            self.error(span, "E1053", [name])
+            return TY_ERROR
+        }
+        let target = self.implicit_target(name, w)
+        if target == TY_ERROR {
+            return TY_ERROR
+        }
+        if self.is_var(target) {
+            self.error(span, "E1053", [name])
+            return TY_ERROR
+        }
+        self.static_member(target, name, span)
+    }
+
+    // ---- `as` and `is`
+
+    fn cast(from: Int, to: Int, optional: Bool, span: Span) -> Int {
+        let rf = self.resolve(from)
+        let rt = self.resolve(to)
+        let numbers = self.is_number_ty(rf) && self.is_number_ty(rt)
+        if optional {
+            // `as?` asks at run time, so it only makes sense where the
+            // answer can differ: from a protocol value, or between numbers.
+            if !numbers && !self.is_protocol_value(rf) && !self.fits(from, to) {
+                let x = self.show(rf)
+                let y = self.show(rt)
+                self.error(span, "E1125", [x, y])
+                return TY_ERROR
+            }
+            return self.env.types.optional(to)
+        }
+        if !numbers && !self.fits(from, to) {
+            let x = self.show(rf)
+            let y = self.show(rt)
+            self.error(span, "E1069", [x, y])
+            return TY_ERROR
+        }
+        to
+    }
+
+    // A value whose static type is a protocol (`Error` included): its real
+    // type is only known at run time.
+    fn is_protocol_value(ty: Int) -> Bool {
+        let t = self.resolve(ty)
+        var inner = t
+        match self.env.types.get(t) {
+            .optional(x) => {
+                inner = self.resolve(x)
+            }
+            _ => {}
+        }
+        match self.env.types.get(inner) {
+            .named(d, _) => {
+                if let info = self.env.ty_info(d) {
+                    return info.kind == KIND_PROTOCOL
+                }
+                false
+            }
+            .error => true,
+            _ => false,
+        }
+    }
+
+    // ---- `comptime`
+
+    // `comptime` may only run code that cannot touch the world (§13).
+    fn comptime_pure(e: ExprId) {
+        let file = self.env.ast_of()
+        // Nothing in the expression may be a handle (`comptime h(klokke)`).
+        let all = ExprList()
+        self.visit_exprs(file, e, all)
+        for x in all.ids {
+            let span = self.span_of(x.node)
+            if let t = self.table.get(self.env.file, span.start, span.end) {
+                if self.mentions_handle(t, SeenDecls()) {
+                    self.error(span, "E1113", [])
+                    return
+                }
+            }
+        }
+        var names: [String] = []
+        var spans: [Span] = []
+        for x in all.ids {
+            match self.expr_kind(x) {
+                .call(callee, _, _) => {
+                    match self.expr_kind(callee) {
+                        .identExpr(n) => {
+                            names.leggTil(n)
+                            spans.leggTil(self.span_of(callee.node))
+                        }
+                        .member(_, n) => {
+                            names.leggTil(n.name)
+                            spans.leggTil(n.span)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        let seen = SeenDecls()
+        var i = 0
+        while i < names.antall {
+            let name = names[i]
+            if name == "print" || name == "spawn" {
+                self.error(spans[i], "E1070", [])
+                return
+            }
+            if self.impure_name(name, seen) {
+                self.error(spans[i], "E1114", [name])
+                return
+            }
+            i += 1
+        }
+    }
+
+    // Whether some user function called `name` (a global, or any method
+    // with that name, to be safe) can affect the world.
+    fn impure_name(name: String, seen: SeenDecls) -> Bool {
+        var ids: [Int] = []
+        var id = 0
+        while id < self.env.decls.antall {
+            if let f = self.env.fn_info(id) {
+                if f.name == name && f.file != STD_FILE {
+                    ids.leggTil(id)
+                }
+            }
+            id += 1
+        }
+        for d in ids {
+            if self.impure_fn(d, seen) {
+                return true
+            }
+        }
+        false
+    }
+
+    fn impure_fn(id: Int, seen: SeenDecls) -> Bool {
+        if seen.contains(id) {
+            return false
+        }
+        seen.ids.leggTil(id)
+        guard let f = self.env.fn_info(id) else {
+            return false
+        }
+        if f.is_async || f.blocks || f.message {
+            return true
+        }
+        var types: [Int] = []
+        for p in f.params {
+            types.leggTil(p.ty)
+        }
+        types.leggTil(f.ret)
+        for t in types {
+            if self.mentions_handle(t, SeenDecls()) {
+                return true
+            }
+        }
+        guard let body = f.body else {
+            return false
+        }
+        let all = ExprList()
+        let stmts = self.block_in(f.file, body).stmts
+        for s in stmts {
+            self.visit_stmt(f.file, s, all)
+        }
+        var callees: [String] = []
+        for x in all.ids {
+            match self.kind_in(f.file, x) {
+                .call(callee, _, _) => {
+                    match self.kind_in(f.file, callee) {
+                        .identExpr(n) => callees.leggTil(n),
+                        .member(_, n) => callees.leggTil(n.name),
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        for n in callees {
+            if n == "print" || n == "spawn" || self.impure_name(n, seen) {
+                return true
+            }
+        }
+        false
+    }
+
+    // A handle type, or a value type that carries one somewhere inside.
+    // `seen` holds type ids here (Rust's `&mut Vec<TyId>`).
+    fn mentions_handle(ty: Int, seen: SeenDecls) -> Bool {
+        let t = self.resolve(ty)
+        if seen.contains(t) {
+            return false
+        }
+        seen.ids.leggTil(t)
+        match self.env.types.get(t) {
+            .optional(x) => self.mentions_handle(x, seen),
+            .array(x) => self.mentions_handle(x, seen),
+            .meta(x) => self.mentions_handle(x, seen),
+            .dict(k, v) => self.mentions_handle(k, seen) || self.mentions_handle(v, seen),
+            .tuple(items) => {
+                for x in items {
+                    if self.mentions_handle(x, seen) {
+                        return true
+                    }
+                }
+                false
+            }
+            .func(f) => {
+                for x in f.params {
+                    if self.mentions_handle(x, seen) {
+                        return true
+                    }
+                }
+                self.mentions_handle(f.ret, seen)
+            }
+            .named(d, args) => {
+                guard let info = self.env.ty_info(d) else {
+                    return false
+                }
+                if info.kind == KIND_HANDLE || info.kind == KIND_SERVICE {
+                    return true
+                }
+                let subst = self.zip_subst(info.generics, args)
+                var inner: [Int] = []
+                for f in info.fields {
+                    inner.leggTil(f.ty)
+                }
+                for u in info.uses {
+                    inner.leggTil(u.ty)
+                }
+                for c in info.cases {
+                    for f in c.fields {
+                        inner.leggTil(f.ty)
+                    }
+                }
+                for x in inner {
+                    let st = self.env.types.subst(x, subst)
+                    if self.mentions_handle(st, seen) {
+                        return true
+                    }
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // ---- visiting (Rust's free functions `visit_exprs` and `visit_stmt`)
+
+    fn kind_in(file: Int, e: ExprId) -> ExprKind {
+        match self.env.asts[file].nodes[e.node].kind {
+            .exprNode(kind) => kind,
+            _ => ExprKind.errorExpr,
+        }
+    }
+
+    fn block_in(file: Int, b: BlockId) -> Block {
+        match self.env.asts[file].nodes[b.node].kind {
+            .blockNode(block) => block,
+            _ => {
+                let none: [Stmt] = []
+                Block(stmts: none)
+            }
+        }
+    }
+
+    fn visit_block(file: Int, b: BlockId, out: ExprList) {
+        for s in self.block_in(file, b).stmts {
+            self.visit_stmt(file, s, out)
+        }
+    }
+
+    fn visit_conds(file: Int, conds: [Cond], out: ExprList) {
+        for c in conds {
+            match c {
+                .letCond(_, x) => self.visit_exprs(file, x, out),
+                .exprCond(x) => self.visit_exprs(file, x, out),
+            }
+        }
+    }
+
+    // Every expression inside `e`, `e` included, also inside closures and
+    // blocks.
+    fn visit_exprs(file: Int, e: ExprId, out: ExprList) {
+        out.ids.leggTil(e)
+        match self.kind_in(file, e) {
+            .call(callee, args, trailing) => {
+                self.visit_exprs(file, callee, out)
+                for a in args {
+                    self.visit_exprs(file, a.value, out)
+                }
+                if let c = trailing {
+                    self.visit_block(file, c.body, out)
+                }
+            }
+            .unary(_, x) => self.visit_exprs(file, x, out),
+            .paren(x) => self.visit_exprs(file, x, out),
+            .force(x) => self.visit_exprs(file, x, out),
+            .cast(x, _, _) => self.visit_exprs(file, x, out),
+            .isExpr(x, _) => self.visit_exprs(file, x, out),
+            .binary(_, a, b) => {
+                self.visit_exprs(file, a, out)
+                self.visit_exprs(file, b, out)
+            }
+            .index(a, b) => {
+                self.visit_exprs(file, a, out)
+                self.visit_exprs(file, b, out)
+            }
+            .member(b, _) => self.visit_exprs(file, b, out),
+            .optMember(b, _) => self.visit_exprs(file, b, out),
+            .arrayExpr(items) => {
+                for x in items {
+                    self.visit_exprs(file, x, out)
+                }
+            }
+            .tupleExpr(items) => {
+                for x in items {
+                    self.visit_exprs(file, x, out)
+                }
+            }
+            .dictExpr(pairs) => {
+                for p in pairs {
+                    self.visit_exprs(file, p.key, out)
+                    self.visit_exprs(file, p.value, out)
+                }
+            }
+            .strLit(parts) => {
+                for p in parts {
+                    match p {
+                        .interp(x) => self.visit_exprs(file, x, out),
+                        _ => {}
+                    }
+                }
+            }
+            .ifExpr(conds, then, els) => {
+                self.visit_conds(file, conds, out)
+                self.visit_block(file, then, out)
+                if let x = els {
+                    self.visit_exprs(file, x, out)
+                }
+            }
+            .blockExpr(b) => self.visit_block(file, b, out),
+            .matchExpr(subject, arms) => {
+                self.visit_exprs(file, subject, out)
+                for a in arms {
+                    if let g = a.guard_expr {
+                        self.visit_exprs(file, g, out)
+                    }
+                    self.visit_exprs(file, a.body, out)
+                }
+            }
+            .doExpr(body, catches) => {
+                self.visit_block(file, body, out)
+                for c in catches {
+                    self.visit_block(file, c.body, out)
+                }
+            }
+            .closureExpr(c) => self.visit_block(file, c.body, out),
+            _ => {}
+        }
+    }
+
+    fn visit_stmt(file: Int, s: Stmt, out: ExprList) {
+        match s {
+            .letStmt(_, _, _, init) => {
+                if let x = init {
+                    self.visit_exprs(file, x, out)
+                }
+            }
+            .returnStmt(value, _) => {
+                if let x = value {
+                    self.visit_exprs(file, x, out)
+                }
+            }
+            .throwStmt(x) => self.visit_exprs(file, x, out),
+            .exprStmt(x) => self.visit_exprs(file, x, out),
+            .whileStmt(conds, body) => {
+                self.visit_conds(file, conds, out)
+                self.visit_block(file, body, out)
+            }
+            .guardStmt(conds, body) => {
+                self.visit_conds(file, conds, out)
+                self.visit_block(file, body, out)
+            }
+            .forStmt(_, seq, body) => {
+                self.visit_exprs(file, seq, out)
+                self.visit_block(file, body, out)
+            }
+            .deferStmt(body) => self.visit_block(file, body, out),
+            .assignStmt(target, _, value) => {
+                self.visit_exprs(file, target, out)
+                self.visit_exprs(file, value, out)
+            }
+            .breakStmt(_) => {}
+            .continueStmt(_) => {}
+        }
+    }
+
+    // ---- calls
+
+    fn call(callee: ExprId, args: [Arg], trailing: Closure?, want: Int?, span: Span) -> Int {
+        let awaited = self.awaited
+        self.awaited = false
+        let bounds_mark = self.pending_bounds.antall
+        guard let callable = self.callable(callee, args, want) else {
+            // The callee is already an error; do not also complain that
+            // the surrounding `try` or `await` has nothing to do.
+            self.threw = true
+            for a in args {
+                let _ = self.expr(a.value, nil)
+            }
+            if let c = trailing {
+                let _ = self.closure(c, nil)
+            }
+            return TY_ERROR
+        }
+        let ret = callable.ret
+        self.resolution(span, callable.target)
+        // The expected type picks generic arguments first, so a mistake is
+        // reported where it is made: `let s: Stabel<Int> = Stabel()`. An
+        // expected `()` (a statement) says nothing about the result.
+        if let w = want {
+            if w != TY_VOID {
+                let r = self.resolve(ret)
+                if self.env.types.has_vars(r) {
+                    let _ = self.fits(ret, w)
+                }
+            }
+        }
+        self.arguments(callable, args, trailing, span)
+        self.effects(callable, awaited, self.span_of(callee.node).start, span)
+        var pending: [PendingBounds] = []
+        while self.pending_bounds.antall > bounds_mark {
+            pending.leggTil(self.pending_bounds.fjernSiste()!)
+        }
+        // `drain(mark..)` keeps the order: the list above is reversed.
+        var k = pending.antall - 1
+        while k >= 0 {
+            let p = pending[k]
+            self.check_bounds(p.generics, p.subst, span)
+            // A type parameter nothing decided: `id(nil)`, or `f()` with
+            // an unused `T`.
+            for g in p.generics {
+                if let t0 = subst_get(p.subst, g) {
+                    let t = self.resolve(t0)
+                    if self.env.types.has_vars(t) {
+                        self.error(span, "E1116", [self.env.name_of(g), callable.name])
+                        break
+                    }
+                }
+            }
+            k -= 1
+        }
+        self.resolve(ret)
+    }
+
+    fn effects(c: Callable, awaited: Bool, start: Int, span: Span) {
+        if c.is_async && !awaited {
+            let fix = Suggestion(start: start, end: start, replacement: "await ")
+            self.env.error_with(TypeError(code: "E1071", start: span.start, end: span.end, args: [c.name], suggestion: fix))
+        }
+        if !c.is_async && awaited {
+            self.awaited = true
+        }
+        if c.throwing {
+            self.threw = true
+            if self.tries == 0 {
+                let fix = Suggestion(start: start, end: start, replacement: "try ")
+                self.env.error_with(TypeError(code: "E1072", start: span.start, end: span.end, args: [c.name], suggestion: fix))
+            }
+        }
+        // Inside a closure, a blocking call makes the closure itself
+        // blocking, even where blocking is allowed: otherwise a closure made
+        // in service code could be passed on as an ordinary function.
+        if c.blocks && self.ctx.closure_blocks != nil {
+            self.ctx.closure_blocks = true
+        } else if c.blocks && !self.ctx.can_block {
+            if self.ctx.closure_blocks != nil {
+                self.ctx.closure_blocks = true
+            } else {
+                self.error(span, "E1073", [c.name])
+            }
+        }
+    }
+
+    // Works out what `callee(...)` calls.
+    fn callable(callee: ExprId, args: [Arg], want: Int?) -> Callable? {
+        let callee_span = self.span_of(callee.node)
+        match self.expr_kind(callee) {
+            .identExpr(name) => self.callable_ident(name, callee_span, args, want),
+            .implicitMember(name) => {
+                guard let w = want else {
+                    self.error(name.span, "E1053", [name.name])
+                    return nil
+                }
+                let target = self.implicit_target(name.name, w)
+                self.static_callable(target, name.name, name.span)
+            }
+            .member(base, name) => self.member_callable(base, name, false, args, want),
+            .optMember(base, name) => self.member_callable(base, name, true, args, want),
+            _ => {
+                let t = self.expr(callee, nil)
+                let label = self.callee_label(callee)
+                self.fn_value_callable(t, label, callee_span)
+            }
+        }
+    }
+
+    // The identifier arms of Rust's `callable`, for a callee `name` written
+    // at `span`.
+    fn callable_ident(name: String, span: Span, args: [Arg], want: Int?) -> Callable? {
+        if self.lookup_local(name) == nil && self.self_member(name) == nil {
+            if let id = self.env.globals.get(name) {
+                match self.env.decls[id] {
+                    .fnDecl(_) => {
+                        return self.fn_callable(id, empty_subst())
+                    }
+                    .typeDecl(info) => {
+                        var p = 0
+                        while p < PRIM_COUNT {
+                            if let k = self.env.known.get(prim_name(p)) {
+                                if k == id {
+                                    return self.conversion(prim_ty(p), args, span)
+                                }
+                            }
+                            p += 1
+                        }
+                        var type_args: [Int] = []
+                        for g in info.generics {
+                            type_args.leggTil(self.fresh())
+                        }
+                        let ty = self.env.types.intern(.named(id, type_args))
+                        self.table.insert(self.env.file, span.start, span.end, ty)
+                        return self.constructor(ty, span)
+                    }
+                    _ => {
+                        return self.value_callable_ident(name, span)
+                    }
+                }
+            }
+            var p = 0
+            while p < PRIM_COUNT {
+                if prim_name(p) == name {
+                    return self.conversion(prim_ty(p), args, span)
+                }
+                p += 1
+            }
+            return self.value_callable_ident(name, span)
+        }
+        if self.lookup_local(name) == nil {
+            if let found = self.self_member(name) {
+                match found {
+                    .methodFound(id, subst) => {
+                        return self.fn_callable(id, subst)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        self.value_callable_ident(name, span)
+    }
+
+    // The member arm of Rust's `callable`: `base.name(...)`, or
+    // `base?.name(...)` when `optional`.
+    fn member_callable(base: ExprId, name: Ident, optional: Bool, args: [Arg], want: Int?) -> Callable? {
+        if self.is_module_ref(base) {
+            return self.callable_ident(name.name, name.span, args, want)
+        }
+        let bt = self.expr(base, nil)
+        let b = self.resolve(bt)
+        var chained = false
+        var recv = b
+        match self.env.types.get(b) {
+            .optional(t) => {
+                if optional {
+                    recv = t
+                } else if self.in_chain(base) {
+                    chained = true
+                    recv = t
+                } else {
+                    let fix = Suggestion(start: name.span.start - 1, end: name.span.start - 1, replacement: "?")
+                    let none: [String] = []
+                    self.env.error_with(TypeError(code: "E1046", start: name.span.start, end: name.span.end, args: none, suggestion: fix))
+                    return nil
+                }
+            }
+            .error => {
+                return nil
+            }
+            _ => {}
+        }
+        match self.env.types.get(recv) {
+            .meta(t) => {
+                return self.static_callable(t, name.name, name.span)
+            }
+            _ => {}
+        }
+        let found = self.member(recv, name.name)
+        if let f = found {
+            if self.sealed(recv, f, name.name, name.span) {
+                return nil
+            }
+            // A `mut fn` changes its receiver, so the receiver must be a `var`.
+            match f {
+                .methodFound(id, _) => {
+                    if let info = self.env.fn_info(id) {
+                        if info.mutating && !self.is_reference(recv) {
+                            self.check_mutable(base)
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        var c: Callable? = nil
+        if let f = found {
+            match f {
+                .methodFound(id, subst) => {
+                    var is_static = false
+                    var message = false
+                    if let info = self.env.fn_info(id) {
+                        is_static = info.is_static
+                        message = info.message
+                    }
+                    if is_static {
+                        let shown = self.show(recv)
+                        self.error(name.span, "E1107", [name.name, shown, name.name])
+                        return nil
+                    }
+                    var m = self.fn_callable(id, subst)
+                    // A message to a service: always async and throwing (D15).
+                    if message {
+                        m.is_async = true
+                        m.throwing = true
+                    }
+                    c = m
+                }
+                .fieldFound(ty, _) => {
+                    c = self.fn_value_callable(ty, name.name, name.span)
+                    if c == nil {
+                        return nil
+                    }
+                }
+                .constFound(_) => {}
+            }
+        }
+        guard let callable = c else {
+            if self.member(recv, name.name) == nil {
+                self.no_member(recv, name.name, name.span)
+            }
+            return nil
+        }
+        var out = callable
+        if optional || chained {
+            out.ret = self.optional_of(out.ret)
+        }
+        out
+    }
+
+    fn value_callable_ident(name: String, span: Span) -> Callable? {
+        let t = self.ident_expr(name, span)
+        self.fn_value_callable(t, name, span)
+    }
+
+    fn fn_value_callable(ty: Int, name: String, span: Span) -> Callable? {
+        let t = self.resolve(ty)
+        match self.env.types.get(t) {
+            .func(f) => {
+                var params: [CallParam] = []
+                for p in f.params {
+                    params.leggTil(CallParam(label: nil, ty: p, has_default: false))
+                }
+                Callable(target: Res.valueRes, name: name, params: params, ret: f.ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing)
+            }
+            .meta(inner) => self.constructor(inner, span),
+            .error => nil,
+            _ => {
+                let shown = self.show(t)
+                self.error(span, "E1074", [name, shown])
+                nil
+            }
+        }
+    }
+
+    fn fn_callable(id: Int, owner_subst: Subst) -> Callable {
+        let f = self.env.fn_info(id)!
+        var subst = owner_subst
+        let more = self.instantiate(f.generics)
+        var i = 0
+        while i < more.params.antall {
+            subst = subst_insert(subst, more.params[i], more.types[i])
+            i += 1
+        }
+        var params: [CallParam] = []
+        for p in f.params {
+            params.leggTil(CallParam(label: p.name, ty: self.env.types.subst(p.ty, subst), has_default: p.default != nil))
+        }
+        let ret = self.env.types.subst(f.ret, subst)
+        self.pending_bounds.leggTil(PendingBounds(generics: f.generics, subst: subst))
+        Callable(target: .fnRes(id: id, params: subst.params, types: subst.types), name: f.name, params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing)
+    }
+
+    // `Type(...)`: memberwise constructor (§4), or the capability error.
+    fn constructor(ty0: Int, span: Span) -> Callable? {
+        let ty = self.resolve(ty0)
+        match self.env.types.get(ty) {
+            .prim(_) => {
+                let none: [Arg] = []
+                return self.conversion(ty, none, span)
+            }
+            _ => {}
+        }
+        guard let r = self.env.decl_of(ty) else {
+            return nil
+        }
+        guard let info = self.env.ty_info(r.decl) else {
+            return nil
+        }
+        let subst = self.zip_subst(info.generics, r.args)
+        let k = info.kind
+        if k == KIND_HANDLE {
+            self.capability_error(info.name, span)
+            return nil
+        }
+        if k == KIND_PROTOCOL {
+            self.error(span, "E1075", [info.name])
+            return nil
+        }
+        if k == KIND_ENUM {
+            self.error(span, "E1076", [info.name])
+            return nil
+        }
+        if k == KIND_APP {
+            self.error(span, "E1077", [info.name])
+            return nil
+        }
+        if k == KIND_SERVICE {
+            self.error(span, "E1078", [info.name])
+            return nil
+        }
+        var params: [CallParam] = []
+        for f in info.fields {
+            if f.init != nil && !f.mutable && k != KIND_COMPONENT {
+                continue
+            }
+            let t = self.env.types.subst(f.ty, subst)
+            var optional = false
+            match self.env.types.get(f.ty) {
+                .optional(_) => {
+                    optional = true
+                }
+                _ => {}
+            }
+            params.leggTil(CallParam(label: f.name, ty: t, has_default: f.init != nil || optional))
+        }
+        Callable(target: .constructRes(ty: ty), name: info.name, params: params, ret: ty, is_async: false, blocks: false, throwing: false)
+    }
+
+    // `Int("42")`, `Float(x)`: number conversions.
+    fn conversion(to: Int, args: [Arg], span: Span) -> Callable? {
+        var from = TY_ERROR
+        if args.antall > 0 {
+            let t = self.expr(args[0].value, nil)
+            from = self.resolve(t)
+        }
+        var ret = to
+        if from == prim_ty(PRIM_STRING) {
+            ret = self.env.types.optional(to)
+        }
+        // The argument was checked above; the callable takes it as-is.
+        Callable(target: .convertRes(ty: to), name: self.env.show(to), params: [CallParam(label: nil, ty: from, has_default: false)], ret: ret, is_async: false, blocks: false, throwing: false)
+    }
+
+    fn static_callable(t0: Int, name: String, span: Span) -> Callable? {
+        let t = self.resolve(t0)
+        guard let r = self.env.decl_of(t) else {
+            return nil
+        }
+        guard let info = self.env.ty_info(r.decl) else {
+            return nil
+        }
+        let subst = self.zip_subst(info.generics, r.args)
+        var index = 0
+        while index < info.cases.antall {
+            let c = info.cases[index]
+            if c.name == name {
+                if c.fields.antall == 0 {
+                    self.error(span, "E1079", [name])
+                    return nil
+                }
+                var params: [CallParam] = []
+                for f in c.fields {
+                    params.leggTil(CallParam(label: f.label, ty: self.env.types.subst(f.ty, subst), has_default: false))
+                }
+                return Callable(target: .caseRes(ty: t, index: index), name: name, params: params, ret: t, is_async: false, blocks: false, throwing: false)
+            }
+            index += 1
+        }
+        if let id = info.members.get(name) {
+            var is_static = false
+            if let f = self.env.fn_info(id) {
+                is_static = f.is_static
+            }
+            if is_static {
+                return self.fn_callable(id, subst)
+            }
+            self.error(span, "E1051", [name])
+            return nil
+        }
+        if info.kind == KIND_HANDLE {
+            self.capability_error(info.name, span)
+        } else {
+            let shown = self.show(t)
+            self.error(span, "E1050", [shown, name])
+        }
+        nil
+    }
+
+    // Matches arguments to parameters (§4: positional, optional names,
+    // skipped defaults, trailing closure for the last parameter).
+    fn arguments(c: Callable, args: [Arg], trailing: Closure?, span: Span) {
+        let n = c.params.antall
+        var filled: [Bool] = []
+        var i = 0
+        while i < n {
+            filled.leggTil(false)
+            i += 1
+        }
+        var next = 0
+        for arg in args {
+            var at = -1
+            if let label = arg.name {
+                var found = -1
+                var j = next
+                while j < n {
+                    if let l = c.params[j].label {
+                        if l == label.name {
+                            found = j
+                            break
+                        }
+                    }
+                    j += 1
+                }
+                if found >= 0 {
+                    var skipped_all = true
+                    var s = next
+                    while s < found {
+                        if !c.params[s].has_default {
+                            skipped_all = false
+                        }
+                        s += 1
+                    }
+                    if !skipped_all {
+                        var skipped = ""
+                        if let l = c.params[next].label {
+                            skipped = l
+                        }
+                        self.error(label.span, "E1081", [skipped, label.name])
+                    }
+                    at = found
+                } else {
+                    var names: [String] = []
+                    for p in c.params {
+                        if let l = p.label {
+                            names.leggTil(l)
+                        }
+                    }
+                    if contains_name(names, label.name) {
+                        self.error(label.span, "E1082", [label.name])
+                    } else if names.antall == 0 {
+                        self.error(label.span, "E1083", [c.name, label.name])
+                    } else {
+                        self.error(label.span, "E1084", [c.name, label.name, names.sammen(skille: ", ")])
+                    }
+                    let _ = self.expr(arg.value, nil)
+                }
+            } else {
+                if next >= n {
+                    self.error(self.span_of(arg.value.node), "E1080", [c.name, "\(n)"])
+                    let _ = self.expr(arg.value, nil)
+                } else {
+                    at = next
+                }
+            }
+            if at >= 0 {
+                self.argument(arg.value, c.params[at].ty)
+                filled[at] = true
+                next = at + 1
+            }
+        }
+        if let closure = trailing {
+            if n == 0 || filled[n - 1] {
+                self.error(span, "E1085", [c.name])
+                let _ = self.closure(closure, nil)
+            } else {
+                let pty = c.params[n - 1].ty
+                let t = self.closure(closure, pty)
+                let _ = self.expect(t, pty, self.span_of(closure.body.node))
+                filled[n - 1] = true
+            }
+        }
+        var missing: [String] = []
+        i = 0
+        while i < n {
+            if !filled[i] && !c.params[i].has_default {
+                if let l = c.params[i].label {
+                    missing.leggTil(l)
+                } else {
+                    missing.leggTil("#\(i + 1)")
+                }
+            }
+            i += 1
+        }
+        if missing.antall > 0 {
+            // At the closing parenthesis, after any error in the arguments.
+            var start = span.end - 1
+            if start < 0 {
+                start = 0
+            }
+            self.error(Span(start: start, end: span.end), "E1086", [c.name, missing.sammen(skille: ", ")])
+        }
+    }
+
+    // After a call: each generic argument must meet its bounds.
+    fn check_bounds(generics: [Int], subst: Subst, span: Span) {
+        for g in generics {
+            var bounds: [Int] = []
+            var generic = false
+            match self.env.decls[g] {
+                .genericDecl(info) => {
+                    bounds = info.bounds
+                    generic = true
+                }
+                _ => {}
+            }
+            if !generic {
+                continue
+            }
+            guard let arg0 = subst_get(subst, g) else {
+                continue
+            }
+            let arg = self.resolve(arg0)
+            if self.is_var(arg) || arg == TY_ERROR {
+                continue
+            }
+            for b in bounds {
+                match self.env.types.get(b) {
+                    .named(p, _) => {
+                        if !self.conforms(arg, p) {
+                            let x = self.show(arg)
+                            let y = self.env.name_of(p)
+                            self.error(span, "E1087", [x, y, self.env.name_of(g)])
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn argument(value: ExprId, pty: Int) {
+        let t = self.expr(value, pty)
+        let _ = self.expect(t, pty, self.span_of(value.node))
+    }
+}

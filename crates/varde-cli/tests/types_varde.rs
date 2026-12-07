@@ -1530,3 +1530,130 @@ fn varde_bodies_match_rust_sample() {
         reached.len()
     );
 }
+
+// ---------------------------------------------------------------------------
+// V10.4.5: the whole checker in Varde (`check_program`) against Rust's
+// (D118).
+
+/// A driver that parses the library once with the Varde parser, then for
+/// each source parses it, runs the Varde `check_program` and prints
+/// `dump_env`. The expected text is Rust's `dump_check`.
+fn check_driver(cases: &[(String, String, bool)]) -> (String, String) {
+    let std = type_dump::std_source();
+    let mut main = format!(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\n",
+        source_literal(&std)
+    );
+    let mut expected = String::new();
+    let mut calls = String::new();
+    for (i, (name, src, with_std)) in cases.iter().enumerate() {
+        main.push_str(&format!(
+            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let src = {}\n    let parsed = parse_source(src)\n    let checked = check_program(std_ast, parsed.ast)\n    for l in dump_env(checked.env, src, std_text(), checked.table, {with_std}) {{\n        print(l)\n    }}\n}}\n\n",
+            source_literal(src)
+        ));
+        calls.push_str(&format!("    case{i}(std.ast)\n"));
+        let dump = {
+            let src = src.clone();
+            let with_std = *with_std;
+            corpus::big_stack(move || type_dump::dump_check(&src, with_std).unwrap())
+        };
+        expected.push_str(&format!("FILE {name}\n{dump}"));
+    }
+    main.push_str("fn main() {\n    let std = parse_source(std_text())\n");
+    main.push_str(&calls);
+    main.push_str("}\n");
+    (main, expected)
+}
+
+/// Runs `check_driver` on `cases` in `parts` parallel programs and fails
+/// with the first difference of each part.
+fn check_in_parts(tag: &str, cases: Vec<(String, String, bool)>, parts: usize) {
+    let chunk = cases.len().div_ceil(parts).max(1);
+    let handles: Vec<_> = cases
+        .chunks(chunk)
+        .enumerate()
+        .map(|(p, part)| {
+            let part = part.to_vec();
+            let tag = format!("{tag}{p}");
+            std::thread::spawn(move || {
+                let (main, expected) = check_driver(&part);
+                let actual = varde_driver::run(&tag, &main, FUEL);
+                first_difference("check", &actual, &expected)
+            })
+        })
+        .collect();
+    let failures: Vec<String> = handles
+        .into_iter()
+        .filter_map(|h| h.join().unwrap())
+        .collect();
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Hand-written sources for parts of the new code that `tests/check/ok`
+/// does not reach: an implicit member where an optional is expected, a
+/// call after `?.`, a closure whose return type comes from context, and two
+/// entry points. Each was found by a planted bug that the files alone did
+/// not catch.
+const CHECK_SYNTHETIC: [(&str, &str); 4] = [
+    (
+        "implicit_optional",
+        "enum Retning {\n    nord\n    sør\n}\nfn f() -> Retning? {\n    let r: Retning? = .nord\n    var s: Retning? = nil\n    s = .sør\n    r\n}\n",
+    ),
+    (
+        "chained_call",
+        "struct B {\n    var n: Int\n    fn dobbel() -> Int {\n        n * 2\n    }\n}\nstruct A {\n    var b: B\n}\nfn f(a: A?) -> Int? {\n    let x = a?.b.dobbel()\n    x\n}\n",
+    ),
+    (
+        "closure_return",
+        "fn f() -> Float {\n    let g: () -> Float = { 1 }\n    let h: (Int) -> Int? = { x in x + 1 }\n    g()\n}\n",
+    ),
+    (
+        "two_entries",
+        "fn main() {}\napp A {\n    vis { Tekst(\"x\") }\n}\nfn main() {}\n",
+    ),
+];
+
+/// Plan V10.4.5 (D118): every file of `tests/check/ok` gives the same dump
+/// in Varde as in Rust's `check_program`: no errors, every declaration,
+/// every expression and pattern type and every resolution. One file is
+/// also compared with the library's part, so the library's own bodies,
+/// views and initialisers are checked the same way, and `CHECK_SYNTHETIC`
+/// is compared too.
+#[test]
+fn varde_checker_matches_rust_on_check_ok() {
+    let ok: Vec<(String, String)> = corpus::check_cases()
+        .into_iter()
+        .filter(|s| s.group == "tests/check/ok")
+        .map(|s| (s.name, s.text))
+        .collect();
+    assert!(ok.len() >= 100, "{} files in tests/check/ok", ok.len());
+    let mut types = 0;
+    for (name, text) in &ok {
+        assert!(
+            varde_syntax::parse_all(text).1.is_empty(),
+            "{name} does not parse"
+        );
+        let dump = type_dump::dump_check(text, false).unwrap();
+        assert!(
+            !dump.lines().any(|l| l.starts_with("ERR ")),
+            "{name} has errors in Rust"
+        );
+        types += dump.lines().filter(|l| l.starts_with("T ")).count();
+    }
+    let mut cases: Vec<(String, String, bool)> =
+        vec![(format!("with-library/{}", ok[0].0), ok[0].1.clone(), true)];
+    cases.extend(ok.iter().map(|(n, t)| (n.clone(), t.clone(), false)));
+    for (name, text) in CHECK_SYNTHETIC {
+        assert!(
+            varde_syntax::parse_all(text).1.is_empty(),
+            "{name} does not parse"
+        );
+        cases.push((format!("synthetic/{name}"), text.to_string(), false));
+    }
+    let total = cases.len();
+    check_in_parts("check_ok", cases, 8);
+    println!(
+        "{total} sources (tests/check/ok, one also with the library, and {} hand-written): whole check equal to Rust; {types} expression and pattern types in the check/ok files",
+        CHECK_SYNTHETIC.len()
+    );
+}

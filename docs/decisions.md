@@ -299,6 +299,14 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D118 – Hele sjekken porteres i V10.4.5; 4.6 blir feilsiden (V10.4.5)
+Akseptansen for 4.5 er `varde_checker_matches_rust_on_check_ok`: alle filene i `tests/check/ok` skal gi samme dump som Rust. Men planen la `exhaust.rs` og resten av `check.rs` i 4.6, og mange `check/ok`-filer trenger dem: `match` bruker `exhaust` (manglende tilfeller), og feltstartverdier, konstanter, `vis`-blokker og `restart` sjekkes av `initialisers` og typedelen av `bodies` i `check.rs`. Alternativer:
+- (a) Port alt som gjenstår av sjekken i 4.5: resten av `expr.rs`, hele `exhaust.rs` og resten av `check.rs` (`check_program`). 4.5-testen tar da hele `check/ok` uten filter. 4.6 blir feilsiden: hele `check/err`, testene for fil uten håndtak og blokkering i UI, og rettingene de fører til.
+- (b) Port `expr.rs`, `exhaust.rs`, `initialisers` og visningene i 4.5, og bare feilstiene i `check.rs` (`sendable`, `requirements`, `entries`, sykluser, `uses`) i 4.6. Da trengs tomme stubber for feilstiene i 4.5, og en stubb som ikke sier fra, kan skjule et avvik.
+- (c) Behold planen og la 4.5-testen ta bare de `check/ok`-filene som ikke trenger 4.6 (med et minstetall). Da testes ikke `match` før 4.6, og utvalget må velges av et filter som også kan ta feil.
+
+Valg: **(a)**. Det gir en hel sjekk uten stubber etter 4.5, og testen trenger ikke filter. `check.rs` er bare 551 linjer og `exhaust.rs` 270, så 4.5 blir større, men ikke uoversiktlig. Arbeidet committes i deler som hver er grønne (E9999 forsvinner del for del). Planen får revisjon 2: 4.6 heter nå «Feilsiden» og har de samme akseptansetestene som før.
+
 ## D117 – Hvordan kroppene testes før uttrykkene er portet (V10.4.4)
 V10.4.4 porterer `body.rs` (skop, setninger, blokker, unifisering, tilordning). Men hver setning sjekker uttrykk, og uttrykkene (`expr.rs`) er V10.4.5. Kroppene kan derfor ikke sammenlignes med Rust uten at noe av `expr.rs` finnes. Alternativer:
 - (a) Vente med testen til 4.5. Da er 4.4 ikke bevist når den committes, og planen sier at hvert delsteg har sin egen akseptanse.

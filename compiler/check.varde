@@ -1,9 +1,429 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-// V10.4.4: the whole-program check, ported from Rust's
-// `crates/varde-types/src/check.rs` (D112). So far: `self_type` and the
-// function arm of `bodies` (`check_fn_body`). The rest of `check_program`
-// (initialisers, the type arm of `bodies`, `sendable`, `requirements`,
-// `entries`, cycles) comes in V10.4.6 (D117).
+// V10.4.4-V10.4.5: the whole-program check, ported from Rust's
+// `crates/varde-types/src/check.rs` function by function (D112, D118).
+
+// The result of checking a program (Rust's `Checked`): the errors stay in
+// `env.errors` until `split_errors` orders and caps them.
+struct CheckedProgram {
+    var env: Env
+    var table: SpanInts
+}
+
+// Checks the user's file against the standard library (Rust's
+// `check_program`).
+fn check_program(std_ast: Ast, user_ast: Ast) -> CheckedProgram {
+    let env = declare_program(std_ast, user_ast)
+    entries(env)
+    let table = SpanInts()
+    initialisers(env, table)
+    bodies(env, table)
+    CheckedProgram(env: env, table: table)
+}
+
+// A program has one entry: `fn main` or one `app` (§11).
+fn entries(env: Env) {
+    let ast = env.asts[USER_FILE]
+    var spans: [Span] = []
+    for item_id in ast.items {
+        let node = ast.nodes[item_id.node]
+        match node.kind {
+            .itemNode(item) => {
+                match item.kind {
+                    .appItem(_) => spans.leggTil(node.span),
+                    .compilerItem(_) => spans.leggTil(node.span),
+                    .fnItem(f) => {
+                        if f.name.name == "main" {
+                            spans.leggTil(node.span)
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+    }
+    if spans.antall > 1 {
+        env.file = USER_FILE
+        let at = Span(start: spans[1].start, end: spans[1].start)
+        env.error(at, "E1121", ["\(spans.antall)"])
+    }
+}
+
+// Field initialisers and constants. A field or constant without a written
+// type takes the type of its value.
+fn initialisers(env: Env, table: SpanInts) {
+    env.ast_file = -1
+    var i = 0
+    while i < env.decls.antall {
+        match env.decls[i] {
+            .typeDecl(info) => {
+                env.file = info.file
+                let fields = info.fields
+                var f_index = 0
+                while f_index < fields.antall {
+                    let field = fields[f_index]
+                    if let init = field.init {
+                        var ctx = plain_ctx(TY_VOID)
+                        // A service's fields start in service code (they may block).
+                        ctx.can_block = info.kind == KIND_SERVICE
+                        let body = new_body(env, table, ctx)
+                        body.generic_scope = info.generics
+                        var declared: Int? = nil
+                        if field.ty != TY_ERROR {
+                            declared = field.ty
+                        }
+                        var t = body.expr(init, declared)
+                        if let d = declared {
+                            t = body.expect(t, d, body.span_of(init.node))
+                        } else {
+                            t = body.resolve(t)
+                        }
+                        body.finish()
+                        let unsolved = env.types.has_vars(t)
+                        if unsolved {
+                            env.error(field.span, "E1016", [field.name, field.name])
+                        }
+                        if declared == nil {
+                            var updated = info.fields
+                            var fl = updated[f_index]
+                            if unsolved {
+                                fl.ty = TY_ERROR
+                            } else {
+                                fl.ty = t
+                            }
+                            updated[f_index] = fl
+                            info.fields = updated
+                        }
+                    }
+                    f_index += 1
+                }
+            }
+            .constDecl(c) => {
+                env.file = c.file
+                let body = new_body(env, table, plain_ctx(TY_VOID))
+                var t = body.expr(c.value, c.ty)
+                // A constant is always computed while compiling (§13).
+                body.comptime_pure(c.value)
+                if let d = c.ty {
+                    t = body.expect(t, d, body.span_of(c.value.node))
+                } else {
+                    t = body.resolve(t)
+                }
+                body.finish()
+                c.ty = t
+            }
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+// Every body, in declaration order (Rust's `bodies`).
+fn bodies(env: Env, table: SpanInts) {
+    var i = 0
+    while i < env.decls.antall {
+        match env.decls[i] {
+            .fnDecl(_) => check_fn_body(env, table, i),
+            .typeDecl(_) => check_type_body(env, table, i),
+            _ => {}
+        }
+        i += 1
+    }
+}
+
+// The type arm of Rust's `bodies`: `uses`, requirements, cycles, state
+// fields, views and the restart policy.
+fn check_type_body(env: Env, table: SpanInts, id: Int) {
+    guard let info = env.ty_info(id) else {
+        return
+    }
+    env.ast_file = -1
+    env.file = info.file
+    for u in info.uses {
+        var kind = -1
+        if let r = env.decl_of(u.ty) {
+            if let t = env.ty_info(r.decl) {
+                kind = t.kind
+            }
+        }
+        if u.ty != TY_ERROR && kind != KIND_HANDLE && kind != KIND_SERVICE {
+            let shown = env.show(u.ty)
+            env.error(u.span, "E1018", [u.name, shown])
+        }
+    }
+    if info.file != STD_FILE {
+        requirements(env, id)
+        if info.kind == KIND_STRUCT && self_containing(env, id) {
+            env.error(info.span, "E1118", [info.name])
+        }
+        if info.kind == KIND_PROTOCOL && protocol_cycle(env, id) {
+            env.error(info.span, "E1119", [info.name])
+        }
+        if info.kind == KIND_APP && info.views.antall == 0 {
+            env.error(info.span, "E1124", [info.name])
+        }
+    }
+    for field in info.fields {
+        if field.state && info.kind != KIND_APP && info.kind != KIND_COMPONENT {
+            let none: [String] = []
+            env.error(field.span, "E1019", none)
+        }
+    }
+    let self_ty = self_type(env, id)
+    for view in info.views {
+        var ctx = plain_ctx(TY_VOID)
+        ctx.in_view = true
+        ctx.self_ty = self_ty
+        // A view added by an extension in another file is read from that
+        // file's syntax tree; errors still belong to the type's file.
+        env.ast_file = view.file
+        let body = new_body(env, table, ctx)
+        body.generic_scope = info.generics
+        let _ = body.block(view.block, nil)
+        body.finish()
+        env.ast_file = -1
+    }
+    if let r = info.restart {
+        if let omstart = env.known.get("Omstart") {
+            let none: [Int] = []
+            let want = env.types.intern(.named(omstart, none))
+            env.ast_file = r.file
+            let body = new_body(env, table, plain_ctx(TY_VOID))
+            let t = body.expr(r.expr, want)
+            let _ = body.expect(t, want, body.span_of(r.expr.node))
+            body.finish()
+            env.ast_file = -1
+        }
+    }
+}
+
+// Message arguments and results cross between services, so they must be
+// values or handles: no class instances and no closures (§6).
+fn sendable(env: Env, f: FnInfo, span: Span) {
+    var bad: [Int] = []
+    var seen: [Int] = []
+    var stack: [Int] = []
+    for p in f.params {
+        stack.leggTil(p.ty)
+    }
+    stack.leggTil(f.ret)
+    // Looks inside every value that would be copied: tuples, collections,
+    // struct fields and enum payloads. A protocol value is refused, since
+    // it could hold a class instance.
+    while let t = stack.fjernSiste() {
+        if contains_int(seen, t) {
+            continue
+        }
+        seen.leggTil(t)
+        match env.types.get(t) {
+            .func(_) => bad.leggTil(t),
+            .optional(x) => stack.leggTil(x),
+            .array(x) => stack.leggTil(x),
+            .dict(k, v) => {
+                stack.leggTil(k)
+                stack.leggTil(v)
+            }
+            .tuple(items) => {
+                for x in items {
+                    stack.leggTil(x)
+                }
+            }
+            .named(d, args) => {
+                if let info = env.ty_info(d) {
+                    let k = info.kind
+                    if k == KIND_CLASS || k == KIND_PROTOCOL || k == KIND_APP || k == KIND_COMPILER {
+                        bad.leggTil(t)
+                    } else if k == KIND_STRUCT || k == KIND_ENUM || k == KIND_COMPONENT {
+                        var subst = empty_subst()
+                        var g = 0
+                        while g < info.generics.antall && g < args.antall {
+                            subst = subst_insert(subst, info.generics[g], args[g])
+                            g += 1
+                        }
+                        var inner: [Int] = []
+                        for fl in info.fields {
+                            inner.leggTil(fl.ty)
+                        }
+                        for c in info.cases {
+                            for cf in c.fields {
+                                inner.leggTil(cf.ty)
+                            }
+                        }
+                        for x in inner {
+                            stack.leggTil(env.types.subst(x, subst))
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for t in bad {
+        let shown = env.show(t)
+        env.error(span, "E1020", [f.name, shown])
+    }
+}
+
+fn contains_int(xs: [Int], x: Int) -> Bool {
+    for y in xs {
+        if y == x {
+            return true
+        }
+    }
+    false
+}
+
+// A function's signature as a function type, for comparing a requirement
+// with its implementation.
+fn signature(env: Env, f: FnInfo) -> Int {
+    var params: [Int] = []
+    for p in f.params {
+        params.leggTil(p.ty)
+    }
+    env.types.func(FnTy(params: params, ret: f.ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+}
+
+// A type that says it conforms to a protocol must have every function the
+// protocol requires and gives no default for, with the same signature.
+fn requirements(env: Env, id: Int) {
+    guard let info = env.ty_info(id) else {
+        return
+    }
+    if info.kind == KIND_PROTOCOL {
+        return
+    }
+    var protocols: [Int] = []
+    var stack: [Int] = info.conforms
+    while let c = stack.fjernSiste() {
+        var p = -1
+        match env.types.get(c) {
+            .named(d, _) => {
+                p = d
+            }
+            _ => {}
+        }
+        if p < 0 {
+            continue
+        }
+        guard let pinfo = env.ty_info(p) else {
+            continue
+        }
+        if pinfo.kind != KIND_PROTOCOL {
+            let shown = env.show(c)
+            env.error(info.span, "E1110", [info.name, shown])
+            continue
+        }
+        // Generic protocols (Sequence<Element>) are checked by the library.
+        if !contains_int(protocols, p) && pinfo.generics.antall == 0 {
+            protocols.leggTil(p)
+            for x in pinfo.conforms {
+                stack.leggTil(x)
+            }
+        }
+    }
+    for p in protocols {
+        guard let pinfo = env.ty_info(p) else {
+            continue
+        }
+        // The names are kept sorted, as Rust sorts its pairs.
+        var k = 0
+        while k < pinfo.members.names.antall {
+            let name = pinfo.members.names[k]
+            let req = pinfo.members.values[k]
+            k += 1
+            guard let rf = env.fn_info(req) else {
+                continue
+            }
+            // A requirement with a default body, or an alias of another name.
+            if rf.body != nil || rf.name != name {
+                continue
+            }
+            var imp: FnInfo? = nil
+            if let d = info.members.get(name) {
+                imp = env.fn_info(d)
+            }
+            guard let found = imp else {
+                env.error(info.span, "E1108", [info.name, pinfo.name, name])
+                continue
+            }
+            let want = signature(env, rf)
+            let have = signature(env, found)
+            if want != have || rf.mutating != found.mutating || rf.is_static != found.is_static {
+                let w = env.show(want)
+                let h = env.show(have)
+                env.error(found.span, "E1109", [name, info.name, pinfo.name, w, h])
+            }
+        }
+    }
+}
+
+// A struct that holds itself by value (directly, in a tuple, an optional
+// or another struct) would have no end. Arrays, dictionaries, classes and
+// enum payloads are stored separately and may refer back.
+fn self_containing(env: Env, id: Int) -> Bool {
+    var stack: [Int] = []
+    if let info = env.ty_info(id) {
+        for f in info.fields {
+            stack.leggTil(f.ty)
+        }
+    }
+    var seen: [Int] = []
+    while let t = stack.fjernSiste() {
+        if contains_int(seen, t) {
+            continue
+        }
+        seen.leggTil(t)
+        match env.types.get(t) {
+            .optional(x) => stack.leggTil(x),
+            .tuple(items) => {
+                for x in items {
+                    stack.leggTil(x)
+                }
+            }
+            .named(d, _) => {
+                if d == id {
+                    return true
+                }
+                if let info = env.ty_info(d) {
+                    if info.kind == KIND_STRUCT {
+                        for f in info.fields {
+                            stack.leggTil(f.ty)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn protocol_cycle(env: Env, id: Int) -> Bool {
+    var stack: [Int] = []
+    if let info = env.ty_info(id) {
+        stack = info.conforms
+    }
+    var seen: [Int] = []
+    while let c = stack.fjernSiste() {
+        match env.types.get(c) {
+            .named(d, _) => {
+                if d == id {
+                    return true
+                }
+                if !contains_int(seen, d) {
+                    seen.leggTil(d)
+                    if let info = env.ty_info(d) {
+                        for x in info.conforms {
+                            stack.leggTil(x)
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
 
 // `self` inside a type: the type with its own generic parameters.
 fn self_type(env: Env, owner: Int) -> Int {
@@ -52,6 +472,7 @@ fn check_fn_body(env: Env, table: SpanInts, id: Int) {
     guard let block = f.body else {
         return
     }
+    env.ast_file = -1
     env.file = f.file
     var owner_kind = -1
     var generic_scope: [Int] = []
@@ -74,8 +495,7 @@ fn check_fn_body(env: Env, table: SpanInts, id: Int) {
     let reference = owner_kind == KIND_CLASS || owner_kind == KIND_APP || owner_kind == KIND_SERVICE
     let ctx = BodyCtx(ret: f.ret, is_async: f.is_async || f.message, can_block: f.blocks || service, can_throw: f.throwing, in_view: false, self_ty: self_ty, self_mut: f.mutating || reference, loops: 0, closure_blocks: nil, in_defer: false)
     if f.message {
-        // `sendable` (V10.4.6).
-        env.error(f.span, "E9999", ["not ported yet: sendable"])
+        sendable(env, f, f.span)
     }
     let body = new_body(env, table, ctx)
     body.generic_scope = generic_scope

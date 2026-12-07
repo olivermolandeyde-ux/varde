@@ -1902,3 +1902,51 @@ timeout 2400 just parser-slow  7925.92s user 16.71s system 817% cpu 16:11.23 tot
 slow exit 0
 ```
 `just parser-slow` er grønn med `body.varde`, `expr.varde` og `check.varde` i parserkorpuset. **V10.4.4 er ferdig.** Neste er V10.4.5: resten av uttrykkene. Før den starter, må det avgjøres om delene av `check_program` fra 4.6 flyttes fram (se `docs/STATE.md`).
+
+## V10.4.5 – Uttrykk og hele sjekken (7. desember 2026)
+**Hva:** resten av typesjekken er portet fra Rust til Varde, funksjon for funksjon (D112, D118):
+- `compiler/expr_call.varde` (ny): medlemmer (`member_expr`, `value_member`, `static_member`, `sealed`, `no_member`), `.navn` (`implicit_member`), `as` og `is` (`cast`, `is_protocol_value`), `comptime`-renhet (`comptime_pure`, `impure_name`, `impure_fn`, `mentions_handle`, `visit_exprs`) og kall (`call`, `callable`, `fn_callable`, `constructor`, `conversion`, `static_callable`, `arguments`, `check_bounds`, `argument`, `effects`). Det er samme Rust-fil som `expr.varde`, delt bare for størrelsen.
+- `compiler/expr.varde`: `match_expr`, `do_expr`, `catch_pattern` og `closure`, og alle stubbene i `expr_inner` er byttet ut med de ekte portene. Å lese en egenskap kjører nå `effects` som i Rust.
+- `compiler/exhaust.varde` (ny): hele `exhaust.rs` (`ctors`, `lower`, `witness`, `missing`).
+- `compiler/check.varde`: `check_program`, `entries`, `initialisers`, typedelen av `bodies` (`check_type_body`), `sendable`, `requirements`, `self_containing` og `protocol_cycle`.
+- `Env.ast_file`: en `vis`-blokk eller omstartsregel som en `extend` i brukerfila har lagt til en bibliotekstype, leses fra brukerfilas tre, mens feilene hører til typens fil, som i Rust.
+- E9999 og `not_ported`/`unported` er fjernet (`docs/STUBS.md`).
+
+**Hvordan Varde skiller seg fra Rust** (bare der Varde krever det):
+- Rust lager et nytt `Expr::Ident` for `modul.f(...)`. Varde kan ikke legge noder til treet, så identifikatordelen av `callable` tar navnet og spennet (`callable_ident`).
+- `visit_exprs` fyller en liste i stedet for å kalle en closure.
+- `lower` og `missing` heter `exhaust_lower` og `exhaust_missing`, fordi de er metoder på `Body`.
+- Mønstrene i `exhaust` er en rekursiv enum med lister (`ctorPat(index, subs: [Pat])`).
+
+**Lærdom om Varde-syntaks:** `throws` er et nøkkelord og kan ikke være et variabelnavn, og `guard var` finnes ikke (bruk `guard let` og så `var`). Alt det nye kompilerte ellers med stage0 på første forsøk etter disse to rettingene.
+
+**Testen** `varde_checker_matches_rust_on_check_ok` (D118):
+- Alle 114 filene i `tests/check/ok`, uten filter. Varde kjører hele `check_program` og skriver `dump_env`; Rust kjører `check_program` og `dump_check`. Dumpene må være like tegn for tegn.
+- Én fil sammenlignes også med bibliotekets del av dumpen. Da blir bibliotekets egne kropper, `vis`-blokker, feltstartverdier og konstanter sjekket i Varde og sammenlignet med Rust.
+- 4 håndskrevne kilder (`CHECK_SYNTHETIC`) for veier filene ikke når (se under).
+- Testen sjekker også at ingen `check/ok`-fil har feil i Rust.
+
+**Bevisste feil** (19, i den nye koden):
+- Fanget med en gang (15): `?.` gir ikke valgfri verdi, tuppelmedlem forskjøvet, generisk returtype ikke substituert, `match` gir alltid `()`, `do` tar ikke verdien fra `catch`, closure overser parametertyper fra konteksten, closureparametre ikke registrert, feltstartverdiens type ikke skrevet tilbake, konstantens type ikke skrevet tilbake, `vis` ikke sjekket, bibliotekets kropper hoppet over, omstartsregelen ikke sjekket, egenskapslesing ikke oppløst, statiske medlemmer av en type hoppet over, `initialisers` fjernet.
+- Først ikke fanget (4): `.navn` der en valgfri verdi ventes, kall etter `?.` i en kjede, closure som overser ventet returtype, og to inngangspunkter. Ingen `check/ok`-fil bruker de tre første, og den siste er en feil. Fire håndskrevne kilder dekker dem nå, og alle fire fanges.
+
+**Prøvekjøring av feilsiden:** med en midlertidig test (ikke committet) ga alle 206 filene i `tests/check/err` som parser, samme dump som Rust. 4.6 gjør det til en ekte test.
+
+```text
+119 sources (tests/check/ok, one also with the library, and 4 hand-written): whole check equal to Rust; 901 expression and pattern types in the check/ok files
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 7 filtered out; finished in 3.31s
+```
+```text
+412 sources (0 generated programs did not parse, 10 stopped at 50 errors): bodies equal to Rust; 11383 errors with 58 codes, 27106 expression and pattern types
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 36.46s
+```
+```text
+timeout 1200 just check  795.83s user 6.09s system 470% cpu 2:50.54 total
+check exit 0
+```
+```text
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 896.26s
+timeout 2400 just parser-slow  8192.76s user 25.86s system 753% cpu 18:11.16 total
+slow exit 0
+```
+`just parser-slow` er grønn med `expr_call.varde` og `exhaust.varde` i parserkorpuset. En første `just check` som kjørte samtidig med `parser-slow`, nådde 300-sekundersgrensen for `cargo test` (signal 14); alene er den grønn. **V10.4.5 er ferdig.** Neste er V10.4.6: feilsiden.

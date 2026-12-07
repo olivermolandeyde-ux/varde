@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-// V10.4.4: expressions, ported from Rust's
-// `crates/varde-types/src/expr.rs` function by function (D112). This is
-// the first part (D117): literals, names, `self`, parentheses, tuples,
-// lists, dictionaries, unary and binary operators, indexing, `!`, `if`,
-// conditions and patterns. Calls, members, implicit members, `as`, `is`,
-// `match`, `do`/`catch` and closures come in V10.4.5; until then they give
-// the internal error E9999 (`not_ported`, docs/STUBS.md).
+// V10.4.4-V10.4.5: expressions, ported from Rust's
+// `crates/varde-types/src/expr.rs` function by function (D112, D117,
+// D118). Calls, members, implicit members, `as`, comptime purity and the
+// expression visitors are in `expr_call.varde` (the same Rust file, split
+// for size).
 
 // A member found on a type (Rust's `Found`).
 enum Found {
@@ -237,12 +235,26 @@ extend Body {
                 }
                 self.env.types.intern(.dict(k, v))
             }
-            .implicitMember(_) => self.unported(span, "implicit members"),
+            .implicitMember(name) => self.implicit_member(name.name, name.span, want),
             .unary(op, operand) => self.unary(op, operand, expected, span),
             .binary(op, left, right) => self.binary(op, left, right, expected, span),
-            .cast(_, _, _) => self.unported(span, "'as'"),
-            .isExpr(_, _) => self.unported(span, "'is'"),
-            .call(_, _, _) => self.unported(span, "calls"),
+            .cast(inner, ty, optional) => {
+                let from = self.expr(inner, nil)
+                let to = self.env.resolve_type(ty, self.generic_scope)
+                self.cast(from, to, optional, span)
+            }
+            .isExpr(inner, ty) => {
+                let from = self.expr(inner, nil)
+                let to = self.env.resolve_type(ty, self.generic_scope)
+                let rf = self.resolve(from)
+                if !self.is_protocol_value(rf) && !self.fits(from, to) && rf != TY_ERROR && to != TY_ERROR {
+                    let x = self.show(rf)
+                    let y = self.show(to)
+                    self.error(span, "E1125", [x, y])
+                }
+                prim_ty(PRIM_BOOL)
+            }
+            .call(callee, args, trailing) => self.call(callee, args, trailing, want, span),
             .index(base, index) => {
                 let bt = self.expr(base, nil)
                 let b = self.resolve(bt)
@@ -268,8 +280,8 @@ extend Body {
                     }
                 }
             }
-            .member(_, _) => self.unported(span, "members"),
-            .optMember(_, _) => self.unported(span, "'?.'"),
+            .member(base, name) => self.member_expr(base, name.name, name.span, false),
+            .optMember(base, name) => self.member_expr(base, name.name, name.span, true),
             .force(inner) => {
                 let ft = self.expr(inner, nil)
                 let t = self.resolve(ft)
@@ -286,16 +298,10 @@ extend Body {
             }
             .ifExpr(conds, then, els) => self.if_expr(conds, then, els, expected),
             .blockExpr(b) => self.block(b, expected),
-            .matchExpr(_, _) => self.unported(span, "'match'"),
-            .doExpr(_, _) => self.unported(span, "'do'"),
-            .closureExpr(_) => self.unported(span, "closures"),
+            .matchExpr(subject, arms) => self.match_expr(subject, arms, expected, span),
+            .doExpr(body, catches) => self.do_expr(body, catches, expected),
+            .closureExpr(c) => self.closure(c, want),
         }
-    }
-
-    // `not_ported` for an expression: its type is unknown.
-    fn unported(span: Span, what: String) -> Int {
-        self.not_ported(span, what)
-        TY_ERROR
     }
 
     fn element(actual: Int, element: Int, span: Span) {
@@ -421,10 +427,12 @@ extend Body {
                     let ret = self.env.types.subst(f.ret, subst)
                     if f.property {
                         // Reading a property runs it: the same rules as a
-                        // call (`effects`, V10.4.5).
+                        // call.
                         self.resolution(span, .fnRes(id: id, params: subst.params, types: subst.types))
+                        let c = Callable(target: Res.valueRes, name: name, params: [], ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing)
+                        let awaited = self.awaited
                         self.awaited = false
-                        self.not_ported(span, "effects of a property")
+                        self.effects(c, awaited, span.start, span)
                         return ret
                     }
                     if f.message {
@@ -616,7 +624,7 @@ extend Body {
             }
             .comptimeOp => {
                 let t = self.expr(inner, expected)
-                self.not_ported(inner_span, "comptime_pure")
+                self.comptime_pure(inner)
                 t
             }
             _ => self.try_expr(op, inner, expected, span),
@@ -1028,6 +1036,346 @@ extend Body {
         self.span_of(b.node)
     }
 
+    // ---- `do`/`catch`, `match` and closures
+
+    // `Error` as a type, or the error type if there is none.
+    fn error_ty() -> Int {
+        if let e = self.env.known.get("Error") {
+            let none: [Int] = []
+            return self.env.types.intern(.named(e, none))
+        }
+        TY_ERROR
+    }
+
+    fn do_expr(body: BlockId, catches: [Catch], expected: Int?) -> Int {
+        var catch_all = false
+        if catches.antall > 0 {
+            catch_all = catches[catches.antall - 1].pattern == nil
+        }
+        let outer = self.ctx.can_throw
+        self.ctx.can_throw = outer || catch_all || catches.antall > 0
+        let t = self.block(body, expected)
+        self.ctx.can_throw = outer
+        if !catch_all && !outer && catches.antall > 0 {
+            if let p = catches[catches.antall - 1].pattern {
+                self.error(self.span_of(p.node), "E1090", [])
+            }
+        }
+        let error_ty = self.error_ty()
+        var want: Int? = nil
+        if let w = expected {
+            if w != TY_VOID {
+                want = w
+            }
+        }
+        var from_catch: Int? = nil
+        for c in catches {
+            self.push_scope()
+            if let p = c.pattern {
+                self.catch_pattern(p)
+            } else {
+                self.bind("feil", error_ty, false)
+            }
+            let ct = self.block(c.body, expected)
+            if self.resolve(ct) != TY_NEVER && from_catch == nil {
+                from_catch = ct
+            }
+            // Like the branches of an `if`: each catch gives the value.
+            if let w = want {
+                if !self.fits(ct, w) {
+                    let _ = self.expect(ct, w, self.tail_span(c.body))
+                }
+            }
+            self.pop_scope()
+        }
+        if let w = want {
+            if !self.fits(t, w) {
+                let _ = self.expect(t, w, self.tail_span(body))
+            }
+        }
+        // A body that always leaves: the value comes from a catch.
+        if self.resolve(t) == TY_NEVER {
+            if let w = want {
+                return w
+            }
+            if let f = from_catch {
+                return f
+            }
+            return t
+        }
+        t
+    }
+
+    // `catch .forStor(n)` / `catch LesFeil.tom`: the enum is found among
+    // error types (§12).
+    fn catch_pattern(p: PatId) {
+        var path: [Ident] = []
+        var name = Ident(name: "", span: Span(start: 0, end: 0))
+        var is_case = false
+        match self.pat_kind(p) {
+            .casePat(pp, n, _) => {
+                path = pp
+                name = n
+                is_case = true
+            }
+            _ => {}
+        }
+        if !is_case {
+            self.pattern(p, self.error_ty(), false, true)
+            return
+        }
+        var ty = TY_ERROR
+        if path.antall == 0 {
+            let error = self.env.known.get("Error")
+            var names: [String] = []
+            var tys: [Int] = []
+            var i = 0
+            while i < self.env.decls.antall {
+                match self.env.decls[i] {
+                    .typeDecl(t) => {
+                        if t.kind == KIND_ENUM && t.generics.antall == 0 && has_case(t.cases, name.name) {
+                            let none: [Int] = []
+                            let cty = self.env.types.intern(.named(i, none))
+                            if let e = error {
+                                if self.conforms(cty, e) {
+                                    // Sorted by (name, type), duplicates dropped.
+                                    var at = 0
+                                    while at < names.antall && (names[at] < t.name || (names[at] == t.name && tys[at] < cty)) {
+                                        at += 1
+                                    }
+                                    if !(at < names.antall && names[at] == t.name && tys[at] == cty) {
+                                        names = insert_string(names, at, t.name)
+                                        tys = insert_int(tys, at, cty)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                i += 1
+            }
+            if names.antall == 1 {
+                ty = tys[0]
+            } else if names.antall == 0 {
+                self.error(name.span, "E1091", [name.name])
+            } else {
+                var shown: [String] = []
+                for n in names {
+                    shown.leggTil("\(n).\(name.name)")
+                }
+                self.error(name.span, "E1092", [name.name, shown.sammen(skille: ", ")])
+            }
+        } else {
+            // `catch ParseFeil.tom`: the path names the type.
+            var found: Int? = nil
+            if path.antall == 1 {
+                if let d = self.env.globals.get(path[0].name) {
+                    if let info = self.env.ty_info(d) {
+                        if info.kind == KIND_ENUM {
+                            found = d
+                        }
+                    }
+                }
+            }
+            if let d = found {
+                let none: [Int] = []
+                ty = self.env.types.intern(.named(d, none))
+            } else {
+                self.error(path[0].span, "E1126", [path[0].name])
+            }
+        }
+        self.pattern(p, ty, false, true)
+    }
+
+    fn match_expr(subject: ExprId, arms: [Arm], expected: Int?, span: Span) -> Int {
+        let st0 = self.expr(subject, nil)
+        let st = self.resolve(st0)
+        var result: Int? = expected
+        let bool_ty = prim_ty(PRIM_BOOL)
+        for arm in arms {
+            self.push_scope()
+            for p in arm.patterns {
+                self.pattern(p, st, false, true)
+            }
+            if let g = arm.guard_expr {
+                let gt = self.expr(g, bool_ty)
+                let _ = self.expect(gt, bool_ty, self.span_of(g.node))
+            }
+            let t = self.expr(arm.body, result)
+            if t != TY_NEVER {
+                let body_span = self.span_of(arm.body.node)
+                if let r = result {
+                    if expected != nil {
+                        let _ = self.expect(t, r, body_span)
+                    } else if !self.fits(t, r) {
+                        let x = self.show(r)
+                        let y = self.show(t)
+                        self.error(body_span, "E1093", [x, y])
+                    }
+                } else {
+                    result = t
+                }
+            }
+            self.pop_scope()
+        }
+        let missing = self.exhaust_missing(st, arms)
+        if missing.antall > 0 {
+            let list = missing.sammen(skille: ", ")
+            var at = span.end - 1
+            if at < 0 {
+                at = 0
+            }
+            var arms_text = ""
+            for m in missing {
+                arms_text = arms_text + "    \(m) => { }\n"
+            }
+            let subject_span = self.span_of(subject.node)
+            let fix = Suggestion(start: at, end: at, replacement: arms_text)
+            self.env.error_with(TypeError(code: "E1094", start: subject_span.start, end: subject_span.end, args: [list], suggestion: fix))
+        }
+        if let r = result {
+            return r
+        }
+        TY_VOID
+    }
+
+    fn closure(c: Closure, want0: Int?) -> Int {
+        var want: Int? = nil
+        if let w = want0 {
+            want = self.resolve(w)
+        }
+        let body_span = self.span_of(c.body.node)
+        // A view builder: `Kolonne { Tekst("a") }`.
+        if let w = want {
+            if let d = self.env.decl_of(w) {
+                if let info = self.env.ty_info(d.decl) {
+                    if info.name == "Innhold" {
+                        if c.params.antall > 0 {
+                            self.error(body_span, "E1104", [])
+                        }
+                        let saved = self.ctx
+                        self.ctx.in_view = true
+                        let _ = self.block(c.body, nil)
+                        self.ctx = saved
+                        return w
+                    }
+                }
+            }
+        }
+        var expected_fn: FnTy? = nil
+        if let w = want {
+            match self.env.types.get(w) {
+                .func(f) => {
+                    expected_fn = f
+                }
+                _ => {}
+            }
+        }
+        var params: [Int] = []
+        var i = 0
+        while i < c.params.antall {
+            let p = c.params[i]
+            var from_context: Int? = nil
+            if let f = expected_fn {
+                if i < f.params.antall {
+                    from_context = f.params[i]
+                }
+            }
+            if let t = p.ty {
+                let declared = self.env.resolve_type(t, self.generic_scope)
+                if let ctx_ty = from_context {
+                    let _ = self.expect(ctx_ty, declared, self.span_of(t.node))
+                }
+                params.leggTil(declared)
+            } else if let ctx_ty = from_context {
+                params.leggTil(ctx_ty)
+            } else {
+                params.leggTil(self.fresh())
+            }
+            i += 1
+        }
+        if let f = expected_fn {
+            if f.params.antall != c.params.antall && !(c.params.antall == 0 && f.params.antall == 0) {
+                self.error(body_span, "E1105", ["\(f.params.antall)", "\(c.params.antall)"])
+            }
+        }
+        var ret = 0
+        if let t = c.ret {
+            ret = self.env.resolve_type(t, self.generic_scope)
+        } else if let f = expected_fn {
+            ret = f.ret
+        } else {
+            ret = self.fresh()
+        }
+        let saved = self.ctx
+        let saved_awaited = self.awaited
+        self.awaited = false
+        let saved_tries = self.tries
+        self.tries = 0
+        var is_async = false
+        var can_block = saved.can_block
+        var can_throw = false
+        var closure_blocks: Bool? = false
+        if let f = expected_fn {
+            is_async = f.is_async
+            can_block = f.blocks
+            can_throw = f.throwing
+            closure_blocks = nil
+        }
+        var self_mut = saved.self_mut
+        if let st = saved.self_ty {
+            if self.is_reference(st) {
+                self_mut = true
+            }
+        }
+        // Event closures in a view may change the app's state.
+        self.ctx = BodyCtx(ret: ret, is_async: is_async, can_block: can_block, can_throw: can_throw, in_view: false, self_ty: saved.self_ty, self_mut: self_mut, loops: 0, closure_blocks: closure_blocks, in_defer: false)
+        self.push_scope()
+        i = 0
+        while i < c.params.antall {
+            let p = c.params[i]
+            self.bind(p.name.name, params[i], false)
+            self.record(SpanKey(file: self.env.file, start: p.name.span.start, end: p.name.span.end), params[i])
+            self.report_duplicate(p.name.span)
+            i += 1
+        }
+        let value = self.block(c.body, ret)
+        self.pop_scope()
+        let r = self.resolve(ret)
+        if r != TY_VOID && value != TY_NEVER {
+            // At the value the closure gives, not the whole closure.
+            var at = body_span
+            let stmts = self.block_of(c.body).stmts
+            if stmts.antall > 0 {
+                match stmts[stmts.antall - 1] {
+                    .exprStmt(e) => {
+                        at = self.span_of(e.node)
+                    }
+                    _ => {}
+                }
+            }
+            let _ = self.expect(value, ret, at)
+        } else if self.is_var(r) {
+            let _ = self.unify(ret, value)
+        }
+        var blocks = false
+        if let cb = self.ctx.closure_blocks {
+            blocks = cb
+        }
+        if !blocks && self.ctx.can_block {
+            if let f = expected_fn {
+                blocks = f.blocks
+            }
+        }
+        let fn_async = self.ctx.is_async
+        let fn_throws = self.ctx.can_throw
+        self.ctx = saved
+        self.awaited = saved_awaited
+        self.tries = saved_tries
+        self.env.types.func(FnTy(params: params, ret: ret, is_async: fn_async, blocks: blocks, throwing: fn_throws))
+    }
+
     // ---- patterns
 
     fn pattern(p: PatId, ty: Int, mutable: Bool, refutable: Bool) {
@@ -1207,4 +1555,45 @@ extend Body {
         let shown = self.show(ty)
         self.error(span, "E1099", [shown])
     }
+}
+
+fn has_case(cases: [CaseInfo], name: String) -> Bool {
+    for c in cases {
+        if c.name == name {
+            return true
+        }
+    }
+    false
+}
+
+fn insert_string(xs: [String], at: Int, x: String) -> [String] {
+    var out: [String] = []
+    var i = 0
+    while i < xs.antall {
+        if i == at {
+            out.leggTil(x)
+        }
+        out.leggTil(xs[i])
+        i += 1
+    }
+    if at >= xs.antall {
+        out.leggTil(x)
+    }
+    out
+}
+
+fn insert_int(xs: [Int], at: Int, x: Int) -> [Int] {
+    var out: [Int] = []
+    var i = 0
+    while i < xs.antall {
+        if i == at {
+            out.leggTil(x)
+        }
+        out.leggTil(xs[i])
+        i += 1
+    }
+    if at >= xs.antall {
+        out.leggTil(x)
+    }
+    out
 }
