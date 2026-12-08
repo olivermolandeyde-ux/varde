@@ -119,8 +119,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | V10.1a | Fundament: lese og skrive bytes, kompilator-grensesnitt, flerfilsprosjekter | ferdig |
 | V10.2 | **Lexer** i Varde | ferdig |
 | V10.3 | **Parser og AST** i Varde | ferdig (rapport: `docs/reports/v10.3.md`) |
-| V10.4 | **Typesjekk** i Varde | pågår (se under) |
-| V10.5 | **IR og backend** i Varde: kjernen av språket til WebAssembly | ikke startet |
+| V10.4 | **Typesjekk** i Varde | ferdig (rapport: `docs/reports/v10.4.md`) |
+| V10.5 | **IR og backend** i Varde: kjernen av språket til WebAssembly | neste (planen skrives først) |
 | V10.1b | «Hello»-porten: Varde-kompilatoren bygger sitt første program. Krever V10.2–V10.5 | blokkert til V10.5 |
 | V10.6 | Hele språket: apper, tjenester, async, protokoller, comptime | ikke startet |
 | V10.7 | Selvkompilering: stage1 → stage2 → stage3, og stage2 = stage3 | ikke startet |
@@ -154,7 +154,7 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 4.6 | Feilsiden: alle feilfilene, håndtak (capabilities), async og UI | ferdig |
 | 4.7 | Full sammenligning med Rust, og kompilatoren sjekker seg selv | ferdig |
 | 4.8 | Fuzzing og robusthet | ferdig |
-| 4.9 | Port og rapport | neste |
+| 4.9 | Port og rapport | ferdig |
 
 **Hva kommer etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
 regler»), så V11. Begge først når V10 er ferdig og bevist.

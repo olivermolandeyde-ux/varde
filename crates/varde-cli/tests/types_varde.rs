@@ -1925,6 +1925,26 @@ fn type_synthetic() -> Vec<(String, String)> {
         s.push_str("    }\n}\n");
         out.push((format!("exhaust_depth_{n}"), s));
     }
+    // Every integer type at exactly its smallest and largest literal: no
+    // errors (one more is an error; see the `e_type_*_too_*` files).
+    let bounds = [
+        ("Int8", "-128", "127"),
+        ("Int16", "-32768", "32767"),
+        ("Int32", "-2147483648", "2147483647"),
+        ("Int64", "-9223372036854775808", "9223372036854775807"),
+        ("UInt8", "0", "255"),
+        ("UInt16", "0", "65535"),
+        ("UInt32", "0", "4294967295"),
+        ("UInt64", "0", "18446744073709551615"),
+    ];
+    let mut s = String::from("fn f() {\n");
+    for (i, (ty, low, high)) in bounds.iter().enumerate() {
+        s.push_str(&format!(
+            "    let lav{i}: {ty} = {low}\n    let høy{i}: {ty} = {high}\n"
+        ));
+    }
+    s.push_str("}\n");
+    out.push(("literal_bounds".into(), s));
     // Deep expressions: nested parentheses, a long sum and nested ifs.
     let mut e = String::from("x");
     for i in 0..60 {
@@ -2057,7 +2077,7 @@ fn type_corpus_meets_the_minimums() {
     let err = check_err_files().len();
     let groups = [
         ("tests/check/ok", ok, 114),
-        ("tests/check/err", err, 297),
+        ("tests/check/err", err, 304),
         ("examples", count("examples/"), 22),
         ("tests/run", count("tests/run/"), 49),
         ("tests/parse/ok", count("tests/parse/ok/"), 110),
@@ -2066,7 +2086,7 @@ fn type_corpus_meets_the_minimums() {
             count("spec") + count("templates/app"),
             12,
         ),
-        ("synthetic", count("synthetic/"), 14),
+        ("synthetic", count("synthetic/"), 15),
     ];
     for (group, n, min) in groups {
         assert!(n >= min, "{group}: {n} sources, the plan asks for {min}");
@@ -2102,6 +2122,7 @@ fn type_corpus_meets_the_minimums() {
         "long_chains",
         "generics_many_calls",
         "unicode_names",
+        "literal_bounds",
     ] {
         assert_eq!(errs(&dump(name)), 0, "{name} has errors");
     }

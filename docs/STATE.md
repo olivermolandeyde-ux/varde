@@ -2,8 +2,8 @@ STATUS: CONTINUE
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
-- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D121 i `docs/decisions.md`. V10.4.0–V10.4.8 er levert.
+- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
+- **Oppgave:** V10.5, IR og backend i Varde. Planen `docs/milestones/v10.5.md` skal skrives først. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -34,13 +34,18 @@ STATUS: CONTINUE
     - De dypeste og lengste uttrykkene parseren godtar, og programmer med 10 000 funksjoner, 10 000 feil, 10 000 lokale navn og 10 000 caser, sjekkes uten krasj og likt med Rust. De store er trege (opptil ca. 3 minutter); det er notert til fartsarbeidet etter V10 (D102).
     - Sjekken bruker høyst 4 002 av de 5 000 kallrammene den har lov til (stakkbudsjettet).
     - Ingen avvik ble funnet. 9 av 10 bevisst plantede feil fanges av fuzzen alene; den siste fanges av en feilfil fra 4.6.
+  - **V10.4.9 (gate og rapport): V10.4 er ferdig.** Rapporten er `docs/reports/v10.4.md`.
+    - To ferske sensorer satte karakterer etter å ha kjørt testene selv. Ingen karakter var under 4, men begge fant hull, og alle er tettet:
+      - Første sensor: dekningssjekken for `match` var ikke testet dypt, og `<` på en Optional hadde ingen feilfil. Nye kilder og feilfiler fanger det nå.
+      - Andre sensor: tre plantede feil slapp gjennom (grensene for tall i `UInt16`, en struct som inneholder seg selv gjennom en tuppel, og en melding som sender en ordbok med klasseverdier). Sju nye feilfiler, en ny generert kilde med alle tallgrenser, og fuzzen bytter nå også typenavn og bruker grenseverdier. Alle tre fanges nå av de raske testene.
+    - Fuzzen fant en ekte feil i porten: `resolve` slo opp en variabel fra en annen funksjonskropp. Den er rettet slik Rust gjør det, og en feilfil holder på det.
+    - 304 feilfiler og 119 gyldige filer gir samme resultat som Rust, og kompilatoren sjekker sine egne 22 filer uten feil.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.9, gate og rapport (planens §7, 4.9).
-    - Kjør hele `just ci` og lim inn ekte utdata.
-    - Skriv `docs/reports/v10.4.md` på enkel norsk: hva som ble bygget, bevis, tabellen Rust-funksjon → Varde-funksjon, kjente svakheter (blant annet de trege bombene i D102) og en streng karakter 1–6 per delsteg.
-    - Karakterene settes av en fersk underagent som kjører testene selv (AGENTS.md §3). Alt under 4 rettes før V10.4 er ferdig.
-    - Så V10.5 (IR og backend i Varde): skriv planen `docs/milestones/v10.5.md` først.
+  - **Neste konkrete oppgave:** skriv planen `docs/milestones/v10.5.md` (IR og backend i Varde) før noe kode.
+    - Mål, kort design, 5–15 delsteg med navngitte akseptansetester, som i V10.4-planen. Rust-delene som skal porteres, er `varde-ir` (lowering, optimalisering, runtime-layout) og `varde-wasmgen`.
+    - Ta med forpliktelsene i `docs/STUBS.md`: negativ null via `f64.neg`, og kontrakten `split_errors` (de 50 første feilene, så resten) som V10.5 trenger.
+    - Testen skal være den samme som i V10.4: Varde-versjonen gir nøyaktig samme utdata (IR-dump og WASM-byte) som Rust, på hele korpuset.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
@@ -50,7 +55,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). `gitlab` er et privat speil på GitLab, `gitlab.com/konfidensiell/varde`, i gruppen Konfidensiell. Oliver ba om det 7. desember 2026, og Mac-ens SSH-nøkkel («MacBook Air (varde)») er lagt inn på kontoen hans. **Push aldri til noen av dem uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9; mer etter V10.4). `just types-slow` tar ca. 6 min (V10.4.8); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9; mer etter V10.4). `just types-slow` tar ca. 6 min, `just check` ca. 3,5 min og `just ci` ca. 28 min (V10.4.9); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

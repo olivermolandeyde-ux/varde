@@ -2156,4 +2156,36 @@ bench: worst kernel is 1.34x Rust, goal 2x
 timeout 4800 just ci  11083.08s user 42.65s system 652% cpu 28:25.19 total
 ci exit=0
 ```
-Ny karaktersetting av en ny fersk underagent følger.
+**Andre karaktersetting** (ny fersk underagent på `bbe8b2b`; kjørte `just check`, de store testene og fem egne bevisste feil): 4.0 5, 4.1 5, 4.2 5, 4.3 5, 4.4 5, 4.5 5, 4.6 4, 4.7 5, 4.8 4, 4.9 4. Ingenting under 4, men tre av fem feil slapp gjennom:
+- B2: `UInt16`-grensen i `literal_fits` flyttet fra 65535 til 65536;
+- B3: armen for tupler i `self_containing` fjernet (`struct S { var t: (Int, S) }` godtas);
+- B4: verditypen i en ordbok hoppet over i `sendable` (`melding m(d: [String: K])` med klassen `K` godtas).
+
+Ingen fil i korpuset brukte grensene for `Int16`, `Int32`, `UInt16` eller `UInt32`, og fuzzen kunne verken lage grenseverdier eller endre typer. Sensoren påpekte også at `STATE.md` og planen ikke var oppdatert for 4.9, og at rapporten hadde gamle tall og en død henvisning.
+
+**Rettelser:**
+- Sju nye feilfiler, bekreftet av Rust før de ble skrevet: `e_type_self_containing_tuple` (E1118), `e_svc_send_dict_of_class` (E1020) og `e_type_int16_too_big`, `e_type_int16_too_small`, `e_type_int32_too_big`, `e_type_uint16_too_big`, `e_type_uint32_too_big` (E1122). 304 feilfiler i alt, 98 nye i V10.4.
+- Ny generert kilde `literal_bounds`: laveste og høyeste verdi for alle åtte heltallstyper, ingen feil. 15 syntetiske kilder.
+- Fuzzen (`compiler/fuzz.varde`) har nå grenseverdier (127/128, 255/256, 32767/32768, 65535/65536, 2^31, 2^32, 2^63 − 1, 2^64 − 1 …) og bytter et innebygd typenavn mot et annet. Parserens endringer er nå 1/9 (D121).
+- Minstetallene i planens §5 er hevet til det testen krever (304 og 15). `STATE.md`, `ROADMAP.md`, planen og rapporten er oppdatert.
+
+**De tre feilene satt inn på nytt, én om gangen** (raske `types_varde`, fila tilbakestilt etter hver):
+```text
+CAUGHT B2 UInt16 max 65536  failing: varde_checker_matches_rust_on_check_err
+CAUGHT B3 self_containing skips tuples  failing: varde_checker_matches_rust_on_check_err
+CAUGHT B4 sendable skips dictionary values  failing: varde_checker_matches_rust_on_check_err
+```
+
+**Fuzzen med de nye endringene** fant ingen avvik: 2 633 mutanter sjekket, alle like Rust (`types_varde --include-ignored`: `36 passed; 0 failed`, 445,9 s).
+
+**Gaten:**
+```text
+304 sources (tests/check/err): whole check equal to Rust; 373 errors with 130 codes
+22 compiler files, 14604 lines: checked by the Varde checker with 0 errors, equal to Rust; 36351 expression and pattern types (118.5 s)
+bench: worst kernel is 1.32x Rust, goal 2x
+just ci  11149.51s user 42.87s system 652% cpu 28:35.43 total
+exit=0
+```
+`just check` alene: 588 grønne, 0 feilet, 94 ignorert (3 min 26 s). `cargo test --workspace -- --list`: 682 tester, 94 ignorert; ingen fjernet.
+
+**V10.4 er ferdig.** Rapporten med karakterer er `docs/reports/v10.4.md`. Neste er V10.5 (IR og backend i Varde); planen `docs/milestones/v10.5.md` er skrevet som revisjon 1, og første oppgave er V10.5.0 (grunnlinje, inventar og prober).

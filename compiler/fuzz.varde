@@ -229,12 +229,24 @@ fn parse_problems(source: String, parsed: Parsed) -> [String] {
 // A type mutant changes what a program means but usually not whether it
 // parses: rename a name to another name of the same file (or to an
 // unknown one), swap a literal for one of another type, or remove an
-// argument from a call. One edit in eight is a parser edit (`fuzz_edit`).
+// argument from a call, swap a built-in type name for another (so type
+// annotations change too). One edit in nine is a parser edit
+// (`fuzz_edit`).
 // The driver checks only the mutants that parse without errors.
 
-// The literals a literal may be swapped for.
+// The literals a literal may be swapped for, with the integer types'
+// boundaries on both sides.
 fn fuzz_literals() -> [String] {
-    ["0", "1", "-1", "2.5", "\"s\"", "\"\"", "true", "false", "nil", "[]", "[1]", "[\"a\": 1]", "(1, \"b\")"]
+    [
+        "0", "1", "-1", "2.5", "\"s\"", "\"\"", "true", "false", "nil", "[]", "[1]", "[\"a\": 1]", "(1, \"b\")",
+        "127", "128", "-128", "-129", "255", "256", "32767", "32768", "-32769", "65535", "65536",
+        "2147483647", "2147483648", "4294967295", "4294967296", "9223372036854775807", "18446744073709551615"
+    ]
+}
+
+// The built-in type names a type name may be swapped for.
+fn fuzz_type_names() -> [String] {
+    ["Int", "Int8", "Int16", "Int32", "Int64", "UInt8", "UInt16", "UInt32", "UInt64", "Float", "Float32", "Bool", "String", "Char"]
 }
 
 // The words of `english_keywords` and the Norwegian aliases.
@@ -316,9 +328,9 @@ fn fuzz_call_tokens(tokens: [Token]) -> [Int] {
 // One type edit of `source` chosen by `state`.
 fn fuzz_type_edit(source: String, state: Int, pieces: [String], keywords: [String]) -> String {
     var s = fuzz_seed_next(state)
-    let kind = fuzz_pick(s, 8)
+    let kind = fuzz_pick(s, 9)
     s = fuzz_seed_next(s)
-    if kind == 7 {
+    if kind == 8 {
         return fuzz_edit(source, s, pieces)
     }
     let bytes = source.bytes
@@ -350,6 +362,30 @@ fn fuzz_type_edit(source: String, state: Int, pieces: [String], keywords: [Strin
         let choices = fuzz_literals()
         let literal = choices[fuzz_pick(s, choices.antall)]
         return bytes_string(bytes_slice(bytes, 0, t.start)) + literal + bytes_string(bytes_slice(bytes, t.end, length))
+    }
+    if kind == 7 {
+        // Swap a built-in type name for another.
+        let types = fuzz_type_names()
+        var at: [Int] = []
+        var i = 0
+        while i < tokens.antall {
+            match tokens[i].kind {
+                .navn(n) => {
+                    if fuzz_contains(types, n) {
+                        at.leggTil(i)
+                    }
+                }
+                _ => {}
+            }
+            i += 1
+        }
+        if at.antall == 0 {
+            return fuzz_edit(source, s, pieces)
+        }
+        let t = tokens[at[fuzz_pick(s, at.antall)]]
+        s = fuzz_seed_next(s)
+        let name = types[fuzz_pick(s, types.antall)]
+        return bytes_string(bytes_slice(bytes, 0, t.start)) + name + bytes_string(bytes_slice(bytes, t.end, length))
     }
     // Remove an argument: the first one after `(`, with its comma, or the
     // only one.

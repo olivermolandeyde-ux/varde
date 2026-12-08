@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, literals
+// error: the number -32769 does not fit in 'Int16'
+// at: 2:6
+fn f() -> Int16 {
+    -32769
+}

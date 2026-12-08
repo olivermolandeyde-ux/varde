@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, literals
+// error: the number 65536 does not fit in 'UInt16'
+// at: 2:5
+fn f() -> UInt16 {
+    65536
+}

@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, literals
+// error: the number 2147483648 does not fit in 'Int32'
+// at: 2:5
+fn f() -> Int32 {
+    2147483648
+}
