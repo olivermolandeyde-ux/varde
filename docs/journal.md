@@ -2122,3 +2122,38 @@ timeout 1200 just check  1020.75s user 8.20s system 500% cpu 3:25.39 total
 check exit=0
 ```
 Den første `just check` stoppet på clippy (`assert!` på en konstant); kontrollen er nå en `const`-sjekk. Alene er `just check` grønn. **V10.4.8 er ferdig.** Neste er V10.4.9: gate og rapport.
+
+## V10.4.9 – gate: rapport, første karaktersetting og rettelser (8. desember 2026)
+Oliver la seg og ba meg jobbe videre og gå rett på neste steg uten å spørre.
+
+**Rapporten** `docs/reports/v10.4.md` (utkast i `95cbad1`): hva som ble bygget, akseptansen i §8, tabellen Rust-funksjon → Varde-funksjon (laget maskinelt fra kildene; 22 funksjoner har nytt navn og er ført for hånd), kjente svakheter og avvik fra planen. Første `just ci` på `eec4662` var grønn (28:27).
+
+**Første karaktersetting** (fersk underagent som kjørte `just check`, selvsjekken, fuzzdel 3 og bombene selv, og satte inn fire bevisste feil): 4.0 5, 4.1 5, 4.2 6, 4.3 5, 4.4 5, 4.5 5, 4.6 4, 4.7 5, 4.8 4, 4.9 4. Ingenting under 4, men funnene er rettet (`cfd65a8`):
+- **Dekningssjekken for `match` var ikke testet ut over dybde 2.** Sensoren satte grensen i `witness` til 2, og ingen test fanget det. Nye genererte kilder `exhaust_depth_32` (hullet bevises, E1094) og `exhaust_depth_33` (Rust gir opp, ingen feil), og nye feilfiler `e_match_tuple3_missing` og `e_match_enum_in_tuple_missing`. Grensen satt til 2, 31 og 33 fanges nå.
+- **Ingen feilfil for `<` på en Optional:** ny fil `e_type_optional_ordering` (E1066). Den bevisste feilen fanges nå av `..._on_check_err`.
+- Minstetallene i korpuset er hevet til dagens tall.
+- `near` i `lib.rs` manglet i inventaret: 161 funksjoner, 139 med samme navn.
+- Utdaterte tall i planen er merket som tall fra levering; `docs/STUBS.md` sier ikke lenger at typesjekken bare finnes i Rust, og fører kontrakten `split_errors` som V10.5 trenger.
+
+**Fuzzen fant en ekte feil i porten.** Med de nye filene ble fuzzkildene andre, og `just ci` på `cfd65a8` feilet: `checker_differential_fuzz_matches_rust_7` ga `trap: unreachable`. Halvering av frøene ga frø 13914, og mutanten ble kortet ned til
+```varde
+fn f() -> ukjent {
+    1
+}
+const A = [f()]
+fn main() {
+    let x = A
+}
+```
+Konstanten får typen `[T]` der `T` er en uløst variabel i konstantens egen kropp. Når `main` bruker den, slo Varde-`resolve` opp variabelen i `main` sin variabeltabell med indeks, utenfor tabellen. Rust bruker `self.vars.get(v)` og lar en slik variabel stå. Porten gjør nå det samme. Ny feilfil `e_type_const_from_unknown_return` (E1033, bekreftet av Rust); å sette tilbake den gamle indekseringen gir trap i `varde_checker_matches_rust_on_check_err`. De andre stedene der Rust bruker `.get(i)` i sjekken, er alt vernet i Varde (`items.get(i)` og `f.params.get(i)`). Minstetallet for feilfiler er hevet til 297.
+
+**Bevis etter rettelsene** (`7964a96`):
+```text
+157 sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's
+type_fuzz7: 500 mutants of 614 sources: 321 checked and equal to Rust (293 changed, 281 with type errors), 179 skipped for parse errors
+22 compiler files, 14568 lines: checked by the Varde checker with 0 errors, equal to Rust; 36243 expression and pattern types (117.1 s)
+bench: worst kernel is 1.34x Rust, goal 2x
+timeout 4800 just ci  11083.08s user 42.65s system 652% cpu 28:25.19 total
+ci exit=0
+```
+Ny karaktersetting av en ny fersk underagent følger.
