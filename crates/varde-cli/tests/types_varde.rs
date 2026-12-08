@@ -1626,7 +1626,7 @@ fn varde_checker_matches_rust_on_check_ok() {
         .filter(|s| s.group == "tests/check/ok")
         .map(|s| (s.name, s.text))
         .collect();
-    assert!(ok.len() >= 100, "{} files in tests/check/ok", ok.len());
+    assert!(ok.len() >= 114, "{} files in tests/check/ok", ok.len());
     let mut types = 0;
     for (name, text) in &ok {
         assert!(
@@ -1904,6 +1904,27 @@ fn type_synthetic() -> Vec<(String, String)> {
     }
     s.push_str("}\n");
     out.push(("error_cap_one_over".into(), s));
+    // Exhaustiveness at its depth limit: a tuple of `n` Bools with a
+    // staircase of arms, so only all-true is missing and the witness search
+    // goes one column deeper per element. Rust proves the gap at 32 columns
+    // and gives up (assumes it is covered) at 33 (`depth > 32`).
+    for n in [32, 33] {
+        let params: Vec<String> = (0..n).map(|i| format!("b{i}: Bool")).collect();
+        let scrutinee: Vec<String> = (0..n).map(|i| format!("b{i}")).collect();
+        let mut s = format!(
+            "fn f({}) -> Int {{\n    match ({}) {{\n",
+            params.join(", "),
+            scrutinee.join(", ")
+        );
+        for k in 0..n {
+            let mut pat = vec!["true"; k];
+            pat.push("false");
+            pat.extend(vec!["_"; n - k - 1]);
+            s.push_str(&format!("        ({}) => {k},\n", pat.join(", ")));
+        }
+        s.push_str("    }\n}\n");
+        out.push((format!("exhaust_depth_{n}"), s));
+    }
     // Deep expressions: nested parentheses, a long sum and nested ifs.
     let mut e = String::from("x");
     for i in 0..60 {
@@ -2036,7 +2057,7 @@ fn type_corpus_meets_the_minimums() {
     let err = check_err_files().len();
     let groups = [
         ("tests/check/ok", ok, 114),
-        ("tests/check/err", err, 206 + 60),
+        ("tests/check/err", err, 296),
         ("examples", count("examples/"), 22),
         ("tests/run", count("tests/run/"), 49),
         ("tests/parse/ok", count("tests/parse/ok/"), 110),
@@ -2045,7 +2066,7 @@ fn type_corpus_meets_the_minimums() {
             count("spec") + count("templates/app"),
             12,
         ),
-        ("synthetic", count("synthetic/"), 10),
+        ("synthetic", count("synthetic/"), 14),
     ];
     for (group, n, min) in groups {
         assert!(n >= min, "{group}: {n} sources, the plan asks for {min}");
@@ -2070,6 +2091,9 @@ fn type_corpus_meets_the_minimums() {
     let one_over = dump("error_cap_one_over");
     assert!(one_over.contains("ERR E0126") && errs(&one_over) == 51);
     assert!(dump("many_cases").contains("ERR E1094"));
+    let at_limit = dump("exhaust_depth_32");
+    assert!(at_limit.contains("ERR E1094") && errs(&at_limit) == 1);
+    assert_eq!(errs(&dump("exhaust_depth_33")), 0, "exhaust_depth_33");
     for name in [
         "many_symbols",
         "many_locals",

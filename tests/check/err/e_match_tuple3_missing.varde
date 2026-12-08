@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: match, exhaustiveness
+// error: this 'match' does not cover every value; missing: (false, false, false)
+// at: 2:11
+fn f(a: Bool, b: Bool, c: Bool) -> Int {
+    match (a, b, c) {
+        (true, _, _) => 1,
+        (false, true, _) => 2,
+        (false, false, true) => 3,
+    }
+}

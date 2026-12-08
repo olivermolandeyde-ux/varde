@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, optionals, operators
+// error: 'Int?' cannot be compared with this operator; it does not conform to 'Comparable'
+// at: 2:5
+fn f(a: Int?, b: Int) -> Bool {
+    a < b
+}
