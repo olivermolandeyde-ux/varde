@@ -273,9 +273,14 @@ class Body {
     fn resolve(ty: Int) -> Int {
         match self.env.types.get(ty) {
             .variable(v) => {
-                let s = self.vars[v]
-                if s >= 0 {
-                    return self.resolve(s)
+                // A variable of another body (a constant's type that was
+                // never solved, used in a function) is left as it is, like
+                // Rust's `self.vars.get(v)`.
+                if v < self.vars.antall {
+                    let s = self.vars[v]
+                    if s >= 0 {
+                        return self.resolve(s)
+                    }
                 }
                 ty
             }

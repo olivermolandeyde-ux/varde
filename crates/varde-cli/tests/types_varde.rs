@@ -2057,7 +2057,7 @@ fn type_corpus_meets_the_minimums() {
     let err = check_err_files().len();
     let groups = [
         ("tests/check/ok", ok, 114),
-        ("tests/check/err", err, 296),
+        ("tests/check/err", err, 297),
         ("examples", count("examples/"), 22),
         ("tests/run", count("tests/run/"), 49),
         ("tests/parse/ok", count("tests/parse/ok/"), 110),

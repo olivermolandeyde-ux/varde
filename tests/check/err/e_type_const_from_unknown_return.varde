@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: types, constants
+// error: unknown type 'ukjent'
+// at: 1:11
+fn f() -> ukjent {
+    1
+}
+const A = [f()]
+fn main() {
+    let x = A
+}
