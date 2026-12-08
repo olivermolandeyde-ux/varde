@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.5, IR og backend i Varde. Planen `docs/milestones/v10.5.md` skal skrives først. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
+- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 1, ti delsteg 5.0–5.9); ingen kode ennå. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -42,10 +42,11 @@ STATUS: CONTINUE
     - 304 feilfiler og 119 gyldige filer gir samme resultat som Rust, og kompilatoren sjekker sine egne 22 filer uten feil.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** skriv planen `docs/milestones/v10.5.md` (IR og backend i Varde) før noe kode.
-    - Mål, kort design, 5–15 delsteg med navngitte akseptansetester, som i V10.4-planen. Rust-delene som skal porteres, er `varde-ir` (lowering, optimalisering, runtime-layout) og `varde-wasmgen`.
-    - Ta med forpliktelsene i `docs/STUBS.md`: negativ null via `f64.neg`, og kontrakten `split_errors` (de 50 første feilene, så resten) som V10.5 trenger.
-    - Testen skal være den samme som i V10.4: Varde-versjonen gir nøyaktig samme utdata (IR-dump og WASM-byte) som Rust, på hele korpuset.
+  - **Neste konkrete oppgave:** V10.5.0, grunnlinje, inventar og prober (planens §7).
+    - Lag inventaret: hver Rust-funksjon i `varde-ir` (`ir.rs`, `builder.rs`, `lower.rs`, `rt.rs`, `opt.rs`, `lower_compiler.rs`) og `varde-wasmgen`, med navn og fil, i planens §2.
+    - Skriv stage0-prober (`tests/stage0_v10_5/`, `stage0_v10_5.rs`) for 64-bits aritmetikk med omslag og uten fortegn, skift, store `[UInt8]`, lange `match` og rekursjonsdybde.
+    - Avgjør de tre åpne valgene i planens §3 (formen på IR-en, flyttall som byte, inndata til koderen) med D122 og videre.
+    - Finn stedene der Rust-laveringen bruker `HashMap` og rekkefølgen påvirker utdata (planens §11).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

@@ -2189,3 +2189,12 @@ exit=0
 `just check` alene: 588 grønne, 0 feilet, 94 ignorert (3 min 26 s). `cargo test --workspace -- --list`: 682 tester, 94 ignorert; ingen fjernet.
 
 **V10.4 er ferdig.** Rapporten med karakterer er `docs/reports/v10.4.md`. Neste er V10.5 (IR og backend i Varde); planen `docs/milestones/v10.5.md` er skrevet som revisjon 1, og første oppgave er V10.5.0 (grunnlinje, inventar og prober).
+
+## V10.5 – plan (8. desember 2026)
+Planen `docs/milestones/v10.5.md` (revisjon 1) er skrevet før noe kode, som AGENTS.md §3 krever. Undersøkelsen:
+- Rust-backenden i V10.5 er ca. 12 100 linjer: `ir.rs` 606, `builder.rs` 203, `lower.rs` 7 222, `rt.rs` 2 471, `opt.rs` 688, `lower_compiler.rs` 319 og `varde-wasmgen` 429. Async, tjenester, UI og meldingsformatet (ca. 4 150 linjer) er V10.6.
+- `tests/run` bruker protokoller (3 filer), `comptime` (1) og `weak` (4), så de hører til kjernen i V10.5.
+- Optimaliseringen folder flyttall (`+ − × ÷`, heltall til flyttall), og WASM lagrer `f64.const` som IEEE-byte. Varde kan ikke lese bitene i en `Float` i dag; valget tas i 5.0.
+- Laveringen bruker `HashMap` for instanser, strenger og hjelpefunksjoner. Om rekkefølgen påvirker utdata, må kartlegges i 5.0.
+
+Sammenligningen har tre nivåer: IR-dump (med og uten optimalisering), WASM-byte og kjøring med riktig utdata og `varde_live == 0`. Neste er V10.5.0.
