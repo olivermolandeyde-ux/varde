@@ -223,3 +223,174 @@ fn parse_problems(source: String, parsed: Parsed) -> [String] {
     }
     problems
 }
+
+// ---- V10.4.8: mutants for the type checker (plan v10.4 §7, 4.8)
+//
+// A type mutant changes what a program means but usually not whether it
+// parses: rename a name to another name of the same file (or to an
+// unknown one), swap a literal for one of another type, or remove an
+// argument from a call. One edit in eight is a parser edit (`fuzz_edit`).
+// The driver checks only the mutants that parse without errors.
+
+// The literals a literal may be swapped for.
+fn fuzz_literals() -> [String] {
+    ["0", "1", "-1", "2.5", "\"s\"", "\"\"", "true", "false", "nil", "[]", "[1]", "[\"a\": 1]", "(1, \"b\")"]
+}
+
+// The words of `english_keywords` and the Norwegian aliases.
+fn fuzz_keywords() -> [String] {
+    var words = english_keywords()
+    for pair in norwegian_aliases() {
+        words.leggTil(pair[0])
+    }
+    words
+}
+
+fn fuzz_contains(words: [String], word: String) -> Bool {
+    for w in words {
+        if w == word {
+            return true
+        }
+    }
+    false
+}
+
+// The positions in `tokens` of the names that are not keywords.
+fn fuzz_name_tokens(tokens: [Token], keywords: [String]) -> [Int] {
+    var at: [Int] = []
+    var i = 0
+    while i < tokens.antall {
+        match tokens[i].kind {
+            .navn(n) => {
+                if !fuzz_contains(keywords, n) {
+                    at.leggTil(i)
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    at
+}
+
+// The positions in `tokens` of the literals: numbers, strings, `true`,
+// `false` and `nil`.
+fn fuzz_literal_tokens(tokens: [Token]) -> [Int] {
+    var at: [Int] = []
+    var i = 0
+    while i < tokens.antall {
+        match tokens[i].kind {
+            .heltall(_) | .flyttall(_) | .streng(_) => at.leggTil(i),
+            .navn(n) => {
+                if n == "true" || n == "false" || n == "nil" {
+                    at.leggTil(i)
+                }
+            }
+            _ => {}
+        }
+        i += 1
+    }
+    at
+}
+
+fn fuzz_symbol(t: Token) -> String {
+    match t.kind {
+        .symbol(s) => s,
+        _ => "",
+    }
+}
+
+// The positions of the `(` tokens with at least one argument.
+fn fuzz_call_tokens(tokens: [Token]) -> [Int] {
+    var at: [Int] = []
+    var i = 0
+    while i + 1 < tokens.antall {
+        if fuzz_symbol(tokens[i]) == "(" && fuzz_symbol(tokens[i + 1]) != ")" {
+            at.leggTil(i)
+        }
+        i += 1
+    }
+    at
+}
+
+// One type edit of `source` chosen by `state`.
+fn fuzz_type_edit(source: String, state: Int, pieces: [String], keywords: [String]) -> String {
+    var s = fuzz_seed_next(state)
+    let kind = fuzz_pick(s, 8)
+    s = fuzz_seed_next(s)
+    if kind == 7 {
+        return fuzz_edit(source, s, pieces)
+    }
+    let bytes = source.bytes
+    let length = bytes.antall
+    let tokens = lex_values(source).tokens
+    if kind < 3 {
+        // Rename: to another name of the file, or to an unknown name.
+        let names = fuzz_name_tokens(tokens, keywords)
+        if names.antall == 0 {
+            return fuzz_edit(source, s, pieces)
+        }
+        let t = tokens[names[fuzz_pick(s, names.antall)]]
+        s = fuzz_seed_next(s)
+        var name = "ukjent"
+        if kind < 2 {
+            let u = tokens[names[fuzz_pick(s, names.antall)]]
+            name = bytes_string(bytes_slice(bytes, u.start, u.end))
+        }
+        return bytes_string(bytes_slice(bytes, 0, t.start)) + name + bytes_string(bytes_slice(bytes, t.end, length))
+    }
+    if kind < 5 {
+        // Swap a literal for one of another type.
+        let literals = fuzz_literal_tokens(tokens)
+        if literals.antall == 0 {
+            return fuzz_edit(source, s, pieces)
+        }
+        let t = tokens[literals[fuzz_pick(s, literals.antall)]]
+        s = fuzz_seed_next(s)
+        let choices = fuzz_literals()
+        let literal = choices[fuzz_pick(s, choices.antall)]
+        return bytes_string(bytes_slice(bytes, 0, t.start)) + literal + bytes_string(bytes_slice(bytes, t.end, length))
+    }
+    // Remove an argument: the first one after `(`, with its comma, or the
+    // only one.
+    let calls = fuzz_call_tokens(tokens)
+    if calls.antall == 0 {
+        return fuzz_edit(source, s, pieces)
+    }
+    let open = calls[fuzz_pick(s, calls.antall)]
+    let first = tokens[open + 1]
+    var depth = 0
+    var i = open + 1
+    while i < tokens.antall - 1 {
+        let sym = fuzz_symbol(tokens[i])
+        if depth == 0 && sym == "," {
+            let next = tokens[i + 1]
+            return bytes_string(bytes_slice(bytes, 0, first.start)) + bytes_string(bytes_slice(bytes, next.start, length))
+        }
+        if depth == 0 && sym == ")" {
+            return bytes_string(bytes_slice(bytes, 0, first.start)) + bytes_string(bytes_slice(bytes, tokens[i].start, length))
+        }
+        if sym == "(" || sym == "[" || sym == "{" {
+            depth += 1
+        }
+        if sym == ")" || sym == "]" || sym == "}" {
+            depth -= 1
+        }
+        i += 1
+    }
+    source
+}
+
+// The type mutant of `source` for `seed`: one or two edits.
+fn fuzz_type_mutant(source: String, seed: Int, pieces: [String], keywords: [String]) -> String {
+    var state = fuzz_seed_next(seed * 11 + 5)
+    let edits = 1 + fuzz_pick(state, 2)
+    var out = source
+    var i = 0
+    while i < edits {
+        state = fuzz_seed_next(state)
+        out = fuzz_type_edit(out, state, pieces, keywords)
+        i += 1
+    }
+    out
+}

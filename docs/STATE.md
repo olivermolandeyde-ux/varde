@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer) og V10.3 (parser og AST) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D120 i `docs/decisions.md`. V10.4.0–V10.4.7 er levert.
+- **Oppgave:** V10.4, typesjekken i Varde. Planen er `docs/milestones/v10.4.md` (revisjon 2), med beslutningene D108–D121 i `docs/decisions.md`. V10.4.0–V10.4.8 er levert.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -29,13 +29,18 @@ STATUS: CONTINUE
     - 130 av 132 meldinger utløses av minst én fil; de to siste kan ikke nås, og grunnen står i testen. 5 nye feilfiler trengtes for det (87 i alt).
     - De store testene kjøres av en ny `just types-slow` (med i `just ci`); utvalg av dem går i `just check`.
     - 5 bevisst plantede feil (4 i den nye tabellen, 1 i 50-feilsgrensen) og én skjult feilfil blir alle fanget. Feilen i grensen ble først ikke fanget; en ny generert kilde med nøyaktig 51 feil fanger den nå.
+  - **V10.4.8:** Varde-sjekken tåler tilfeldige endringer og ekstreme programmer.
+    - Rundt 2 600 tilfeldig endrede programmer (nye navn, verdier av feil type, fjernede argumenter) gir nøyaktig samme resultat i Varde som i Rust. De fleste av dem har typefeil.
+    - De dypeste og lengste uttrykkene parseren godtar, og programmer med 10 000 funksjoner, 10 000 feil, 10 000 lokale navn og 10 000 caser, sjekkes uten krasj og likt med Rust. De store er trege (opptil ca. 3 minutter); det er notert til fartsarbeidet etter V10 (D102).
+    - Sjekken bruker høyst 4 002 av de 5 000 kallrammene den har lov til (stakkbudsjettet).
+    - Ingen avvik ble funnet. 9 av 10 bevisst plantede feil fanges av fuzzen alene; den siste fanges av en feilfil fra 4.6.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.4.8, fuzz og robusthet (planens §7, 4.8).
-    - `checker_differential_fuzz_matches_rust_0..N`: mutanter av korpuset som parser uten feil, pluss typeendringer (bytt navn, bytt literal, fjern et argument); minst 2 000 mutanter (§5), hele dumpen lik Rust.
-    - `checker_survives_bombs`: høyde 1 000, dybde 100, 10 000 funksjoner og 10 000 feil, uten trap og med samme svar som Rust.
-    - `checker_stack_use_is_within_budget`: stakkbruken målt som i V10.3 (D113).
-    - Store deler går i `just types-slow`; `cargo test --workspace` skal holde seg under 240 s.
+  - **Neste konkrete oppgave:** V10.4.9, gate og rapport (planens §7, 4.9).
+    - Kjør hele `just ci` og lim inn ekte utdata.
+    - Skriv `docs/reports/v10.4.md` på enkel norsk: hva som ble bygget, bevis, tabellen Rust-funksjon → Varde-funksjon, kjente svakheter (blant annet de trege bombene i D102) og en streng karakter 1–6 per delsteg.
+    - Karakterene settes av en fersk underagent som kjører testene selv (AGENTS.md §3). Alt under 4 rettes før V10.4 er ferdig.
+    - Så V10.5 (IR og backend i Varde): skriv planen `docs/milestones/v10.5.md` først.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
@@ -45,7 +50,7 @@ STATUS: CONTINUE
 - `origin` finnes (GitHub). `gitlab` er et privat speil på GitLab, `gitlab.com/konfidensiell/varde`, i gruppen Konfidensiell. Oliver ba om det 7. desember 2026, og Mac-ens SSH-nøkkel («MacBook Air (varde)») er lagt inn på kontoen hans. **Push aldri til noen av dem uten at Oliver uttrykkelig ber om det.** Ikke opprett nye eksterne repoer.
 - Ikke installer programvare uten at Oliver sier ja. Ikke rør `~/Desktop/tindr-os` (kun lesing).
 - Hold rundene små og commit ofte; økten kan bli avbrutt når som helst.
-- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9; mer etter V10.4). `just types-slow` tar ca. 1 min 15 s (V10.4.7); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
+- `just ci` tar ca. 19 minutter, `just parser-slow` ca. 16 minutter og `just check` ca. 1 min 45 s (på strøm, V10.3.9; mer etter V10.4). `just types-slow` tar ca. 6 min (V10.4.8); kjør dem i bakgrunnen med logg i en midlertidig mappe (ikke i repoet). Kjør ikke `just check` samtidig med `just parser-slow`: da når `cargo test` 300-sekundersgrensen i `just check` (signal 14). Testtjenester kan gjøre blokkerende arbeid og får `SERVICE_FUEL` per melding.
 - WASM-formatfeller som har kostet runder: versjonsfeltet er fire rå byte (ikke LEB128); hver del-leser må bære en absolutt base-offset; `memory.size`/`grow` tar én reservert null-byte, `memory.copy` tar to og `memory.fill` én – glemmes de, leses nullene som `unreachable`; en seksjon kan bare forekomme én gang (custom unntatt); memarg-justeringen har flaggbit over bit 5, og tekstformatet kaller dem «malformed».
 - I validering må `pop` ta imot forventet type når rammen er utilgjengelig – ikke godta `i32` som standardtype.
 - Fuzzeren skal ikke sammenligne to kjøringer av samme mutant: en mutant kan endre minnet mellom kjøringene.

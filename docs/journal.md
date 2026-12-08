@@ -2047,3 +2047,78 @@ timeout 2400 just parser-slow  8757.78s user 28.60s system 822% cpu 17:48.09 tot
 parser-slow exit=0
 ```
 `just parser-slow` er grønn med den nye `table.varde` i parserkorpuset. **V10.4.7 er ferdig.** Neste er V10.4.8: fuzz og robusthet.
+
+## V10.4.8 – Fuzz og robusthet (8. desember 2026)
+**Hva:** typemutanter i `compiler/fuzz.varde` (`fuzz_type_mutant`), og fuzz-, bombe- og stakktester i `crates/varde-cli/tests/types_varde.rs` (D121). Ingen avvik ble funnet; Varde-sjekken trengte ingen retting.
+
+**Testene:**
+- `checker_differential_fuzz_matches_rust_0..7` (`just types-slow`) og utvalget `checker_differential_fuzz_sample_matches_rust` (`just check`): mutanter av 610 kilder. Mutanter som ikke parser, hoppes over, og Rust må også finne parsefeil i dem; resten må gi hele dumpen lik Rust. Hver del må sjekke minst 250 mutanter (til sammen 2 000), og `type_fuzz_parts_reach_the_minimum` vokter tallene.
+- `checker_depth_and_height_limits_match_rust` (`just check`): 20 bomber, hver ved parserens grense (største størrelse som parser, der én mer ikke gjør det).
+- `checker_survives_bombs` (`just types-slow`): 10 000 funksjoner, 10 000 feil, 10 000 lokale navn og 10 000 caser.
+- `checker_stack_use_is_within_budget` (`just check`) og `checker_stack_need_is_measured` (`just types-slow`).
+
+**Underveis:**
+- Første kjøring av fuzzdelene feilet på min egen terskel (70 % må parse), ikke på et avvik: alle 2 076 sjekkede mutanter var like Rust. En prøve viste at nesten alle mutantene som ikke parser, kommer fra parserens endringer (1/8). Terskelen gjelder nå antallet sjekkede mutanter (minst 250 per del), og delene har 500 frø i stedet for 300.
+- Bombene ved «dybde 100» og «høyde 1 000» parset ikke: en funksjonskropp og blokken i en closure teller som nivåer. Hver bombe lages nå i den største størrelsen som parser, og testen krever at én mer ikke parser (D121). En klasse med `init` finnes ikke i Varde; medlemsbomben ble en metodekjede.
+- Stakktesten med halvering tok 345 s, så målingen er skilt ut i `checker_stack_need_is_measured` (`just types-slow`).
+- De store bombene er trege (D102 punkt 11).
+
+```text
+type_fuzz_sample: 200 mutants of 610 sources: 135 checked and equal to Rust (131 changed, 125 with type errors), 65 skipped for parse errors
+type_fuzz2: 500 mutants of 610 sources: 315 checked and equal to Rust (295 changed, 278 with type errors), 185 skipped for parse errors
+type_fuzz7: 500 mutants of 610 sources: 311 checked and equal to Rust (280 changed, 264 with type errors), 189 skipped for parse errors
+type_fuzz3: 500 mutants of 610 sources: 334 checked and equal to Rust (305 changed, 299 with type errors), 166 skipped for parse errors
+type_fuzz1: 500 mutants of 610 sources: 317 checked and equal to Rust (293 changed, 269 with type errors), 183 skipped for parse errors
+type_fuzz6: 500 mutants of 610 sources: 325 checked and equal to Rust (304 changed, 283 with type errors), 175 skipped for parse errors
+type_fuzz5: 500 mutants of 610 sources: 332 checked and equal to Rust (310 changed, 291 with type errors), 168 skipped for parse errors
+type_fuzz4: 500 mutants of 610 sources: 327 checked and equal to Rust (310 changed, 280 with type errors), 173 skipped for parse errors
+["depth_paren_98", "depth_list_99", "depth_closure_49", "depth_unary_98", "depth_not_98", "depth_block_50", "depth_if_49", "depth_type_99", "depth_optional_type_8", "depth_pattern_97", "depth_interpolation_31", "height_plus_998", "height_concat_998", "height_and_998", "height_coalesce_99", "height_method_998", "height_call_998", "height_index_998", "height_else_if_995", "height_mixed_errors_1994"]
+20 bombs at the depth limit and height 1 000: whole check equal to Rust
+bomb_3: 19 lines of Varde, compiled in 0.45 s, ran in 24.54 s
+bomb_0: 19 lines of Varde, compiled in 0.46 s, ran in 90.49 s
+bomb_1: 19 lines of Varde, compiled in 0.47 s, ran in 152.79 s
+bomb_2: 19 lines of Varde, compiled in 0.47 s, ran in 171.51 s
+4 large bombs: whole check equal to Rust, no trap
+check_stack: 79 lines of Varde, compiled in 0.45 s, ran in 41.40 s
+check_stack: 20 bombs equal under 4997 frames
+the bombs need 4002 frames of the 5000 allowed
+```
+```text
+CAUGHT N1 '?.' result not optional  (8 of 9 fuzz tests fail)
+CAUGHT N2 tuple member off by one  (9 of 9 fuzz tests fail)  sample
+CAUGHT N4 call result: generic not substituted  (9 of 9 fuzz tests fail)  sample
+CAUGHT N6 match result always void  (9 of 9 fuzz tests fail)  sample
+CAUGHT N9 closure ignores context parameter types  (9 of 9 fuzz tests fail)  sample
+CAUGHT P1 async call without await accepted  (9 of 9 fuzz tests fail)  sample
+CAUGHT P9 as between unrelated types allowed  (7 of 9 fuzz tests fail)
+CAUGHT P11 missing defaults counted as missing  (9 of 9 fuzz tests fail)  sample
+CAUGHT P12 bounds not checked  (6 of 9 fuzz tests fail)  sample
+MISSED P23 error-type candidates unsorted  (0 of 9 fuzz tests fail)
+```
+```text
+156 sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's
+type_fuzz2: 500 mutants of 610 sources: 315 checked and equal to Rust (295 changed, 278 with type errors), 185 skipped for parse errors
+type_fuzz7: 500 mutants of 610 sources: 311 checked and equal to Rust (280 changed, 264 with type errors), 189 skipped for parse errors
+type_fuzz3: 500 mutants of 610 sources: 334 checked and equal to Rust (305 changed, 299 with type errors), 166 skipped for parse errors
+type_fuzz1: 500 mutants of 610 sources: 317 checked and equal to Rust (293 changed, 269 with type errors), 183 skipped for parse errors
+type_fuzz6: 500 mutants of 610 sources: 325 checked and equal to Rust (304 changed, 283 with type errors), 175 skipped for parse errors
+type_fuzz0: 500 mutants of 610 sources: 338 checked and equal to Rust (316 changed, 290 with type errors), 162 skipped for parse errors
+type_fuzz5: 500 mutants of 610 sources: 332 checked and equal to Rust (310 changed, 291 with type errors), 168 skipped for parse errors
+type_fuzz4: 500 mutants of 610 sources: 327 checked and equal to Rust (310 changed, 280 with type errors), 173 skipped for parse errors
+22 compiler files, 14563 lines: checked by the Varde checker with 0 errors, equal to Rust; 36237 expression and pattern types (117.1 s)
+4 large bombs: whole check equal to Rust, no trap
+the bombs need 4002 frames of the 5000 allowed
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 373.83s
+timeout 1500 just types-slow  1598.23s user 5.45s system 428% cpu 6:13.93 total
+types-slow exit=0
+```
+```text
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 834.29s
+timeout 2400 just parser-slow  8218.52s user 25.52s system 825% cpu 16:39.00 total
+parser-slow exit=0
+```
+```text
+timeout 1200 just check  1020.75s user 8.20s system 500% cpu 3:25.39 total
+check exit=0
+```
+Den første `just check` stoppet på clippy (`assert!` på en konstant); kontrollen er nå en `const`-sjekk. Alene er `just check` grønn. **V10.4.8 er ferdig.** Neste er V10.4.9: gate og rapport.

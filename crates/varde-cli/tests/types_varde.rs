@@ -2332,3 +2332,553 @@ fn negative_type_files_meet_the_category_minimums() {
     }
     println!("{total} new negative files, every category at or above its minimum");
 }
+
+// ---- V10.4.8: fuzzing and robustness (plan §7, 4.8)
+
+/// The sources the type mutants start from: every source of the compared
+/// corpus that parses without errors, up to 4 KiB (each edit lexes the
+/// mutant again).
+fn type_fuzz_sources() -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = corpus::check_cases()
+        .into_iter()
+        .filter(|s| varde_syntax::parse_all(&s.text).1.is_empty())
+        .map(|s| (s.name, s.text))
+        .collect();
+    found.extend(corpus_rest());
+    found.retain(|(_, t)| t.len() <= 4096);
+    found
+}
+
+/// A driver that makes the type mutants of `seeds` with
+/// `compiler/fuzz.varde` and checks each one that parses without errors.
+/// It prints `SKIP seed hex` for a mutant with parse errors, and
+/// `MUTANT seed hex` and the whole dump for the others.
+fn type_fuzz_driver(sources: &[(String, String)], seeds: std::ops::Range<usize>) -> String {
+    let std = type_dump::std_source();
+    let mut main = format!(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\nfn main() {{\n    let std_src = std_text()\n    let std = parse_source(std_src)\n    let pieces = fuzz_pieces()\n    let keywords = fuzz_keywords()\n    let sources = [\n",
+        source_literal(&std)
+    );
+    for (_, text) in sources {
+        main.push_str(&format!("        {},\n", source_literal(text)));
+    }
+    main.push_str(&format!(
+        "    ]\n    var seed = {}\n    while seed < {} {{\n",
+        seeds.start, seeds.end
+    ));
+    main.push_str(
+        "        let mutant = fuzz_type_mutant(sources[seed % sources.antall], seed, pieces, keywords)
+        let parsed = parse_source(mutant)
+        if parsed.errors.antall > 0 {
+            print(\"SKIP \\(seed) \\(hex(mutant))\")
+        } else {
+            print(\"MUTANT \\(seed) \\(hex(mutant))\")
+            let checked = check_program(std.ast, parsed.ast)
+            for l in dump_env(checked.env, mutant, std_src, checked.table, false) {
+                print(l)
+            }
+        }
+        seed += 1
+    }
+}
+",
+    );
+    main
+}
+
+fn unhex(text: &str) -> String {
+    let bytes: Vec<u8> = (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap())
+        .collect();
+    String::from_utf8(bytes).expect("a mutant is UTF-8")
+}
+
+/// What the fuzz runs found, for the counts the tests require.
+#[derive(Default)]
+struct FuzzCount {
+    checked: usize,
+    skipped: usize,
+    changed: usize,
+    with_errors: usize,
+}
+
+/// Plan §7, 4.8: the type mutants of `seeds` through the Varde checker and
+/// Rust's `check_program`. A mutant Varde skips must have parse errors in
+/// Rust too; every other mutant's whole dump must equal Rust's.
+fn type_fuzz(tag: &str, seeds: std::ops::Range<usize>) -> FuzzCount {
+    let sources = type_fuzz_sources();
+    let main = type_fuzz_driver(&sources, seeds.clone());
+    let out = varde_driver::run(tag, &main, FUEL);
+    let mut found: Vec<(bool, usize, String, String)> = Vec::new();
+    for line in out.lines() {
+        let head = line
+            .strip_prefix("MUTANT ")
+            .map(|r| (true, r))
+            .or_else(|| line.strip_prefix("SKIP ").map(|r| (false, r)));
+        if let Some((checked, rest)) = head {
+            let (seed, hex) = rest.split_once(' ').unwrap_or((rest, ""));
+            found.push((checked, seed.parse().unwrap(), unhex(hex), String::new()));
+        } else if let Some(last) = found.last_mut() {
+            last.3.push_str(line);
+            last.3.push('\n');
+        } else {
+            panic!("{tag}: output before the first mutant: {line}");
+        }
+    }
+    assert_eq!(found.len(), seeds.len(), "{tag}: not every mutant ran");
+    let mut count = FuzzCount::default();
+    for (checked, seed, mutant, actual) in &found {
+        let parses = varde_syntax::parse_all(mutant).1.is_empty();
+        assert_eq!(
+            *checked, parses,
+            "{tag}: seed {seed}: Varde and Rust disagree on whether {mutant:?} parses"
+        );
+        if !checked {
+            count.skipped += 1;
+            continue;
+        }
+        let expected = {
+            let m = mutant.clone();
+            corpus::big_stack(move || type_dump::dump_check(&m, false).unwrap())
+        };
+        if let Some(d) = first_difference("check", actual, &expected) {
+            panic!("{tag}: seed {seed}, mutant {mutant:?}\n{d}");
+        }
+        count.checked += 1;
+        let source = &sources[seed % sources.len()].1;
+        count.changed += usize::from(mutant != source);
+        count.with_errors += usize::from(!expected.starts_with("ERRORS 0\n"));
+    }
+    println!(
+        "{tag}: {} mutants of {} sources: {} checked and equal to Rust ({} changed, {} with type errors), {} skipped for parse errors",
+        found.len(),
+        sources.len(),
+        count.checked,
+        count.changed,
+        count.with_errors,
+        count.skipped
+    );
+    count
+}
+
+/// The fuzz parts in `just types-slow`: 8 × 500 seeds. About a third of
+/// the mutants do not parse (nearly all of them from the parser edits,
+/// which the parser's own fuzz covers) and are skipped, so each part must
+/// check at least an eighth of the plan's 2 000 mutants (§5).
+const TYPE_FUZZ_PARTS: usize = 8;
+const TYPE_FUZZ_SEEDS: usize = 500;
+const TYPE_FUZZ_CHECKED: usize = 2_000;
+// The plan's minimum (§5), checked when the tests compile.
+const _: () = assert!(TYPE_FUZZ_CHECKED >= 2_000);
+
+fn type_fuzz_part(k: usize) {
+    let start = 10_000 + k * TYPE_FUZZ_SEEDS;
+    let count = type_fuzz(&format!("type_fuzz{k}"), start..start + TYPE_FUZZ_SEEDS);
+    // Enough mutants must reach the checker and change the source, and
+    // some must give type errors, or the fuzz tests little.
+    assert!(
+        count.checked * TYPE_FUZZ_PARTS >= TYPE_FUZZ_CHECKED,
+        "part {k}: only {} of {TYPE_FUZZ_SEEDS} mutants parse",
+        count.checked
+    );
+    assert!(
+        count.changed * 10 >= count.checked * 9,
+        "part {k}: too few mutants differ"
+    );
+    assert!(
+        count.with_errors * 4 >= count.checked,
+        "part {k}: too few type errors"
+    );
+}
+
+/// A fixed sample of the fuzz for `just check` (§9).
+#[test]
+fn checker_differential_fuzz_sample_matches_rust() {
+    let count = type_fuzz("type_fuzz_sample", 1..201);
+    assert!(count.checked >= 100 && count.with_errors > 0);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_0() {
+    type_fuzz_part(0);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_1() {
+    type_fuzz_part(1);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_2() {
+    type_fuzz_part(2);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_3() {
+    type_fuzz_part(3);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_4() {
+    type_fuzz_part(4);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_5() {
+    type_fuzz_part(5);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_6() {
+    type_fuzz_part(6);
+}
+
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_differential_fuzz_matches_rust_7() {
+    type_fuzz_part(7);
+}
+
+/// The parts together are at least the plan's 2 000 mutants (§5).
+#[test]
+fn type_fuzz_parts_reach_the_minimum() {
+    assert!(type_fuzz_sources().len() >= 300);
+}
+
+/// Sources nesting each construct `d` levels deep, as the parser's depth
+/// bombs (V10.3.8), inside a function where that makes them typed.
+fn type_depth_bombs(d: usize) -> Vec<(String, String)> {
+    let interpolation = (0..d).fold("\"x\"".to_string(), |inner, _| format!("\"\\({inner})\""));
+    let cases = [
+        (
+            "paren",
+            format!(
+                "fn f() -> Int {{\n    {}1{}\n}}\n",
+                "(".repeat(d),
+                ")".repeat(d)
+            ),
+        ),
+        (
+            "list",
+            format!("const A = {}1{}\n", "[".repeat(d), "]".repeat(d)),
+        ),
+        (
+            "closure",
+            format!("const A = {}1{}\n", "{ ".repeat(d), " }".repeat(d)),
+        ),
+        (
+            "unary",
+            format!("fn f(x: Int) -> Int {{\n    {}x\n}}\n", "-".repeat(d)),
+        ),
+        (
+            "not",
+            format!("fn f(x: Bool) -> Bool {{\n    {}x\n}}\n", "!".repeat(d)),
+        ),
+        (
+            "block",
+            format!("fn f() {}{}\n", "{ ".repeat(d), " }".repeat(d)),
+        ),
+        (
+            "if",
+            format!(
+                "fn f(a: Bool) -> Int {{\n    {}1{}\n}}\n",
+                "if a { ".repeat(d),
+                " } else { 0 }".repeat(d)
+            ),
+        ),
+        (
+            "type",
+            format!("const A: {}Int{} = 1\n", "[".repeat(d), "]".repeat(d)),
+        ),
+        (
+            "optional_type",
+            format!("fn f(x: Int{}) {{}}\n", "?".repeat(d)),
+        ),
+        (
+            "pattern",
+            format!(
+                "enum E {{\n    a(E)\n    b\n}}\nfn f(x: E) -> Int {{\n    match x {{\n        {}.b{} => 1\n        _ => 0\n    }}\n}}\n",
+                ".a(".repeat(d),
+                ")".repeat(d)
+            ),
+        ),
+        ("interpolation", format!("const A = {interpolation}\n")),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, source)| (format!("depth_{name}_{d}"), source))
+        .collect()
+}
+
+/// Each bomb of `make` at its limit: the largest size that parses, where one more does not (the parser stops at 100 levels and at
+/// 1 000 terms; a function body, a closure's block and the `?? 0` at the
+/// end count too).
+fn at_limit(make: fn(usize) -> Vec<(String, String)>, max: usize) -> Vec<(String, String)> {
+    let parses = |n: usize, i: usize| varde_syntax::parse_all(&make(n)[i].1).1.is_empty();
+    (0..make(2).len())
+        .map(|i| {
+            assert!(
+                parses(2, i),
+                "{} does not parse at any size: {:?}",
+                make(2)[i].0,
+                varde_syntax::parse_all(&make(2)[i].1).1
+            );
+            // Binary search for the largest size that parses, up to four
+            // times the limit (some bombs grow by half a level per step).
+            let (mut n, mut high) = (2, 4 * max);
+            while n + 1 < high {
+                let middle = (n + high) / 2;
+                if parses(middle, i) {
+                    n = middle;
+                } else {
+                    high = middle;
+                }
+            }
+            assert!(
+                !parses(n + 1, i),
+                "{} is not at the limit at {n}",
+                make(2)[i].0
+            );
+            make(n).swap_remove(i)
+        })
+        .collect()
+}
+
+/// The depth bombs at the parser's limit.
+fn type_depth_bombs_at_limit() -> Vec<(String, String)> {
+    at_limit(type_depth_bombs, 100)
+}
+
+/// The height bombs at the parser's limit.
+fn type_height_bombs_at_limit() -> Vec<(String, String)> {
+    at_limit(type_height_bombs, 1000)
+}
+
+/// Sources with expressions `h` terms high (plan §7, 4.8).
+fn type_height_bombs(h: usize) -> Vec<(String, String)> {
+    let cases = [
+        (
+            "plus",
+            format!(
+                "fn f(a: Int) -> Int {{\n    a{}\n}}\n",
+                " + a".repeat(h - 1)
+            ),
+        ),
+        (
+            "concat",
+            format!(
+                "fn f(a: String) -> String {{\n    a{}\n}}\n",
+                " + \"x\"".repeat(h - 1)
+            ),
+        ),
+        (
+            "and",
+            format!(
+                "fn f(a: Bool) -> Bool {{\n    a{}\n}}\n",
+                " && a".repeat(h - 1)
+            ),
+        ),
+        (
+            "coalesce",
+            format!(
+                "fn f(a: Int?) -> Int {{\n    a{} ?? 0\n}}\n",
+                " ?? a".repeat(h - 2)
+            ),
+        ),
+        (
+            "method",
+            format!(
+                "class N {{\n    fn n() -> N {{\n        self\n    }}\n}}\nfn f(a: N) -> N {{\n    a{}\n}}\n",
+                ".n()".repeat((h - 1) / 2)
+            ),
+        ),
+        (
+            "call",
+            format!("fn f() -> Int {{\n    g{}\n}}\n", "()".repeat(h - 1)),
+        ),
+        (
+            "index",
+            format!(
+                "fn f(a: [Int]) -> Int {{\n    a{}\n}}\n",
+                "[0]".repeat(h - 1)
+            ),
+        ),
+        (
+            "else_if",
+            format!(
+                "fn f(a: Bool) -> Int {{\n    {}{{ 0 }}\n}}\n",
+                "if a { 1 } else ".repeat(h - 1)
+            ),
+        ),
+        (
+            "mixed_errors",
+            format!(
+                "fn f(a: Int) -> Int {{\n    a{}\n}}\n",
+                " + \"x\" * a".repeat((h - 1) / 2)
+            ),
+        ),
+    ];
+    cases
+        .into_iter()
+        .map(|(name, source)| (format!("height_{name}_{h}"), source))
+        .collect()
+}
+
+/// The bombs that parse without errors (the checker's input); each must.
+fn parsing(bombs: Vec<(String, String)>) -> Vec<(String, String, bool)> {
+    bombs
+        .into_iter()
+        .map(|(name, text)| {
+            let errors = varde_syntax::parse_all(&text).1;
+            assert!(errors.is_empty(), "{name} does not parse: {:?}", errors[0]);
+            (name, text, false)
+        })
+        .collect()
+}
+
+/// Plan §7, 4.8 at the limits for `just check`: nesting 100 deep and
+/// expressions 1 000 terms high, each in its own driver, give Rust's dump
+/// in Varde without a trap.
+#[test]
+fn checker_depth_and_height_limits_match_rust() {
+    let mut cases = parsing(type_depth_bombs_at_limit());
+    cases.extend(parsing(type_height_bombs_at_limit()));
+    let n = cases.len();
+    let depths: Vec<&str> = cases.iter().map(|c| c.0.as_str()).collect();
+    println!("{depths:?}");
+    check_in_parts("limits", cases, n);
+    println!("{n} bombs at the depth limit and height 1 000: whole check equal to Rust");
+}
+
+/// Plan §7, 4.8: the large bombs. 10 000 functions calling each other,
+/// 10 000 errors (the dump keeps 50 and E0126), 10 000 locals and 10 000
+/// enum cases with a `match` over them. Varde must not trap, and the dumps
+/// are Rust's.
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_survives_bombs() {
+    let functions: String = (0..10_000)
+        .map(|i| {
+            if i == 0 {
+                "fn f0(x: Int) -> Int { x }\n".to_string()
+            } else {
+                format!("fn f{i}(x: Int) -> Int {{ f{}(x: x) + 1 }}\n", i - 1)
+            }
+        })
+        .collect();
+    let errors: String = std::iter::once("fn f() {\n".to_string())
+        .chain((0..10_000).map(|i| format!("    let a{i}: String = {i}\n")))
+        .chain(std::iter::once("}\n".to_string()))
+        .collect();
+    let locals: String = std::iter::once("fn f() -> Int {\n    let a0 = 0\n".to_string())
+        .chain((1..10_000).map(|i| format!("    let a{i} = a{} + 1\n", i - 1)))
+        .chain(std::iter::once("    a9999\n}\n".to_string()))
+        .collect();
+    let cases_src: String = std::iter::once("enum E {\n".to_string())
+        .chain((0..10_000).map(|i| format!("    c{i}\n")))
+        .chain(std::iter::once(
+            "}\nfn f(e: E) -> Int {\n    match e {\n        .c0 => 0\n        .c1 => 1\n    }\n}\n"
+                .to_string(),
+        ))
+        .collect();
+    let cases = parsing(vec![
+        ("functions_10000".to_string(), functions),
+        ("errors_10000".to_string(), errors),
+        ("locals_10000".to_string(), locals),
+        ("cases_10000".to_string(), cases_src),
+    ]);
+    check_in_parts("bomb_", cases, 4);
+    println!("4 large bombs: whole check equal to Rust, no trap");
+}
+
+/// Frames the stack test leaves to the checker: the engine has
+/// `MAX_FRAMES` = 10 000, and the budget is half of them (as V10.3).
+const CHECK_FRAMES_LEFT: usize = 5_000;
+
+/// The depth and height bombs at the limit, each parsed in `main` and
+/// checked under a helper recursion of `burn` frames, against Rust's dumps.
+fn check_stack_run(tag: &str, burn: usize) -> std::thread::Result<()> {
+    let tag = tag.to_string();
+    std::panic::catch_unwind(move || {
+        let mut cases = parsing(type_depth_bombs_at_limit());
+        cases.extend(parsing(type_height_bombs_at_limit()));
+        let std = type_dump::std_source();
+        let mut main = format!(
+            "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\nfn burn(n: Int, std_ast: Ast, src: String, ast: Ast) {{\n    if n == 0 {{\n        let checked = check_program(std_ast, ast)\n        for l in dump_env(checked.env, src, std_text(), checked.table, false) {{\n            print(l)\n        }}\n    }} else {{\n        burn(n - 1, std_ast, src, ast)\n    }}\n}}\n\nfn main() {{\n    let std = parse_source(std_text())\n",
+            source_literal(&std)
+        );
+        let mut expected = String::new();
+        for (i, (name, src, _)) in cases.iter().enumerate() {
+            main.push_str(&format!(
+                "    print(\"--- {i}\")\n    let src{i} = {}\n    burn({burn}, std.ast, src{i}, parse_source(src{i}).ast)\n",
+                source_literal(src)
+            ));
+            expected.push_str(&format!("--- {i}\n"));
+            let src = src.clone();
+            expected.push_str(&corpus::big_stack(move || {
+                type_dump::dump_check(&src, false).unwrap()
+            }));
+            let _ = name;
+        }
+        main.push_str("}\n");
+        let actual = varde_driver::run(&tag, &main, FUEL);
+        if let Some(d) = first_difference("check", &actual, &expected) {
+            panic!("{tag}: {d}");
+        }
+        println!("{tag}: {} bombs equal under {burn} frames", cases.len());
+    })
+}
+
+/// Plan §7, 4.8 (D113): with all but `CHECK_FRAMES_LEFT` frames used by a
+/// helper recursion, every bomb at depth 100 and height 1 000 still checks
+/// without a trap and gives Rust's result. A control run that leaves only
+/// 50 frames must trap, which shows that the helper frames are real. The
+/// frames the checker needs are measured in `checker_stack_need_is_measured`.
+#[test]
+fn checker_stack_use_is_within_budget() {
+    // `main`, `burn`'s first call and `check_program` take a frame each.
+    let burn = 10_000 - CHECK_FRAMES_LEFT - 3;
+    if let Err(e) = check_stack_run("check_stack", burn) {
+        std::panic::resume_unwind(e);
+    }
+    let control = check_stack_run("check_stack_control", 10_000 - 50)
+        .expect_err("the control run with 50 frames left did not trap");
+    let message = control
+        .downcast_ref::<String>()
+        .cloned()
+        .or_else(|| control.downcast_ref::<&str>().map(|m| m.to_string()))
+        .unwrap_or_default();
+    assert!(
+        message.contains("call stack exhausted"),
+        "the control run failed for another reason: {message}"
+    );
+}
+
+/// The frames the bombs need, found by bisection (about 14 runs, so it is
+/// in `just types-slow`); below the budget means the margin is real.
+#[test]
+#[ignore = "slow: run by `just types-slow`"]
+fn checker_stack_need_is_measured() {
+    let (mut low, mut high) = (50, CHECK_FRAMES_LEFT);
+    while low + 1 < high {
+        let middle = (low + high) / 2;
+        if check_stack_run("check_stack_probe", 10_000 - middle - 3).is_ok() {
+            high = middle;
+        } else {
+            low = middle;
+        }
+    }
+    println!("the bombs need {high} frames of the {CHECK_FRAMES_LEFT} allowed");
+    assert!(
+        high < CHECK_FRAMES_LEFT,
+        "no budget below {CHECK_FRAMES_LEFT} frames passed"
+    );
+}
