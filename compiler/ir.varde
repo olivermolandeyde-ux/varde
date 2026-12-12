@@ -1,0 +1,531 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.1: the IR (Rust's `varde-ir/src/ir.rs`, D123): WebAssembly's
+// structure with named functions and globals. `Instr` is a recursive enum
+// with lists in its cases, as in Rust. The names are Rust's with two
+// changes: `Func`, `Module`, `Import` and `Global` are `IrFunc`,
+// `IrModule`, `IrImport` and `IrGlobal` (`Import` is a syntax-tree type),
+// and a float constant holds its bits (a `UInt64`), not a `Float`, so NaN
+// payloads and `-0.0` are exact (D122). Operations without immediates are
+// `Op` in `ir_ops.varde`.
+
+enum ValType {
+    i32
+    i64
+    f64
+}
+
+// What a block, loop or `if` leaves on the stack.
+enum BlockType {
+    empty
+    value(ValType)
+}
+
+// Width and sign of a memory access.
+enum Mem {
+    i32
+    i64
+    f64
+    // One byte, zero-extended into an i32.
+    i32u8
+    // Store the low byte of an i32.
+    i32store8
+}
+
+enum Instr {
+    unreachable
+    nop
+    block(BlockType, [Instr])
+    loop_(BlockType, [Instr])
+    if_(BlockType, [Instr], [Instr])
+    // Branch out of the n-th enclosing block (or to the start of a loop).
+    br(Int)
+    brIf(Int)
+    return_
+    // A function of the module, by its position (not counting imports).
+    call(Int)
+    // An import, by its position among the imports.
+    callImport(Int)
+    // The function in the table at the index on top of the stack.
+    callIndirect([ValType], [ValType])
+    drop
+    // `a`, `b`, `cond` on the stack: `cond != 0 ? a : b`.
+    select
+    localGet(Int)
+    localSet(Int)
+    localTee(Int)
+    globalGet(Int)
+    globalSet(Int)
+    load(Mem, Int)
+    store(Mem, Int)
+    memorySize
+    memoryGrow
+    // Copies `len` bytes (top) from `src` to `dst` (bulk memory).
+    memoryCopy
+    i32Const(Int)
+    i64Const(Int)
+    // The IEEE 754 bits of the constant.
+    f64Const(UInt64)
+    op(Op)
+}
+
+// A function of the module (not an import).
+struct IrFunc {
+    var name: String
+    var params: [ValType]
+    var results: [ValType]
+    // Locals after the parameters.
+    var locals: [ValType]
+    var body: [Instr]
+    // Exported under this name.
+    var export: String?
+}
+
+struct IrImport {
+    var module: String
+    var name: String
+    var params: [ValType]
+    var results: [ValType]
+}
+
+struct IrGlobal {
+    var name: String
+    var ty: ValType
+    var mutable: Bool
+    var init: Instr
+}
+
+// What the runtime check needs to know about one closure table slot.
+struct ClosureEntry {
+    // Fingerprint of the captured environment and calling convention.
+    var layout: UInt64
+    // Fingerprint of the function's instructions.
+    var code: UInt64
+    // A handler built inside a `vis` block (recreated by every `render`).
+    var transient: Bool
+}
+
+// Where static data starts. Address 0 is never valid, so 0 can mean nil.
+const DATA_BASE = 16
+
+// The version of the `varde.closures` section (`varde_rt::CLOSURE_TABLE_VERSION`).
+const CLOSURE_TABLE_VERSION = 1
+
+// ----- bits -----
+
+// The bits of a `UInt64` as an `Int` (two's complement), and back.
+fn u64_bits(u: UInt64) -> Int {
+    if u <= UInt64(9223372036854775807) {
+        return Int(u)
+    }
+    Int(u - UInt64(9223372036854775807) - UInt64(1)) + (-9223372036854775807 - 1)
+}
+
+fn bits_u64(i: Int) -> UInt64 {
+    if i >= 0 {
+        return UInt64(i)
+    }
+    let top: UInt64 = 9223372036854775808
+    UInt64(i + 9223372036854775807 + 1) + top
+}
+
+// ----- fingerprint -----
+
+// FNV-1a 64 over a canonical walk of the IR, not over text (D68). The state
+// is the bits of a `UInt64` held in an `Int`; the product wraps.
+class Fingerprint {
+    var h: Int = -3750763034362895579
+
+    mut fn byte(b: Int) {
+        self.h = (self.h ^ b).omsluttGange(annet: 1099511628211)
+    }
+
+    // A `u32` (given as 0...4294967295), little-endian.
+    mut fn u32(v: Int) {
+        self.byte(v & 255)
+        self.byte((v >> 8) & 255)
+        self.byte((v >> 16) & 255)
+        self.byte((v >> 24) & 255)
+    }
+
+    // A `u64` held as its bits in an `Int`, little-endian.
+    mut fn u64(v: Int) {
+        var i = 0
+        while i < 8 {
+            self.byte((v >> (8 * i)) & 255)
+            i += 1
+        }
+    }
+
+    mut fn valtype(t: ValType) {
+        match t {
+            .i32 => self.byte(1),
+            .i64 => self.byte(2),
+            .f64 => self.byte(3),
+        }
+    }
+
+    mut fn valtypes(ts: [ValType]) {
+        self.u64(ts.antall)
+        for t in ts {
+            self.valtype(t)
+        }
+    }
+
+    mut fn mem(m: Mem) {
+        match m {
+            .i32 => self.byte(1),
+            .i64 => self.byte(2),
+            .f64 => self.byte(3),
+            .i32u8 => self.byte(4),
+            .i32store8 => self.byte(5),
+        }
+    }
+
+    mut fn blocktype(b: BlockType) {
+        match b {
+            .empty => self.byte(0),
+            .value(t) => {
+                self.byte(1)
+                self.valtype(t)
+            }
+        }
+    }
+
+    // Signature and locals of a function, then its instructions.
+    mut fn head(f: IrFunc) {
+        self.byte(16)
+        self.valtypes(f.params)
+        self.valtypes(f.results)
+        self.valtypes(f.locals)
+        self.instrs(f.body)
+    }
+
+    mut fn instrs(body: [Instr]) {
+        self.u64(body.antall)
+        for i in body {
+            self.instr(i)
+        }
+    }
+
+    mut fn instr(i: Instr) {
+        match i {
+            .unreachable => self.byte(0),
+            .nop => self.byte(1),
+            .block(bt, body) => {
+                self.byte(2)
+                self.blocktype(bt)
+                self.instrs(body)
+            }
+            .loop_(bt, body) => {
+                self.byte(3)
+                self.blocktype(bt)
+                self.instrs(body)
+            }
+            .if_(bt, then, els) => {
+                self.byte(4)
+                self.blocktype(bt)
+                self.instrs(then)
+                self.instrs(els)
+            }
+            .br(n) => {
+                self.byte(5)
+                self.u32(n)
+            }
+            .brIf(n) => {
+                self.byte(6)
+                self.u32(n)
+            }
+            .return_ => self.byte(7),
+            .call(f) => {
+                self.byte(8)
+                self.u32(f)
+            }
+            .callImport(n) => {
+                self.byte(9)
+                self.u32(n)
+            }
+            .callIndirect(params, results) => {
+                self.byte(10)
+                self.valtypes(params)
+                self.valtypes(results)
+            }
+            .drop => self.byte(11),
+            .select => self.byte(12),
+            .localGet(n) => {
+                self.byte(13)
+                self.u32(n)
+            }
+            .localSet(n) => {
+                self.byte(14)
+                self.u32(n)
+            }
+            .localTee(n) => {
+                self.byte(15)
+                self.u32(n)
+            }
+            .globalGet(g) => {
+                self.byte(16)
+                self.u32(g)
+            }
+            .globalSet(g) => {
+                self.byte(17)
+                self.u32(g)
+            }
+            .load(m, offset) => {
+                self.byte(18)
+                self.mem(m)
+                self.u32(offset)
+            }
+            .store(m, offset) => {
+                self.byte(19)
+                self.mem(m)
+                self.u32(offset)
+            }
+            .memorySize => self.byte(20),
+            .memoryGrow => self.byte(21),
+            .memoryCopy => self.byte(22),
+            .i32Const(v) => {
+                self.byte(23)
+                self.u32(v & 4294967295)
+            }
+            .i64Const(v) => {
+                self.byte(24)
+                self.u64(v)
+            }
+            .f64Const(bits) => {
+                self.byte(25)
+                self.u64(u64_bits(bits))
+            }
+            .op(o) => {
+                self.byte(26)
+                self.u32(op_index(o))
+            }
+        }
+    }
+}
+
+// A fingerprint of a function's signature, locals and instructions.
+fn func_fingerprint(f: IrFunc) -> UInt64 {
+    let h = Fingerprint()
+    h.head(f)
+    bits_u64(h.h)
+}
+
+// What a closure needs to be safe across a reload: the shape of its
+// captured environment and its calling convention (D67).
+fn closure_layout(params: [ValType], results: [ValType], captures: Int, ptr_slots: [Int], is_async: Bool) -> UInt64 {
+    let h = Fingerprint()
+    h.byte(32)
+    h.valtypes(params)
+    h.valtypes(results)
+    h.u64(captures)
+    h.u64(ptr_slots.antall)
+    for at in ptr_slots {
+        h.u32(at)
+    }
+    if is_async {
+        h.byte(1)
+    } else {
+        h.byte(0)
+    }
+    bits_u64(h.h | 1)
+}
+
+// FNV-1a 64 over bytes.
+fn fingerprint_bytes(bytes: [UInt8]) -> UInt64 {
+    let h = Fingerprint()
+    for b in bytes {
+        h.byte(Int(b))
+    }
+    bits_u64(h.h)
+}
+
+// Direct call targets anywhere in a function body, in order.
+fn collect_calls(body: [Instr]) -> [Int] {
+    var out: [Int] = []
+    for i in body {
+        match i {
+            .block(_, b) => {
+                for c in collect_calls(b) {
+                    out.leggTil(c)
+                }
+            }
+            .loop_(_, b) => {
+                for c in collect_calls(b) {
+                    out.leggTil(c)
+                }
+            }
+            .if_(_, then, els) => {
+                for c in collect_calls(then) {
+                    out.leggTil(c)
+                }
+                for c in collect_calls(els) {
+                    out.leggTil(c)
+                }
+            }
+            .call(f) => out.leggTil(f),
+            _ => {}
+        }
+    }
+    out
+}
+
+// The code reachable from a root along direct calls, walked once each.
+class CodeWalk {
+    var seen: [Int] = []
+    let fp: Fingerprint = Fingerprint()
+
+    fn contains(id: Int) -> Bool {
+        for s in self.seen {
+            if s == id {
+                return true
+            }
+        }
+        false
+    }
+
+    mut fn walk(funcs: [IrFunc], id: Int) {
+        let f = funcs[id]
+        self.fp.byte(48)
+        self.fp.head(f)
+        for c in collect_calls(f.body) {
+            if !self.contains(c) {
+                self.seen.leggTil(c)
+                self.walk(funcs: funcs, id: c)
+            }
+        }
+    }
+}
+
+class IrModule {
+    var imports: [IrImport] = []
+    var funcs: [IrFunc] = []
+    var globals: [IrGlobal] = []
+    // Functions reachable by `callIndirect`; the table index is the position.
+    var table: [Int] = []
+    // What each table slot holds, for the closure check. Parallel to `table`.
+    var closures: [ClosureEntry] = []
+    // Bytes placed in memory at `DATA_BASE` (string literals and such).
+    var data: [UInt8] = []
+    // Pages of memory at start (64 KiB each).
+    var memory_pages: Int = 0
+    var memory_export: String? = nil
+
+    mut fn add_func(f: IrFunc) -> Int {
+        self.funcs.leggTil(f)
+        self.funcs.antall - 1
+    }
+
+    mut fn add_global(g: IrGlobal) -> Int {
+        self.globals.leggTil(g)
+        self.globals.antall - 1
+    }
+
+    // Adds bytes to the static data and returns their address, keeping
+    // everything 8-byte aligned as heap blocks are.
+    mut fn add_data(bytes: [UInt8]) -> Int {
+        while self.data.antall % 8 != 0 {
+            self.data.leggTil(UInt8(0))
+        }
+        let at = DATA_BASE + self.data.antall
+        for b in bytes {
+            self.data.leggTil(b)
+        }
+        at
+    }
+
+    // The table index of function `f`, adding it if needed.
+    mut fn table_index(f: Int) -> Int {
+        var i = 0
+        while i < self.table.antall {
+            if self.table[i] == f {
+                return i
+            }
+            i += 1
+        }
+        self.table.leggTil(f)
+        self.closures.leggTil(ClosureEntry(layout: UInt64(0), code: UInt64(0), transient: false))
+        self.table.antall - 1
+    }
+
+    // Records that a table slot holds a closure with this layout and code.
+    mut fn mark_closure(slot: Int, entry: ClosureEntry) {
+        if slot >= 0 && slot < self.closures.antall {
+            self.closures[slot] = entry
+        }
+    }
+
+    // Fills in the fingerprint of every table slot, after lowering and
+    // optimisation (V8.2, D68): every slot, not only closures, and the
+    // fingerprint follows direct calls.
+    mut fn seal_table() {
+        while self.closures.antall < self.table.antall {
+            self.closures.leggTil(ClosureEntry(layout: UInt64(0), code: UInt64(0), transient: false))
+        }
+        while self.closures.antall > self.table.antall {
+            let _ = self.closures.fjernSiste()
+        }
+        var slot = 0
+        while slot < self.table.antall {
+            var entry = self.closures[slot]
+            if entry.layout == UInt64(0) && entry.code == UInt64(0) {
+                entry.layout = UInt64(1)
+            }
+            entry.code = bits_u64(self.code_fingerprint(root: self.table[slot]) | 1)
+            self.closures[slot] = entry
+            slot += 1
+        }
+    }
+
+    // A fingerprint (the bits of a `UInt64`) of the code reachable from
+    // `root` along direct calls. Indirect calls are not followed.
+    fn code_fingerprint(root: Int) -> Int {
+        let w = CodeWalk()
+        w.seen.leggTil(root)
+        w.walk(funcs: self.funcs, id: root)
+        w.fp.h
+    }
+
+    // The closure table as the payload of the `varde.closures` custom
+    // section: a version, then one 24-byte entry per table slot.
+    fn closure_table_bytes() -> [UInt8] {
+        var bytes = append_le(bytes: [], value: CLOSURE_TABLE_VERSION, width: 4)
+        var slot = 0
+        while slot < self.table.antall {
+            var layout = UInt64(0)
+            var code = UInt64(0)
+            var transient = false
+            if slot < self.closures.antall {
+                let entry = self.closures[slot]
+                layout = entry.layout
+                code = entry.code
+                transient = entry.transient
+            }
+            if layout == UInt64(0) && code == UInt64(0) {
+                bytes = append_le(bytes: bytes, value: 0, width: 8)
+                bytes = append_le(bytes: bytes, value: 0, width: 8)
+            } else {
+                bytes = append_le(bytes: bytes, value: u64_bits(layout | UInt64(1)), width: 8)
+                bytes = append_le(bytes: bytes, value: u64_bits(code | UInt64(1)), width: 8)
+            }
+            var t = 0
+            if transient {
+                t = 1
+            }
+            bytes = append_le(bytes: bytes, value: t, width: 8)
+            slot += 1
+        }
+        bytes
+    }
+}
+
+// `bytes` with the low `width` bytes of `value` appended, little-endian.
+fn append_le(bytes: [UInt8], value: Int, width: Int) -> [UInt8] {
+    var out = bytes
+    var i = 0
+    while i < width {
+        out.leggTil(UInt8((value >> (8 * i)) & 255))
+        i += 1
+    }
+    out
+}

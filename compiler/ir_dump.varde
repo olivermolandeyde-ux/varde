@@ -1,0 +1,584 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.1: the text form of an IR module (plan v10.5 §4, D126), written
+// exactly as `tests/support/ir_dump.rs` writes it, and a reader for it. The
+// reader exists for the tests: Rust makes IR modules and writes them as
+// text, Varde reads them back, encodes them and writes them again.
+//
+// One item per line. Names are quoted; a byte outside printable ASCII, a
+// `"` and a `\` are written `\xHH`. Lists of value types are written
+// `i32,i64`, empty as `-`. A float constant is its bits in hex. An `if` has
+// an `else` line only when its else branch is not empty. Indentation is for
+// people; the reader ignores it.
+
+// ----- text helpers -----
+
+// The lowercase hex text of bytes, two digits each.
+fn hex_text(bytes: [UInt8]) -> String {
+    var out: [UInt8] = []
+    for b in bytes {
+        out.leggTil(ir_hex_digit(Int(b) / 16))
+        out.leggTil(ir_hex_digit(Int(b) % 16))
+    }
+    String.fraBytes(out) ?? ""
+}
+
+// The ASCII code of a hex digit.
+fn ir_hex_digit(n: Int) -> UInt8 {
+    if n < 10 {
+        return UInt8(48 + n)
+    }
+    UInt8(87 + n)
+}
+
+// 16 hex digits of a `UInt64`.
+fn hex64(v: UInt64) -> String {
+    var out: [UInt8] = []
+    var shift = 60
+    while shift >= 0 {
+        out.leggTil(ir_hex_digit(Int((v >> UInt64(shift)) & UInt64(15))))
+        shift -= 4
+    }
+    String.fraBytes(out) ?? ""
+}
+
+// A name in quotes; bytes that are not printable ASCII, `"` and `\` as `\xHH`.
+fn quote(s: String) -> String {
+    var out: [UInt8] = [UInt8(34)]
+    for b in s.bytes {
+        let n = Int(b)
+        if n >= 32 && n < 127 && n != 34 && n != 92 {
+            out.leggTil(b)
+        } else {
+            out.leggTil(UInt8(92))
+            out.leggTil(UInt8(120))
+            out.leggTil(ir_hex_digit(n / 16))
+            out.leggTil(ir_hex_digit(n % 16))
+        }
+    }
+    out.leggTil(UInt8(34))
+    String.fraBytes(out) ?? ""
+}
+
+fn quote_option(s: String?) -> String {
+    if let text = s {
+        return quote(text)
+    }
+    "-"
+}
+
+// ----- writing -----
+
+fn val_text(t: ValType) -> String {
+    match t {
+        .i32 => "i32",
+        .i64 => "i64",
+        .f64 => "f64",
+    }
+}
+
+fn vals_text(ts: [ValType]) -> String {
+    if ts.erTom {
+        return "-"
+    }
+    var out = ""
+    var first = true
+    for t in ts {
+        if !first {
+            out += ","
+        }
+        out += val_text(t)
+        first = false
+    }
+    out
+}
+
+fn block_type_text(bt: BlockType) -> String {
+    match bt {
+        .empty => "empty",
+        .value(t) => val_text(t),
+    }
+}
+
+fn mem_text(m: Mem) -> String {
+    match m {
+        .i32 => "i32",
+        .i64 => "i64",
+        .f64 => "f64",
+        .i32u8 => "i32u8",
+        .i32store8 => "i32store8",
+    }
+}
+
+// An instruction that is not a block, loop or `if`, as one line.
+fn instr_line(i: Instr) -> String {
+    match i {
+        .unreachable => "unreachable",
+        .nop => "nop",
+        .br(d) => "br \(d)",
+        .brIf(d) => "br_if \(d)",
+        .return_ => "return",
+        .call(f) => "call \(f)",
+        .callImport(n) => "call_import \(n)",
+        .callIndirect(params, results) => "call_indirect \(vals_text(params)) \(vals_text(results))",
+        .drop => "drop",
+        .select => "select",
+        .localGet(n) => "local.get \(n)",
+        .localSet(n) => "local.set \(n)",
+        .localTee(n) => "local.tee \(n)",
+        .globalGet(g) => "global.get \(g)",
+        .globalSet(g) => "global.set \(g)",
+        .load(m, o) => "load \(mem_text(m)) \(o)",
+        .store(m, o) => "store \(mem_text(m)) \(o)",
+        .memorySize => "memory.size",
+        .memoryGrow => "memory.grow",
+        .memoryCopy => "memory.copy",
+        .i32Const(v) => "i32.const \(v)",
+        .i64Const(v) => "i64.const \(v)",
+        .f64Const(bits) => "f64.const 0x\(hex64(bits))",
+        .op(o) => "op \(op_name(o))",
+        _ => "structured",
+    }
+}
+
+class DumpLines {
+    var lines: [String] = []
+}
+
+fn pad(depth: Int) -> String {
+    var s = ""
+    var i = 0
+    while i < depth {
+        s += "  "
+        i += 1
+    }
+    s
+}
+
+fn write_body(out: DumpLines, instrs: [Instr], depth: Int) {
+    let p = pad(depth)
+    for i in instrs {
+        match i {
+            .block(bt, b) => {
+                out.lines.leggTil("\(p)block \(block_type_text(bt))")
+                write_body(out, b, depth + 1)
+                out.lines.leggTil("\(p)end")
+            }
+            .loop_(bt, b) => {
+                out.lines.leggTil("\(p)loop \(block_type_text(bt))")
+                write_body(out, b, depth + 1)
+                out.lines.leggTil("\(p)end")
+            }
+            .if_(bt, then, els) => {
+                out.lines.leggTil("\(p)if \(block_type_text(bt))")
+                write_body(out, then, depth + 1)
+                if !els.erTom {
+                    out.lines.leggTil("\(p)else")
+                    write_body(out, els, depth + 1)
+                }
+                out.lines.leggTil("\(p)end")
+            }
+            _ => out.lines.leggTil("\(p)\(instr_line(i))"),
+        }
+    }
+}
+
+// The lines of the dump of a module.
+fn dump_module(m: IrModule) -> [String] {
+    let out = DumpLines()
+    out.lines.leggTil("MEMORY \(m.memory_pages) \(quote_option(m.memory_export))")
+    out.lines.leggTil("IMPORTS \(m.imports.antall)")
+    var i = 0
+    for imp in m.imports {
+        out.lines.leggTil("IMPORT \(i) \(quote(imp.module)) \(quote(imp.name)) \(vals_text(imp.params)) \(vals_text(imp.results))")
+        i += 1
+    }
+    out.lines.leggTil("GLOBALS \(m.globals.antall)")
+    i = 0
+    for g in m.globals {
+        var kind = "const"
+        if g.mutable {
+            kind = "mut"
+        }
+        out.lines.leggTil("GLOBAL \(i) \(quote(g.name)) \(val_text(g.ty)) \(kind) \(instr_line(g.init))")
+        i += 1
+    }
+    out.lines.leggTil("FUNCS \(m.funcs.antall)")
+    i = 0
+    for f in m.funcs {
+        out.lines.leggTil("FUNC \(i) \(quote(f.name)) \(vals_text(f.params)) \(vals_text(f.results)) \(vals_text(f.locals)) \(quote_option(f.export))")
+        write_body(out, f.body, 1)
+        out.lines.leggTil("ENDFUNC")
+        i += 1
+    }
+    var table = "TABLE \(m.table.antall)"
+    for f in m.table {
+        table += " \(f)"
+    }
+    out.lines.leggTil(table)
+    out.lines.leggTil("CLOSURES \(m.closures.antall)")
+    i = 0
+    for c in m.closures {
+        var t = 0
+        if c.transient {
+            t = 1
+        }
+        out.lines.leggTil("CLOSURE \(i) \(hex64(c.layout)) \(hex64(c.code)) \(t)")
+        i += 1
+    }
+    out.lines.leggTil("DATA \(m.data.antall) \(hex_text(m.data))")
+    out.lines
+}
+
+// ----- reading -----
+
+// The tokens of a line: runs of bytes up to a space, except that a quoted
+// run (which keeps its quotes) may hold spaces.
+fn tokenize(line: String) -> [String] {
+    let bytes = line.bytes
+    var out: [String] = []
+    var cur: [UInt8] = []
+    var quoted = false
+    for b in bytes {
+        if b == UInt8(34) {
+            quoted = !quoted
+            cur.leggTil(b)
+        } else if b == UInt8(32) && !quoted {
+            if !cur.erTom {
+                out.leggTil(String.fraBytes(cur) ?? "")
+                cur = []
+            }
+        } else {
+            cur.leggTil(b)
+        }
+    }
+    if !cur.erTom {
+        out.leggTil(String.fraBytes(cur) ?? "")
+    }
+    out
+}
+
+// The value of a hex digit, or -1.
+fn hex_value(b: UInt8) -> Int {
+    let n = Int(b)
+    if n >= 48 && n <= 57 {
+        return n - 48
+    }
+    if n >= 97 && n <= 102 {
+        return n - 87
+    }
+    -1
+}
+
+class IrReader {
+    // The tokens of every non-empty line.
+    var lines: [[String]] = []
+    var pos: Int = 0
+    // The first thing that was wrong with the text, or "".
+    var error: String = ""
+
+    mut fn fail(what: String) {
+        if self.error == "" {
+            self.error = "line \(self.pos + 1): \(what)"
+        }
+    }
+
+    // The tokens of the line at the cursor; an end marker past the end.
+    fn peek() -> [String] {
+        if self.pos < self.lines.antall {
+            return self.lines[self.pos]
+        }
+        ["ENDFUNC"]
+    }
+
+    // The tokens of the line at the cursor, which must start with `head`.
+    mut fn take(head: String) -> [String] {
+        let t = self.peek()
+        if t[0] != head {
+            self.fail("expected \(head), found \(t[0])")
+            return [head, "0", "0", "0", "0", "0", "0", "0", "0"]
+        }
+        self.pos += 1
+        t
+    }
+
+    mut fn arg(t: [String], i: Int) -> String {
+        if i < t.antall {
+            return t[i]
+        }
+        self.fail("missing field \(i) of \(t[0])")
+        "0"
+    }
+
+    mut fn int(s: String) -> Int {
+        if let v = Int.fra(s) {
+            return v
+        }
+        self.fail("not a number: \(s)")
+        0
+    }
+
+    // 16 hex digits, or `0x` and 16 hex digits.
+    mut fn hex(s: String) -> UInt64 {
+        let bytes = s.bytes
+        var acc = UInt64(0)
+        var i = 0
+        if bytes.antall >= 2 && bytes[0] == UInt8(48) && bytes[1] == UInt8(120) {
+            i = 2
+        }
+        while i < bytes.antall {
+            let d = hex_value(bytes[i])
+            if d < 0 {
+                self.fail("not hex: \(s)")
+                return acc
+            }
+            acc = (acc << UInt64(4)) | UInt64(d)
+            i += 1
+        }
+        acc
+    }
+
+    // The bytes of a quoted token, with `\xHH` decoded.
+    mut fn unquote(s: String) -> String {
+        let bytes = s.bytes
+        var out: [UInt8] = []
+        var i = 1
+        while i < bytes.antall - 1 {
+            if bytes[i] == UInt8(92) && i + 3 < bytes.antall {
+                let hi = hex_value(bytes[i + 2])
+                let lo = hex_value(bytes[i + 3])
+                if bytes[i + 1] != UInt8(120) || hi < 0 || lo < 0 {
+                    self.fail("bad escape in \(s)")
+                }
+                out.leggTil(UInt8(((hi * 16) + lo) & 255))
+                i += 4
+            } else {
+                out.leggTil(bytes[i])
+                i += 1
+            }
+        }
+        String.fraBytes(out) ?? ""
+    }
+
+    mut fn name(s: String) -> String {
+        if s.antall < 2 || !s.starterMed("\"") {
+            self.fail("not a name: \(s)")
+            return ""
+        }
+        self.unquote(s)
+    }
+
+    mut fn name_option(s: String) -> String? {
+        if s == "-" {
+            return nil
+        }
+        self.name(s)
+    }
+
+    mut fn valtype(s: String) -> ValType {
+        match s {
+            "i32" => ValType.i32,
+            "i64" => ValType.i64,
+            "f64" => ValType.f64,
+            _ => {
+                self.fail("not a value type: \(s)")
+                ValType.i32
+            }
+        }
+    }
+
+    mut fn valtypes(s: String) -> [ValType] {
+        var out: [ValType] = []
+        if s == "-" {
+            return out
+        }
+        for part in s.splitt(",") {
+            out.leggTil(self.valtype(part))
+        }
+        out
+    }
+
+    mut fn block_type(s: String) -> BlockType {
+        if s == "empty" {
+            return BlockType.empty
+        }
+        BlockType.value(self.valtype(s))
+    }
+
+    mut fn mem(s: String) -> Mem {
+        match s {
+            "i32" => Mem.i32,
+            "i64" => Mem.i64,
+            "f64" => Mem.f64,
+            "i32u8" => Mem.i32u8,
+            "i32store8" => Mem.i32store8,
+            _ => {
+                self.fail("not a memory kind: \(s)")
+                Mem.i32
+            }
+        }
+    }
+
+    // One instruction that is not a block, loop or `if`.
+    mut fn leaf(t: [String]) -> Instr {
+        match t[0] {
+            "unreachable" => Instr.unreachable,
+            "nop" => Instr.nop,
+            "br" => Instr.br(self.int(self.arg(t, 1))),
+            "br_if" => Instr.brIf(self.int(self.arg(t, 1))),
+            "return" => Instr.return_,
+            "call" => Instr.call(self.int(self.arg(t, 1))),
+            "call_import" => Instr.callImport(self.int(self.arg(t, 1))),
+            "call_indirect" => Instr.callIndirect(self.valtypes(self.arg(t, 1)), self.valtypes(self.arg(t, 2))),
+            "drop" => Instr.drop,
+            "select" => Instr.select,
+            "local.get" => Instr.localGet(self.int(self.arg(t, 1))),
+            "local.set" => Instr.localSet(self.int(self.arg(t, 1))),
+            "local.tee" => Instr.localTee(self.int(self.arg(t, 1))),
+            "global.get" => Instr.globalGet(self.int(self.arg(t, 1))),
+            "global.set" => Instr.globalSet(self.int(self.arg(t, 1))),
+            "load" => Instr.load(self.mem(self.arg(t, 1)), self.int(self.arg(t, 2))),
+            "store" => Instr.store(self.mem(self.arg(t, 1)), self.int(self.arg(t, 2))),
+            "memory.size" => Instr.memorySize,
+            "memory.grow" => Instr.memoryGrow,
+            "memory.copy" => Instr.memoryCopy,
+            "i32.const" => Instr.i32Const(self.int(self.arg(t, 1))),
+            "i64.const" => Instr.i64Const(self.int(self.arg(t, 1))),
+            "f64.const" => Instr.f64Const(self.hex(self.arg(t, 1))),
+            "op" => {
+                let n = self.arg(t, 1)
+                if let o = op_named(n) {
+                    return Instr.op(o)
+                }
+                self.fail("not an operation: \(n)")
+                Instr.nop
+            }
+            _ => {
+                self.fail("not an instruction: \(t[0])")
+                Instr.nop
+            }
+        }
+    }
+
+    // Instructions up to the next `end`, `else` or `ENDFUNC` (not consumed).
+    mut fn body() -> [Instr] {
+        var out: [Instr] = []
+        while self.error == "" {
+            let t = self.peek()
+            let head = t[0]
+            if head == "end" || head == "else" || head == "ENDFUNC" {
+                break
+            }
+            self.pos += 1
+            if head == "block" {
+                let bt = self.block_type(self.arg(t, 1))
+                let inner = self.body()
+                let _ = self.take("end")
+                out.leggTil(Instr.block(bt, inner))
+            } else if head == "loop" {
+                let bt = self.block_type(self.arg(t, 1))
+                let inner = self.body()
+                let _ = self.take("end")
+                out.leggTil(Instr.loop_(bt, inner))
+            } else if head == "if" {
+                let bt = self.block_type(self.arg(t, 1))
+                let then = self.body()
+                var els: [Instr] = []
+                if self.peek()[0] == "else" {
+                    self.pos += 1
+                    els = self.body()
+                }
+                let _ = self.take("end")
+                out.leggTil(Instr.if_(bt, then, els))
+            } else {
+                out.leggTil(self.leaf(t))
+            }
+        }
+        out
+    }
+
+    mut fn module() -> IrModule {
+        let m = IrModule()
+        let mem = self.take("MEMORY")
+        m.memory_pages = self.int(self.arg(mem, 1))
+        m.memory_export = self.name_option(self.arg(mem, 2))
+        let imports = self.int(self.arg(self.take("IMPORTS"), 1))
+        var i = 0
+        while i < imports && self.error == "" {
+            let t = self.take("IMPORT")
+            m.imports.leggTil(IrImport(module: self.name(self.arg(t, 2)), name: self.name(self.arg(t, 3)), params: self.valtypes(self.arg(t, 4)), results: self.valtypes(self.arg(t, 5))))
+            i += 1
+        }
+        let globals = self.int(self.arg(self.take("GLOBALS"), 1))
+        i = 0
+        while i < globals && self.error == "" {
+            let t = self.take("GLOBAL")
+            var rest: [String] = []
+            var k = 5
+            while k < t.antall {
+                rest.leggTil(t[k])
+                k += 1
+            }
+            m.globals.leggTil(IrGlobal(name: self.name(self.arg(t, 2)), ty: self.valtype(self.arg(t, 3)), mutable: self.arg(t, 4) == "mut", init: self.leaf(rest)))
+            i += 1
+        }
+        let funcs = self.int(self.arg(self.take("FUNCS"), 1))
+        i = 0
+        while i < funcs && self.error == "" {
+            let t = self.take("FUNC")
+            let name = self.name(self.arg(t, 2))
+            let params = self.valtypes(self.arg(t, 3))
+            let results = self.valtypes(self.arg(t, 4))
+            let locals = self.valtypes(self.arg(t, 5))
+            let export = self.name_option(self.arg(t, 6))
+            let body = self.body()
+            let _ = self.take("ENDFUNC")
+            m.funcs.leggTil(IrFunc(name: name, params: params, results: results, locals: locals, body: body, export: export))
+            i += 1
+        }
+        let table = self.take("TABLE")
+        let n = self.int(self.arg(table, 1))
+        i = 0
+        while i < n && self.error == "" {
+            m.table.leggTil(self.int(self.arg(table, 2 + i)))
+            i += 1
+        }
+        let closures = self.int(self.arg(self.take("CLOSURES"), 1))
+        i = 0
+        while i < closures && self.error == "" {
+            let t = self.take("CLOSURE")
+            m.closures.leggTil(ClosureEntry(layout: self.hex(self.arg(t, 2)), code: self.hex(self.arg(t, 3)), transient: self.arg(t, 4) == "1"))
+            i += 1
+        }
+        let data = self.take("DATA")
+        if data.antall < 3 {
+            // An empty data section is `DATA 0 ` with nothing after it.
+            return m
+        }
+        let digits = data[2]
+        var hi = -1
+        for b in digits.bytes {
+            let d = hex_value(b)
+            if d < 0 {
+                self.fail("not hex in data")
+            } else if hi < 0 {
+                hi = d
+            } else {
+                m.data.leggTil(UInt8(hi * 16 + d))
+                hi = -1
+            }
+        }
+        m
+    }
+}
+
+// A reader over the dump text of one module.
+fn ir_reader(text: String) -> IrReader {
+    var lines: [[String]] = []
+    for line in text.splitt("\n") {
+        let t = tokenize(line)
+        if !t.erTom {
+            lines.leggTil(t)
+        }
+    }
+    IrReader(lines: lines, pos: 0, error: "")
+}

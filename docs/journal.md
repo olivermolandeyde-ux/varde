@@ -2229,3 +2229,23 @@ passed 595; failed 0; ignored 94 (588 + de 7 nye probene)
 perl -e 'alarm shift; exec @ARGV or die' 1200 cargo test --workspace -q  1237.72s user 13.33s system 474% cpu 4:23.64 total
 ```
 Ingen test er fjernet eller svekket. **V10.5.0 er ferdig.** Neste er V10.5.1.
+
+## V10.5.1 – IR, dump og WASM-koding (12. desember 2026)
+Arbeidet følger planen `docs/milestones/v10.5.md` §7, 5.1.
+
+**Bygget.** `compiler/ir_ops.varde` (generert fra Rust-kildene: `Op` med 76 caser, indeks, opkode og navn), `compiler/ir.varde` (IR-typene, FNV-fingeravtrykket, `seal_table`, `code_fingerprint`, `closure_table_bytes`), `compiler/ir_dump.varde` (dumpen og leseren `ir_reader`) og `compiler/wasm.varde` (koderen). Rust-siden er `tests/support/ir_dump.rs` og `crates/varde-cli/tests/ir_varde.rs`. Navnene `IrFunc`, `IrImport`, `IrGlobal`, `IrModule` og at `FuncBuilder` kommer i 5.3 står i D127.
+
+**Stage0-funn underveis** (ingen rettelse nødvendig, alle omgått i Varde-koden): `hex_digit` finnes allerede i `lexer.varde` (alle filer i `compiler/` deler navnerom), `extend` kan ikke brukes som metodenavn.
+
+**Resultat** (`cargo test -p varde-cli --test ir_varde -- --include-ignored`):
+```text
+corpus modules: 98 from tests/run, 38 from examples
+ir_sample0/1: 1180/1165 lines of Varde, ran in 4.12/4.80 s
+ir_enc0..7: 3790 lines of Varde, ran in about 12.7 s each
+ir_corpus0..7: 280 lines of Varde, ran in 8.8-13.4 s
+test result: ok. 6 passed; 0 failed; 0 ignored
+```
+
+**Bevisst feil.** 17 plantede feil (wasm 8, ops 2, fingeravtrykk/lukketabell 4, dump 2, leser 1) ble satt inn én og én mot `varde_ir_matches_rust_sample`; alle ble fanget, og alle filer er tilbakestilt (`git status` viser bare nye filer).
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `varde fmt --check`, `cargo test --workspace`): `passed 599; failed 0; ignored 96` (595 + 4 nye, og 2 nye ignorerte som `just ir-slow` kjører). Testen `varde_leb128_matches_rust` kom til etter denne kjøringen og er kjørt for seg (1 passed). Ingen test er fjernet eller svekket. **V10.5.1 er ferdig.** Neste er V10.5.2.

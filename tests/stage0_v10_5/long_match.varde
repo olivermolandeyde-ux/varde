@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
 // V10.5.0: a match over an enum with 80 cases without payload, like the
-// encoder's table from `Op` (77 cases in Rust) to opcode bytes.
+// encoder's table from `Op` (76 cases in Rust) to opcode bytes.
 
 enum Op {
     c0

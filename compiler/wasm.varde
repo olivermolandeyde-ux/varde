@@ -1,0 +1,450 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.1: encodes an `IrModule` as a WebAssembly binary module. A port of
+// `varde-wasmgen/src/lib.rs`, function for function (the same order of
+// types, sections and exports, so the bytes are the same). Written from the
+// WebAssembly Core Specification, binary format chapter.
+
+// A growing list of bytes. Sections and bodies are built in their own
+// buffers, because a section's length comes before its contents.
+class ByteBuf {
+    var bytes: [UInt8] = []
+
+    mut fn push(b: Int) {
+        self.bytes.leggTil(UInt8(b))
+    }
+
+    mut fn push_all(more: [UInt8]) {
+        for b in more {
+            self.bytes.leggTil(b)
+        }
+    }
+}
+
+// The function types met so far, in the order they were first needed.
+class TypeTable {
+    var params: [[ValType]] = []
+    var results: [[ValType]] = []
+
+    // The index of the type `(params) -> (results)`, adding it if needed.
+    mut fn type_of(p: [ValType], r: [ValType]) -> Int {
+        var i = 0
+        while i < self.params.antall {
+            if same_types(self.params[i], p) && same_types(self.results[i], r) {
+                return i
+            }
+            i += 1
+        }
+        self.params.leggTil(p)
+        self.results.leggTil(r)
+        self.params.antall - 1
+    }
+}
+
+fn same_types(a: [ValType], b: [ValType]) -> Bool {
+    if a.antall != b.antall {
+        return false
+    }
+    var i = 0
+    while i < a.antall {
+        if valtype_code(a[i]) != valtype_code(b[i]) {
+            return false
+        }
+        i += 1
+    }
+    true
+}
+
+fn valtype_code(t: ValType) -> Int {
+    match t {
+        .i32 => 127,
+        .i64 => 126,
+        .f64 => 124,
+    }
+}
+
+fn write_blocktype(out: ByteBuf, bt: BlockType) {
+    match bt {
+        .empty => out.push(64),
+        .value(t) => out.push(valtype_code(t)),
+    }
+}
+
+// LEB128, unsigned. `v` is not negative (the values are sizes and indices
+// below 2^32).
+fn uleb(out: ByteBuf, v: Int) {
+    var x = v
+    while true {
+        let byte = x & 127
+        x = x >> 7
+        if x == 0 {
+            out.push(byte)
+            return
+        }
+        out.push(byte | 128)
+    }
+}
+
+// LEB128, signed, for any `Int`.
+fn sleb(out: ByteBuf, v: Int) {
+    var x = v
+    while true {
+        let byte = x & 127
+        x = x >> 7
+        if (x == 0 && (byte & 64) == 0) || (x == -1 && (byte & 64) != 0) {
+            out.push(byte)
+            return
+        }
+        out.push(byte | 128)
+    }
+}
+
+// A name: its length, then its UTF-8 bytes.
+fn write_name(out: ByteBuf, s: String) {
+    let bytes = s.bytes
+    uleb(out, bytes.antall)
+    out.push_all(bytes)
+}
+
+fn write_section(out: ByteBuf, id: Int, body: [UInt8]) {
+    out.push(id)
+    uleb(out, body.antall)
+    out.push_all(body)
+}
+
+fn write_f64_bits(out: ByteBuf, bits: UInt64) {
+    var i = 0
+    while i < 8 {
+        out.push(Int((bits >> UInt64(8 * i)) & UInt64(255)))
+        i += 1
+    }
+}
+
+// The opcode and alignment of a load or store.
+fn mem_access(m: Mem, load: Bool) -> (Int, Int) {
+    match m {
+        .i32 => {
+            if load {
+                return (40, 2)
+            }
+            (54, 2)
+        }
+        .i64 => {
+            if load {
+                return (41, 3)
+            }
+            (55, 3)
+        }
+        .f64 => {
+            if load {
+                return (43, 3)
+            }
+            (57, 3)
+        }
+        .i32u8 => (45, 0),
+        .i32store8 => (58, 0),
+    }
+}
+
+fn write_instrs(out: ByteBuf, body: [Instr], imports: Int, types: TypeTable) {
+    for x in body {
+        write_instr(out, x, imports, types)
+    }
+}
+
+fn write_instr(out: ByteBuf, i: Instr, imports: Int, types: TypeTable) {
+    match i {
+        .unreachable => out.push(0),
+        .nop => out.push(1),
+        .block(bt, body) => {
+            out.push(2)
+            write_blocktype(out, bt)
+            write_instrs(out, body, imports, types)
+            out.push(11)
+        }
+        .loop_(bt, body) => {
+            out.push(3)
+            write_blocktype(out, bt)
+            write_instrs(out, body, imports, types)
+            out.push(11)
+        }
+        .if_(bt, then, els) => {
+            out.push(4)
+            write_blocktype(out, bt)
+            write_instrs(out, then, imports, types)
+            if !els.erTom {
+                out.push(5)
+                write_instrs(out, els, imports, types)
+            }
+            out.push(11)
+        }
+        .br(d) => {
+            out.push(12)
+            uleb(out, d)
+        }
+        .brIf(d) => {
+            out.push(13)
+            uleb(out, d)
+        }
+        .return_ => out.push(15),
+        .call(f) => {
+            out.push(16)
+            uleb(out, imports + f)
+        }
+        .callImport(n) => {
+            out.push(16)
+            uleb(out, n)
+        }
+        .callIndirect(params, results) => {
+            out.push(17)
+            uleb(out, types.type_of(params, results))
+            out.push(0)
+        }
+        .drop => out.push(26),
+        .select => out.push(27),
+        .localGet(n) => {
+            out.push(32)
+            uleb(out, n)
+        }
+        .localSet(n) => {
+            out.push(33)
+            uleb(out, n)
+        }
+        .localTee(n) => {
+            out.push(34)
+            uleb(out, n)
+        }
+        .globalGet(g) => {
+            out.push(35)
+            uleb(out, g)
+        }
+        .globalSet(g) => {
+            out.push(36)
+            uleb(out, g)
+        }
+        .load(m, offset) => {
+            let (op, align) = mem_access(m, true)
+            out.push(op)
+            uleb(out, align)
+            uleb(out, offset)
+        }
+        .store(m, offset) => {
+            let (op, align) = mem_access(m, false)
+            out.push(op)
+            uleb(out, align)
+            uleb(out, offset)
+        }
+        .memorySize => {
+            out.push(63)
+            out.push(0)
+        }
+        .memoryGrow => {
+            out.push(64)
+            out.push(0)
+        }
+        .memoryCopy => {
+            out.push(252)
+            out.push(10)
+            out.push(0)
+            out.push(0)
+        }
+        .i32Const(v) => {
+            out.push(65)
+            sleb(out, v)
+        }
+        .i64Const(v) => {
+            out.push(66)
+            sleb(out, v)
+        }
+        .f64Const(bits) => {
+            out.push(68)
+            write_f64_bits(out, bits)
+        }
+        .op(o) => out.push(op_code(o)),
+    }
+}
+
+// The body of a function: its locals, run-length coded by type, then its
+// instructions and the closing `end`.
+fn encode_code(f: IrFunc, imports: Int, types: TypeTable) -> [UInt8] {
+    let body = ByteBuf()
+    var run_counts: [Int] = []
+    var run_types: [ValType] = []
+    for t in f.locals {
+        let last = run_types.antall - 1
+        if last >= 0 && valtype_code(run_types[last]) == valtype_code(t) {
+            run_counts[last] += 1
+        } else {
+            run_counts.leggTil(1)
+            run_types.leggTil(t)
+        }
+    }
+    uleb(body, run_counts.antall)
+    var i = 0
+    while i < run_counts.antall {
+        uleb(body, run_counts[i])
+        body.push(valtype_code(run_types[i]))
+        i += 1
+    }
+    write_instrs(body, f.body, imports, types)
+    body.push(11)
+    body.bytes
+}
+
+// The module as WebAssembly bytes: Rust's `varde_wasmgen::emit`.
+fn encode_module(m: IrModule) -> [UInt8] {
+    let types = TypeTable()
+    var import_types: [Int] = []
+    for imp in m.imports {
+        import_types.leggTil(types.type_of(imp.params, imp.results))
+    }
+    var func_types: [Int] = []
+    for f in m.funcs {
+        func_types.leggTil(types.type_of(f.params, f.results))
+    }
+    let imports = m.imports.antall
+    var bodies: [[UInt8]] = []
+    for f in m.funcs {
+        bodies.leggTil(encode_code(f, imports, types))
+    }
+    let globals = ByteBuf()
+    for g in m.globals {
+        globals.push(valtype_code(g.ty))
+        if g.mutable {
+            globals.push(1)
+        } else {
+            globals.push(0)
+        }
+        write_instr(globals, g.init, imports, types)
+        globals.push(11)
+    }
+
+    let out = ByteBuf()
+    // "\0asm", version 1.
+    out.push_all([UInt8(0), UInt8(97), UInt8(115), UInt8(109), UInt8(1), UInt8(0), UInt8(0), UInt8(0)])
+
+    let type_sec = ByteBuf()
+    uleb(type_sec, types.params.antall)
+    var t = 0
+    while t < types.params.antall {
+        type_sec.push(96)
+        uleb(type_sec, types.params[t].antall)
+        for p in types.params[t] {
+            type_sec.push(valtype_code(p))
+        }
+        uleb(type_sec, types.results[t].antall)
+        for r in types.results[t] {
+            type_sec.push(valtype_code(r))
+        }
+        t += 1
+    }
+    write_section(out, 1, type_sec.bytes)
+
+    if !m.imports.erTom {
+        let sec = ByteBuf()
+        uleb(sec, m.imports.antall)
+        var k = 0
+        while k < m.imports.antall {
+            write_name(sec, m.imports[k].module)
+            write_name(sec, m.imports[k].name)
+            sec.push(0)
+            uleb(sec, import_types[k])
+            k += 1
+        }
+        write_section(out, 2, sec.bytes)
+    }
+
+    let func_sec = ByteBuf()
+    uleb(func_sec, func_types.antall)
+    for ft in func_types {
+        uleb(func_sec, ft)
+    }
+    write_section(out, 3, func_sec.bytes)
+
+    // Always present: `call_indirect` needs table 0 even when it is empty.
+    let table_sec = ByteBuf()
+    table_sec.push_all([UInt8(1), UInt8(112), UInt8(0)])
+    uleb(table_sec, m.table.antall)
+    write_section(out, 4, table_sec.bytes)
+
+    let mem_sec = ByteBuf()
+    mem_sec.push_all([UInt8(1), UInt8(0)])
+    var pages = m.memory_pages
+    if pages < 1 {
+        pages = 1
+    }
+    uleb(mem_sec, pages)
+    write_section(out, 5, mem_sec.bytes)
+
+    if !m.globals.erTom {
+        let sec = ByteBuf()
+        uleb(sec, m.globals.antall)
+        sec.push_all(globals.bytes)
+        write_section(out, 6, sec.bytes)
+    }
+
+    let export_sec = ByteBuf()
+    var export_names: [String] = []
+    var export_kinds: [Int] = []
+    var export_index: [Int] = []
+    if let memory = m.memory_export {
+        export_names.leggTil(memory)
+        export_kinds.leggTil(2)
+        export_index.leggTil(0)
+    }
+    var fi = 0
+    for f in m.funcs {
+        if let e = f.export {
+            export_names.leggTil(e)
+            export_kinds.leggTil(0)
+            export_index.leggTil(imports + fi)
+        }
+        fi += 1
+    }
+    uleb(export_sec, export_names.antall)
+    var e = 0
+    while e < export_names.antall {
+        write_name(export_sec, export_names[e])
+        export_sec.push(export_kinds[e])
+        uleb(export_sec, export_index[e])
+        e += 1
+    }
+    write_section(out, 7, export_sec.bytes)
+
+    if !m.table.erTom {
+        let sec = ByteBuf()
+        sec.push_all([UInt8(1), UInt8(0), UInt8(65), UInt8(0), UInt8(11)])
+        uleb(sec, m.table.antall)
+        for f in m.table {
+            uleb(sec, imports + f)
+        }
+        write_section(out, 9, sec.bytes)
+    }
+
+    let code_sec = ByteBuf()
+    uleb(code_sec, bodies.antall)
+    for b in bodies {
+        uleb(code_sec, b.antall)
+        code_sec.push_all(b)
+    }
+    write_section(out, 10, code_sec.bytes)
+
+    // The closure table travels in a custom section, never in memory: it
+    // is build metadata for the hot reload check (V8.2).
+    if !m.closures.erTom {
+        let sec = ByteBuf()
+        write_name(sec, "varde.closures")
+        sec.push_all(m.closure_table_bytes())
+        write_section(out, 0, sec.bytes)
+    }
+
+    if !m.data.erTom {
+        let sec = ByteBuf()
+        sec.push_all([UInt8(1), UInt8(0), UInt8(65)])
+        sleb(sec, DATA_BASE)
+        sec.push(11)
+        uleb(sec, m.data.antall)
+        sec.push_all(m.data)
+        write_section(out, 11, sec.bytes)
+    }
+    out.bytes
+}

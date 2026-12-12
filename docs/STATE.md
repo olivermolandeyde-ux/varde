@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0 er levert; beslutningene D122–D126 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
+- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0 og V10.5.1 er levert; beslutningene D122–D127 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -45,12 +45,15 @@ STATUS: CONTINUE
     - Fire nye prober av stage0 (`tests/stage0_v10_5/`, `stage0_v10_5.rs`) og to kostnadsmålinger: 64-bits heltall og LEB128, bitene i en `Float` begge veier, en rekursiv IR-enum bygd gjennom en blokkstakk, og en `match` over 80 caser. Alle er lineære og like Python der Python kan regne ut svaret. Ingen feil i stage0.
     - IR-en blir en rekursiv `enum` som i Rust (D123), flyttallsbit regnes ut i Varde uten ny innebygd (D122), koderen testes ved at Varde leser IR-dumpen fra Rust (D126), og ingen utdata hviler på hashrekkefølge i Rust (D124).
     - Funn: Rust-sjekken gir E1122 to ganger for `UInt64(18446744073709551615)`; ført i `docs/STUBS.md`, ikke rettet.
+  - **V10.5.1 (IR, dump og WASM-koding) er levert.** IR-typene, fingeravtrykket, dumpen med leser og WASM-koderen finnes nå i Varde (`compiler/ir.varde`, `ir_ops.varde`, `ir_dump.varde`, `wasm.varde`).
+    - Rust lager IR-moduler og skriver dem som tekst. Varde leser teksten, koder den, forsegler lukketabellen og koder på nytt. Alt er likt med Rust byte for byte: 2 003 tilfeldige og spesielle moduler, og 136 ekte moduler fra `tests/run` og eksemplene, med og uten optimalisering (`just ir-slow`; 150 tilfeldige går i `just check`).
+    - 17 bevisst plantede feil i den nye koden blir alle fanget.
+    - `FuncBuilder` flyttet til 5.3 (D127).
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.5.1, IR, dump og WASM-koding (planens §7, 5.1).
-    - Lag `tests/support/ir_dump.rs` (tekstformen av en `Module`, kontrakten mellom Rust og Varde, D126) og en sammenligner som navngir første avvik, som `type_compare.rs`.
-    - Port `ir.rs` (IR-typene, enum `Instr` med lister i casene, D123), `builder.rs` og koderen `varde-wasmgen` til `compiler/ir.varde`, `compiler/ir_dump.varde` (med leseren `ir_read`, bare for testene) og `compiler/wasm.varde`. Flyttallsbit regnes ut som i `tests/stage0_v10_5/float_bits.varde` (D122).
-    - Akseptanse: `ir_dump_is_deterministic`, `varde_encoder_matches_wasmgen` (minst 2 000 IR-moduler like byte for byte), `varde_leb128_matches_rust`, og at `dump → les → dump` gir samme tekst.
+  - **Neste konkrete oppgave:** V10.5.2, runtime-hjelperne (planens §7, 5.2).
+    - Port alle hjelperne i `rt.rs` (43 funksjoner) til Varde, bygget som IR med `compiler/ir.varde` og en liten byggerhjelp (selve `FuncBuilder` kommer i 5.3, D127).
+    - Akseptanse: `varde_runtime_matches_rust` (hver hjelper gir samme IR-dump og samme fingeravtrykk som Rust).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

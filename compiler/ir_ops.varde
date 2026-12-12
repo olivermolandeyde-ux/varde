@@ -1,0 +1,496 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// The WebAssembly operations without immediates of the IR (`Op` in Rust's
+// `varde-ir/src/ir.rs`), in the same order: the position is the number the
+// fingerprint uses. Names, opcode bytes and order are checked against Rust
+// by `ir_varde.rs` (every operation is in the test modules).
+
+enum Op {
+    i32Eqz
+    i32Eq
+    i32Ne
+    i32LtS
+    i32LtU
+    i32GtS
+    i32GtU
+    i32LeS
+    i32LeU
+    i32GeS
+    i32GeU
+    i64Eqz
+    i64Eq
+    i64Ne
+    i64LtS
+    i64LtU
+    i64GtS
+    i64GtU
+    i64LeS
+    i64LeU
+    i64GeS
+    i64GeU
+    f64Eq
+    f64Ne
+    f64Lt
+    f64Gt
+    f64Le
+    f64Ge
+    i32Add
+    i32Sub
+    i32Mul
+    i32DivU
+    i32RemU
+    i32And
+    i32Or
+    i32Xor
+    i32Shl
+    i32ShrU
+    i32ShrS
+    i64Add
+    i64Sub
+    i64Mul
+    i64DivS
+    i64DivU
+    i64RemS
+    i64RemU
+    i64And
+    i64Or
+    i64Xor
+    i64Shl
+    i64ShrS
+    i64ShrU
+    f64Abs
+    f64Neg
+    f64Ceil
+    f64Floor
+    f64Trunc
+    f64Nearest
+    f64Sqrt
+    f64Add
+    f64Sub
+    f64Mul
+    f64Div
+    i32WrapI64
+    i64ExtendI32S
+    i64ExtendI32U
+    i64TruncF64S
+    f64ConvertI64S
+    f64ConvertI64U
+    f32DemoteF64
+    f64PromoteF32
+    i64ReinterpretF64
+    f64ReinterpretI64
+    i64Extend8S
+    i64Extend16S
+    i64Extend32S
+}
+
+// The position of an operation in Rust's `Op` (`*op as u32`).
+fn op_index(o: Op) -> Int {
+    match o {
+        .i32Eqz => 0,
+        .i32Eq => 1,
+        .i32Ne => 2,
+        .i32LtS => 3,
+        .i32LtU => 4,
+        .i32GtS => 5,
+        .i32GtU => 6,
+        .i32LeS => 7,
+        .i32LeU => 8,
+        .i32GeS => 9,
+        .i32GeU => 10,
+        .i64Eqz => 11,
+        .i64Eq => 12,
+        .i64Ne => 13,
+        .i64LtS => 14,
+        .i64LtU => 15,
+        .i64GtS => 16,
+        .i64GtU => 17,
+        .i64LeS => 18,
+        .i64LeU => 19,
+        .i64GeS => 20,
+        .i64GeU => 21,
+        .f64Eq => 22,
+        .f64Ne => 23,
+        .f64Lt => 24,
+        .f64Gt => 25,
+        .f64Le => 26,
+        .f64Ge => 27,
+        .i32Add => 28,
+        .i32Sub => 29,
+        .i32Mul => 30,
+        .i32DivU => 31,
+        .i32RemU => 32,
+        .i32And => 33,
+        .i32Or => 34,
+        .i32Xor => 35,
+        .i32Shl => 36,
+        .i32ShrU => 37,
+        .i32ShrS => 38,
+        .i64Add => 39,
+        .i64Sub => 40,
+        .i64Mul => 41,
+        .i64DivS => 42,
+        .i64DivU => 43,
+        .i64RemS => 44,
+        .i64RemU => 45,
+        .i64And => 46,
+        .i64Or => 47,
+        .i64Xor => 48,
+        .i64Shl => 49,
+        .i64ShrS => 50,
+        .i64ShrU => 51,
+        .f64Abs => 52,
+        .f64Neg => 53,
+        .f64Ceil => 54,
+        .f64Floor => 55,
+        .f64Trunc => 56,
+        .f64Nearest => 57,
+        .f64Sqrt => 58,
+        .f64Add => 59,
+        .f64Sub => 60,
+        .f64Mul => 61,
+        .f64Div => 62,
+        .i32WrapI64 => 63,
+        .i64ExtendI32S => 64,
+        .i64ExtendI32U => 65,
+        .i64TruncF64S => 66,
+        .f64ConvertI64S => 67,
+        .f64ConvertI64U => 68,
+        .f32DemoteF64 => 69,
+        .f64PromoteF32 => 70,
+        .i64ReinterpretF64 => 71,
+        .f64ReinterpretI64 => 72,
+        .i64Extend8S => 73,
+        .i64Extend16S => 74,
+        .i64Extend32S => 75,
+    }
+}
+
+// The operation at a position, or nil when there is none.
+fn op_at(i: Int) -> Op? {
+    match i {
+        0 => Op.i32Eqz,
+        1 => Op.i32Eq,
+        2 => Op.i32Ne,
+        3 => Op.i32LtS,
+        4 => Op.i32LtU,
+        5 => Op.i32GtS,
+        6 => Op.i32GtU,
+        7 => Op.i32LeS,
+        8 => Op.i32LeU,
+        9 => Op.i32GeS,
+        10 => Op.i32GeU,
+        11 => Op.i64Eqz,
+        12 => Op.i64Eq,
+        13 => Op.i64Ne,
+        14 => Op.i64LtS,
+        15 => Op.i64LtU,
+        16 => Op.i64GtS,
+        17 => Op.i64GtU,
+        18 => Op.i64LeS,
+        19 => Op.i64LeU,
+        20 => Op.i64GeS,
+        21 => Op.i64GeU,
+        22 => Op.f64Eq,
+        23 => Op.f64Ne,
+        24 => Op.f64Lt,
+        25 => Op.f64Gt,
+        26 => Op.f64Le,
+        27 => Op.f64Ge,
+        28 => Op.i32Add,
+        29 => Op.i32Sub,
+        30 => Op.i32Mul,
+        31 => Op.i32DivU,
+        32 => Op.i32RemU,
+        33 => Op.i32And,
+        34 => Op.i32Or,
+        35 => Op.i32Xor,
+        36 => Op.i32Shl,
+        37 => Op.i32ShrU,
+        38 => Op.i32ShrS,
+        39 => Op.i64Add,
+        40 => Op.i64Sub,
+        41 => Op.i64Mul,
+        42 => Op.i64DivS,
+        43 => Op.i64DivU,
+        44 => Op.i64RemS,
+        45 => Op.i64RemU,
+        46 => Op.i64And,
+        47 => Op.i64Or,
+        48 => Op.i64Xor,
+        49 => Op.i64Shl,
+        50 => Op.i64ShrS,
+        51 => Op.i64ShrU,
+        52 => Op.f64Abs,
+        53 => Op.f64Neg,
+        54 => Op.f64Ceil,
+        55 => Op.f64Floor,
+        56 => Op.f64Trunc,
+        57 => Op.f64Nearest,
+        58 => Op.f64Sqrt,
+        59 => Op.f64Add,
+        60 => Op.f64Sub,
+        61 => Op.f64Mul,
+        62 => Op.f64Div,
+        63 => Op.i32WrapI64,
+        64 => Op.i64ExtendI32S,
+        65 => Op.i64ExtendI32U,
+        66 => Op.i64TruncF64S,
+        67 => Op.f64ConvertI64S,
+        68 => Op.f64ConvertI64U,
+        69 => Op.f32DemoteF64,
+        70 => Op.f64PromoteF32,
+        71 => Op.i64ReinterpretF64,
+        72 => Op.f64ReinterpretI64,
+        73 => Op.i64Extend8S,
+        74 => Op.i64Extend16S,
+        75 => Op.i64Extend32S,
+        _ => nil,
+    }
+}
+
+// The WebAssembly opcode byte of an operation.
+fn op_code(o: Op) -> Int {
+    match o {
+        .i32Eqz => 69,
+        .i32Eq => 70,
+        .i32Ne => 71,
+        .i32LtS => 72,
+        .i32LtU => 73,
+        .i32GtS => 74,
+        .i32GtU => 75,
+        .i32LeS => 76,
+        .i32LeU => 77,
+        .i32GeS => 78,
+        .i32GeU => 79,
+        .i64Eqz => 80,
+        .i64Eq => 81,
+        .i64Ne => 82,
+        .i64LtS => 83,
+        .i64LtU => 84,
+        .i64GtS => 85,
+        .i64GtU => 86,
+        .i64LeS => 87,
+        .i64LeU => 88,
+        .i64GeS => 89,
+        .i64GeU => 90,
+        .f64Eq => 97,
+        .f64Ne => 98,
+        .f64Lt => 99,
+        .f64Gt => 100,
+        .f64Le => 101,
+        .f64Ge => 102,
+        .i32Add => 106,
+        .i32Sub => 107,
+        .i32Mul => 108,
+        .i32DivU => 110,
+        .i32RemU => 112,
+        .i32And => 113,
+        .i32Or => 114,
+        .i32Xor => 115,
+        .i32Shl => 116,
+        .i32ShrU => 118,
+        .i32ShrS => 117,
+        .i64Add => 124,
+        .i64Sub => 125,
+        .i64Mul => 126,
+        .i64DivS => 127,
+        .i64DivU => 128,
+        .i64RemS => 129,
+        .i64RemU => 130,
+        .i64And => 131,
+        .i64Or => 132,
+        .i64Xor => 133,
+        .i64Shl => 134,
+        .i64ShrS => 135,
+        .i64ShrU => 136,
+        .f64Abs => 153,
+        .f64Neg => 154,
+        .f64Ceil => 155,
+        .f64Floor => 156,
+        .f64Trunc => 157,
+        .f64Nearest => 158,
+        .f64Sqrt => 159,
+        .f64Add => 160,
+        .f64Sub => 161,
+        .f64Mul => 162,
+        .f64Div => 163,
+        .i32WrapI64 => 167,
+        .i64ExtendI32S => 172,
+        .i64ExtendI32U => 173,
+        .i64TruncF64S => 176,
+        .f64ConvertI64S => 185,
+        .f64ConvertI64U => 186,
+        .f32DemoteF64 => 182,
+        .f64PromoteF32 => 187,
+        .i64ReinterpretF64 => 189,
+        .f64ReinterpretI64 => 191,
+        .i64Extend8S => 194,
+        .i64Extend16S => 195,
+        .i64Extend32S => 196,
+    }
+}
+
+// The name in the dump: Rust's `Debug` text of the case.
+fn op_name(o: Op) -> String {
+    match o {
+        .i32Eqz => "I32Eqz",
+        .i32Eq => "I32Eq",
+        .i32Ne => "I32Ne",
+        .i32LtS => "I32LtS",
+        .i32LtU => "I32LtU",
+        .i32GtS => "I32GtS",
+        .i32GtU => "I32GtU",
+        .i32LeS => "I32LeS",
+        .i32LeU => "I32LeU",
+        .i32GeS => "I32GeS",
+        .i32GeU => "I32GeU",
+        .i64Eqz => "I64Eqz",
+        .i64Eq => "I64Eq",
+        .i64Ne => "I64Ne",
+        .i64LtS => "I64LtS",
+        .i64LtU => "I64LtU",
+        .i64GtS => "I64GtS",
+        .i64GtU => "I64GtU",
+        .i64LeS => "I64LeS",
+        .i64LeU => "I64LeU",
+        .i64GeS => "I64GeS",
+        .i64GeU => "I64GeU",
+        .f64Eq => "F64Eq",
+        .f64Ne => "F64Ne",
+        .f64Lt => "F64Lt",
+        .f64Gt => "F64Gt",
+        .f64Le => "F64Le",
+        .f64Ge => "F64Ge",
+        .i32Add => "I32Add",
+        .i32Sub => "I32Sub",
+        .i32Mul => "I32Mul",
+        .i32DivU => "I32DivU",
+        .i32RemU => "I32RemU",
+        .i32And => "I32And",
+        .i32Or => "I32Or",
+        .i32Xor => "I32Xor",
+        .i32Shl => "I32Shl",
+        .i32ShrU => "I32ShrU",
+        .i32ShrS => "I32ShrS",
+        .i64Add => "I64Add",
+        .i64Sub => "I64Sub",
+        .i64Mul => "I64Mul",
+        .i64DivS => "I64DivS",
+        .i64DivU => "I64DivU",
+        .i64RemS => "I64RemS",
+        .i64RemU => "I64RemU",
+        .i64And => "I64And",
+        .i64Or => "I64Or",
+        .i64Xor => "I64Xor",
+        .i64Shl => "I64Shl",
+        .i64ShrS => "I64ShrS",
+        .i64ShrU => "I64ShrU",
+        .f64Abs => "F64Abs",
+        .f64Neg => "F64Neg",
+        .f64Ceil => "F64Ceil",
+        .f64Floor => "F64Floor",
+        .f64Trunc => "F64Trunc",
+        .f64Nearest => "F64Nearest",
+        .f64Sqrt => "F64Sqrt",
+        .f64Add => "F64Add",
+        .f64Sub => "F64Sub",
+        .f64Mul => "F64Mul",
+        .f64Div => "F64Div",
+        .i32WrapI64 => "I32WrapI64",
+        .i64ExtendI32S => "I64ExtendI32S",
+        .i64ExtendI32U => "I64ExtendI32U",
+        .i64TruncF64S => "I64TruncF64S",
+        .f64ConvertI64S => "F64ConvertI64S",
+        .f64ConvertI64U => "F64ConvertI64U",
+        .f32DemoteF64 => "F32DemoteF64",
+        .f64PromoteF32 => "F64PromoteF32",
+        .i64ReinterpretF64 => "I64ReinterpretF64",
+        .f64ReinterpretI64 => "F64ReinterpretI64",
+        .i64Extend8S => "I64Extend8S",
+        .i64Extend16S => "I64Extend16S",
+        .i64Extend32S => "I64Extend32S",
+    }
+}
+
+// The operation with a name of the dump, or nil.
+fn op_named(s: String) -> Op? {
+    match s {
+        "I32Eqz" => Op.i32Eqz,
+        "I32Eq" => Op.i32Eq,
+        "I32Ne" => Op.i32Ne,
+        "I32LtS" => Op.i32LtS,
+        "I32LtU" => Op.i32LtU,
+        "I32GtS" => Op.i32GtS,
+        "I32GtU" => Op.i32GtU,
+        "I32LeS" => Op.i32LeS,
+        "I32LeU" => Op.i32LeU,
+        "I32GeS" => Op.i32GeS,
+        "I32GeU" => Op.i32GeU,
+        "I64Eqz" => Op.i64Eqz,
+        "I64Eq" => Op.i64Eq,
+        "I64Ne" => Op.i64Ne,
+        "I64LtS" => Op.i64LtS,
+        "I64LtU" => Op.i64LtU,
+        "I64GtS" => Op.i64GtS,
+        "I64GtU" => Op.i64GtU,
+        "I64LeS" => Op.i64LeS,
+        "I64LeU" => Op.i64LeU,
+        "I64GeS" => Op.i64GeS,
+        "I64GeU" => Op.i64GeU,
+        "F64Eq" => Op.f64Eq,
+        "F64Ne" => Op.f64Ne,
+        "F64Lt" => Op.f64Lt,
+        "F64Gt" => Op.f64Gt,
+        "F64Le" => Op.f64Le,
+        "F64Ge" => Op.f64Ge,
+        "I32Add" => Op.i32Add,
+        "I32Sub" => Op.i32Sub,
+        "I32Mul" => Op.i32Mul,
+        "I32DivU" => Op.i32DivU,
+        "I32RemU" => Op.i32RemU,
+        "I32And" => Op.i32And,
+        "I32Or" => Op.i32Or,
+        "I32Xor" => Op.i32Xor,
+        "I32Shl" => Op.i32Shl,
+        "I32ShrU" => Op.i32ShrU,
+        "I32ShrS" => Op.i32ShrS,
+        "I64Add" => Op.i64Add,
+        "I64Sub" => Op.i64Sub,
+        "I64Mul" => Op.i64Mul,
+        "I64DivS" => Op.i64DivS,
+        "I64DivU" => Op.i64DivU,
+        "I64RemS" => Op.i64RemS,
+        "I64RemU" => Op.i64RemU,
+        "I64And" => Op.i64And,
+        "I64Or" => Op.i64Or,
+        "I64Xor" => Op.i64Xor,
+        "I64Shl" => Op.i64Shl,
+        "I64ShrS" => Op.i64ShrS,
+        "I64ShrU" => Op.i64ShrU,
+        "F64Abs" => Op.f64Abs,
+        "F64Neg" => Op.f64Neg,
+        "F64Ceil" => Op.f64Ceil,
+        "F64Floor" => Op.f64Floor,
+        "F64Trunc" => Op.f64Trunc,
+        "F64Nearest" => Op.f64Nearest,
+        "F64Sqrt" => Op.f64Sqrt,
+        "F64Add" => Op.f64Add,
+        "F64Sub" => Op.f64Sub,
+        "F64Mul" => Op.f64Mul,
+        "F64Div" => Op.f64Div,
+        "I32WrapI64" => Op.i32WrapI64,
+        "I64ExtendI32S" => Op.i64ExtendI32S,
+        "I64ExtendI32U" => Op.i64ExtendI32U,
+        "I64TruncF64S" => Op.i64TruncF64S,
+        "F64ConvertI64S" => Op.f64ConvertI64S,
+        "F64ConvertI64U" => Op.f64ConvertI64U,
+        "F32DemoteF64" => Op.f32DemoteF64,
+        "F64PromoteF32" => Op.f64PromoteF32,
+        "I64ReinterpretF64" => Op.i64ReinterpretF64,
+        "F64ReinterpretI64" => Op.f64ReinterpretI64,
+        "I64Extend8S" => Op.i64Extend8S,
+        "I64Extend16S" => Op.i64Extend16S,
+        "I64Extend32S" => Op.i64Extend32S,
+        _ => nil,
+    }
+}

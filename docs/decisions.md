@@ -299,6 +299,14 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D127 – IR-en i Varde: navn, flyttallsbit og når `builder.rs` kommer (V10.5.1)
+Tre valg ved porten av `ir.rs` og `varde-wasmgen`.
+- **Navn.** `Import` finnes allerede i syntakstreet (`compiler/ast.varde`), og Varde har én felles navnerom. Alternativer: (a) `IrImport`, `IrFunc`, `IrGlobal`, `IrModule`; (b) bare `IrImport` og la resten stå; (c) flytte syntakstreets navn. Valg: **(a)**, så alle IR-strukturene har samme prefiks. Rusts `Func` og `Module` har ingen kollisjon nå, men `Module` vil få en i V10.6 (enheter).
+- **Flyttallskonstant.** `Instr::f64Const` holder bitene (`UInt64`), ikke en `Float` (D122), og `-0.0` og NaN-nyttelast blir derfor eksakte uten flyttallsregning. Optimaliseringen i 5.7 regner bitene om til `Float` og tilbake med `float_bits`.
+- **Fingeravtrykk.** FNV-1a 64 holdes som bitene i en `Int`, og produktet går gjennom `omsluttGange`; `u64_bits` og `bits_u64` gjør om til `UInt64` der tallet skal lagres eller sammenlignes. Alternativ: regne alt i `UInt64`; avvist fordi stage0 sjekker overflyt der.
+- **`builder.rs` (`FuncBuilder`) flyttes til 5.3.** Planen la den i 5.1, men den brukes først av laveringen, og dens test (at laveringen gir samme IR-dump) finnes først da. 5.1 leverer typene, dumpen, leseren og koderen, som er det testene i 5.1 trenger.
+- **Leseren** (`ir_read`) finnes bare for testene (D126). Den stopper ved første feil og gir en melding med linjenummer i `IrReader.error`; Varde har ikke noe panikkvern.
+
 ## D126 – Inndata til koderen i testene: IR-dumpen leses av Varde (V10.5.0)
 Koderen (5.1) må testes alene, før laveringen finnes. Den trenger IR-moduler som inndata, og de må være de samme på begge sider.
 Alternativer: (a) Rust lager modulene (tilfeldige og fra korpuset), skriver dem som IR-dump, og Varde leser dumpen tilbake til en modul, koder den og sammenlignes med `varde_wasmgen::emit` på Rust-modulen; (b) en generator for tilfeldige moduler i både Rust og Varde fra samme frø; (c) en leser i Rust som gjør dumpen om til noe Varde kan bruke på en annen måte.
