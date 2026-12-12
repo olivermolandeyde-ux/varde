@@ -187,11 +187,7 @@ extend Lowerer {
                 w
             }
             .implicitMember(name) => self.case_value(f, ty, name.name, [], span),
-            .tupleExpr(items) => {
-                self.unported(f, "tuple", span)
-                self.zero(f, ty)
-                ty
-            }
+            .tupleExpr(items) => self.tuple_expr(f, items, ty, span),
             .identExpr(name) => self.ident(f, name, span, ty),
             .unary(op, inner) => self.unary(f, op, inner, ty, span),
             .binary(op, a, b) => self.binary(f, op, a, b, ty, span),

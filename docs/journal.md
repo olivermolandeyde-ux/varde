@@ -2287,3 +2287,24 @@ Første kjøring av `core` ga 22 av 24 like; de to siste manglet `foreign` (para
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 604; failed 0; ignored 96` (601 + 3 nye). `just types-slow` er kjørt etter at filene kom til i `compiler/` (se under). Ingen test er fjernet eller svekket. **V10.5.3 er ferdig.** Neste er V10.5.4.
 
+
+## V10.5.4 – lavering 2: data (12. desember 2026)
+Arbeidet følger planen `docs/milestones/v10.5.md` §7, 5.4 og D129.
+
+**Bygget.** `compiler/lower_data.varde` (felter, `type_fns`, konstruksjon med standardverdier, enum-verdier, mønstertest og binding, `if let`/`guard let`, `match`), `lower_place.varde` (steder for tilordning, `unique`/`take`/`put`, tilordning, kall av muterende metoder) og `lower_text.varde` (`text_fn`, `eq_fn`, `cmp_fn`). `compare` bruker nå `eq_fn`/`cmp_fn` for structs, tupler og enums med data. Stubbene i `lower_stubs.varde` for dette er fjernet.
+
+**Funn i stage0.** Stage0 godtar to metoder med samme navn i `extend Lowerer` i ulike filer, og den siste vinner i det stille. En gammel stubb skjulte slik en portet funksjon (`bind`, `propagate`). Ny test `lowerer_methods_are_defined_once` feiler nå hvis et navn er definert to ganger. `class` er et nøkkelord og kan ikke være navn på en lokal.
+
+**Resultat** (`cargo test -p varde-cli --test lower_varde`):
+```text
+varde_lowering_matches_rust_core ... ok (24 av 24)
+varde_lowering_matches_rust_data ... ok (17 av 17 sammenlignet)
+varde_lowering_matches_rust_sample_of_run ... ok (compared 20 of 49; resten unported: lister, ordbøker, closures, do, protokoller)
+varde_lowering_matches_rust_generated ... ok
+lowerer_methods_are_defined_once ... ok
+```
+Dataprogrammene var like Rust på første kjøring etter at testkildene besto typesjekken (de måtte rettes for syntaks: enum-caser uten `case`, `mut fn`, `Equatable`/`Comparable`).
+
+**Bevisst feil.** 15 plantede feil satt inn én og én. 11 ble fanget med en gang. Tre slapp gjennom (`.none` som 1, vakt uten `unbind`, feltforskyvning i case) og ble fanget etter at to nye programmer kom til (`match_guard_strings`, `optional_cases`) og et mønster i mutasjonsskriptet ble rettet. Én er en ekvivalent endring (`weak`-felt er `Repr.ptr` uansett). Alle filer er tilbakestilt.
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 606; failed 0; ignored 96`. `just types-slow`: `12 passed; 0 failed` på 534 s. Ingen test er fjernet eller svekket. **V10.5.4 er ferdig.** Neste er V10.5.5.

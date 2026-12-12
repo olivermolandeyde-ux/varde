@@ -142,7 +142,7 @@ struct Slot {
     // A `@tilstand` field: writing it asks for a new picture (D30).
     var state: Bool
     var offset: Int
-    var init: ExprRef?
+    var init: ExprId?
 }
 
 // Something that can be assigned to or mutated in place.
@@ -156,6 +156,12 @@ enum Place {
     // An element of a unique array: `addr` holds the address of its slot
     // minus `ARR_ELEMS`.
     elem(addr: Int, ty: Int, repr: Repr)
+}
+
+// An enum case with its field types made concrete.
+struct EnumCase {
+    var name: String
+    var fields: [CaseFieldInfo]
 }
 
 struct TypeFns {
@@ -303,8 +309,12 @@ class Lowerer {
     var strings: NameTable = NameTable()
     // The first construct that cannot be lowered yet.
     var failed: LowerError? = nil
-    // Per struct or class type: how to drop and how to copy its block.
-    var type_fns: SpanInts = SpanInts()
+    // Per struct or class type: how to drop and how to copy its block; the
+    // table maps a type to its place in `type_fn_list`.
+    var type_fn_idx: NameTable = NameTable()
+    var type_fn_list: [TypeFns] = []
+    // Set when `@tilstand` is written (apps, V10.6): a global, or -1.
+    var dirty: Int = -1
     // Table index of the drop function of a box around a pointer, or -1.
     var box_drop: Int = -1
     // `text(value) -> String` per type; the key is the type and whether
@@ -658,4 +668,49 @@ fn stmt_span(env: Env, file: Int, s: Stmt) -> Span {
         .deferStmt(b) => block_span(env, file, b),
         .assignStmt(target, _, _) => expr_span(env, file, target),
     }
+}
+
+// Where field `j` of an enum case is stored; slot 0 holds the case.
+fn case_offset(j: Int) -> Int {
+    HEADER + SLOT * (j + 1)
+}
+
+// Which case field each pattern argument is for: by label, else in order.
+// Returns pairs of (field index, argument index).
+fn case_args(fields: [CaseFieldInfo], args: [PatArg]) -> [(Int, Int)] {
+    var out: [(Int, Int)] = []
+    var i = 0
+    while i < args.antall {
+        var j = i
+        if let l = args[i].label {
+            var k = 0
+            while k < fields.antall {
+                if let n = fields[k].label {
+                    if n == l.name {
+                        j = k
+                        break
+                    }
+                }
+                k += 1
+            }
+        }
+        if j < fields.antall {
+            out.leggTil((j, i))
+        }
+        i += 1
+    }
+    out
+}
+
+// `info.generics.zip(args)` as a substitution.
+fn zip_subst(generics: [Int], args: [Int]) -> Subst {
+    var params: [Int] = []
+    var types: [Int] = []
+    var i = 0
+    while i < generics.antall && i < args.antall {
+        params.leggTil(generics[i])
+        types.leggTil(args[i])
+        i += 1
+    }
+    Subst(params: params, types: types)
 }

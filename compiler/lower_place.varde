@@ -1,0 +1,664 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.4: places (what can be assigned to or changed in place), assignment
+// and calls of methods, ported from `crates/varde-ir/src/lower.rs`.
+
+extend Lowerer {
+    fn place_ty(p: Place) -> Int {
+        match p {
+            .local(v) => v.ty,
+            .field(_, _, _, slot) => slot.ty,
+            .elem(_, t, _) => t,
+        }
+    }
+
+    // The local an operand evaluated before its place (D115) was kept in:
+    // `pre_walk` stores them, `place` takes them. -1 if there is none.
+    mut fn pre_take(file: Int, e: ExprId) -> Int {
+        let key = pre_key(file, e.node)
+        var i = 0
+        while i < self.pre_keys_list.antall {
+            if self.pre_keys_list[i] == key {
+                let l = self.pre_locals[i]
+                var keys: [Int] = []
+                var locals: [Int] = []
+                var j = 0
+                while j < self.pre_keys_list.antall {
+                    if j != i {
+                        keys.leggTil(self.pre_keys_list[j])
+                        locals.leggTil(self.pre_locals[j])
+                    }
+                    j += 1
+                }
+                self.pre_keys_list = keys
+                self.pre_locals = locals
+                return l
+            }
+            i += 1
+        }
+        -1
+    }
+
+    // Whether the place `target` names is (inside) an array element, so a
+    // write through it uses an address into the array's block.
+    mut fn writes_element(f: Fx, target: ExprId) -> Bool {
+        match expr_kind(self.env, f.file, target) {
+            .paren(inner) => {
+                return self.writes_element(f, inner)
+            }
+            .member(base, _) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                return !self.is_class(bt) && self.writes_element(f, base)
+            }
+            .index(base, _) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                match self.env.types.get(bt) {
+                    .array(_) => {
+                        return true
+                    }
+                    _ => {}
+                }
+                return false
+            }
+            _ => {}
+        }
+        false
+    }
+
+    // Finds the place `target` names (nil: `self`), evaluating the
+    // instances on the way. Struct instances on the way are made unique, so
+    // writing to them cannot be seen through other copies.
+    mut fn place(f: Fx, target_in: ExprId?) -> Place? {
+        guard let target = target_in else {
+            if let sv = f.self_var {
+                return Place.local(sv)
+            }
+            return nil
+        }
+        match expr_kind(self.env, f.file, target) {
+            .selfRef => {
+                if let sv = f.self_var {
+                    return Place.local(sv)
+                }
+                return nil
+            }
+            .paren(inner) => {
+                return self.place(f, inner)
+            }
+            .identExpr(name) => {
+                if let v = f.lookup(name) {
+                    if f.has_cell(v.local) {
+                        return self.cell_place(v)
+                    }
+                    return Place.local(v)
+                }
+                guard let sv = f.self_var else {
+                    return nil
+                }
+                guard let sl = self.slot(sv.ty, name) else {
+                    return nil
+                }
+                return self.field_place(f, Place.local(sv), sl)
+            }
+            .member(base, name) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                guard let sl = self.slot(bt, name.name) else {
+                    return nil
+                }
+                if self.is_class(bt) {
+                    // A class instance is shared; write into it directly.
+                    var parent = self.pre_take(f.file, base)
+                    if parent < 0 {
+                        let _ = self.expr(f, base)
+                        parent = f.b.local(ValType.i32)
+                        f.b.set(parent)
+                    }
+                    return Place.field(parent: parent, owned: true, unique: false, slot: sl)
+                }
+                guard let base_place = self.place(f, base) else {
+                    return nil
+                }
+                return self.field_place(f, base_place, sl)
+            }
+            .index(base, index) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                var elem = TY_ERROR
+                match self.env.types.get(bt) {
+                    .array(e) => {
+                        elem = e
+                    }
+                    _ => {
+                        return nil
+                    }
+                }
+                guard let base_place = self.place(f, base) else {
+                    return nil
+                }
+                self.unique_at(f, base_place, bt)
+                self.end_place(f, base_place)
+                let arr = f.b.local(ValType.i32)
+                f.b.set(arr)
+                let l = self.pre_take(f.file, index)
+                if l >= 0 {
+                    f.b.get(l)
+                } else {
+                    let _ = self.expr(f, index)
+                }
+                let addr = self.elem_addr(f, arr)
+                return Place.elem(addr: addr, ty: elem, repr: self.repr(elem))
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    // With the index (i64) on the stack: traps unless it is inside the array
+    // in local `arr`, and returns a local with the element's address minus
+    // `ARR_ELEMS`.
+    mut fn elem_addr(f: Fx, arr: Int) -> Int {
+        let i = f.b.local(ValType.i64)
+        f.b.tee(i)
+        f.b.get(arr)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.op(Op.i64ExtendI32U)
+        f.b.op(Op.i64GeU)
+        f.b.if_({ f.b.trap() })
+        let addr = f.b.local(ValType.i32)
+        f.b.get(arr)
+        f.b.get(i)
+        f.b.op(Op.i32WrapI64)
+        f.b.i32(8)
+        f.b.op(Op.i32Mul)
+        f.b.op(Op.i32Add)
+        f.b.set(addr)
+        addr
+    }
+
+    // The value in a cell, as a place.
+    mut fn cell_place(v: Var) -> Place {
+        Place.field(parent: v.local, owned: false, unique: false, slot: Slot(name: "", ty: v.ty, repr: self.repr(v.ty), is_weak: false, state: false, offset: HEADER, init: nil))
+    }
+
+    // Puts the owned value on the stack in a new cell bound to `name`.
+    mut fn bind_cell(f: Fx, name: String, ty: Int) {
+        let repr = self.repr(ty)
+        guard let vt = repr_val(repr) else {
+            return
+        }
+        let v = f.b.local(vt)
+        f.b.set(v)
+        if repr == Repr.ptr {
+            // Same as a box: release the one slot.
+            f.b.i32(0)
+            self.box_ptr(f)
+            let c = f.b.local(ValType.i32)
+            f.b.set(c)
+            f.b.get(c)
+            f.b.get(v)
+            f.b.store(Mem.i32, HEADER)
+            f.b.get(c)
+        } else {
+            f.b.get(v)
+            self.box_scalar(f, repr)
+        }
+        let c = f.b.local(ValType.i32)
+        f.b.set(c)
+        if !f.has_cell(c) {
+            f.cells.leggTil(c)
+        }
+        f.bind(name, Var(local: c, ty: ty, repr: Repr.ptr))
+    }
+
+    // The field `slot` of the instance at `base`.
+    mut fn field_place(f: Fx, base: Place, sl: Slot) -> Place? {
+        let base_ty = self.place_ty(base)
+        let shared = self.is_class(base_ty)
+        if shared {
+            // Our own reference to the shared instance.
+            match base {
+                .local(v) => {
+                    self.read_var(f, v)
+                }
+                .field(parent, _, _, s) => {
+                    f.b.get(parent)
+                    self.load_field(f, s)
+                }
+                .elem(addr, _, _) => {
+                    f.b.get(addr)
+                    f.b.load(Mem.i32, ARR_ELEMS)
+                    let v = f.b.local(ValType.i32)
+                    f.b.tee(v)
+                    f.b.get(v)
+                    f.b.call(self.rt.retain)
+                }
+            }
+        } else {
+            // Borrowed from `base`, which owns the unique block.
+            self.unique_at(f, base, base_ty)
+        }
+        self.end_place(f, base)
+        let parent = f.b.local(ValType.i32)
+        f.b.set(parent)
+        Place.field(parent: parent, owned: shared, unique: !shared, slot: sl)
+    }
+
+    // Makes the struct block at `p` unique and leaves it on the stack
+    // (borrowed: `p` still owns it).
+    mut fn unique_at(f: Fx, p: Place, ty: Int) {
+        let v = f.b.local(ValType.i32)
+        // A field of a class instance (`self.xs[i] = v`,
+        // `self.decls[i].n += 1`): `take` would copy the field's reference,
+        // so the block would have two owners and `arr_reserve` or `unique`
+        // would copy it on every write. Both take over the reference they
+        // are given and run no Varde code, so the field hands over its own
+        // reference here and the result is stored back raw: nothing can read
+        // the field in between. The field ends up holding a block with one
+        // owner, as before; it is the same block when nothing else shares it
+        // (D114, stage0 probe `stage0_class_field_element_store_cost`).
+        var steal = false
+        match p {
+            .field(parent, _, unique, sl) => {
+                if !unique && !sl.is_weak && sl.repr == Repr.ptr {
+                    steal = true
+                    f.b.get(parent)
+                    f.b.load(Mem.i32, sl.offset)
+                }
+            }
+            _ => {}
+        }
+        if !steal {
+            self.take(f, p)
+        }
+        // Arrays and dictionaries (lists of pairs) share one layout.
+        if let elem = self.arr_elem(ty) {
+            f.b.i32(0)
+            if self.repr(elem) == Repr.ptr {
+                f.b.i32(1)
+            } else {
+                f.b.i32(0)
+            }
+            f.b.call(self.rt.arr_reserve)
+        } else {
+            let unique = self.type_fns(ty).unique
+            f.b.call(unique)
+        }
+        f.b.tee(v)
+        if steal {
+            self.put_raw(f, p, v)
+        } else {
+            self.put(f, p, v, false)
+        }
+    }
+
+    // Moves the value out of the place, leaving it to be `put` back. A field
+    // of a shared class instance cannot be moved: it is copied.
+    mut fn take(f: Fx, p: Place) {
+        match p {
+            .local(v) => {
+                f.b.get(v.local)
+            }
+            .field(parent, _, unique, sl) => {
+                f.b.get(parent)
+                if unique && !sl.is_weak {
+                    f.b.load(mem_of(sl.repr), sl.offset)
+                } else {
+                    self.load_field(f, sl)
+                }
+            }
+            .elem(addr, _, repr) => {
+                f.b.get(addr)
+                f.b.load(mem_of(repr), ARR_ELEMS)
+            }
+        }
+    }
+
+    // Stores the owned value in local `v` into the place; `release` says
+    // whether the old value is still there (not taken) and must go.
+    mut fn put(f: Fx, p: Place, v: Int, release: Bool) {
+        match p {
+            .local(var_) => {
+                if release && var_.repr == Repr.ptr {
+                    f.b.get(var_.local)
+                    f.b.call(self.rt.release)
+                }
+                f.b.get(v)
+                f.b.set(var_.local)
+            }
+            .field(parent, _, unique, sl) => {
+                let moved = unique && !sl.is_weak && !release
+                f.b.get(parent)
+                f.b.get(v)
+                self.store_field(f, sl, !moved)
+                self.mark_dirty(f, sl)
+            }
+            .elem(addr, _, repr) => {
+                if release && repr == Repr.ptr {
+                    f.b.get(addr)
+                    f.b.load(Mem.i32, ARR_ELEMS)
+                    f.b.call(self.rt.release)
+                }
+                if repr_val(repr) != nil {
+                    f.b.get(addr)
+                    f.b.get(v)
+                    f.b.store(mem_of(repr), ARR_ELEMS)
+                }
+            }
+        }
+    }
+
+    // Writing a `@tilstand` field asks for a new picture (D30).
+    mut fn mark_dirty(f: Fx, sl: Slot) {
+        if sl.state && self.dirty >= 0 {
+            f.b.i32(1)
+            f.b.global_set(self.dirty)
+        }
+    }
+
+    // Stores the block in local `v` into the place as it is: no release of
+    // what is there, no conversion. For a block that `unique_at` already
+    // stored there and that `arr_reserve` may since have moved.
+    mut fn put_raw(f: Fx, p: Place, v: Int) {
+        match p {
+            .local(var_) => {
+                f.b.get(v)
+                f.b.set(var_.local)
+            }
+            .field(parent, _, _, sl) => {
+                f.b.get(parent)
+                f.b.get(v)
+                f.b.store(mem_of(sl.repr), sl.offset)
+                self.mark_dirty(f, sl)
+            }
+            .elem(addr, _, repr) => {
+                f.b.get(addr)
+                f.b.get(v)
+                f.b.store(mem_of(repr), ARR_ELEMS)
+            }
+        }
+    }
+
+    mut fn end_place(f: Fx, p: Place) {
+        match p {
+            .field(parent, owned, _, _) => {
+                if owned {
+                    f.b.get(parent)
+                    f.b.call(self.rt.release)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // ----- assignment -----
+
+    mut fn assign(f: Fx, target: ExprId, op: AssignOp, value: ExprId) {
+        var bin: BinOp? = nil
+        match op {
+            .set => {}
+            .add => {
+                bin = BinOp.add
+            }
+            .sub => {
+                bin = BinOp.sub
+            }
+            .mul => {
+                bin = BinOp.mul
+            }
+            .div => {
+                bin = BinOp.div
+            }
+            .rem => {
+                bin = BinOp.rem
+            }
+        }
+        let tspan = expr_span(self.env, f.file, target)
+        match expr_kind(self.env, f.file, target) {
+            .index(base, index) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                match self.env.types.get(bt) {
+                    .dict(_, _) => {
+                        if bin != nil {
+                            self.not_yet(f, tspan)
+                        } else {
+                            self.unported(f, "dictionary assignment", tspan)
+                        }
+                        return
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        if self.writes_element(f, target) {
+            self.unported(f, "assignment to an element", tspan)
+            return
+        }
+        guard let pl = self.place(f, target) else {
+            self.not_yet(f, tspan)
+            return
+        }
+        let ty = self.place_ty(pl)
+        guard let vt = repr_val(self.repr(ty)) else {
+            self.end_place(f, pl)
+            return
+        }
+        let v = f.b.local(vt)
+        // A throwing value must not leak the instance the place holds.
+        let mark = f.temps.antall
+        match pl {
+            .field(parent, owned, _, _) => {
+                if owned && has_try(self.env, f.file, value) {
+                    f.temps.leggTil(parent)
+                }
+            }
+            _ => {}
+        }
+        let vspan = expr_span(self.env, f.file, value)
+        if let b = bin {
+            self.take(f, pl)
+            let held = self.hold(f, ty, has_try(self.env, f.file, value))
+            let t = self.expr(f, value)
+            self.coerce(f, t, ty, vspan)
+            if held >= 0 {
+                let r = f.b.local(vt)
+                f.b.set(r)
+                self.unhold(f, held)
+                f.b.get(r)
+            }
+            f.temps = truncate_ints(f.temps, mark)
+            self.arith(f, b, ty, tspan)
+            f.b.set(v)
+            self.put(f, pl, v, false)
+        } else {
+            let t = self.expr(f, value)
+            self.coerce(f, t, ty, vspan)
+            f.temps = truncate_ints(f.temps, mark)
+            f.b.set(v)
+            // The old value goes after the new one exists: `s = s + "x"`.
+            self.put(f, pl, v, true)
+        }
+        self.end_place(f, pl)
+    }
+
+    // ----- calls -----
+
+    // A call of a function or method (also a property read, with no
+    // arguments). `receiver` is the expression before the dot; a method
+    // called without one works on `self`.
+    mut fn fn_call(f: Fx, span: Span, receiver_in: ExprId?, id: Int, subst_in: Subst, args: [Arg], ty: Int) -> Int {
+        let trailing = f.trailing
+        f.trailing = nil
+        let info = self.env.fn_info(id)!
+        // A message to a service in another module goes through a gate.
+        if info.message && f.owner != info.owner {
+            self.unported(f, "message call", span)
+            self.zero(f, ty)
+            return ty
+        }
+        var types: [Int] = []
+        for t in subst_in.types {
+            types.leggTil(self.concrete(t, f.subst))
+        }
+        let subst = Subst(params: subst_in.params, types: types)
+        // A protocol method on a known type or a protocol value: V10.5.5.
+        if let o = info.owner {
+            if self.kind_of(o) == KIND_PROTOCOL && !info.is_static {
+                self.unported(f, "protocol method", span)
+                self.zero(f, ty)
+                return ty
+            }
+        }
+        let ret = self.concrete(info.ret, subst)
+        let self_ty = self.self_ty(info, subst)
+        // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
+        var receiver = receiver_in
+        if self_ty == nil {
+            receiver = nil
+        }
+        var pl: Place? = nil
+        if let st = self_ty {
+            if info.mutating {
+                // The arguments of a method that changes an array element run
+                // before the element's place is found (D115): V10.5.5.
+                if let r = receiver {
+                    if !args.erTom && self.writes_element(f, r) {
+                        self.unported(f, "method on an element", span)
+                        self.zero(f, ty)
+                        return ty
+                    }
+                }
+                guard let p = self.place(f, receiver) else {
+                    self.not_yet(f, span)
+                    self.zero(f, ty)
+                    return ty
+                }
+                self.take(f, p)
+                pl = p
+            } else if let r = receiver {
+                if f.receiver != nil {
+                    // Already evaluated and unwrapped by `chained_call`.
+                    let (v, _) = f.receiver!
+                    f.receiver = nil
+                    f.b.get(v)
+                } else {
+                    let t = self.expr(f, r)
+                    self.coerce(f, t, st, expr_span(self.env, f.file, r))
+                }
+            } else if let v = f.self_var {
+                self.read_var(f, v)
+            } else {
+                self.not_yet(f, span)
+            }
+        }
+        // Builtins take `self` owned; Varde methods borrow it. While an
+        // argument may throw, the receiver waits in a local the error path
+        // releases (`lead`).
+        var args_throw = false
+        for a in args {
+            if has_try(self.env, f.file, a.value) {
+                args_throw = true
+            }
+        }
+        var ptr_self = false
+        if let st = self_ty {
+            ptr_self = self.repr(st) == Repr.ptr && !info.mutating
+        }
+        var lead = -1
+        var borrowed = -1
+        if self_ty != nil && !info.builtin && ptr_self {
+            let s = f.b.local(ValType.i32)
+            if args_throw {
+                f.b.set(s)
+                f.temps.leggTil(s)
+                lead = s
+            } else {
+                f.b.tee(s)
+            }
+            borrowed = s
+        } else if self_ty != nil && ptr_self && args_throw {
+            // A library method takes `self` owned: held, then handed on.
+            let s = f.b.local(ValType.i32)
+            f.b.set(s)
+            f.temps.leggTil(s)
+            lead = s
+        }
+        f.trailing = trailing
+        let _ = self.arguments(f, info.params, info.file, subst, args, lead)
+        // A built-in array method that mutates a field of a class instance
+        // (`self.items.leggTil(x)`): `take` copied the field's reference, so
+        // the block has two owners and `arr_reserve` would copy the whole
+        // array on every call. The arguments are evaluated now, and the
+        // built-in runs no Varde code, so the field gives up its reference
+        // here and the result is stored back raw below. The field ends up as
+        // before: the method applied to the value taken. (V10.3.1, stage0
+        // probe `stage0_class_field_append_is_amortized`.)
+        var steal = false
+        if info.builtin && (info.name == "leggTil" || info.name == "fjernSiste" || info.name == "fjernAlle") {
+            if let st = self_ty {
+                if self.arr_elem(st) != nil {
+                    if let p = pl {
+                        match p {
+                            .field(_, _, unique, sl) => {
+                                if !unique && !sl.is_weak && sl.repr == Repr.ptr {
+                                    steal = true
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+        if steal {
+            if let p = pl {
+                match p {
+                    .field(parent, _, _, sl) => {
+                        f.b.get(parent)
+                        f.b.load(Mem.i32, sl.offset)
+                        f.b.call(self.rt.release)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if info.builtin {
+            var owner = ""
+            if let o = info.owner {
+                owner = self.env.name_of(o)
+            }
+            self.builtin(f, owner, info.name, self_ty, ret, info.params, subst, span)
+        } else {
+            let fid = self.instance(id, subst)
+            f.b.call(fid)
+        }
+        if let p = pl {
+            let st = self.place_ty(p)
+            if let vt = repr_val(self.repr(st)) {
+                let v = f.b.local(vt)
+                f.b.set(v)
+                if steal {
+                    self.put_raw(f, p, v)
+                } else {
+                    self.put(f, p, v, false)
+                }
+            }
+            self.end_place(f, p)
+        }
+        if borrowed >= 0 {
+            f.b.get(borrowed)
+            f.b.call(self.rt.release)
+        }
+        // An async function only makes its task here; its error comes out of
+        // the `await`.
+        if self.is_async_fn(info) || (info.builtin && info.is_async) {
+            self.unported(f, "async call", span)
+            return ret
+        }
+        if info.throwing {
+            self.check_error(f)
+        }
+        if ret == TY_NEVER {
+            f.b.trap()
+        }
+        ret
+    }
+}

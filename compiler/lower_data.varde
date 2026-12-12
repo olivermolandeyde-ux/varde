@@ -1,0 +1,982 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.4: structs, classes, enums, optionals, tuples and patterns of the
+// lowering, ported from `crates/varde-ir/src/lower.rs`.
+
+// A function for a helper the compiler writes itself, with a context that
+// has no variables.
+fn scratch(params: [ValType], results: [ValType]) -> Fx {
+    Fx(b: new_builder(params, results), subst: empty_subst(), ret: TY_VOID, file: USER_FILE, mut_self: false, owner: nil)
+}
+
+extend Lowerer {
+    // ----- types -----
+
+    fn is_class(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                // Apps, components and services are shared like classes.
+                if let t = self.env.ty_info(d) {
+                    return t.kind == KIND_CLASS || t.kind == KIND_APP || t.kind == KIND_COMPONENT || t.kind == KIND_SERVICE
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // The stored fields of a struct or class type, in order.
+    mut fn slots(ty: Int) -> [Slot]? {
+        var decl = 0
+        var args: [Int] = []
+        match self.env.types.get(ty) {
+            .named(d, a) => {
+                decl = d
+                args = a
+            }
+            .tuple(items) => {
+                // A tuple is laid out like a struct with fields 0, 1, ...
+                var out: [Slot] = []
+                var i = 0
+                for t in items {
+                    out.leggTil(Slot(name: "\(i)", ty: t, repr: self.repr(t), is_weak: false, state: false, offset: HEADER + SLOT * i, init: nil))
+                    i += 1
+                }
+                return out
+            }
+            _ => {
+                return nil
+            }
+        }
+        guard let info = self.env.ty_info(decl) else {
+            return nil
+        }
+        let k = info.kind
+        if !(k == KIND_STRUCT || k == KIND_CLASS || k == KIND_APP || k == KIND_COMPONENT || k == KIND_SERVICE) {
+            return nil
+        }
+        let subst = zip_subst(info.generics, args)
+        var names: [String] = []
+        var tys: [Int] = []
+        var weaks: [Bool] = []
+        var states: [Bool] = []
+        var inits: [ExprId?] = []
+        for fi in info.fields {
+            names.leggTil(fi.name)
+            tys.leggTil(fi.ty)
+            weaks.leggTil(fi.is_weak)
+            states.leggTil(fi.state)
+            inits.leggTil(fi.init)
+        }
+        // The handles an app or service asked for (`uses`) are stored after
+        // its fields.
+        for u in info.uses {
+            names.leggTil(u.name)
+            tys.leggTil(u.ty)
+            weaks.leggTil(false)
+            states.leggTil(false)
+            inits.leggTil(nil)
+        }
+        var out: [Slot] = []
+        var i = 0
+        while i < names.antall {
+            let t = self.concrete(tys[i], subst)
+            var r = self.repr(t)
+            if weaks[i] {
+                r = Repr.ptr
+            }
+            out.leggTil(Slot(name: names[i], ty: t, repr: r, is_weak: weaks[i], state: states[i], offset: HEADER + SLOT * i, init: inits[i]))
+            i += 1
+        }
+        out
+    }
+
+    mut fn slot(ty: Int, name: String) -> Slot? {
+        guard let all = self.slots(ty) else {
+            return nil
+        }
+        for s in all {
+            if s.name == name {
+                return s
+            }
+        }
+        nil
+    }
+
+    // Replaces the borrowed instance on the stack by the field's value
+    // (owned).
+    mut fn load_field(f: Fx, slot: Slot) {
+        f.b.load(mem_of(slot.repr), slot.offset)
+        if slot.is_weak {
+            f.b.call(self.rt.weak_get)
+        } else if slot.repr == Repr.ptr {
+            let v = f.b.local(ValType.i32)
+            f.b.tee(v)
+            f.b.get(v)
+            f.b.call(self.rt.retain)
+        }
+    }
+
+    // Stores the owned value on top into the field of the borrowed instance
+    // below it, releasing the old value if `release_old`.
+    mut fn store_field(f: Fx, slot: Slot, release_old: Bool) {
+        guard let t = repr_val(slot.repr) else {
+            f.b.drop_value()
+            return
+        }
+        let v = f.b.local(t)
+        let p = f.b.local(ValType.i32)
+        f.b.set(v)
+        f.b.set(p)
+        if slot.is_weak {
+            // A weak field holds the object's cell, not the object.
+            f.b.get(v)
+            f.b.call(self.rt.weak_of)
+            f.b.get(v)
+            f.b.call(self.rt.release)
+            f.b.set(v)
+        }
+        if release_old && slot.repr == Repr.ptr {
+            f.b.get(p)
+            f.b.load(Mem.i32, slot.offset)
+            f.b.call(self.rt.release)
+        }
+        f.b.get(p)
+        f.b.get(v)
+        f.b.store(mem_of(slot.repr), slot.offset)
+    }
+
+    // The drop and copy functions of a struct or class type, made on first
+    // use.
+    mut fn type_fns(ty: Int) -> TypeFns {
+        if let at = self.type_fn_idx.get("\(ty)") {
+            return self.type_fn_list[at]
+        }
+        let all = self.slots(ty) ?? []
+        var ptrs: [Int] = []
+        for s in all {
+            if s.repr == Repr.ptr {
+                ptrs.leggTil(s.offset)
+            }
+        }
+        let size = SLOT * all.antall
+        var drop = -1
+        if !ptrs.erTom {
+            let b = new_builder([ValType.i32], [])
+            for o in ptrs {
+                b.get(0)
+                b.load(Mem.i32, o)
+                b.call(self.rt.release)
+            }
+            let id = self.m.add_func(b.finish("drop", nil))
+            drop = self.m.table_index(id)
+        }
+        // unique(p): p if it has one owner; else a copy that owns its own
+        // references, and p loses ours.
+        let b = new_builder([ValType.i32], [ValType.i32])
+        let rc = b.local(ValType.i32)
+        let q = b.local(ValType.i32)
+        b.get(0)
+        b.load(Mem.i32, RC)
+        b.tee(rc)
+        b.i32(1)
+        b.op(Op.i32LeU)
+        b.if_({
+            b.get(0)
+            b.emit(Instr.return_)
+        })
+        b.i32(size)
+        b.i32(drop)
+        b.call(self.rt.alloc)
+        b.tee(q)
+        b.i32(HEADER)
+        b.op(Op.i32Add)
+        b.get(0)
+        b.i32(HEADER)
+        b.op(Op.i32Add)
+        b.i32(size)
+        b.emit(Instr.memoryCopy)
+        for o in ptrs {
+            b.get(q)
+            b.load(Mem.i32, o)
+            b.call(self.rt.retain)
+        }
+        b.get(0)
+        b.get(rc)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.store(Mem.i32, RC)
+        b.get(q)
+        let unique = self.m.add_func(b.finish("unique", nil))
+        let fns = TypeFns(drop: drop, unique: unique)
+        self.type_fn_idx.insert("\(ty)", self.type_fn_list.antall)
+        self.type_fn_list.leggTil(fns)
+        fns
+    }
+
+    // `Type(field: value, ...)`: a new instance; fields without an argument
+    // get their default, computed here (D20).
+    mut fn construct(f: Fx, ty: Int, args: [Arg], span: Span) -> Int {
+        guard let all = self.slots(ty) else {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        var file = f.file
+        var subst = empty_subst()
+        match self.env.types.get(ty) {
+            .named(d, a) => {
+                let info = self.env.ty_info(d)!
+                file = info.file
+                subst = zip_subst(info.generics, a)
+            }
+            _ => {}
+        }
+        var names: [String] = []
+        for s in all {
+            names.leggTil(s.name)
+        }
+        let given = match_args(names, args)
+        var values: [Int] = []
+        // A field value that throws: the ones before it are released.
+        var track = false
+        for a in args {
+            if has_try(self.env, f.file, a.value) {
+                track = true
+            }
+        }
+        let mark = f.temps.antall
+        let trailing = f.trailing
+        f.trailing = nil
+        var trailing_slot = -1
+        if trailing != nil {
+            var j = all.antall - 1
+            while j >= 0 {
+                if given[j] == nil && self.is_func_ty(all[j].ty) {
+                    trailing_slot = j
+                    break
+                }
+                j -= 1
+            }
+        }
+        var j = 0
+        while j < all.antall {
+            let slot = all[j]
+            if let c = trailing {
+                if trailing_slot == j {
+                    self.closure(f, c, slot.ty)
+                    values.leggTil(self.stash(f, slot.repr, track))
+                    j += 1
+                    continue
+                }
+            }
+            var t = slot.ty
+            if let a = given[j] {
+                t = self.expr(f, a.value)
+            } else if let init = slot.init {
+                t = self.foreign(f, file, subst, init)
+            } else {
+                self.zero(f, slot.ty)
+            }
+            self.coerce(f, t, slot.ty, span)
+            values.leggTil(self.stash(f, slot.repr, track))
+            j += 1
+        }
+        self.alloc_instance(f, ty, all, values)
+        f.temps = truncate_ints(f.temps, mark)
+        ty
+    }
+
+    fn is_func_ty(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .func(_) => true,
+            _ => false,
+        }
+    }
+
+    // Puts the owned value on the stack into a new local (-1 if it has no
+    // value). With `track`, a pointer is released by the error path until
+    // the caller truncates `f.temps`.
+    mut fn stash(f: Fx, repr: Repr, track: Bool) -> Int {
+        guard let vt = repr_val(repr) else {
+            return -1
+        }
+        let l = f.b.local(vt)
+        f.b.set(l)
+        if track && repr == Repr.ptr {
+            f.temps.leggTil(l)
+        }
+        l
+    }
+
+    // A new block for an instance of `ty` with the owned field values in
+    // the locals `values` (-1: none); leaves it on the stack.
+    mut fn alloc_instance(f: Fx, ty: Int, all: [Slot], values: [Int]) {
+        let fns = self.type_fns(ty)
+        let p = f.b.local(ValType.i32)
+        f.b.i32(SLOT * all.antall)
+        f.b.i32(fns.drop)
+        f.b.call(self.rt.alloc)
+        f.b.set(p)
+        var i = 0
+        while i < all.antall && i < values.antall {
+            if values[i] >= 0 {
+                f.b.get(p)
+                f.b.get(values[i])
+                self.store_field(f, all[i], false)
+            }
+            i += 1
+        }
+        f.b.get(p)
+    }
+
+    // The cases of an enum, with the generic arguments filled in.
+    mut fn enum_cases(ty: Int) -> [EnumCase]? {
+        var decl = 0
+        var args: [Int] = []
+        match self.env.types.get(ty) {
+            .named(d, a) => {
+                decl = d
+                args = a
+            }
+            _ => {
+                return nil
+            }
+        }
+        guard let info = self.env.ty_info(decl) else {
+            return nil
+        }
+        if info.kind != KIND_ENUM {
+            return nil
+        }
+        let subst = zip_subst(info.generics, args)
+        var out: [EnumCase] = []
+        for c in info.cases {
+            var fields: [CaseFieldInfo] = []
+            for fl in c.fields {
+                fields.leggTil(CaseFieldInfo(label: fl.label, ty: self.concrete(fl.ty, subst)))
+            }
+            out.leggTil(EnumCase(name: c.name, fields: fields))
+        }
+        out
+    }
+
+    // An enum value: `.punkt`, `.sirkel(radius: 1.0)`, or `.none`.
+    mut fn case_value(f: Fx, ty: Int, name: String, args: [Arg], span: Span) -> Int {
+        if let inner = self.optional_inner(ty) {
+            if name == "none" {
+                f.b.i32(0)
+                return ty
+            }
+            // `.some(x)`: the value, wrapped.
+            if name == "some" && !args.erTom {
+                let t = self.expr(f, args[0].value)
+                self.coerce(f, t, inner, expr_span(self.env, f.file, args[0].value))
+                self.coerce(f, inner, ty, span)
+                return ty
+            }
+        }
+        var index = -1
+        var fields: [CaseFieldInfo] = []
+        var width = 0
+        if let cs = self.enum_cases(ty) {
+            var i = 0
+            while i < cs.antall {
+                if cs[i].fields.antall > width {
+                    width = cs[i].fields.antall
+                }
+                if index < 0 && cs[i].name == name {
+                    index = i
+                    fields = cs[i].fields
+                }
+                i += 1
+            }
+        }
+        if index < 0 {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        if self.repr(ty) == Repr.i32 {
+            f.b.i32(index)
+            return ty
+        }
+        var names: [String] = []
+        for fl in fields {
+            names.leggTil(fl.label ?? "")
+        }
+        let given = match_args(names, args)
+        var values: [Int] = []
+        var track = false
+        for a in args {
+            if has_try(self.env, f.file, a.value) {
+                track = true
+            }
+        }
+        let mark = f.temps.antall
+        var j = 0
+        while j < fields.antall {
+            let ft = fields[j].ty
+            if let a = given[j] {
+                let t = self.expr(f, a.value)
+                self.coerce(f, t, ft, expr_span(self.env, f.file, a.value))
+            } else {
+                self.zero(f, ft)
+            }
+            values.leggTil(self.stash(f, self.repr(ft), track))
+            j += 1
+        }
+        f.temps = truncate_ints(f.temps, mark)
+        let drop = self.enum_drop(ty)
+        let p = f.b.local(ValType.i32)
+        f.b.i32(SLOT * (width + 1))
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        f.b.tee(p)
+        f.b.i32(index)
+        f.b.store(Mem.i32, HEADER)
+        j = 0
+        while j < fields.antall {
+            if values[j] >= 0 {
+                f.b.get(p)
+                f.b.get(values[j])
+                f.b.store(mem_of(self.repr(fields[j].ty)), case_offset(j))
+            }
+            j += 1
+        }
+        f.b.get(p)
+        ty
+    }
+
+    // The drop function of an enum with data: releases the pointer fields of
+    // whichever case the value is.
+    mut fn enum_drop(ty: Int) -> Int {
+        if let at = self.type_fn_idx.get("\(ty)") {
+            return self.type_fn_list[at].drop
+        }
+        let cases = self.enum_cases(ty) ?? []
+        let b = new_builder([ValType.i32], [])
+        var any = false
+        var i = 0
+        while i < cases.antall {
+            let fields = cases[i].fields
+            var ptrs: [Int] = []
+            var j = 0
+            while j < fields.antall {
+                if self.repr(fields[j].ty) == Repr.ptr {
+                    ptrs.leggTil(j)
+                }
+                j += 1
+            }
+            if !ptrs.erTom {
+                any = true
+                b.get(0)
+                b.load(Mem.i32, HEADER)
+                b.i32(i)
+                b.op(Op.i32Eq)
+                let release = self.rt.release
+                b.if_({
+                    for j in ptrs {
+                        b.get(0)
+                        b.load(Mem.i32, case_offset(j))
+                        b.call(release)
+                    }
+                })
+            }
+            i += 1
+        }
+        var drop = -1
+        if any {
+            let id = self.m.add_func(b.finish("drop_enum", nil))
+            drop = self.m.table_index(id)
+        }
+        // Enum values are never changed in place, so they need no copy.
+        self.type_fn_idx.insert("\(ty)", self.type_fn_list.antall)
+        self.type_fn_list.leggTil(TypeFns(drop: drop, unique: -1))
+        drop
+    }
+
+    // A constant declared in a type: `Rektangel.KANTER`.
+    mut fn member_const(owner: Int, name: String) -> ExprRef? {
+        guard let info = self.env.ty_info(owner) else {
+            return nil
+        }
+        guard let id = info.members.get(name) else {
+            return nil
+        }
+        match self.env.decls[id] {
+            .constDecl(c) => {
+                return ExprRef(file: c.file, expr: c.value)
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    // ----- tuples, members -----
+
+    mut fn tuple_expr(f: Fx, items: [ExprId], ty: Int, span: Span) -> Int {
+        guard let all = self.slots(ty) else {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        var values: [Int] = []
+        let track = any_try(self.env, f.file, items)
+        let mark = f.temps.antall
+        var i = 0
+        while i < items.antall && i < all.antall {
+            let t = self.expr(f, items[i])
+            self.coerce(f, t, all[i].ty, expr_span(self.env, f.file, items[i]))
+            values.leggTil(self.stash(f, all[i].repr, track))
+            i += 1
+        }
+        self.alloc_instance(f, ty, all, values)
+        f.temps = truncate_ints(f.temps, mark)
+        ty
+    }
+
+    // A property read or a name after a dot: a call without arguments, an
+    // enum case, a constant or a field.
+    mut fn member(f: Fx, base: ExprId, name: Ident, ty: Int) -> Int {
+        let bspan = expr_span(self.env, f.file, base)
+        if let at = self.env.resolved_index.get(f.file, name.span.start, name.span.end) {
+            match self.env.resolved[at] {
+                .fnRes(id, params, types) => {
+                    let subst = Subst(params: params, types: types)
+                    if self.optional_inner(self.raw_type(f, bspan)) != nil {
+                        return self.chained_call(f, name.span, base, id, subst, [], ty)
+                    }
+                    return self.fn_call(f, name.span, base, id, subst, [], ty)
+                }
+                _ => {}
+            }
+        }
+        let bt = self.type_at(f, bspan)
+        match self.env.types.get(bt) {
+            .meta(t) => {
+                if let cs = self.enum_cases(t) {
+                    for c in cs {
+                        if c.name == name.name {
+                            return self.case_value(f, t, name.name, [], name.span)
+                        }
+                    }
+                }
+                var found: ExprRef? = nil
+                match self.env.types.get(t) {
+                    .named(d, _) => {
+                        found = self.member_const(d, name.name)
+                    }
+                    _ => {}
+                }
+                if let c = found {
+                    let v = self.foreign(f, c.file, empty_subst(), c.expr)
+                    self.coerce(f, v, ty, name.span)
+                    return ty
+                }
+                self.not_yet(f, name.span)
+                self.zero(f, ty)
+                return ty
+            }
+            _ => {}
+        }
+        if let inner = self.optional_inner(bt) {
+            // `a?.b` (or `.b` later in such a chain): nil stays nil.
+            guard let sl = self.slot(inner, name.name) else {
+                self.not_yet(f, name.span)
+                self.zero(f, ty)
+                return ty
+            }
+            let _ = self.expr(f, base)
+            let o = f.b.local(ValType.i32)
+            f.b.set(o)
+            f.b.get(o)
+            f.b.open()
+            let v = self.unwrap_into(f, o, inner)
+            f.b.get(v)
+            self.load_field(f, sl)
+            self.coerce(f, sl.ty, ty, name.span)
+            f.b.get(o)
+            f.b.call(self.rt.release)
+            let then = f.b.close()
+            f.b.open()
+            self.zero(f, ty)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
+            return ty
+        }
+        guard let sl = self.slot(bt, name.name) else {
+            self.not_yet(f, name.span)
+            self.zero(f, ty)
+            return ty
+        }
+        let _ = self.expr(f, base)
+        let p = f.b.local(ValType.i32)
+        f.b.tee(p)
+        self.load_field(f, sl)
+        f.b.get(p)
+        f.b.call(self.rt.release)
+        sl.ty
+    }
+
+    // ----- patterns -----
+
+    // Loads a field of the borrowed instance in `v` into a new local
+    // (borrowed too).
+    mut fn field_into(f: Fx, v: Int, repr: Repr, offset: Int) -> Int {
+        var t = ValType.i32
+        if let known = repr_val(repr) {
+            t = known
+        }
+        let x = f.b.local(t)
+        if repr != Repr.void {
+            f.b.get(v)
+            f.b.load(mem_of(repr), offset)
+            f.b.set(x)
+        }
+        x
+    }
+
+    // A case pattern on a protocol value (`catch .tom`): the value inside
+    // the box, borrowed, after checking (with `fail`, if not -1) that it is
+    // of the pattern's type.
+    mut fn unbox_for(f: Fx, p: PatId, v: Int, ty: Int, fail: Int) -> (Int, Int)? {
+        var wanted = false
+        match pat_kind(self.env, f.file, p) {
+            .casePat(_, _, _) => {
+                wanted = true
+            }
+            .literalPat(_) => {
+                wanted = true
+            }
+            _ => {}
+        }
+        if !wanted || !self.is_protocol(ty) {
+            return nil
+        }
+        let pt = self.type_at(f, pat_span(self.env, f.file, p))
+        if self.is_protocol(pt) || pt == TY_ERROR {
+            return nil
+        }
+        if fail >= 0 {
+            self.proto_is(f, v, pt)
+            f.b.op(Op.i32Eqz)
+            f.b.br_if(fail)
+        }
+        let repr = self.repr(pt)
+        var vt = ValType.i32
+        if let known = repr_val(repr) {
+            vt = known
+        }
+        let x = f.b.local(vt)
+        if repr != Repr.void {
+            f.b.get(v)
+            f.b.load(mem_of(repr), HEADER + SLOT)
+            f.b.set(x)
+        }
+        (x, pt)
+    }
+
+    // Fails to `fail` unless the borrowed value in local `v` (of type `ty`)
+    // matches. Binds nothing and runs no code with effects.
+    mut fn test(f: Fx, p: PatId, v: Int, ty: Int, fail: Int) {
+        if let (x, concrete) = self.unbox_for(f, p, v, ty, fail) {
+            self.test(f, p, x, concrete, fail)
+            return
+        }
+        let pspan = pat_span(self.env, f.file, p)
+        match pat_kind(self.env, f.file, p) {
+            .wildcardPat => {}
+            .bindPat(_) => {}
+            .literalPat(e) => {
+                var is_nil = false
+                match expr_kind(self.env, f.file, e) {
+                    .nilLit => {
+                        is_nil = true
+                    }
+                    _ => {}
+                }
+                if is_nil {
+                    f.b.get(v)
+                    f.b.br_if(fail)
+                    return
+                }
+                var x = v
+                var t = ty
+                if let inner = self.optional_inner(ty) {
+                    f.b.get(v)
+                    f.b.op(Op.i32Eqz)
+                    f.b.br_if(fail)
+                    x = self.unwrap_into(f, v, inner)
+                    t = inner
+                }
+                self.owned_copy(f, x, t)
+                let et = self.expr(f, e)
+                self.coerce(f, et, t, expr_span(self.env, f.file, e))
+                self.compare(f, BinOp.eq, t, expr_span(self.env, f.file, e))
+                f.b.op(Op.i32Eqz)
+                f.b.br_if(fail)
+            }
+            .rangePat(low, high, inclusive) => {
+                var k = 0
+                for bound in [low, high] {
+                    var op = BinOp.ge
+                    if k == 1 {
+                        if inclusive {
+                            op = BinOp.le
+                        } else {
+                            op = BinOp.lt
+                        }
+                    }
+                    self.owned_copy(f, v, ty)
+                    let t = self.expr(f, bound)
+                    let bs = expr_span(self.env, f.file, bound)
+                    self.coerce(f, t, ty, bs)
+                    self.compare(f, op, ty, bs)
+                    f.b.op(Op.i32Eqz)
+                    f.b.br_if(fail)
+                    k += 1
+                }
+            }
+            .tuplePat(ps) => {
+                guard let all = self.slots(ty) else {
+                    self.not_yet(f, pspan)
+                    return
+                }
+                var i = 0
+                while i < ps.antall && i < all.antall {
+                    let x = self.field_into(f, v, all[i].repr, all[i].offset)
+                    self.test(f, ps[i], x, all[i].ty, fail)
+                    i += 1
+                }
+            }
+            .casePat(_, name, args) => {
+                if let inner = self.optional_inner(ty) {
+                    f.b.get(v)
+                    if name.name == "none" {
+                        f.b.br_if(fail)
+                        return
+                    }
+                    f.b.op(Op.i32Eqz)
+                    f.b.br_if(fail)
+                    if !args.erTom {
+                        let x = self.unwrap_into(f, v, inner)
+                        self.test(f, args[0].pattern, x, inner, fail)
+                    }
+                    return
+                }
+                guard let cases = self.enum_cases(ty) else {
+                    self.not_yet(f, pspan)
+                    return
+                }
+                var index = -1
+                var i = 0
+                while i < cases.antall {
+                    if index < 0 && cases[i].name == name.name {
+                        index = i
+                    }
+                    i += 1
+                }
+                if index < 0 {
+                    self.not_yet(f, pspan)
+                    return
+                }
+                f.b.get(v)
+                if self.repr(ty) == Repr.ptr {
+                    f.b.load(Mem.i32, HEADER)
+                }
+                f.b.i32(index)
+                f.b.op(Op.i32Ne)
+                f.b.br_if(fail)
+                let fields = cases[index].fields
+                for pair in case_args(fields, args) {
+                    let ft = fields[pair.0].ty
+                    let x = self.field_into(f, v, self.repr(ft), case_offset(pair.0))
+                    self.test(f, args[pair.1].pattern, x, ft, fail)
+                }
+            }
+            .isPat(_) => {
+                self.unported(f, "is pattern", pspan)
+            }
+        }
+    }
+
+    // Fills the variables a matched pattern binds (declared before), from
+    // the borrowed value in local `v`.
+    mut fn bind(f: Fx, p: PatId, v: Int, ty: Int) {
+        if let (x, concrete) = self.unbox_for(f, p, v, ty, -1) {
+            self.bind(f, p, x, concrete)
+            return
+        }
+        match pat_kind(self.env, f.file, p) {
+            .bindPat(name) => {
+                if let known = f.lookup(name) {
+                    self.owned_copy(f, v, known.ty)
+                    f.b.set(known.local)
+                }
+            }
+            .tuplePat(ps) => {
+                let all = self.slots(ty) ?? []
+                var i = 0
+                while i < ps.antall && i < all.antall {
+                    let x = self.field_into(f, v, all[i].repr, all[i].offset)
+                    self.bind(f, ps[i], x, all[i].ty)
+                    i += 1
+                }
+            }
+            .casePat(_, name, args) => {
+                if let inner = self.optional_inner(ty) {
+                    if !args.erTom {
+                        let x = self.unwrap_into(f, v, inner)
+                        self.bind(f, args[0].pattern, x, inner)
+                    }
+                    return
+                }
+                let cases = self.enum_cases(ty) ?? []
+                var index = -1
+                var i = 0
+                while i < cases.antall {
+                    if index < 0 && cases[i].name == name.name {
+                        index = i
+                    }
+                    i += 1
+                }
+                if index < 0 {
+                    return
+                }
+                let fields = cases[index].fields
+                for pair in case_args(fields, args) {
+                    let ft = fields[pair.0].ty
+                    let x = self.field_into(f, v, self.repr(ft), case_offset(pair.0))
+                    self.bind(f, args[pair.1].pattern, x, ft)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // `if let p = e` and `guard let`: tests the pattern and binds on
+    // success; goes to `failed` otherwise.
+    mut fn cond_let(f: Fx, p: PatId, e: ExprId, failed: Int) {
+        let st = self.expr(f, e)
+        guard let vt = repr_val(self.repr(st)) else {
+            return
+        }
+        let s = f.b.local(vt)
+        f.b.set(s)
+        let pt = self.type_at(f, pat_span(self.env, f.file, p))
+        let ok = f.b.open()
+        let bad = f.b.open()
+        var v = s
+        var vty = st
+        if let inner = self.optional_inner(st) {
+            var bind_pat = false
+            match pat_kind(self.env, f.file, p) {
+                .bindPat(_) => {
+                    bind_pat = true
+                }
+                _ => {}
+            }
+            if inner == pt || bind_pat {
+                f.b.get(s)
+                f.b.op(Op.i32Eqz)
+                f.b.br_if(bad)
+                v = self.unwrap_into(f, s, inner)
+                vty = inner
+            }
+        }
+        self.test(f, p, v, vty, bad)
+        f.b.br(ok)
+        f.close_block(BlockType.empty)
+        f.b.get(s)
+        self.discard(f, st)
+        f.b.br(failed)
+        f.close_block(BlockType.empty)
+        self.bind(f, p, v, vty)
+        f.b.get(s)
+        self.discard(f, st)
+    }
+
+    // `match subject { arms }`: the first arm whose pattern (and guard)
+    // holds gives the value.
+    mut fn match_expr(f: Fx, subject: ExprId, arms: [Arm], ty: Int) -> Int {
+        let st = self.expr(f, subject)
+        var vt = ValType.i32
+        if let known = repr_val(self.repr(st)) {
+            vt = known
+        }
+        let s = f.b.local(vt)
+        if self.repr(st) == Repr.void {
+            f.b.i32(0)
+        }
+        f.b.set(s)
+        // The subject lives in a scope of its own, released on every exit.
+        f.scopes.leggTil(Scope())
+        if self.repr(st) == Repr.ptr {
+            f.bind("", Var(local: s, ty: st, repr: Repr.ptr))
+        }
+        let repr = self.repr(ty)
+        var want: Int? = nil
+        if repr != Repr.void {
+            want = ty
+        }
+        let end = f.b.open()
+        var all_never = true
+        for arm in arms {
+            let next = f.b.open()
+            f.scopes.leggTil(Scope())
+            if !arm.patterns.erTom {
+                self.declare_binds(f, arm.patterns[0])
+            }
+            var declared: [Var] = []
+            if !f.scopes.erTom {
+                for v in f.scopes[f.scopes.antall - 1].vars {
+                    declared.leggTil(v)
+                }
+            }
+            let matched = f.b.open()
+            for p in arm.patterns {
+                let attempt = f.b.open()
+                self.test(f, p, s, st, attempt)
+                self.bind(f, p, s, st)
+                f.b.br(matched)
+                f.close_block(BlockType.empty)
+            }
+            f.b.br(next)
+            f.close_block(BlockType.empty)
+            if let g = arm.guard_expr {
+                let ok = f.b.open()
+                let _ = self.expr(f, g)
+                f.b.br_if(ok)
+                self.unbind(f, declared)
+                f.b.br(next)
+                f.close_block(BlockType.empty)
+            }
+            let t = self.expr(f, arm.body)
+            if t == TY_NEVER {
+                let _ = f.scopes.fjernSiste()
+            } else {
+                all_never = false
+                if let w = want {
+                    self.coerce(f, t, w, expr_span(self.env, f.file, arm.body))
+                } else {
+                    self.discard(f, t)
+                }
+                self.pop_scope(f)
+                f.b.br(end)
+            }
+            f.close_block(BlockType.empty)
+        }
+        // The checker proved the arms cover every value.
+        f.b.trap()
+        f.close_block(repr_block(repr))
+        self.pop_scope(f)
+        if all_never {
+            f.b.trap()
+            return TY_NEVER
+        }
+        if let w = want {
+            return w
+        }
+        TY_VOID
+    }
+}

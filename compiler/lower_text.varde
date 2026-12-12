@@ -1,0 +1,582 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.4: the text, comparison and equality functions of the lowering,
+// ported from `crates/varde-ir/src/lower.rs`. Each is made once per type.
+
+extend Lowerer {
+    mut fn push_str(f: Fx, s: String) {
+        let a = self.string_literal(s)
+        f.b.i32(a)
+    }
+
+    // `acc = acc + s` for a literal `s`.
+    mut fn append_str(f: Fx, acc: Int, s: String) {
+        self.push_str(f, s)
+        self.concat_into(f, acc)
+    }
+
+    // `acc = acc + text(v)` for the borrowed value in local `v`.
+    mut fn append_text(f: Fx, acc: Int, v: Int, ty: Int, quoted: Bool) {
+        let text = self.text_fn(ty, quoted)
+        if self.repr(ty) != Repr.void {
+            f.b.get(v)
+        }
+        f.b.call(text)
+        self.concat_into(f, acc)
+    }
+
+    // A counting loop `for i in 0..<n`: `n` is an i32 local; `body` sees the
+    // counter local.
+    mut fn count_loop(f: Fx, n: Int, body: (Int) -> Void) {
+        let i = f.b.local(ValType.i32)
+        f.b.i32(0)
+        f.b.set(i)
+        let exit = f.b.open()
+        let again = f.b.open()
+        f.b.get(i)
+        f.b.get(n)
+        f.b.op(Op.i32GeU)
+        f.b.br_if(exit)
+        body(i)
+        f.b.get(i)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.set(i)
+        f.b.br(again)
+        f.close_loop()
+        f.close_block(BlockType.empty)
+    }
+
+    // Pushes the address of element `i` (an i32 local) of the array in
+    // local `a`, minus `ARR_ELEMS`.
+    mut fn elem_at(f: Fx, a: Int, i: Int) {
+        f.b.get(a)
+        f.b.get(i)
+        f.b.i32(8)
+        f.b.op(Op.i32Mul)
+        f.b.op(Op.i32Add)
+    }
+
+    // The element type of an array; a dictionary is an array of
+    // `(key, value)` pairs in insertion order.
+    mut fn arr_elem(ty: Int) -> Int? {
+        match self.env.types.get(ty) {
+            .array(e) => {
+                return e
+            }
+            .dict(k, v) => {
+                return self.env.types.tuple([k, v])
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    // `text(value) -> String` for a borrowed value of `ty` (D26).
+    mut fn text_fn(ty: Int, quoted_in: Bool) -> Int {
+        let quoted = quoted_in && self.prim(ty) == PRIM_STRING
+        let key = ty_flag_key(ty, quoted)
+        if let known = self.text_fns.get(key) {
+            return known
+        }
+        let params = repr_vals(self.repr(ty))
+        let id = self.m.add_func(IrFunc(name: "text", params: params, results: [ValType.i32], locals: [], body: [], export: nil))
+        self.text_fns.insert(key, id)
+        if self.is_protocol(ty) {
+            // Depends on the types boxed; built with the dispatchers.
+            self.proto_text_tys.leggTil(ty)
+            self.proto_text_quoted.leggTil(quoted)
+            self.proto_text_funcs.leggTil(id)
+            return id
+        }
+        let f = scratch(params, [ValType.i32])
+        let acc = f.b.local(ValType.i32)
+        let v = 0
+        match self.env.types.get(ty) {
+            .prim(p) => {
+                if p == PRIM_STRING && quoted {
+                    self.push_str(f, "\"")
+                    f.b.set(acc)
+                    self.owned_copy(f, v, ty)
+                    self.concat_into(f, acc)
+                    self.append_str(f, acc, "\"")
+                } else {
+                    self.owned_copy(f, v, ty)
+                    self.text_of(f, ty, Span(start: 0, end: 0))
+                    f.b.set(acc)
+                }
+            }
+            .optional(inner) => {
+                self.push_str(f, "nil")
+                f.b.set(acc)
+                f.b.get(v)
+                f.b.open()
+                let x = self.unwrap_into(f, v, inner)
+                self.push_str(f, "")
+                f.b.set(acc)
+                self.append_text(f, acc, x, inner, quoted)
+                let then = f.b.close()
+                f.b.emit(Instr.if_(BlockType.empty, then, []))
+            }
+            .array(_) => {
+                self.collection_text(f, acc, v, ty, false)
+            }
+            .dict(_, _) => {
+                self.collection_text(f, acc, v, ty, true)
+            }
+            .tuple(_) => {
+                self.push_str(f, "(")
+                f.b.set(acc)
+                self.append_fields(f, acc, v, ty, false)
+                self.append_str(f, acc, ")")
+            }
+            .named(d, _) => {
+                var kind = -1
+                if let info = self.env.ty_info(d) {
+                    kind = info.kind
+                }
+                let name = self.env.name_of(d)
+                if kind == KIND_STRUCT {
+                    self.push_str(f, name + "(")
+                    f.b.set(acc)
+                    self.append_fields(f, acc, v, ty, true)
+                    self.append_str(f, acc, ")")
+                } else if kind == KIND_ENUM {
+                    let cases = self.enum_cases(ty) ?? []
+                    self.push_str(f, "")
+                    f.b.set(acc)
+                    let simple = self.repr(ty) == Repr.i32
+                    var i = 0
+                    while i < cases.antall {
+                        let c = cases[i]
+                        f.b.get(v)
+                        if !simple {
+                            f.b.load(Mem.i32, HEADER)
+                        }
+                        f.b.i32(i)
+                        f.b.op(Op.i32Eq)
+                        f.b.open()
+                        self.append_str(f, acc, c.name)
+                        if !c.fields.erTom {
+                            self.append_str(f, acc, "(")
+                            var j = 0
+                            while j < c.fields.antall {
+                                if j > 0 {
+                                    self.append_str(f, acc, ", ")
+                                }
+                                if let l = c.fields[j].label {
+                                    self.append_str(f, acc, l + ": ")
+                                }
+                                let ft = c.fields[j].ty
+                                let x = self.field_into(f, v, self.repr(ft), case_offset(j))
+                                self.append_text(f, acc, x, ft, true)
+                                j += 1
+                            }
+                            self.append_str(f, acc, ")")
+                        }
+                        let then = f.b.close()
+                        f.b.emit(Instr.if_(BlockType.empty, then, []))
+                        i += 1
+                    }
+                } else {
+                    // A class (or anything else shared) shows its type: its
+                    // fields may lead back to itself.
+                    self.push_str(f, name)
+                    f.b.set(acc)
+                }
+            }
+            _ => {
+                self.push_str(f, "?")
+                f.b.set(acc)
+            }
+        }
+        f.b.get(acc)
+        self.m.funcs[id] = f.b.finish("text", nil)
+        id
+    }
+
+    // `[a, b]` or `[k: v]` for the array or dictionary in local `v`.
+    mut fn collection_text(f: Fx, acc: Int, v: Int, ty: Int, dict: Bool) {
+        let elem = self.arr_elem(ty) ?? TY_ERROR
+        let n = f.b.local(ValType.i32)
+        f.b.get(v)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        self.push_str(f, "[")
+        f.b.set(acc)
+        let all = self.slots(elem) ?? []
+        self.count_loop(f, n, { i in
+            f.b.get(i)
+            f.b.open()
+            self.append_str(f, acc, ", ")
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+            var xt = ValType.i32
+            if let known = repr_val(self.repr(elem)) {
+                xt = known
+            }
+            let x = f.b.local(xt)
+            self.elem_at(f, v, i)
+            f.b.load(mem_of(self.repr(elem)), ARR_ELEMS)
+            f.b.set(x)
+            if dict {
+                var k = 0
+                while k < all.antall {
+                    if k == 1 {
+                        self.append_str(f, acc, ": ")
+                    }
+                    let y = self.field_into(f, x, all[k].repr, all[k].offset)
+                    self.append_text(f, acc, y, all[k].ty, true)
+                    k += 1
+                }
+            } else {
+                self.append_text(f, acc, x, elem, true)
+            }
+        })
+        if dict {
+            // `[:]` for an empty dictionary.
+            f.b.get(n)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+            self.append_str(f, acc, ":")
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+        }
+        self.append_str(f, acc, "]")
+    }
+
+    // `a, b` or `x: a, y: b` for the fields of the instance in `v`.
+    mut fn append_fields(f: Fx, acc: Int, v: Int, ty: Int, labels: Bool) {
+        let all = self.slots(ty) ?? []
+        var i = 0
+        while i < all.antall {
+            let slot = all[i]
+            if i > 0 {
+                self.append_str(f, acc, ", ")
+            }
+            if labels {
+                self.append_str(f, acc, slot.name + ": ")
+            }
+            var x = 0
+            if slot.is_weak {
+                // A weak field reads like an optional.
+                x = f.b.local(ValType.i32)
+                f.b.get(v)
+                self.load_field(f, slot)
+                f.b.set(x)
+            } else {
+                x = self.field_into(f, v, slot.repr, slot.offset)
+            }
+            self.append_text(f, acc, x, slot.ty, true)
+            if slot.is_weak {
+                f.b.get(x)
+                f.b.call(self.rt.release)
+            }
+            i += 1
+        }
+    }
+
+    // `cmp(a, b) -> -1 | 0 | 1` for borrowed values of `ty`: numbers by
+    // value, text by code point, tuples and structs field by field, nil
+    // first.
+    mut fn cmp_fn(ty: Int) -> Int {
+        let key = "\(ty)"
+        if let known = self.cmp_fns.get(key) {
+            return known
+        }
+        var vt = ValType.i32
+        if let t = repr_val(self.repr(ty)) {
+            vt = t
+        }
+        let id = self.m.add_func(IrFunc(name: "cmp", params: [vt, vt], results: [ValType.i32], locals: [], body: [], export: nil))
+        self.cmp_fns.insert(key, id)
+        let f = scratch([vt, vt], [ValType.i32])
+        let r = self.repr(ty)
+        var kind = -1
+        var is_opt = false
+        var inner = 0
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                if let info = self.env.ty_info(d) {
+                    kind = info.kind
+                }
+            }
+            .optional(i) => {
+                is_opt = true
+                inner = i
+            }
+            _ => {}
+        }
+        if self.prim(ty) == PRIM_UINT64 {
+            self.cmp_scalar(f, Op.i64GtU, Op.i64LtU)
+        } else if r == Repr.i64 {
+            self.cmp_scalar(f, Op.i64GtS, Op.i64LtS)
+        } else if r == Repr.f64 {
+            self.cmp_scalar(f, Op.f64Gt, Op.f64Lt)
+        } else if r == Repr.i32 {
+            self.cmp_scalar(f, Op.i32GtU, Op.i32LtU)
+        } else if self.prim(ty) == PRIM_STRING {
+            f.b.get(0)
+            f.b.get(1)
+            f.b.call(self.rt.str_cmp)
+        } else if is_opt {
+            // nil < anything; two values compare as the values.
+            let x = f.b.local(vt)
+            let y = f.b.local(vt)
+            f.b.get(0)
+            f.b.op(Op.i32Eqz)
+            f.b.get(1)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32Or)
+            f.b.open()
+            f.b.get(0)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32Eqz)
+            f.b.get(1)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32Sub)
+            let then = f.b.close()
+            f.b.open()
+            let a = self.unwrap_into(f, 0, inner)
+            let b = self.unwrap_into(f, 1, inner)
+            let c = self.cmp_fn(inner)
+            f.b.get(a)
+            f.b.get(b)
+            f.b.call(c)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        } else if kind == KIND_ENUM {
+            // The case first (declaration order), then its payload.
+            let cases = self.enum_cases(ty) ?? []
+            let res = f.b.local(ValType.i32)
+            let t0 = f.b.local(ValType.i32)
+            let t1 = f.b.local(ValType.i32)
+            f.b.get(0)
+            f.b.load(Mem.i32, HEADER)
+            f.b.set(t0)
+            f.b.get(1)
+            f.b.load(Mem.i32, HEADER)
+            f.b.set(t1)
+            let done = f.b.open()
+            f.b.get(t0)
+            f.b.get(t1)
+            f.b.op(Op.i32GtU)
+            f.b.get(t0)
+            f.b.get(t1)
+            f.b.op(Op.i32LtU)
+            f.b.op(Op.i32Sub)
+            f.b.tee(res)
+            f.b.br_if(done)
+            var i = 0
+            while i < cases.antall {
+                let fields = cases[i].fields
+                var j = 0
+                while j < fields.antall {
+                    let ft = fields[j].ty
+                    let rp = self.repr(ft)
+                    let a = self.field_into(f, 0, rp, case_offset(j))
+                    let b = self.field_into(f, 1, rp, case_offset(j))
+                    let c = self.cmp_fn(ft)
+                    f.b.get(t0)
+                    f.b.i32(i)
+                    f.b.op(Op.i32Eq)
+                    f.b.open()
+                    f.b.get(a)
+                    f.b.get(b)
+                    f.b.call(c)
+                    f.b.set(res)
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                    f.b.get(res)
+                    f.b.br_if(done)
+                    j += 1
+                }
+                i += 1
+            }
+            f.close_block(BlockType.empty)
+            f.b.get(res)
+        } else {
+            // Field by field; the first difference decides.
+            let all = self.slots(ty) ?? []
+            let res = f.b.local(ValType.i32)
+            let done = f.b.open()
+            for slot in all {
+                let a = self.field_into(f, 0, slot.repr, slot.offset)
+                let b = self.field_into(f, 1, slot.repr, slot.offset)
+                let c = self.cmp_fn(slot.ty)
+                f.b.get(a)
+                f.b.get(b)
+                f.b.call(c)
+                f.b.tee(res)
+                f.b.br_if(done)
+            }
+            f.close_block(BlockType.empty)
+            f.b.get(res)
+        }
+        self.m.funcs[id] = f.b.finish("cmp", nil)
+        id
+    }
+
+    // (a > b) - (a < b) for scalars.
+    mut fn cmp_scalar(f: Fx, gt: Op, lt: Op) {
+        f.b.get(0)
+        f.b.get(1)
+        f.b.op(gt)
+        f.b.get(0)
+        f.b.get(1)
+        f.b.op(lt)
+        f.b.op(Op.i32Sub)
+    }
+
+    // `eq(a, b) -> Bool` for borrowed values of `ty`: every field equal, the
+    // same case with equal payloads, scalars by value. A class is equal only
+    // to itself (D28).
+    mut fn eq_fn(ty: Int) -> Int {
+        let key = "\(ty)"
+        if let known = self.eq_fns.get(key) {
+            return known
+        }
+        var vt = ValType.i32
+        if let t = repr_val(self.repr(ty)) {
+            vt = t
+        }
+        let id = self.m.add_func(IrFunc(name: "eq", params: [vt, vt], results: [ValType.i32], locals: [], body: [], export: nil))
+        self.eq_fns.insert(key, id)
+        let f = scratch([vt, vt], [ValType.i32])
+        let r = self.repr(ty)
+        var kind = -1
+        var is_opt = false
+        var inner = 0
+        var comparable = false
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                comparable = true
+                if let info = self.env.ty_info(d) {
+                    kind = info.kind
+                }
+            }
+            .tuple(_) => {
+                comparable = true
+            }
+            .optional(i) => {
+                is_opt = true
+                inner = i
+            }
+            _ => {}
+        }
+        if r == Repr.i64 {
+            self.eq_both(f, Op.i64Eq)
+        } else if r == Repr.f64 {
+            self.eq_both(f, Op.f64Eq)
+        } else if r == Repr.i32 {
+            self.eq_both(f, Op.i32Eq)
+        } else if self.prim(ty) == PRIM_STRING {
+            f.b.get(0)
+            f.b.get(1)
+            f.b.call(self.rt.str_eq)
+        } else if is_opt {
+            // Both nil, or both values that are equal.
+            let eq = self.eq_fn(inner)
+            let done = f.b.open()
+            f.b.get(0)
+            f.b.op(Op.i32Eqz)
+            f.b.get(1)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32And)
+            f.b.if_({
+                f.b.i32(1)
+                f.b.emit(Instr.return_)
+            })
+            f.b.get(0)
+            f.b.op(Op.i32Eqz)
+            f.b.get(1)
+            f.b.op(Op.i32Eqz)
+            f.b.op(Op.i32Or)
+            f.b.br_if(done)
+            let a = self.unwrap_into(f, 0, inner)
+            let b = self.unwrap_into(f, 1, inner)
+            f.b.get(a)
+            f.b.get(b)
+            f.b.call(eq)
+            f.b.emit(Instr.return_)
+            f.close_block(BlockType.empty)
+            f.b.i32(0)
+        } else if kind == KIND_CLASS {
+            self.eq_both(f, Op.i32Eq)
+        } else if kind == KIND_ENUM {
+            let cases = self.enum_cases(ty) ?? []
+            // A different case is a different value.
+            f.b.get(0)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(1)
+            f.b.load(Mem.i32, HEADER)
+            f.b.op(Op.i32Ne)
+            f.b.if_({
+                f.b.i32(0)
+                f.b.emit(Instr.return_)
+            })
+            var i = 0
+            while i < cases.antall {
+                let fields = cases[i].fields
+                if !fields.erTom {
+                    f.b.get(0)
+                    f.b.load(Mem.i32, HEADER)
+                    f.b.i32(i)
+                    f.b.op(Op.i32Eq)
+                    f.b.open()
+                    var j = 0
+                    while j < fields.antall {
+                        let ft = fields[j].ty
+                        let rr = self.repr(ft)
+                        let a = self.field_into(f, 0, rr, case_offset(j))
+                        let b = self.field_into(f, 1, rr, case_offset(j))
+                        let eq = self.eq_fn(ft)
+                        f.b.get(a)
+                        f.b.get(b)
+                        f.b.call(eq)
+                        f.b.op(Op.i32Eqz)
+                        f.b.if_({
+                            f.b.i32(0)
+                            f.b.emit(Instr.return_)
+                        })
+                        j += 1
+                    }
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                }
+                i += 1
+            }
+            f.b.i32(1)
+        } else if comparable {
+            let all = self.slots(ty) ?? []
+            for slot in all {
+                let a = self.field_into(f, 0, slot.repr, slot.offset)
+                let b = self.field_into(f, 1, slot.repr, slot.offset)
+                let eq = self.eq_fn(slot.ty)
+                f.b.get(a)
+                f.b.get(b)
+                f.b.call(eq)
+                f.b.op(Op.i32Eqz)
+                f.b.if_({
+                    f.b.i32(0)
+                    f.b.emit(Instr.return_)
+                })
+            }
+            f.b.i32(1)
+        } else {
+            // Not comparable by value (the checker keeps most out).
+            if self.failed == nil {
+                self.failed = LowerError(span: Span(start: 0, end: 0), message: NOT_YET)
+            }
+            f.b.i32(0)
+        }
+        self.m.funcs[id] = f.b.finish("eq", nil)
+        id
+    }
+
+    mut fn eq_both(f: Fx, op: Op) {
+        f.b.get(0)
+        f.b.get(1)
+        f.b.op(op)
+    }
+}

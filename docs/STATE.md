@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0, V10.5.1, V10.5.2 og V10.5.3 er levert; beslutningene D122–D129 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
+- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0, V10.5.1, V10.5.2, V10.5.3 og V10.5.4 er levert; beslutningene D122–D129 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -57,11 +57,15 @@ STATUS: CONTINUE
     - 24 små programmer, 14 av de 49 programmene i `tests/run` og minst 140 genererte programmer gir lik IR-dump som Rust (`crates/varde-cli/tests/lower_varde.rs`).
     - 17 av 20 bevisst plantede feil blir fanget; de tre andre endrer kode som ikke nås før 5.5 (se milepælsplanen).
     - Det som ikke er porten ennå gir meldingen «not ported yet» (D129), og testen teller slike kilder som hoppet over.
+  - **V10.5.4 (lavering 2: data) er levert.** Structs, klasser (med `weak`), enums, `Optional`, tupler, `match` med områder, vakter og tupler, felt og kopiering ved skriving, tekst/likhet/rekkefølge for sammensatte typer og kall av muterende metoder finnes nå i Varde (`compiler/lower_data.varde`, `lower_place.varde`, `lower_text.varde`).
+    - 17 håndskrevne dataprogrammer gir lik IR-dump som Rust (`varde_lowering_matches_rust_data`), og 20 av de 49 programmene i `tests/run` er sammenlignet (minimum hevet fra 14).
+    - 14 av 15 bevisst plantede feil ble fanget; tre slapp først gjennom og to nye programmer fanger dem. Den siste er en ekvivalent endring.
+    - Ny test `lowerer_methods_are_defined_once`: stage0 lar en duplisert metode i en annen fil vinne i det stille.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.5.4, lavering 2: data (planens §7, 5.4).
-    - Port structs, klasser (med `weak`), enums, `Optional`, tupler, `match` med områder og mønstre, felt og kopiering ved skriving (CoW) fra `lower.rs` til Varde, og erstatt de tilsvarende stubbene i `compiler/lower_stubs.varde`.
-    - Akseptanse: `varde_lowering_matches_rust_data` (IR-dump uten optimalisering lik Rust), og minimumet for `tests/run` i `lower_varde.rs` stiger.
+  - **Neste konkrete oppgave:** V10.5.5, lavering 3: resten av kjernen (planens §7, 5.5).
+    - Port lister og ordbøker (literaler, indeksering, `for` over lister, tilordning til element og ordbok, innebygde metoder som `antall`), closures og kall av verdier, protokoller og dispatch, `throws`/`do`/`catch`/`try`, `defer` i alle former, generics (monomorfisering), `comptime`-verdier, `as?`/`is`, konverteringer og E0294-stedene fra `lower.rs`; fjern alle `unported` som ikke hører til V10.6.
+    - Akseptanse: `varde_lowering_matches_rust_on_run` (alle 49 `tests/run`, IR-dump uten optimalisering lik Rust). De to plantede feilene fra 5.3 som ikke ble fanget (`continue`-dybde, `try`-midlertidige i tekst) skal fanges her.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

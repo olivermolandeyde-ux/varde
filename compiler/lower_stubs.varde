@@ -38,44 +38,10 @@ extend Lowerer {
         ty
     }
 
-    mut fn bind_cell(f: Fx, name: String, ty: Int) {
-        self.unported(f, "captured var", Span(start: 0, end: 0))
-    }
-
+    // The type of a thrown error (a protocol box of `Error`): V10.5.5.
     mut fn error_type() -> Int {
+        self.unported(nil_fx(), "throw", Span(start: 0, end: 0))
         TY_ERROR
-    }
-
-    mut fn propagate(f: Fx) {
-        self.unported(f, "throw", Span(start: 0, end: 0))
-    }
-
-    mut fn cond_let(f: Fx, p: PatId, e: ExprId, failed: Int) {
-        self.unported(f, "let condition", pat_span(self.env, f.file, p))
-    }
-
-    mut fn bind(f: Fx, p: PatId, v: Int, ty: Int) {
-        self.unported(f, "pattern", pat_span(self.env, f.file, p))
-    }
-
-    // Fields: V10.5.4. Until then, a type with fields is not lowered.
-    mut fn slot(ty: Int, name: String) -> Slot? {
-        match self.env.types.get(ty) {
-            .named(_, _) => {
-                self.unported(nil_fx(), "field", Span(start: 0, end: 0))
-            }
-            _ => {}
-        }
-        nil
-    }
-
-    mut fn load_field(f: Fx, slot: Slot) {
-        self.unported(f, "field", Span(start: 0, end: 0))
-    }
-
-    mut fn member_const(owner: Int, name: String) -> ExprRef? {
-        self.unported(nil_fx(), "constant of a type", Span(start: 0, end: 0))
-        nil
     }
 
     mut fn type_value(f: Fx, name: String) -> Int? {
@@ -103,29 +69,19 @@ extend Lowerer {
         ty
     }
 
-    mut fn match_expr(f: Fx, subject: ExprId, arms: [Arm], ty: Int) -> Int {
-        self.unported(f, "match", expr_span(self.env, f.file, subject))
-        self.zero(f, ty)
-        ty
-    }
-
     mut fn closure(f: Fx, c: Closure, ty: Int) {
         self.unported(f, "closure", block_span(self.env, f.file, c.body))
         self.zero(f, ty)
     }
 
-    mut fn case_value(f: Fx, ty: Int, name: String, args: [Int], span: Span) -> Int {
-        self.unported(f, "enum case", span)
-        self.zero(f, ty)
-        ty
+    // Whether the protocol value in local `v` holds a `target`: V10.5.5.
+    mut fn proto_is(f: Fx, v: Int, target: Int) {
+        self.unported(f, "protocol test", Span(start: 0, end: 0))
+        f.b.i32(0)
     }
 
     mut fn box_proto(f: Fx, from: Int) {
         self.unported(f, "protocol box", Span(start: 0, end: 0))
-    }
-
-    mut fn text_fn(t: Int, quoted: Bool) -> Int {
-        self.rt.str_eq
     }
 
 }

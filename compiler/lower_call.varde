@@ -548,10 +548,29 @@ extend Lowerer {
             f.b.i32(0)
             f.b.op(self.pick_op(op, [Op.i32Eq, Op.i32Ne, Op.i32LtS, Op.i32LeS, Op.i32GtS, Op.i32GeS]))
         } else if self.is_named_or_tuple(t) {
-            self.unported(f, "compare of data", span)
-            f.b.drop_value()
-            f.b.drop_value()
-            f.b.i32(0)
+            // Structs, tuples and enums with data (D28).
+            let x = f.b.local(ValType.i32)
+            let y = f.b.local(ValType.i32)
+            f.b.set(y)
+            f.b.set(x)
+            f.b.get(x)
+            f.b.get(y)
+            if op == BinOp.eq || op == BinOp.ne {
+                let eq = self.eq_fn(t)
+                f.b.call(eq)
+                if op == BinOp.ne {
+                    f.b.op(Op.i32Eqz)
+                }
+            } else {
+                let cmp = self.cmp_fn(t)
+                f.b.call(cmp)
+                f.b.i32(0)
+                f.b.op(self.pick_op(op, [Op.i32Eq, Op.i32Ne, Op.i32LtS, Op.i32LeS, Op.i32GtS, Op.i32GeS]))
+            }
+            for l in [x, y] {
+                f.b.get(l)
+                f.b.call(self.rt.release)
+            }
         } else {
             self.not_yet(f, span)
             f.b.drop_value()
@@ -830,16 +849,27 @@ extend Lowerer {
             }
             .caseRes(t, index) => {
                 if trailing == nil {
-                    self.unported(f, "enum case call", span)
-                    self.zero(f, ty)
-                    return ty
+                    let ct = self.concrete(t, f.subst)
+                    var name = ""
+                    if self.optional_inner(ct) != nil {
+                        // `Optional` declares `some` first, then `none`.
+                        if index == 0 {
+                            name = "some"
+                        } else {
+                            name = "none"
+                        }
+                    } else if let cs = self.enum_cases(ct) {
+                        if index < cs.antall {
+                            name = cs[index].name
+                        }
+                    }
+                    return self.case_value(f, ct, name, args, span)
                 }
             }
             .constructRes(t) => {
                 if trailing == nil {
-                    self.unported(f, "construction", span)
-                    self.zero(f, ty)
-                    return ty
+                    let ct = self.concrete(t, f.subst)
+                    return self.construct(f, ct, args, span)
                 }
             }
             .convertRes(to_raw) => {
@@ -926,123 +956,6 @@ extend Lowerer {
         nil
     }
 
-    // A call of a function or method (also a property read, with no
-    // arguments). `receiver` is the expression before the dot; a method
-    // called without one works on `self`.
-    mut fn fn_call(f: Fx, span: Span, receiver_in: ExprId?, id: Int, subst_in: Subst, args: [Arg], ty: Int) -> Int {
-        let trailing = f.trailing
-        f.trailing = nil
-        let info = self.env.fn_info(id)!
-        // A message to a service in another module goes through a gate.
-        if info.message && f.owner != info.owner {
-            self.unported(f, "message call", span)
-            self.zero(f, ty)
-            return ty
-        }
-        var types: [Int] = []
-        for t in subst_in.types {
-            types.leggTil(self.concrete(t, f.subst))
-        }
-        let subst = Subst(params: subst_in.params, types: types)
-        // A protocol method on a known type or a protocol value: V10.5.5.
-        if let o = info.owner {
-            if self.kind_of(o) == KIND_PROTOCOL && !info.is_static {
-                self.unported(f, "protocol method", span)
-                self.zero(f, ty)
-                return ty
-            }
-        }
-        let ret = self.concrete(info.ret, subst)
-        let self_ty = self.self_ty(info, subst)
-        // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
-        var receiver = receiver_in
-        if self_ty == nil {
-            receiver = nil
-        }
-        if let st = self_ty {
-            if info.mutating {
-                self.unported(f, "mutating method", span)
-                self.zero(f, ty)
-                return ty
-            }
-            if let r = receiver {
-                if f.receiver != nil {
-                    // Already evaluated and unwrapped by `chained_call`.
-                    let (v, _) = f.receiver!
-                    f.receiver = nil
-                    f.b.get(v)
-                } else {
-                    let t = self.expr(f, r)
-                    self.coerce(f, t, st, expr_span(self.env, f.file, r))
-                }
-            } else if let v = f.self_var {
-                self.read_var(f, v)
-            } else {
-                self.not_yet(f, span)
-            }
-        }
-        // Builtins take `self` owned; Varde methods borrow it. While an
-        // argument may throw, the receiver waits in a local the error path
-        // releases (`lead`).
-        var args_throw = false
-        for a in args {
-            if has_try(self.env, f.file, a.value) {
-                args_throw = true
-            }
-        }
-        var ptr_self = false
-        if let st = self_ty {
-            ptr_self = self.repr(st) == Repr.ptr && !info.mutating
-        }
-        var lead = -1
-        var borrowed = -1
-        if self_ty != nil && !info.builtin && ptr_self {
-            let s = f.b.local(ValType.i32)
-            if args_throw {
-                f.b.set(s)
-                f.temps.leggTil(s)
-                lead = s
-            } else {
-                f.b.tee(s)
-            }
-            borrowed = s
-        } else if self_ty != nil && ptr_self && args_throw {
-            // A library method takes `self` owned: held, then handed on.
-            let s = f.b.local(ValType.i32)
-            f.b.set(s)
-            f.temps.leggTil(s)
-            lead = s
-        }
-        f.trailing = trailing
-        let _ = self.arguments(f, info.params, info.file, subst, args, lead)
-        if info.builtin {
-            var owner = ""
-            if let o = info.owner {
-                owner = self.env.name_of(o)
-            }
-            self.builtin(f, owner, info.name, self_ty, ret, info.params, subst, span)
-        } else {
-            let fid = self.instance(id, subst)
-            f.b.call(fid)
-        }
-        if borrowed >= 0 {
-            f.b.get(borrowed)
-            f.b.call(self.rt.release)
-        }
-        // An async function only makes its task here; its error comes out of
-        // the `await`.
-        if self.is_async_fn(info) || (info.builtin && info.is_async) {
-            self.unported(f, "async call", span)
-            return ret
-        }
-        if info.throwing {
-            self.check_error(f)
-        }
-        if ret == TY_NEVER {
-            f.b.trap()
-        }
-        ret
-    }
 }
 
 extend Lowerer {
@@ -1065,24 +978,4 @@ extend Lowerer {
         t
     }
 
-    // A property read or a name after a dot: a call without arguments, an
-    // enum case, a constant or a field. Cases, constants and fields come
-    // with V10.5.4.
-    mut fn member(f: Fx, base: ExprId, name: Ident, ty: Int) -> Int {
-        if let slot = self.env.resolved_index.get(f.file, name.span.start, name.span.end) {
-            match self.env.resolved[slot] {
-                .fnRes(id, params, types) => {
-                    let subst = Subst(params: params, types: types)
-                    if self.optional_inner(self.raw_type(f, expr_span(self.env, f.file, base))) != nil {
-                        return self.chained_call(f, name.span, base, id, subst, [], ty)
-                    }
-                    return self.fn_call(f, name.span, base, id, subst, [], ty)
-                }
-                _ => {}
-            }
-        }
-        self.unported(f, "member", name.span)
-        self.zero(f, ty)
-        ty
-    }
 }

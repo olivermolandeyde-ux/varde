@@ -295,6 +295,99 @@ fn varde_lowering_matches_rust_core() {
     );
 }
 
+const DATA: [(&str, &str); 17] = [
+    (
+        "struct_basic",
+        "struct Punkt {\n    var x: Int\n    var y: Int = 5\n}\n\nfn main() {\n    var p = Punkt(x: 1)\n    p.x = 7\n    p.y += 3\n    let q = p\n    p.x = 9\n    print(\"\\(p.x) \\(p.y) \\(q.x) \\(q.y)\")\n}\n",
+    ),
+    (
+        "struct_nested",
+        "struct Indre {\n    var n: Int\n}\n\nstruct Ytre {\n    var a: Indre\n    var navn: String\n}\n\nfn main() {\n    var o = Ytre(a: Indre(n: 1), navn: \"x\")\n    let kopi = o\n    o.a.n = 5\n    o.navn += \"y\"\n    print(\"\\(o.a.n) \\(o.navn) \\(kopi.a.n) \\(kopi.navn)\")\n}\n",
+    ),
+    (
+        "class_basic",
+        "class Teller {\n    var n: Int = 0\n    var navn: String\n\n    fn øk() {\n        self.n += 1\n    }\n}\n\nfn main() {\n    let t = Teller(navn: \"a\")\n    let u = t\n    t.øk()\n    u.øk()\n    t.n += 10\n    print(\"\\(t.n) \\(u.n) \\(t.navn)\")\n}\n",
+    ),
+    (
+        "enum_plain",
+        "enum Farge {\n    rød\n    grønn\n    blå\n}\n\nfn navn(f: Farge) -> String {\n    match f {\n        .rød => \"r\"\n        .grønn => \"g\"\n        .blå => \"b\"\n    }\n}\n\nfn main() {\n    let f = Farge.grønn\n    print(\"\\(navn(f)) \\(navn(.blå)) \\(f == .grønn) \\(f)\")\n}\n",
+    ),
+    (
+        "enum_data",
+        "enum Form: Equatable {\n    sirkel(radius: Float)\n    rekt(Float, Float)\n    punkt\n}\n\nfn areal(f: Form) -> Float {\n    match f {\n        .sirkel(radius: r) => 3.0 * r * r\n        .rekt(a, b) => a * b\n        .punkt => 0.0\n    }\n}\n\nfn main() {\n    let a = Form.sirkel(radius: 2.0)\n    let b = Form.rekt(2.0, 4.5)\n    print(\"\\(areal(a)) \\(areal(b)) \\(areal(.punkt))\")\n    print(\"\\(a) \\(b) \\(a == b)\")\n}\n",
+    ),
+    (
+        "enum_string_payload",
+        "enum Svar {\n    ok(String)\n    feil(Int, String)\n}\n\nfn vis(s: Svar) -> String {\n    match s {\n        .ok(t) => \"ok \\(t)\"\n        .feil(k, t) => \"feil \\(k) \\(t)\"\n    }\n}\n\nfn main() {\n    print(vis(.ok(\"hei\")))\n    print(vis(.feil(3, \"nei\")))\n}\n",
+    ),
+    (
+        "optional_basic",
+        "fn finn(n: Int) -> Int? {\n    if n > 0 { return n * 2 }\n    nil\n}\n\nfn main() {\n    let a = finn(3)\n    let b = finn(-1)\n    if let x = a {\n        print(\"a=\\(x)\")\n    }\n    if let y = b {\n        print(\"b=\\(y)\")\n    } else {\n        print(\"b nil\")\n    }\n    print(\"\\(a ?? 0) \\(b ?? -1)\")\n    guard let z = a else { return }\n    print(\"z=\\(z)\")\n}\n",
+    ),
+    (
+        "optional_struct",
+        "struct P {\n    var x: Int\n}\n\nfn main() {\n    let a: P? = P(x: 4)\n    let b: P? = nil\n    print(\"\\(a?.x ?? 0) \\(b?.x ?? 0)\")\n    match a {\n        .some(p) => print(\"p \\(p.x)\")\n        .none => print(\"ingen\")\n    }\n}\n",
+    ),
+    (
+        "tuple_basic",
+        "fn del(a: Int, b: Int) -> (Int, Int) {\n    (a / b, a % b)\n}\n\nfn main() {\n    let (q, r) = del(17, 5)\n    let t = del(9, 2)\n    print(\"\\(q) \\(r) \\(t.0) \\(t.1)\")\n    print(\"\\(t)\")\n}\n",
+    ),
+    (
+        "match_ranges",
+        "fn klasse(n: Int) -> String {\n    match n {\n        0 => \"null\"\n        1...9 => \"ensifret\"\n        10..<100 => \"tosifret\"\n        _ => \"stor\"\n    }\n}\n\nfn gard(n: Int) -> String {\n    match n {\n        x if x < 0 => \"neg\"\n        x if x % 2 == 0 => \"partall \\(x)\"\n        _ => \"oddetall\"\n    }\n}\n\nfn main() {\n    print(\"\\(klasse(0)) \\(klasse(5)) \\(klasse(50)) \\(klasse(500))\")\n    print(\"\\(gard(-4)) \\(gard(6)) \\(gard(7))\")\n}\n",
+    ),
+    (
+        "match_tuple",
+        "fn m(a: Int, b: Bool) -> String {\n    match (a, b) {\n        (0, true) => \"a\"\n        (0, false) => \"b\"\n        (n, true) => \"c\\(n)\"\n        _ => \"d\"\n    }\n}\n\nfn main() {\n    print(\"\\(m(0, true)) \\(m(0, false)) \\(m(3, true)) \\(m(3, false))\")\n}\n",
+    ),
+    (
+        "struct_eq_cmp",
+        "struct V: Comparable {\n    var a: Int\n    var b: String\n}\n\nfn main() {\n    let x = V(a: 1, b: \"x\")\n    let y = V(a: 1, b: \"x\")\n    let z = V(a: 2, b: \"a\")\n    print(\"\\(x == y) \\(x != z) \\(x < z) \\(z >= x)\")\n    print(\"\\(x)\")\n}\n",
+    ),
+    (
+        "const_member",
+        "struct Boks {\n    const KANTER = 4\n    var h: Int\n}\n\nfn main() {\n    print(\"\\(Boks.KANTER)\")\n}\n",
+    ),
+    (
+        "mutating_method",
+        "struct Sum {\n    var total: Int = 0\n\n    mut fn legg(n: Int) {\n        self.total += n\n    }\n\n    fn dobbel() -> Int {\n        self.total * 2\n    }\n}\n\nfn main() {\n    var s = Sum()\n    s.legg(3)\n    s.legg(4)\n    let t = s\n    s.legg(1)\n    print(\"\\(s.total) \\(t.total) \\(t.dobbel())\")\n}\n",
+    ),
+    (
+        "weak_ref",
+        "class Node {\n    var navn: String\n    weak var forelder: Node?\n}\n\nfn main() {\n    let a = Node(navn: \"a\")\n    let b = Node(navn: \"b\", forelder: a)\n    print(\"\\(b.forelder?.navn ?? \"ingen\") \\(a.forelder == nil)\")\n}\n",
+    ),
+    (
+        "match_guard_strings",
+        "enum Svar {\n    ok(String)\n    feil(Int, String)\n}\n\nfn vis(s: Svar) -> String {\n    match s {\n        .ok(t) if t.antall > 3 => \"lang \\(t)\"\n        .ok(t) => \"kort \\(t)\"\n        .feil(k, t) if k > 5 => \"stor \\(t)\"\n        .feil(_, t) => \"feil \\(t)\"\n    }\n}\n\nfn main() {\n    print(vis(.ok(\"hei\")))\n    print(vis(.ok(\"heisann\")))\n    print(vis(.feil(9, \"a\")))\n    print(vis(.feil(1, \"b\")))\n}\n",
+    ),
+    (
+        "optional_cases",
+        "fn f(n: Int?) -> Int {\n    match n {\n        .some(x) => x\n        .none => -1\n    }\n}\n\nfn main() {\n    let a: Int? = .none\n    let b: Int? = .some(4)\n    let c: String? = .some(\"s\")\n    print(\"\\(f(a)) \\(f(b)) \\(c ?? \"x\")\")\n}\n",
+    ),
+];
+
+/// Plan V10.5.4: programs with structs, classes, enums, optionals, tuples
+/// and patterns give the same IR dump as Rust. A program the checker
+/// rejects is a mistake in the test itself.
+#[test]
+fn varde_lowering_matches_rust_data() {
+    let cases: Vec<(String, String)> = DATA
+        .iter()
+        .map(|(n, s)| (format!("data/{n}"), s.to_string()))
+        .collect();
+    for (name, src) in &cases {
+        if let Err(e) = checks(src) {
+            panic!("{name} must pass the checker: {e}");
+        }
+    }
+    let total = cases.len();
+    let (compared, skipped) = run_in_parts("lowdata", cases);
+    assert_eq!(
+        compared, total,
+        "every data program must be lowered by the Varde lowering, skipped: {skipped:#?}"
+    );
+}
+
 /// The programs of `tests/run` (and the stage0 ones), as cases.
 fn run_corpus() -> Vec<(String, String)> {
     corpus::base()
@@ -325,7 +418,7 @@ fn varde_lowering_matches_rust_sample_of_run() {
 
 /// How many of the 49 programs of `tests/run` the lowering must handle at
 /// the end of V10.5.3.
-const MIN_RUN_COMPARED: usize = 14;
+const MIN_RUN_COMPARED: usize = 20;
 
 /// How many generated programs a run makes, and how many of them the
 /// checker and the lowering must accept.
@@ -358,4 +451,49 @@ fn varde_lowering_matches_rust_generated() {
         compared >= MIN_GENERATED_COMPARED,
         "only {compared} generated programs were compared"
     );
+}
+
+/// Stage0 accepts two methods with the same name in `extend Lowerer`
+/// blocks of different files, and the later one silently wins (found in
+/// V10.5.4, when a stub hid a ported function). Every method of
+/// `Lowerer` must therefore be defined once.
+#[test]
+fn lowerer_methods_are_defined_once() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compiler");
+    let mut files: Vec<_> = std::fs::read_dir(&dir)
+        .expect("compiler/")
+        .map(|e| e.expect("entry").path())
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("lower") && n.ends_with(".varde"))
+        })
+        .collect();
+    files.sort();
+    let mut seen: std::collections::BTreeMap<String, String> = std::collections::BTreeMap::new();
+    let mut duplicates = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(&path).expect("readable");
+        let mut inside = false;
+        for (i, line) in text.lines().enumerate() {
+            if line.starts_with("extend Lowerer {") {
+                inside = true;
+            } else if line == "}" {
+                inside = false;
+            } else if inside {
+                let rest = line
+                    .strip_prefix("    mut fn ")
+                    .or_else(|| line.strip_prefix("    fn "));
+                if let Some(rest) = rest
+                    && let Some(name) = rest.split('(').next()
+                {
+                    let here = format!("{}:{}", path.file_name().unwrap().to_string_lossy(), i + 1);
+                    if let Some(first) = seen.insert(name.to_string(), here.clone()) {
+                        duplicates.push(format!("{name}: {first} and {here}"));
+                    }
+                }
+            }
+        }
+    }
+    assert!(duplicates.is_empty(), "{}", duplicates.join("\n"));
 }
