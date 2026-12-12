@@ -1,0 +1,1036 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.5: arrays and dictionaries of the lowering (literals, indexing,
+// element assignment, the built-in methods), ported from
+// `crates/varde-ir/src/lower.rs`. A dictionary is an array of pairs.
+
+extend Lowerer {
+    // The drop index for arrays of `elem`.
+    mut fn arr_drop(elem: Int) -> Int {
+        if self.repr(elem) == Repr.ptr {
+            return self.m.table_index(self.rt.arr_ptr_drop)
+        }
+        -1
+    }
+
+    // An array literal; for a dictionary literal each item is a key and a
+    // value, stored as a pair.
+    mut fn array_of(f: Fx, elem: Int, keys: [ExprId?], values: [ExprId]) {
+        let drop = self.arr_drop(elem)
+        let a = f.b.local(ValType.i32)
+        f.b.i32(values.antall)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.set(a)
+        let repr = self.repr(elem)
+        let all = self.slots(elem) ?? []
+        // An element may throw: the array so far is released on that path,
+        // so its length must always cover what is stored.
+        var may_fail = false
+        var q = 0
+        while q < values.antall {
+            if has_try(self.env, f.file, values[q]) {
+                may_fail = true
+            }
+            if let k = keys[q] {
+                if has_try(self.env, f.file, k) {
+                    may_fail = true
+                }
+            }
+            q += 1
+        }
+        let mark = f.temps.antall
+        if may_fail {
+            f.temps.leggTil(a)
+        }
+        var i = 0
+        while i < values.antall {
+            let value = values[i]
+            f.b.get(a)
+            if let k = keys[i] {
+                var locals: [Int] = []
+                let inner_mark = f.temps.antall
+                var j = 0
+                for x in [k, value] {
+                    if j < all.antall {
+                        let t = self.expr(f, x)
+                        self.coerce(f, t, all[j].ty, expr_span(self.env, f.file, x))
+                        locals.leggTil(self.stash(f, all[j].repr, may_fail))
+                    }
+                    j += 1
+                }
+                self.alloc_instance(f, elem, all, locals)
+                f.temps = truncate_ints(f.temps, inner_mark)
+            } else {
+                let t = self.expr(f, value)
+                self.coerce(f, t, elem, expr_span(self.env, f.file, value))
+            }
+            if repr == Repr.void {
+                f.b.drop_value()
+            } else {
+                f.b.store(mem_of(repr), ARR_ELEMS + 8 * i)
+            }
+            if may_fail {
+                f.b.get(a)
+                f.b.i32(i + 1)
+                f.b.store(Mem.i32, ARR_LEN)
+            }
+            i += 1
+        }
+        f.temps = truncate_ints(f.temps, mark)
+        f.b.get(a)
+        f.b.i32(values.antall)
+        f.b.store(Mem.i32, ARR_LEN)
+        f.b.get(a)
+    }
+
+    // `a[i]` on an array (traps outside it) or `d[k]` on a dictionary
+    // (nil if the key is missing).
+    mut fn index(f: Fx, base: ExprId, index: ExprId, ty: Int) -> Int {
+        let bspan = expr_span(self.env, f.file, base)
+        let ispan = expr_span(self.env, f.file, index)
+        let bt = self.type_at(f, bspan)
+        match self.env.types.get(bt) {
+            .array(elem) => {
+                let _ = self.expr(f, base)
+                let a = f.b.local(ValType.i32)
+                f.b.set(a)
+                // The index may throw: the array is released on that path.
+                let mark = f.temps.antall
+                if has_try(self.env, f.file, index) {
+                    f.temps.leggTil(a)
+                }
+                let _ = self.expr(f, index)
+                f.temps = truncate_ints(f.temps, mark)
+                let addr = self.elem_addr(f, a)
+                var vt = ValType.i32
+                if let known = repr_val(self.repr(elem)) {
+                    vt = known
+                }
+                let x = f.b.local(vt)
+                f.b.get(addr)
+                f.b.load(mem_of(self.repr(elem)), ARR_ELEMS)
+                f.b.set(x)
+                self.owned_copy(f, x, elem)
+                f.b.get(a)
+                f.b.call(self.rt.release)
+                return elem
+            }
+            .dict(key, value) => {
+                let _ = self.expr(f, base)
+                let d = f.b.local(ValType.i32)
+                f.b.set(d)
+                let mark = f.temps.antall
+                if has_try(self.env, f.file, index) {
+                    f.temps.leggTil(d)
+                }
+                let t = self.expr(f, index)
+                f.temps = truncate_ints(f.temps, mark)
+                self.coerce(f, t, key, ispan)
+                var kt = ValType.i32
+                if let known = repr_val(self.repr(key)) {
+                    kt = known
+                }
+                let k = f.b.local(kt)
+                f.b.set(k)
+                let found = self.dict_find(f, d, k, key)
+                let pair = self.arr_elem(bt) ?? TY_ERROR
+                let all = self.slots(pair) ?? []
+                f.b.get(found)
+                f.b.i32(0)
+                f.b.op(Op.i32GeS)
+                f.b.open()
+                let p = f.b.local(ValType.i32)
+                self.elem_at(f, d, found)
+                f.b.load(Mem.i32, ARR_ELEMS)
+                f.b.set(p)
+                if all.antall > 1 {
+                    let x = self.field_into(f, p, all[1].repr, all[1].offset)
+                    self.owned_copy(f, x, value)
+                }
+                self.coerce(f, value, ty, ispan)
+                let then = f.b.close()
+                f.b.open()
+                self.zero(f, ty)
+                let els = f.b.close()
+                f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
+                for pr in [(k, key), (d, bt)] {
+                    if self.repr(pr.1) == Repr.ptr {
+                        f.b.get(pr.0)
+                        f.b.call(self.rt.release)
+                    }
+                }
+                return ty
+            }
+            _ => {}
+        }
+        self.not_yet(f, ispan)
+        self.zero(f, ty)
+        ty
+    }
+
+    // The position (i32 local) of key `k` (borrowed, local) in the
+    // dictionary in local `d`, or -1.
+    mut fn dict_find(f: Fx, d: Int, k: Int, key: Int) -> Int {
+        // Linear search; a hash table when dictionaries grow.
+        let cmp = self.cmp_fn(key)
+        let krepr = self.repr(key)
+        let found = f.b.local(ValType.i32)
+        f.b.i32(-1)
+        f.b.set(found)
+        let n = f.b.local(ValType.i32)
+        f.b.get(d)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        let done = f.b.open()
+        self.count_loop(f, n, { i in
+            self.elem_at(f, d, i)
+            f.b.load(Mem.i32, ARR_ELEMS)
+            f.b.load(mem_of(krepr), HEADER)
+            f.b.get(k)
+            f.b.call(cmp)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+            f.b.get(i)
+            f.b.set(found)
+            f.b.br(done)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+        })
+        f.close_block(BlockType.empty)
+        found
+    }
+
+    // `d[k] = v` (or `= nil`, which removes the key).
+    mut fn dict_set(f: Fx, target: ExprId, base: ExprId, index: ExprId, value: ExprId) {
+        let tspan = expr_span(self.env, f.file, target)
+        let bt = self.type_at(f, expr_span(self.env, f.file, base))
+        var key = 0
+        var vty = 0
+        match self.env.types.get(bt) {
+            .dict(k, v) => {
+                key = k
+                vty = v
+            }
+            _ => {
+                self.not_yet(f, tspan)
+                return
+            }
+        }
+        let pair = self.arr_elem(bt) ?? TY_ERROR
+        let all = self.slots(pair) ?? []
+        // The new value first, as for every assignment.
+        let opt = self.env.types.optional(vty)
+        let t = self.expr(f, value)
+        self.coerce(f, t, opt, expr_span(self.env, f.file, value))
+        let o = f.b.local(ValType.i32)
+        f.b.set(o)
+        guard let pl = self.place(f, base) else {
+            self.not_yet(f, tspan)
+            return
+        }
+        self.unique_at(f, pl, bt)
+        let d = f.b.local(ValType.i32)
+        f.b.set(d)
+        let ispan = expr_span(self.env, f.file, index)
+        let it = self.expr(f, index)
+        self.coerce(f, it, key, ispan)
+        var kt = ValType.i32
+        if let known = repr_val(self.repr(key)) {
+            kt = known
+        }
+        let k = f.b.local(kt)
+        f.b.set(k)
+        let found = self.dict_find(f, d, k, key)
+        let n = f.b.local(ValType.i32)
+        f.b.get(d)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        // nil: remove the pair, moving the rest down.
+        f.b.get(o)
+        f.b.op(Op.i32Eqz)
+        f.b.open()
+        f.b.get(found)
+        f.b.i32(0)
+        f.b.op(Op.i32GeS)
+        f.b.open()
+        self.elem_at(f, d, found)
+        f.b.load(Mem.i32, ARR_ELEMS)
+        f.b.call(self.rt.release)
+        self.elem_at(f, d, found)
+        f.b.i32(ARR_ELEMS)
+        f.b.op(Op.i32Add)
+        self.elem_at(f, d, found)
+        f.b.i32(ARR_ELEMS + 8)
+        f.b.op(Op.i32Add)
+        f.b.get(n)
+        f.b.get(found)
+        f.b.op(Op.i32Sub)
+        f.b.i32(1)
+        f.b.op(Op.i32Sub)
+        f.b.i32(8)
+        f.b.op(Op.i32Mul)
+        f.b.emit(Instr.memoryCopy)
+        f.b.get(d)
+        f.b.get(n)
+        f.b.i32(1)
+        f.b.op(Op.i32Sub)
+        f.b.store(Mem.i32, ARR_LEN)
+        let then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, then, []))
+        if self.repr(key) == Repr.ptr {
+            f.b.get(k)
+            f.b.call(self.rt.release)
+        }
+        let removing = f.b.close()
+        f.b.open()
+        // A value: a new pair, in the old one's place or at the end.
+        let v = self.unwrap_into(f, o, vty)
+        var xt = ValType.i32
+        if let known = repr_val(self.repr(vty)) {
+            xt = known
+        }
+        let x = f.b.local(xt)
+        self.owned_copy(f, v, vty)
+        f.b.set(x)
+        f.b.get(o)
+        f.b.call(self.rt.release)
+        let pair_ptr = f.b.local(ValType.i32)
+        self.alloc_instance(f, pair, all, [k, x])
+        f.b.set(pair_ptr)
+        f.b.get(found)
+        f.b.i32(0)
+        f.b.op(Op.i32LtS)
+        f.b.open()
+        // Append: grow first (the block may move).
+        f.b.get(d)
+        f.b.get(n)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.i32(1)
+        f.b.call(self.rt.arr_reserve)
+        f.b.set(d)
+        f.b.get(n)
+        f.b.set(found)
+        f.b.get(d)
+        f.b.get(n)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.store(Mem.i32, ARR_LEN)
+        let grow = f.b.close()
+        f.b.open()
+        self.elem_at(f, d, found)
+        f.b.load(Mem.i32, ARR_ELEMS)
+        f.b.call(self.rt.release)
+        let replace = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, grow, replace))
+        self.elem_at(f, d, found)
+        f.b.get(pair_ptr)
+        f.b.store(Mem.i32, ARR_ELEMS)
+        let adding = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, removing, adding))
+        // The block may have moved: store it back where it lives, without
+        // releasing what is there (the same block, or one already freed).
+        self.put_raw(f, pl, d)
+        self.end_place(f, pl)
+    }
+
+    // `a.push` in the lowering's own helpers: appends the value in local `v`
+    // to the array in local `a` (which may move).
+    mut fn arr_push(f: Fx, a: Int, v: Int, elem: Int) {
+        let repr = self.repr(elem)
+        let n = f.b.local(ValType.i32)
+        f.b.get(a)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        f.b.get(a)
+        f.b.get(n)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        if repr == Repr.ptr {
+            f.b.i32(1)
+        } else {
+            f.b.i32(0)
+        }
+        f.b.call(self.rt.arr_reserve)
+        f.b.set(a)
+        if repr != Repr.void {
+            self.elem_at(f, a, n)
+            f.b.get(v)
+            f.b.store(mem_of(repr), ARR_ELEMS)
+        }
+        f.b.get(a)
+        f.b.get(n)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.store(Mem.i32, ARR_LEN)
+    }
+
+    // A new array (+1) of `n` elements copied from the borrowed array in
+    // local `a`, owning its own references.
+    mut fn arr_copy(f: Fx, a: Int, elem: Int) -> Int {
+        let n = f.b.local(ValType.i32)
+        f.b.get(a)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        let c = f.b.local(ValType.i32)
+        f.b.get(n)
+        let drop = self.arr_drop(elem)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.tee(c)
+        f.b.get(n)
+        f.b.store(Mem.i32, ARR_LEN)
+        f.b.get(c)
+        f.b.i32(ARR_ELEMS)
+        f.b.op(Op.i32Add)
+        f.b.get(a)
+        f.b.i32(ARR_ELEMS)
+        f.b.op(Op.i32Add)
+        f.b.get(n)
+        f.b.i32(8)
+        f.b.op(Op.i32Mul)
+        f.b.emit(Instr.memoryCopy)
+        if self.repr(elem) == Repr.ptr {
+            self.count_loop(f, n, { i in
+                self.elem_at(f, c, i)
+                f.b.load(Mem.i32, ARR_ELEMS)
+                f.b.call(self.rt.retain)
+            })
+        }
+        c
+    }
+
+    // Sorts the unique array in local `c` in place (insertion sort).
+    mut fn sort_in_place(f: Fx, c: Int, elem: Int) {
+        let cmp = self.cmp_fn(elem)
+        let repr = self.repr(elem)
+        var vt = ValType.i32
+        if let known = repr_val(repr) {
+            vt = known
+        }
+        let n = f.b.local(ValType.i32)
+        f.b.get(c)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        let x = f.b.local(vt)
+        let j = f.b.local(ValType.i32)
+        self.count_loop(f, n, { i in
+            self.elem_at(f, c, i)
+            f.b.load(mem_of(repr), ARR_ELEMS)
+            f.b.set(x)
+            f.b.get(i)
+            f.b.set(j)
+            // Shift bigger elements one up, then put x in the gap.
+            let exit = f.b.open()
+            let again = f.b.open()
+            f.b.get(j)
+            f.b.op(Op.i32Eqz)
+            f.b.br_if(exit)
+            f.b.get(c)
+            f.b.get(j)
+            f.b.i32(1)
+            f.b.op(Op.i32Sub)
+            f.b.i32(8)
+            f.b.op(Op.i32Mul)
+            f.b.op(Op.i32Add)
+            f.b.load(mem_of(repr), ARR_ELEMS)
+            f.b.get(x)
+            f.b.call(cmp)
+            f.b.i32(0)
+            f.b.op(Op.i32LeS)
+            f.b.br_if(exit)
+            self.elem_at(f, c, j)
+            f.b.get(c)
+            f.b.get(j)
+            f.b.i32(1)
+            f.b.op(Op.i32Sub)
+            f.b.i32(8)
+            f.b.op(Op.i32Mul)
+            f.b.op(Op.i32Add)
+            f.b.load(mem_of(repr), ARR_ELEMS)
+            f.b.store(mem_of(repr), ARR_ELEMS)
+            f.b.get(j)
+            f.b.i32(1)
+            f.b.op(Op.i32Sub)
+            f.b.set(j)
+            f.b.br(again)
+            f.close_loop()
+            f.close_block(BlockType.empty)
+            self.elem_at(f, c, j)
+            f.b.get(x)
+            f.b.store(mem_of(repr), ARR_ELEMS)
+        })
+    }
+
+    // ----- writes into elements (D115) -----
+
+    // A write into an array element: the indices and the class instances on
+    // the way, then the value, then the place, so no Varde code runs between
+    // computing the element's address and the write. A compound assignment
+    // reads the old value after the new operand.
+    mut fn assign_element(f: Fx, target: ExprId, bin: BinOp?, value: ExprId) {
+        let tspan = expr_span(self.env, f.file, target)
+        let ty = self.type_at(f, tspan)
+        let owned = self.pre_place(f, target)
+        var operand = -1
+        if repr_val(self.repr(ty)) != nil {
+            let t = self.expr(f, value)
+            self.coerce(f, t, ty, expr_span(self.env, f.file, value))
+            operand = self.hold(f, ty, true)
+        }
+        let found = self.place(f, target)
+        self.end_pre(f, target, owned)
+        guard let pl = found else {
+            self.not_yet(f, tspan)
+            return
+        }
+        guard let vt = repr_val(self.repr(ty)) else {
+            self.end_place(f, pl)
+            return
+        }
+        let v = f.b.local(vt)
+        if let b = bin {
+            self.take(f, pl)
+            self.unhold(f, operand)
+            self.arith(f, b, ty, tspan)
+            f.b.set(v)
+            self.put(f, pl, v, false)
+        } else {
+            self.unhold(f, operand)
+            f.b.set(v)
+            // The old value goes after the new one exists: `s = s + "x"`.
+            self.put(f, pl, v, true)
+        }
+        self.end_place(f, pl)
+    }
+
+    // Evaluates the Varde code inside the place `target` names, left to
+    // right, before the place itself (D115): every array index, and the
+    // class instance a field is written in. `place` then runs no Varde code
+    // between computing an element's address and the write. Returns the
+    // owned instance locals; they wait in `f.temps` until `place` takes them
+    // (`end_pre`).
+    mut fn pre_place(f: Fx, target: ExprId) -> [Int] {
+        self.pre_walk(f, target, [])
+    }
+
+    mut fn pre_walk(f: Fx, target: ExprId, owned_in: [Int]) -> [Int] {
+        var owned = owned_in
+        match expr_kind(self.env, f.file, target) {
+            .paren(inner) => {
+                return self.pre_walk(f, inner, owned)
+            }
+            .member(base, _) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                if self.is_class(bt) {
+                    let _ = self.expr(f, base)
+                    let l = f.b.local(ValType.i32)
+                    f.b.set(l)
+                    f.temps.leggTil(l)
+                    owned.leggTil(l)
+                    self.pre_keys_list.leggTil(pre_key(f.file, base.node))
+                    self.pre_locals.leggTil(l)
+                    return owned
+                }
+                return self.pre_walk(f, base, owned)
+            }
+            .index(base, index) => {
+                let bt = self.type_at(f, expr_span(self.env, f.file, base))
+                match self.env.types.get(bt) {
+                    .array(_) => {}
+                    _ => {
+                        return owned
+                    }
+                }
+                owned = self.pre_walk(f, base, owned)
+                let _ = self.expr(f, index)
+                let l = f.b.local(ValType.i64)
+                f.b.set(l)
+                self.pre_keys_list.leggTil(pre_key(f.file, index.node))
+                self.pre_locals.leggTil(l)
+                return owned
+            }
+            _ => {}
+        }
+        owned
+    }
+
+    // The owned instance locals of `pre_place` stop waiting in `f.temps`:
+    // the place now owns them (or, if `place` failed, they are released).
+    mut fn end_pre(f: Fx, target: ExprId, owned: [Int]) {
+        for l in owned {
+            var i = f.temps.antall - 1
+            while i >= 0 {
+                if f.temps[i] == l {
+                    var rest: [Int] = []
+                    var j = 0
+                    while j < f.temps.antall {
+                        if j != i {
+                            rest.leggTil(f.temps[j])
+                        }
+                        j += 1
+                    }
+                    f.temps = rest
+                    break
+                }
+                i -= 1
+            }
+        }
+        // Anything `place` did not take (it gave up on the target).
+        for k in self.pre_keys(f, target, []) {
+            let l = self.pre_take_key(k)
+            if l >= 0 && contains_int(owned, l) {
+                f.b.get(l)
+                f.b.call(self.rt.release)
+            }
+        }
+    }
+
+    mut fn pre_take_key(key: Int) -> Int {
+        var i = 0
+        while i < self.pre_keys_list.antall {
+            if self.pre_keys_list[i] == key {
+                let l = self.pre_locals[i]
+                var keys: [Int] = []
+                var locals: [Int] = []
+                var j = 0
+                while j < self.pre_keys_list.antall {
+                    if j != i {
+                        keys.leggTil(self.pre_keys_list[j])
+                        locals.leggTil(self.pre_locals[j])
+                    }
+                    j += 1
+                }
+                self.pre_keys_list = keys
+                self.pre_locals = locals
+                return l
+            }
+            i += 1
+        }
+        -1
+    }
+
+    fn pre_keys(f: Fx, target: ExprId, out_in: [Int]) -> [Int] {
+        var out = out_in
+        match expr_kind(self.env, f.file, target) {
+            .paren(inner) => {
+                return self.pre_keys(f, inner, out)
+            }
+            .member(base, _) => {
+                out.leggTil(pre_key(f.file, base.node))
+                return self.pre_keys(f, base, out)
+            }
+            .index(base, index) => {
+                out.leggTil(pre_key(f.file, index.node))
+                return self.pre_keys(f, base, out)
+            }
+            _ => {}
+        }
+        out
+    }
+
+    // The length of the array in local `a`, on the stack.
+    mut fn arr_len(f: Fx, a: Int) {
+        f.b.get(a)
+        f.b.load(Mem.i32, ARR_LEN)
+    }
+
+    mut fn release_local(f: Fx, a: Int) {
+        f.b.get(a)
+        f.b.call(self.rt.release)
+    }
+
+    // Array and dictionary methods. `self` (owned) and the arguments are on
+    // the stack; a `mut fn` leaves its result and then `self`. Returns false
+    // for the ones it does not know.
+    mut fn collection_builtin(f: Fx, name: String, self_ty: Int?, ret: Int) -> Bool {
+        guard let st = self_ty else {
+            return false
+        }
+        guard let elem = self.arr_elem(st) else {
+            return false
+        }
+        let repr = self.repr(elem)
+        var ptrs = 0
+        if repr == Repr.ptr {
+            ptrs = 1
+        }
+        var vt = ValType.i32
+        if let known = repr_val(repr) {
+            vt = known
+        }
+        let none = Span(start: 0, end: 0)
+        if name == "antall" || name == "erTom" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            self.arr_len(f, a)
+            if name == "antall" {
+                f.b.op(Op.i64ExtendI32U)
+            } else {
+                f.b.op(Op.i32Eqz)
+            }
+            self.release_local(f, a)
+        } else if name == "første" || name == "siste" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            self.arr_len(f, a)
+            f.b.open()
+            let i = f.b.local(ValType.i32)
+            if name == "første" {
+                f.b.i32(0)
+            } else {
+                self.arr_len(f, a)
+                f.b.i32(1)
+                f.b.op(Op.i32Sub)
+            }
+            f.b.set(i)
+            let x = f.b.local(vt)
+            self.elem_at(f, a, i)
+            f.b.load(mem_of(repr), ARR_ELEMS)
+            f.b.set(x)
+            self.owned_copy(f, x, elem)
+            self.coerce(f, elem, ret, none)
+            let then = f.b.close()
+            f.b.open()
+            f.b.i32(0)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+            self.release_local(f, a)
+        } else if name == "leggTil" {
+            let a = f.b.local(ValType.i32)
+            let x = f.b.local(vt)
+            if repr != Repr.void {
+                f.b.set(x)
+            }
+            f.b.set(a)
+            f.b.get(a)
+            self.arr_len(f, a)
+            f.b.i32(1)
+            f.b.op(Op.i32Add)
+            f.b.i32(ptrs)
+            f.b.call(self.rt.arr_reserve)
+            f.b.set(a)
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.set(n)
+            if repr != Repr.void {
+                self.elem_at(f, a, n)
+                f.b.get(x)
+                f.b.store(mem_of(repr), ARR_ELEMS)
+            }
+            f.b.get(a)
+            f.b.get(n)
+            f.b.i32(1)
+            f.b.op(Op.i32Add)
+            f.b.store(Mem.i32, ARR_LEN)
+            f.b.get(a)
+        } else if name == "fjernSiste" {
+            let a = f.b.local(ValType.i32)
+            f.b.i32(0)
+            f.b.i32(ptrs)
+            f.b.call(self.rt.arr_reserve)
+            f.b.set(a)
+            let r = f.b.local(ValType.i32)
+            f.b.i32(0)
+            f.b.set(r)
+            self.arr_len(f, a)
+            f.b.open()
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.i32(1)
+            f.b.op(Op.i32Sub)
+            f.b.tee(n)
+            f.b.set(n)
+            f.b.get(a)
+            f.b.get(n)
+            f.b.store(Mem.i32, ARR_LEN)
+            // The element moves out to the caller.
+            self.elem_at(f, a, n)
+            f.b.load(mem_of(repr), ARR_ELEMS)
+            self.coerce(f, elem, ret, none)
+            f.b.set(r)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+            f.b.get(r)
+            f.b.get(a)
+        } else if name == "fjernAlle" {
+            f.b.call(self.rt.release)
+            f.b.i32(0)
+            let drop = self.arr_drop(elem)
+            f.b.i32(drop)
+            f.b.call(self.rt.arr_alloc)
+        } else if name == "sortert" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            let c = self.arr_copy(f, a, elem)
+            self.sort_in_place(f, c, elem)
+            self.release_local(f, a)
+            f.b.get(c)
+        } else if name == "nummerert" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            let pair = self.arr_elem(ret) ?? TY_ERROR
+            let all = self.slots(pair) ?? []
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.set(n)
+            let c = f.b.local(ValType.i32)
+            f.b.get(n)
+            let drop = self.arr_drop(pair)
+            f.b.i32(drop)
+            f.b.call(self.rt.arr_alloc)
+            f.b.tee(c)
+            f.b.get(n)
+            f.b.store(Mem.i32, ARR_LEN)
+            self.count_loop(f, n, { i in
+                let k = f.b.local(ValType.i64)
+                f.b.get(i)
+                f.b.op(Op.i64ExtendI32U)
+                f.b.set(k)
+                let x = f.b.local(vt)
+                self.elem_at(f, a, i)
+                f.b.load(mem_of(repr), ARR_ELEMS)
+                f.b.set(x)
+                self.owned_copy(f, x, elem)
+                let y = f.b.local(vt)
+                if repr != Repr.void {
+                    f.b.set(y)
+                }
+                self.elem_at(f, c, i)
+                var second = -1
+                if repr != Repr.void {
+                    second = y
+                }
+                self.alloc_instance(f, pair, all, [k, second])
+                f.b.store(Mem.i32, ARR_ELEMS)
+            })
+            self.release_local(f, a)
+            f.b.get(c)
+        } else if name == "verdier" || name == "nøkler" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            let all = self.slots(elem) ?? []
+            var at = 0
+            if name == "verdier" {
+                at = 1
+            }
+            if at >= all.antall {
+                return false
+            }
+            let slot = all[at]
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.set(n)
+            let c = f.b.local(ValType.i32)
+            f.b.get(n)
+            let drop = self.arr_drop(slot.ty)
+            f.b.i32(drop)
+            f.b.call(self.rt.arr_alloc)
+            f.b.tee(c)
+            f.b.get(n)
+            f.b.store(Mem.i32, ARR_LEN)
+            self.count_loop(f, n, { i in
+                let p = f.b.local(ValType.i32)
+                self.elem_at(f, a, i)
+                f.b.load(Mem.i32, ARR_ELEMS)
+                f.b.set(p)
+                let x = self.field_into(f, p, slot.repr, slot.offset)
+                self.elem_at(f, c, i)
+                self.owned_copy(f, x, slot.ty)
+                f.b.store(mem_of(slot.repr), ARR_ELEMS)
+            })
+            self.release_local(f, a)
+            f.b.get(c)
+        } else if name == "map" || name == "filter" || name == "flatMap" || name == "alle" || name == "fold" {
+            let c = f.b.local(ValType.i32)
+            f.b.set(c)
+            var out_ty = ret
+            if !(name == "fold" || name == "alle") {
+                out_ty = self.arr_elem(ret) ?? TY_ERROR
+            }
+            var acc_t = ValType.i32
+            if let known = repr_val(self.repr(ret)) {
+                acc_t = known
+            }
+            let acc = f.b.local(acc_t)
+            if name == "fold" && self.repr(out_ty) != Repr.void {
+                f.b.set(acc)
+            }
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            // The function's type, for the indirect call.
+            var fret = prim_ty(PRIM_BOOL)
+            if name == "map" {
+                fret = out_ty
+            } else if name == "flatMap" || name == "fold" {
+                fret = ret
+            }
+            var fparams = [elem]
+            if name == "fold" {
+                fparams = [ret, elem]
+            }
+            let fn_ty = self.env.types.func(FnTy(params: fparams, ret: fret, is_async: false, blocks: false, throwing: false))
+            if name == "fold" {
+            } else if name == "alle" {
+                f.b.i32(1)
+                f.b.set(acc)
+            } else {
+                f.b.i32(0)
+                let drop = self.arr_drop(out_ty)
+                f.b.i32(drop)
+                f.b.call(self.rt.arr_alloc)
+                f.b.set(acc)
+            }
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.set(n)
+            let done = f.b.open()
+            self.count_loop(f, n, { i in
+                let x = f.b.local(vt)
+                self.elem_at(f, a, i)
+                f.b.load(mem_of(repr), ARR_ELEMS)
+                f.b.set(x)
+                if name == "fold" {
+                    // The accumulator moves into the call and back.
+                    if self.repr(ret) != Repr.void {
+                        f.b.get(acc)
+                    }
+                }
+                self.owned_copy(f, x, elem)
+                self.call_value(f, c, fn_ty)
+                if name == "map" {
+                    var yt = ValType.i32
+                    if let known = repr_val(self.repr(out_ty)) {
+                        yt = known
+                    }
+                    let y = f.b.local(yt)
+                    if self.repr(out_ty) != Repr.void {
+                        f.b.set(y)
+                    }
+                    self.arr_push(f, acc, y, out_ty)
+                } else if name == "filter" {
+                    f.b.open()
+                    let y = f.b.local(vt)
+                    self.owned_copy(f, x, elem)
+                    if repr != Repr.void {
+                        f.b.set(y)
+                    }
+                    self.arr_push(f, acc, y, elem)
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                } else if name == "flatMap" {
+                    let r = f.b.local(ValType.i32)
+                    f.b.set(r)
+                    let m = f.b.local(ValType.i32)
+                    f.b.get(r)
+                    f.b.load(Mem.i32, ARR_LEN)
+                    f.b.set(m)
+                    let orepr = self.repr(out_ty)
+                    var ot = ValType.i32
+                    if let known = repr_val(orepr) {
+                        ot = known
+                    }
+                    self.count_loop(f, m, { k in
+                        let y = f.b.local(ot)
+                        self.elem_at(f, r, k)
+                        f.b.load(mem_of(orepr), ARR_ELEMS)
+                        f.b.set(y)
+                        self.owned_copy(f, y, out_ty)
+                        let z = f.b.local(ot)
+                        if orepr != Repr.void {
+                            f.b.set(z)
+                        }
+                        self.arr_push(f, acc, z, out_ty)
+                    })
+                    f.b.get(r)
+                    f.b.call(self.rt.release)
+                } else if name == "alle" {
+                    f.b.op(Op.i32Eqz)
+                    f.b.open()
+                    f.b.i32(0)
+                    f.b.set(acc)
+                    f.b.br(done)
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                } else {
+                    if self.repr(ret) != Repr.void {
+                        f.b.set(acc)
+                    }
+                }
+            })
+            f.close_block(BlockType.empty)
+            self.release_local(f, a)
+            self.release_local(f, c)
+            if self.repr(ret) != Repr.void {
+                f.b.get(acc)
+            }
+        } else if name == "sammen" {
+            let a = f.b.local(ValType.i32)
+            let sep = f.b.local(ValType.i32)
+            f.b.set(sep)
+            f.b.set(a)
+            let acc = f.b.local(ValType.i32)
+            self.push_str(f, "")
+            f.b.set(acc)
+            let n = f.b.local(ValType.i32)
+            self.arr_len(f, a)
+            f.b.set(n)
+            self.count_loop(f, n, { i in
+                f.b.get(i)
+                f.b.open()
+                self.read_var(f, Var(local: sep, ty: prim_ty(PRIM_STRING), repr: Repr.ptr))
+                self.concat_into(f, acc)
+                let then = f.b.close()
+                f.b.emit(Instr.if_(BlockType.empty, then, []))
+                let x = f.b.local(vt)
+                self.elem_at(f, a, i)
+                f.b.load(mem_of(repr), ARR_ELEMS)
+                f.b.set(x)
+                self.append_text(f, acc, x, elem, false)
+            })
+            self.release_local(f, a)
+            self.release_local(f, sep)
+            f.b.get(acc)
+        } else {
+            return false
+        }
+        true
+    }
+
+    // Calls the closure in local `c` (borrowed) with the arguments on the
+    // stack, through the function table.
+    mut fn call_value(f: Fx, c: Int, fn_ty: Int) {
+        var ft: FnTy? = nil
+        match self.env.types.get(fn_ty) {
+            .func(t) => {
+                ft = t
+            }
+            _ => {}
+        }
+        guard let sig = ft else {
+            return
+        }
+        var params: [ValType] = []
+        for p in sig.params {
+            if let v = repr_val(self.repr(p)) {
+                params.leggTil(v)
+            }
+        }
+        params.leggTil(ValType.i32)
+        var results: [ValType] = []
+        if sig.is_async {
+            // Calling an async function value gives its task.
+            results.leggTil(ValType.i32)
+        } else if let v = repr_val(self.repr(sig.ret)) {
+            results.leggTil(v)
+        }
+        f.b.get(c)
+        f.b.get(c)
+        f.b.load(Mem.i32, HEADER)
+        f.b.emit(Instr.callIndirect(params, results))
+        // The thunk of a throwing function leaves its error in the register.
+        if sig.throwing && !sig.is_async {
+            self.check_error(f)
+        }
+    }
+}

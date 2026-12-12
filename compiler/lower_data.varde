@@ -794,8 +794,16 @@ extend Lowerer {
                     self.test(f, args[pair.1].pattern, x, ft, fail)
                 }
             }
-            .isPat(_) => {
-                self.unported(f, "is pattern", pspan)
+            .isPat(t) => {
+                if let target = self.resolve_type(f, t) {
+                    if self.is_protocol(ty) {
+                        self.proto_is(f, v, target)
+                        f.b.op(Op.i32Eqz)
+                        f.b.br_if(fail)
+                        return
+                    }
+                }
+                self.not_yet(f, pspan)
             }
         }
     }

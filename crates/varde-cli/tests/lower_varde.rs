@@ -397,28 +397,77 @@ fn run_corpus() -> Vec<(String, String)> {
         .collect()
 }
 
-/// Plan V10.5.3: the programs of `tests/run` that the Varde lowering can
-/// lower so far give the same IR dump as Rust. The rest (data, lists,
-/// closures, protocols, errors) come with V10.5.4 and V10.5.5, where the
-/// minimum becomes all of them (`varde_lowering_matches_rust_on_run`).
+const COLLECTIONS: [(&str, &str); 8] = [
+    (
+        "arr_basic",
+        "struct P {\n    var x: Int\n}\n\nfn main() {\n    var a = [3, 1, 2]\n    a.leggTil(9)\n    a[0] = 7\n    a[1] += 5\n    var s = 0\n    for v in a {\n        s += v\n    }\n    let last = a.fjernSiste()\n    print(\"\\(a.antall) \\(a.erTom) \\(a.første ?? -1) \\(a.siste ?? -1) \\(s) \\(a[2]) \\(last ?? 0)\")\n    print(\"\\(a)\")\n    var ps = [P(x: 1), P(x: 2)]\n    ps[1].x = 8\n    ps[0].x += 3\n    let q = ps\n    ps[0].x = 0\n    print(\"\\(ps[0].x) \\(ps[1].x) \\(q[0].x)\")\n    a.fjernAlle()\n    print(\"\\(a.antall)\")\n}\n",
+    ),
+    (
+        "arr_methods",
+        "fn main() {\n    let a = [5, 3, 8, 1]\n    print(\"\\(a.sortert())\")\n    print(\"\\(a.map { x in x * 2 })\")\n    print(\"\\(a.filter { x in x > 2 })\")\n    print(\"\\(a.fold(0) { acc, x in acc + x })\")\n    print(\"\\(a.alle { x in x > 0 })\")\n    print(\"\\(a.flatMap { x in [x, x] })\")\n    let t = [\"b\", \"a\", \"c\"]\n    print(\"\\(t.sortert().sammen(\"-\"))\")\n    for p in t.nummerert() {\n        print(\"\\(p.0) \\(p.1)\")\n    }\n}\n",
+    ),
+    (
+        "dict_basic",
+        "fn main() {\n    var d = [\"a\": 1, \"b\": 2]\n    d[\"c\"] = 3\n    d[\"a\"] = nil\n    d[\"b\"] = 20\n    print(\"\\(d[\"a\"] ?? -1) \\(d[\"b\"] ?? -1) \\(d[\"c\"] ?? -1) \\(d.antall)\")\n    print(\"\\(d.nøkler()) \\(d.verdier())\")\n    print(\"\\(d)\")\n}\n",
+    ),
+    (
+        "closure_capture",
+        "fn lag(start: Int) -> () -> Int {\n    var n = start\n    return {\n        n += 1\n        n\n    }\n}\n\nfn dobbel(x: Int) -> Int {\n    x * 2\n}\n\nfn bruk(f: (Int) -> Int, x: Int) -> Int {\n    f(x)\n}\n\nfn main() {\n    let a = lag(10)\n    let b = lag(0)\n    print(\"\\(a()) \\(a()) \\(b())\")\n    print(\"\\(bruk(dobbel, 4)) \\(bruk({ x in x + 1 }, 4))\")\n}\n",
+    ),
+    (
+        "protocol_dyn",
+        "protocol Dyr {\n    fn lyd() -> String\n}\n\nstruct Hund: Dyr {\n    fn lyd() -> String { \"voff\" }\n}\n\nstruct Ku: Dyr {\n    fn lyd() -> String { \"mø\" }\n}\n\nfn main() {\n    let dyr: [Dyr] = [Hund(), Ku()]\n    for d in dyr {\n        print(d.lyd())\n        if d is Hund {\n            print(\"hund\")\n        }\n        if let h = d as? Ku {\n            print(\"ku \\(h.lyd())\")\n        }\n    }\n}\n",
+    ),
+    (
+        "errors_do",
+        "enum Feil: Error {\n    tom\n    stor(Int)\n}\n\nfn sjekk(n: Int) throws -> Int {\n    if n == 0 { throw Feil.tom }\n    if n > 5 { throw Feil.stor(n) }\n    return n * 2\n}\n\nfn main() {\n    print(\"\\((try? sjekk(2)) ?? -1) \\((try? sjekk(0)) ?? -1)\")\n    do {\n        let x = try sjekk(3)\n        print(\"ok \\(x)\")\n        let y = try sjekk(9)\n        print(\"ikke her \\(y)\")\n    } catch .stor(n) {\n        print(\"stor \\(n)\")\n    } catch {\n        print(\"annet\")\n    }\n}\n",
+    ),
+    (
+        "generic_fn",
+        "struct Boks<T> {\n    var inn: T\n}\n\nfn størst<T: Comparable>(a: T, b: T) -> T {\n    if a > b { return a }\n    return b\n}\n\nfn main() {\n    let b = Boks(inn: \"x\")\n    let c = Boks(inn: 4)\n    print(\"\\(størst(3, 9)) \\(størst(\"a\", \"b\")) \\(b.inn) \\(c.inn)\")\n}\n",
+    ),
+    (
+        "cast_numbers",
+        "fn main() {\n    let a: Float = 3.0\n    let b: Float = 3.5\n    let i = 7\n    print(\"\\(a as? Int ?? -1) \\(b as? Int ?? -1) \\(i as? Float ?? -1.0) \\(i as? UInt8 ?? 0) \\(300 as? UInt8 ?? 0)\")\n}\n",
+    ),
+];
+
+/// Plan V10.5.5: lists, dictionaries, closures, protocols, errors, generics
+/// and `as?` give the same IR dump as Rust.
 #[test]
-fn varde_lowering_matches_rust_sample_of_run() {
-    let cases = run_corpus();
+fn varde_lowering_matches_rust_collections() {
+    let cases: Vec<(String, String)> = COLLECTIONS
+        .iter()
+        .map(|(n, s)| (format!("collections/{n}"), s.to_string()))
+        .collect();
+    for (name, src) in &cases {
+        if let Err(e) = checks(src) {
+            panic!("{name} must pass the checker: {e}");
+        }
+    }
     let total = cases.len();
-    let (compared, skipped) = run_in_parts("lowrun", cases);
-    println!(
-        "compared {compared} of {total}; skipped:\n{}",
-        skipped.join("\n")
-    );
-    assert!(
-        compared >= MIN_RUN_COMPARED,
-        "only {compared} of {total} compared"
+    let (compared, skipped) = run_in_parts("lowcoll", cases);
+    assert_eq!(
+        compared, total,
+        "every program must be lowered by the Varde lowering, skipped: {skipped:#?}"
     );
 }
 
-/// How many of the 49 programs of `tests/run` the lowering must handle at
-/// the end of V10.5.3.
-const MIN_RUN_COMPARED: usize = 20;
+/// Plan V10.5.5: every program of `tests/run` gives the same IR dump
+/// (without optimisation) in the Varde lowering as in Rust. Nothing is
+/// skipped: a program that reaches `unported` fails the test.
+#[test]
+fn varde_lowering_matches_rust_on_run() {
+    let cases = run_corpus();
+    let total = cases.len();
+    assert_eq!(total, 49, "the corpus of tests/run changed size");
+    let (compared, skipped) = run_in_parts("lowrun", cases);
+    println!("compared {compared} of {total}");
+    assert_eq!(
+        compared, total,
+        "every program must be lowered by the Varde lowering, skipped: {skipped:#?}"
+    );
+}
 
 /// How many generated programs a run makes, and how many of them the
 /// checker and the lowering must accept.

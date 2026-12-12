@@ -33,57 +33,6 @@ extend Lowerer {
     mut fn rewind_guard_end(f: Fx, started: Bool) {
     }
 
-    mut fn do_expr(f: Fx, body: BlockId, catches: [Catch], ty: Int) -> Int {
-        self.unported(f, "do", block_span(self.env, f.file, body))
-        ty
-    }
-
-    // The type of a thrown error (a protocol box of `Error`): V10.5.5.
-    mut fn error_type() -> Int {
-        self.unported(nil_fx(), "throw", Span(start: 0, end: 0))
-        TY_ERROR
-    }
-
-    mut fn type_value(f: Fx, name: String) -> Int? {
-        if let d = self.env.globals.get(name) {
-            match self.env.decls[d] {
-                .typeDecl(_) => {
-                    self.unported(f, "type value", Span(start: 0, end: 0))
-                    return TY_ERROR
-                }
-                _ => {}
-            }
-        }
-        nil
-    }
-
-    mut fn fn_value(f: Fx, id: Int, subst: Subst, ty: Int, span: Span) -> Int {
-        self.unported(f, "function value", span)
-        self.zero(f, ty)
-        ty
-    }
-
-    mut fn index(f: Fx, base: ExprId, index: ExprId, ty: Int) -> Int {
-        self.unported(f, "index", expr_span(self.env, f.file, base))
-        self.zero(f, ty)
-        ty
-    }
-
-    mut fn closure(f: Fx, c: Closure, ty: Int) {
-        self.unported(f, "closure", block_span(self.env, f.file, c.body))
-        self.zero(f, ty)
-    }
-
-    // Whether the protocol value in local `v` holds a `target`: V10.5.5.
-    mut fn proto_is(f: Fx, v: Int, target: Int) {
-        self.unported(f, "protocol test", Span(start: 0, end: 0))
-        f.b.i32(0)
-    }
-
-    mut fn box_proto(f: Fx, from: Int) {
-        self.unported(f, "protocol box", Span(start: 0, end: 0))
-    }
-
 }
 
 // A placeholder for stubs that have no function context to report from.

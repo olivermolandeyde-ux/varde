@@ -1,0 +1,397 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.5: closures, function values, calls of values and type values,
+// ported from `crates/varde-ir/src/lower.rs`.
+
+// Names (and `self`) used anywhere in a closure body.
+fn closure_names(env: Env, file: Int, c: Closure) -> [String] {
+    let out = NameSet()
+    walk_block(env, file, c.body, true, out)
+    out.names
+}
+
+fn sorted_names(xs: [String]) -> [String] {
+    var out: [String] = []
+    for x in xs {
+        var at = out.antall
+        while at > 0 && out[at - 1] > x {
+            at -= 1
+        }
+        var next: [String] = []
+        var i = 0
+        while i < out.antall {
+            if i == at {
+                next.leggTil(x)
+            }
+            next.leggTil(out[i])
+            i += 1
+        }
+        if at == out.antall {
+            next.leggTil(x)
+        }
+        out = next
+    }
+    out
+}
+
+extend Lowerer {
+    // A closure value: its body becomes a function taking the arguments and
+    // then the closure's own block, which holds the table index and the
+    // captured values. A captured `var` is shared through its cell.
+    mut fn closure(f: Fx, c: Closure, fn_ty: Int) {
+        let bspan = block_span(self.env, f.file, c.body)
+        var found: FnTy? = nil
+        match self.env.types.get(fn_ty) {
+            .func(t) => {
+                found = t
+            }
+            _ => {}
+        }
+        guard let sig = found else {
+            self.not_yet(f, bspan)
+            f.b.i32(0)
+            return
+        }
+        if sig.is_async {
+            // An async closure is a task body: V10.6.
+            self.unported(f, "async closure", bspan)
+            f.b.i32(0)
+            return
+        }
+        let names = closure_names(self.env, f.file, c)
+        // What to capture: outer variables the body names, and `self`.
+        var cap_names: [String] = []
+        var cap_vars: [Var] = []
+        var cap_cells: [Bool] = []
+        for n in sorted_names(names) {
+            if let v = f.lookup(n) {
+                if !contains_name(cap_names, n) {
+                    cap_names.leggTil(n)
+                    cap_vars.leggTil(v)
+                    cap_cells.leggTil(f.has_cell(v.local))
+                }
+            }
+        }
+        var self_cap: Var? = nil
+        if let sv = f.self_var {
+            var wants = contains_name(names, "self")
+            for n in names {
+                if f.lookup(n) == nil {
+                    wants = true
+                }
+            }
+            if wants {
+                self_cap = sv
+            }
+        }
+        // The environment block.
+        var n = cap_names.antall
+        if self_cap != nil {
+            n += 1
+        }
+        var ptr_slots: [Int] = []
+        let env = f.b.local(ValType.i32)
+        var st_off: [Int] = []
+        var st_var: [Var] = []
+        var st_repr: [Repr] = []
+        var i = 0
+        while i < cap_names.antall {
+            let off = case_offset(i)
+            var repr = self.repr(cap_vars[i].ty)
+            if cap_cells[i] {
+                repr = Repr.ptr
+            }
+            if repr == Repr.ptr {
+                ptr_slots.leggTil(off)
+            }
+            st_off.leggTil(off)
+            st_var.leggTil(cap_vars[i])
+            st_repr.leggTil(repr)
+            i += 1
+        }
+        if let sv = self_cap {
+            let off = case_offset(cap_names.antall)
+            if sv.repr == Repr.ptr {
+                ptr_slots.leggTil(off)
+            }
+            st_off.leggTil(off)
+            st_var.leggTil(sv)
+            st_repr.leggTil(sv.repr)
+        }
+        var drop = -1
+        if !ptr_slots.erTom {
+            let b = new_builder([ValType.i32], [])
+            for o in ptr_slots {
+                b.get(0)
+                b.load(Mem.i32, o)
+                b.call(self.rt.release)
+            }
+            let id = self.m.add_func(b.finish("drop_closure", nil))
+            drop = self.m.table_index(id)
+        }
+        // The function itself.
+        var params: [ValType] = []
+        for p in sig.params {
+            if let v = repr_val(self.repr(p)) {
+                params.leggTil(v)
+            }
+        }
+        params.leggTil(ValType.i32)
+        var results: [ValType] = []
+        if let v = repr_val(self.repr(sig.ret)) {
+            results.leggTil(v)
+        }
+        let g = Fx(b: new_builder(params, results), subst: f.subst, ret: sig.ret, file: f.file, mut_self: false, owner: f.owner)
+        g.captured = captured_names(self.env, f.file, c.body)
+        let env_param = params.antall - 1
+        var k = 0
+        while k < st_off.antall {
+            let off = st_off[k]
+            let v = st_var[k]
+            let repr = st_repr[k]
+            k += 1
+            guard let vt = repr_val(repr) else {
+                continue
+            }
+            let l = g.b.local(vt)
+            g.b.get(env_param)
+            g.b.load(mem_of(repr), off)
+            g.b.set(l)
+            g.borrowed.leggTil(l)
+            var is_self = false
+            if let sv = self_cap {
+                is_self = sv.local == v.local && off == case_offset(cap_names.antall)
+            }
+            if is_self {
+                g.self_var = Var(local: l, ty: v.ty, repr: v.repr)
+            } else {
+                var at = -1
+                var j = 0
+                while j < cap_names.antall {
+                    if at < 0 && cap_vars[j].local == v.local {
+                        at = j
+                    }
+                    j += 1
+                }
+                if at >= 0 {
+                    if cap_cells[at] {
+                        g.cells.leggTil(l)
+                    }
+                    g.bind(cap_names[at], Var(local: l, ty: v.ty, repr: repr))
+                }
+            }
+        }
+        // Parameters, in a scope of their own.
+        g.scopes.leggTil(Scope())
+        var index = 0
+        var pi = 0
+        while pi < c.params.antall && pi < sig.params.antall {
+            let pt = sig.params[pi]
+            let repr = self.repr(pt)
+            if repr != Repr.void {
+                g.bind(c.params[pi].name.name, Var(local: index, ty: pt, repr: repr))
+                index += 1
+            }
+            pi += 1
+        }
+        let value = self.block_value(g, c.body, sig.ret)
+        if value != TY_NEVER {
+            self.return_from(g, self.repr(sig.ret))
+        }
+        // What a preserved closure needs to be safe across a reload: the
+        // environment it reads and the code it runs.
+        let layout = closure_layout(params, results, n, ptr_slots, false)
+        let func = g.b.finish("closure", nil)
+        let code = func_fingerprint(func)
+        let id = self.m.add_func(func)
+        let slot = self.m.table_index(id)
+        self.m.mark_closure(slot, ClosureEntry(layout: layout, code: code, transient: false))
+        // Build the value.
+        f.b.i32(SLOT * (n + 1))
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        f.b.tee(env)
+        f.b.i32(slot)
+        f.b.store(Mem.i32, HEADER)
+        k = 0
+        while k < st_off.antall {
+            let v = st_var[k]
+            let repr = st_repr[k]
+            let off = st_off[k]
+            k += 1
+            if repr == Repr.void {
+                continue
+            }
+            f.b.get(env)
+            if f.has_cell(v.local) {
+                // The cell itself is shared.
+                f.b.get(v.local)
+                f.b.get(v.local)
+                f.b.call(self.rt.retain)
+            } else {
+                self.read_var(f, v)
+            }
+            f.b.store(mem_of(repr), off)
+        }
+        f.b.get(env)
+    }
+
+    // A named function used as a value: a closure that calls it.
+    mut fn fn_value(f: Fx, id: Int, subst_in: Subst, ty: Int, span: Span) -> Int {
+        let info = self.env.fn_info(id)!
+        if info.builtin || info.owner != nil {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        var types: [Int] = []
+        for t in subst_in.types {
+            types.leggTil(self.concrete(t, f.subst))
+        }
+        let target = self.instance(id, Subst(params: subst_in.params, types: types))
+        var found: FnTy? = nil
+        match self.env.types.get(ty) {
+            .func(t) => {
+                found = t
+            }
+            _ => {}
+        }
+        guard let sig = found else {
+            return ty
+        }
+        var params: [ValType] = []
+        for p in sig.params {
+            if let v = repr_val(self.repr(p)) {
+                params.leggTil(v)
+            }
+        }
+        var results: [ValType] = []
+        if let v = repr_val(self.repr(sig.ret)) {
+            results.leggTil(v)
+        }
+        var with_env = params
+        with_env.leggTil(ValType.i32)
+        let b = new_builder(with_env, results)
+        var i = 0
+        while i < params.antall {
+            b.get(i)
+            i += 1
+        }
+        b.call(target)
+        let thunk = self.m.add_func(b.finish("fn_value", nil))
+        let index = self.m.table_index(thunk)
+        let c = f.b.local(ValType.i32)
+        f.b.i32(SLOT)
+        f.b.i32(-1)
+        f.b.call(self.rt.alloc)
+        f.b.tee(c)
+        f.b.i32(index)
+        f.b.store(Mem.i32, HEADER)
+        f.b.get(c)
+        ty
+    }
+
+    // A call of a closure value: `f(x)`.
+    mut fn value_call(f: Fx, callee: ExprId, args: [Arg], ty: Int) -> Int {
+        let ct = self.expr(f, callee)
+        let c = f.b.local(ValType.i32)
+        f.b.set(c)
+        // Our copy of the closure is released on an error path too, and so
+        // are the arguments computed before one that throws.
+        let mark = f.temps.antall
+        f.temps.leggTil(c)
+        var found: FnTy? = nil
+        match self.env.types.get(ct) {
+            .func(t) => {
+                found = t
+            }
+            _ => {}
+        }
+        if let sig = found {
+            var held: [Int] = []
+            var any_held = false
+            var k = 0
+            while k < args.antall && k < sig.params.antall {
+                let a = args[k]
+                let t = self.expr(f, a.value)
+                self.coerce(f, t, sig.params[k], expr_span(self.env, f.file, a.value))
+                var later = false
+                var q = k + 1
+                while q < args.antall {
+                    if has_try(self.env, f.file, args[q].value) {
+                        later = true
+                    }
+                    q += 1
+                }
+                let h = self.hold(f, sig.params[k], later || any_held)
+                if h >= 0 {
+                    any_held = true
+                }
+                held.leggTil(h)
+                k += 1
+            }
+            for h in held {
+                self.unhold(f, h)
+            }
+        }
+        self.call_value(f, c, ct)
+        f.temps = truncate_ints(f.temps, mark)
+        f.b.get(c)
+        f.b.call(self.rt.release)
+        if let sig = found {
+            if sig.is_async {
+                self.unported(f, "async call", Span(start: 0, end: 0))
+            }
+            return sig.ret
+        }
+        ty
+    }
+
+    // A type used as a value (`felter(Bruker)`, spec §13): a `Type`, which
+    // holds the list of its fields.
+    mut fn type_value(f: Fx, name: String) -> Int? {
+        guard let d = self.env.globals.get(name) else {
+            return nil
+        }
+        match self.env.decls[d] {
+            .typeDecl(_) => {}
+            _ => {
+                return nil
+            }
+        }
+        guard let type_decl = self.env.known.get("Type") else {
+            return nil
+        }
+        guard let felt = self.env.globals.get("Felt") else {
+            return nil
+        }
+        let felt_ty = self.env.types.intern(Ty.named(felt, []))
+        let ty = self.env.types.intern(Ty.named(d, []))
+        guard let fields = self.slots(ty) else {
+            return nil
+        }
+        guard let felt_slots = self.slots(felt_ty) else {
+            return nil
+        }
+        let drop = self.arr_drop(felt_ty)
+        let a = f.b.local(ValType.i32)
+        f.b.i32(fields.antall)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.set(a)
+        var i = 0
+        while i < fields.antall {
+            f.b.get(a)
+            let v = f.b.local(ValType.i32)
+            self.push_str(f, fields[i].name)
+            f.b.set(v)
+            self.alloc_instance(f, felt_ty, felt_slots, [v])
+            f.b.store(Mem.i32, ARR_ELEMS + 8 * i)
+            i += 1
+        }
+        f.b.get(a)
+        f.b.i32(fields.antall)
+        f.b.store(Mem.i32, ARR_LEN)
+        f.b.get(a)
+        self.env.types.intern(Ty.named(type_decl, []))
+    }
+}

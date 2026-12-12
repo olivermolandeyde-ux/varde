@@ -156,13 +156,23 @@ extend Lowerer {
             .member(base, name) => self.member(f, base, name, ty),
             .optMember(base, name) => self.member(f, base, name, ty),
             .arrayExpr(items) => {
-                self.unported(f, "array literal", span)
-                self.zero(f, ty)
+                let elem = self.arr_elem(ty) ?? TY_ERROR
+                var keys: [ExprId?] = []
+                for _ in items {
+                    keys.leggTil(nil)
+                }
+                self.array_of(f, elem, keys, items)
                 ty
             }
             .dictExpr(pairs) => {
-                self.unported(f, "dictionary literal", span)
-                self.zero(f, ty)
+                let elem = self.arr_elem(ty) ?? TY_ERROR
+                var keys: [ExprId?] = []
+                var values: [ExprId] = []
+                for p in pairs {
+                    keys.leggTil(p.key)
+                    values.leggTil(p.value)
+                }
+                self.array_of(f, elem, keys, values)
                 ty
             }
             .index(base, index) => self.index(f, base, index, ty),
@@ -191,16 +201,10 @@ extend Lowerer {
             .identExpr(name) => self.ident(f, name, span, ty),
             .unary(op, inner) => self.unary(f, op, inner, ty, span),
             .binary(op, a, b) => self.binary(f, op, a, b, ty, span),
-            .isExpr(x, t) => {
-                self.unported(f, "is", span)
-                self.zero(f, ty)
-                ty
-            }
+            .isExpr(x, t) => self.is_expr(f, x, t, ty, span),
             .cast(x, t, optional) => {
                 if optional {
-                    self.unported(f, "as?", span)
-                    self.zero(f, ty)
-                    return ty
+                    return self.cast_opt(f, x, ty, span)
                 }
                 let from = self.expr(f, x)
                 self.convert(f, from, ty, span)

@@ -1,0 +1,79 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.5: `do`/`catch` and the type of a thrown error, ported from
+// `crates/varde-ir/src/lower.rs`. The `await` handling inside a `do` is
+// V10.6 (D125) and is absent here.
+
+extend Lowerer {
+    mut fn error_type() -> Int {
+        if let e = self.env.known.get("Error") {
+            return self.env.types.intern(Ty.named(e, []))
+        }
+        TY_ERROR
+    }
+
+    // `do { ... } catch pattern { ... } catch { ... }`.
+    mut fn do_expr(f: Fx, body: BlockId, catches: [Catch], ty: Int) -> Int {
+        let repr = self.repr(ty)
+        var want: Int? = nil
+        if repr != Repr.void {
+            want = ty
+        }
+        let end = f.b.open()
+        let caught = f.b.open()
+        f.handlers.leggTil(Handler.jump(label: caught, depth: f.scopes.antall, temps: f.temps.antall))
+        let t = self.block_value(f, body, want)
+        let _ = f.handlers.fjernSiste()
+        f.b.br(end)
+        f.close_block(BlockType.empty)
+        // Take the error out of the register; it lives in a scope.
+        let et = self.error_type()
+        let e = f.b.local(ValType.i32)
+        f.b.global_get(self.err)
+        f.b.set(e)
+        f.b.i32(0)
+        f.b.global_set(self.err)
+        f.scopes.leggTil(Scope())
+        f.bind("", Var(local: e, ty: et, repr: Repr.ptr))
+        var all_never = t == TY_NEVER
+        for c in catches {
+            let next = f.b.open()
+            f.scopes.leggTil(Scope())
+            if let p = c.pattern {
+                self.declare_binds(f, p)
+                self.test(f, p, e, et, next)
+                self.bind(f, p, e, et)
+            } else {
+                self.read_var(f, Var(local: e, ty: et, repr: Repr.ptr))
+                let v = f.b.local(ValType.i32)
+                f.b.set(v)
+                f.bind("feil", Var(local: v, ty: et, repr: Repr.ptr))
+            }
+            let ct = self.block_value(f, c.body, want)
+            if ct == TY_NEVER {
+                let _ = f.scopes.fjernSiste()
+            } else {
+                all_never = false
+                self.pop_scope(f)
+                // Leaving: release the error too.
+                self.cleanup_scope(f, f.scopes.antall - 1)
+                f.b.br(end)
+            }
+            f.close_block(BlockType.empty)
+        }
+        // No catch matched: throw it on.
+        f.b.get(e)
+        f.b.global_set(self.err)
+        let _ = f.scopes.fjernSiste()
+        self.propagate(f)
+        f.close_block(repr_block(repr))
+        if all_never {
+            // Validation cannot see that no path gets here.
+            f.b.trap()
+            return TY_NEVER
+        }
+        if let w = want {
+            return w
+        }
+        TY_VOID
+    }
+}

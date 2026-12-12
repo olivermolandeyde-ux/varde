@@ -1,0 +1,541 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.5: protocol values, dispatchers and the type tests `is` and `as?`,
+// ported from `crates/varde-ir/src/lower.rs`.
+
+// The written type `t` in file `file`.
+fn type_expr_of(env: Env, file: Int, t: TypeId) -> TypeExpr {
+    match env.asts[file].nodes[t.node].kind {
+        .typeNode(kind) => kind,
+        _ => TypeExpr.tupleType(items: []),
+    }
+}
+
+// A table of (number, function) pairs, sorted by number (Rust sorts the
+// pairs of its hash maps; the tables here are sorted by text).
+fn numeric_pairs(t: NameTable) -> [(Int, Int)] {
+    var out: [(Int, Int)] = []
+    var i = 0
+    while i < t.names.antall {
+        out.leggTil((Int(t.names[i]) ?? 0, t.values[i]))
+        i += 1
+    }
+    var j = 1
+    while j < out.antall {
+        var k = j
+        while k > 0 && out[k - 1].0 > out[k].0 {
+            let tmp = out[k]
+            out[k] = out[k - 1]
+            out[k - 1] = tmp
+            k -= 1
+        }
+        j += 1
+    }
+    out
+}
+
+extend Lowerer {
+    // The method `name` a concrete type declares (or gets from an
+    // extension), with its type's generic arguments.
+    mut fn find_impl(ty: Int, name: String) -> (Int, Subst)? {
+        guard let r = self.env.decl_of(ty) else {
+            return nil
+        }
+        guard let info = self.env.ty_info(r.decl) else {
+            return nil
+        }
+        if info.kind == KIND_PROTOCOL {
+            return nil
+        }
+        guard let id = info.members.get(name) else {
+            return nil
+        }
+        match self.env.decls[id] {
+            .fnDecl(m) => {
+                if m.body != nil || m.builtin {
+                    return (id, zip_subst(info.generics, r.args))
+                }
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    // Whether a concrete type conforms to `proto`, directly or through a
+    // protocol that refines it.
+    mut fn conforms(ty: Int, proto: Int) -> Bool {
+        guard let r = self.env.decl_of(ty) else {
+            return false
+        }
+        var todo: [Int] = []
+        if let info = self.env.ty_info(r.decl) {
+            todo = info.conforms
+        }
+        var seen: [Int] = []
+        while !todo.erTom {
+            let c = todo.fjernSiste()!
+            var p = 0
+            match self.env.types.get(c) {
+                .named(d, _) => {
+                    p = d
+                }
+                _ => {
+                    continue
+                }
+            }
+            if p == proto {
+                return true
+            }
+            if !contains_int(seen, p) {
+                seen.leggTil(p)
+                if let info = self.env.ty_info(p) {
+                    for x in info.conforms {
+                        todo.leggTil(x)
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    mut fn type_id(ty: Int) -> Int {
+        var i = 0
+        while i < self.type_ids.antall {
+            if self.type_ids[i] == ty {
+                return i
+            }
+            i += 1
+        }
+        self.type_ids.leggTil(ty)
+        self.type_ids.antall - 1
+    }
+
+    // Puts the owned concrete value on the stack in a protocol box: its type
+    // id at `HEADER`, the value in the next slot.
+    mut fn box_proto(f: Fx, from: Int) {
+        let repr = self.repr(from)
+        let tid = self.type_id(from)
+        var vt = ValType.i32
+        if let known = repr_val(repr) {
+            vt = known
+        }
+        let v = f.b.local(vt)
+        if repr != Repr.void {
+            f.b.set(v)
+        }
+        var drop = -1
+        if repr == Repr.ptr {
+            let b = new_builder([ValType.i32], [])
+            b.get(0)
+            b.load(Mem.i32, HEADER + SLOT)
+            b.call(self.rt.release)
+            let id = self.m.add_func(b.finish("drop_proto", nil))
+            drop = self.m.table_index(id)
+        }
+        let p = f.b.local(ValType.i32)
+        f.b.i32(2 * SLOT)
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        f.b.tee(p)
+        f.b.i32(tid)
+        f.b.store(Mem.i32, HEADER)
+        if repr != Repr.void {
+            f.b.get(p)
+            f.b.get(v)
+            f.b.store(mem_of(repr), HEADER + SLOT)
+        }
+        f.b.get(p)
+    }
+
+    mut fn dispatcher(method: Int) -> Int {
+        if let d = self.dispatch.get("\(method)") {
+            return d
+        }
+        let info = self.env.fn_info(method)!
+        var params: [ValType] = [ValType.i32]
+        for p in info.params {
+            if let v = repr_val(self.repr(p.ty)) {
+                params.leggTil(v)
+            }
+        }
+        var results: [ValType] = []
+        if let v = repr_val(self.repr(info.ret)) {
+            results.leggTil(v)
+        }
+        let id = self.m.add_func(IrFunc(name: "dispatch", params: params, results: results, locals: [], body: [Instr.unreachable], export: nil))
+        self.dispatch.insert("\(method)", id)
+        id
+    }
+
+    mut fn conform_fn(proto: Int) -> Int {
+        if let d = self.conform_fns.get("\(proto)") {
+            return d
+        }
+        let id = self.m.add_func(IrFunc(name: "conforms", params: [ValType.i32], results: [ValType.i32], locals: [], body: [Instr.i32Const(0)], export: nil))
+        self.conform_fns.insert("\(proto)", id)
+        id
+    }
+
+    // (Re)builds every dispatcher and conformance test for the types known
+    // now.
+    mut fn build_dispatchers() {
+        let types = self.type_ids
+        for pair in numeric_pairs(self.dispatch) {
+            let method = pair.0
+            let fid = pair.1
+            let info = self.env.fn_info(method)!
+            let proto = info.owner!
+            let func = self.m.funcs[fid]
+            let b = new_builder(func.params, func.results)
+            var tid = 0
+            while tid < types.antall {
+                let ty = types[tid]
+                tid += 1
+                if !self.conforms(ty, proto) {
+                    continue
+                }
+                var target = -1
+                if let found = self.find_impl(ty, info.name) {
+                    target = self.instance(found.0, found.1)
+                } else if info.body != nil {
+                    target = self.instance_as(method, empty_subst(), ty)
+                } else {
+                    continue
+                }
+                let repr = self.repr(ty)
+                b.get(0)
+                b.load(Mem.i32, HEADER)
+                b.i32(tid - 1)
+                b.op(Op.i32Eq)
+                let n = func.params.antall
+                b.if_({
+                    if repr != Repr.void {
+                        b.get(0)
+                        b.load(mem_of(repr), HEADER + SLOT)
+                    }
+                    var i = 1
+                    while i < n {
+                        b.get(i)
+                        i += 1
+                    }
+                    b.call(target)
+                    b.emit(Instr.return_)
+                })
+            }
+            b.trap()
+            self.m.funcs[fid] = b.finish("dispatch", nil)
+        }
+        var q = 0
+        while q < self.proto_text_tys.antall {
+            let proto_ty = self.proto_text_tys[q]
+            let quoted = self.proto_text_quoted[q]
+            let fid = self.proto_text_funcs[q]
+            q += 1
+            let b = new_builder([ValType.i32], [ValType.i32])
+            var pd = -1
+            match self.env.types.get(proto_ty) {
+                .named(d, _) => {
+                    pd = d
+                }
+                _ => {
+                    continue
+                }
+            }
+            var tid = 0
+            while tid < types.antall {
+                let ty = types[tid]
+                tid += 1
+                if !self.conforms(ty, pd) {
+                    continue
+                }
+                let text = self.text_fn(ty, quoted)
+                let repr = self.repr(ty)
+                b.get(0)
+                b.load(Mem.i32, HEADER)
+                b.i32(tid - 1)
+                b.op(Op.i32Eq)
+                b.if_({
+                    if repr != Repr.void {
+                        b.get(0)
+                        b.load(mem_of(repr), HEADER + SLOT)
+                    }
+                    b.call(text)
+                    b.emit(Instr.return_)
+                })
+            }
+            b.trap()
+            self.m.funcs[fid] = b.finish("text", nil)
+        }
+        for pair in numeric_pairs(self.conform_fns) {
+            let proto = pair.0
+            let fid = pair.1
+            let b = new_builder([ValType.i32], [ValType.i32])
+            var tid = 0
+            while tid < types.antall {
+                let ty = types[tid]
+                tid += 1
+                if self.conforms(ty, proto) {
+                    b.get(0)
+                    b.i32(tid - 1)
+                    b.op(Op.i32Eq)
+                    b.if_({
+                        b.i32(1)
+                        b.emit(Instr.return_)
+                    })
+                }
+            }
+            b.i32(0)
+            self.m.funcs[fid] = b.finish("conforms", nil)
+        }
+    }
+
+    // A type written in the source (`is Sirkel`), for the simple forms.
+    mut fn resolve_type(f: Fx, t: TypeId) -> Int? {
+        match type_expr_of(self.env, f.file, t) {
+            .namedType(path, args) => {
+                if path.antall != 1 || !args.erTom {
+                    return nil
+                }
+                let name = path[0].name
+                var p = 0
+                while p < PRIM_COUNT {
+                    if prim_name(p) == name {
+                        return prim_ty(p)
+                    }
+                    p += 1
+                }
+                guard let d = self.env.globals.get(name) else {
+                    return nil
+                }
+                match self.env.decls[d] {
+                    .typeDecl(_) => {
+                        return self.env.types.intern(Ty.named(d, []))
+                    }
+                    _ => {}
+                }
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    // Pushes whether the protocol box in local `v` (borrowed) holds a value
+    // of `target` (a type, or another protocol).
+    mut fn proto_is(f: Fx, v: Int, target: Int) {
+        f.b.get(v)
+        f.b.load(Mem.i32, HEADER)
+        match self.env.types.get(target) {
+            .named(p, _) => {
+                if self.kind_of(p) == KIND_PROTOCOL {
+                    let c = self.conform_fn(p)
+                    f.b.call(c)
+                    return
+                }
+            }
+            _ => {}
+        }
+        let tid = self.type_id(target)
+        f.b.i32(tid)
+        f.b.op(Op.i32Eq)
+    }
+
+    // `x is T`.
+    mut fn is_expr(f: Fx, x: ExprId, t: TypeId, ty: Int, span: Span) -> Int {
+        let from = self.expr(f, x)
+        let target = self.resolve_type(f, t)
+        let v = f.b.local(ValType.i32)
+        f.b.set(v)
+        if let tt = target {
+            if self.is_protocol(from) {
+                self.proto_is(f, v, tt)
+            } else {
+                self.not_yet(f, span)
+                f.b.i32(0)
+            }
+        } else {
+            self.not_yet(f, span)
+            f.b.i32(0)
+        }
+        f.b.get(v)
+        self.discard(f, from)
+        ty
+    }
+
+    // `x as? T` on a protocol value.
+    mut fn proto_cast(f: Fx, x: ExprId, ty: Int, span: Span) -> Int {
+        let _ = self.expr(f, x)
+        let to = self.optional_inner(ty) ?? ty
+        let v = f.b.local(ValType.i32)
+        f.b.set(v)
+        self.proto_is(f, v, to)
+        f.b.open()
+        if self.is_protocol(to) {
+            // The same box serves as the other protocol.
+            f.b.get(v)
+            f.b.get(v)
+            f.b.call(self.rt.retain)
+        } else {
+            let repr = self.repr(to)
+            var xt = ValType.i32
+            if let known = repr_val(repr) {
+                xt = known
+            }
+            let y = f.b.local(xt)
+            if repr != Repr.void {
+                f.b.get(v)
+                f.b.load(mem_of(repr), HEADER + SLOT)
+                f.b.set(y)
+            }
+            self.owned_copy(f, y, to)
+        }
+        self.coerce(f, to, ty, span)
+        let then = f.b.close()
+        f.b.open()
+        f.b.i32(0)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        f.b.get(v)
+        f.b.call(self.rt.release)
+        ty
+    }
+
+    // `x as? T` (`as?`): a protocol value, an exact number conversion, or an
+    // integer that must fit.
+    mut fn cast_opt(f: Fx, x: ExprId, ty: Int, span: Span) -> Int {
+        if self.is_protocol(self.raw_type(f, expr_span(self.env, f.file, x))) {
+            return self.proto_cast(f, x, ty, span)
+        }
+        let from = self.expr(f, x)
+        let to = self.optional_inner(ty) ?? ty
+        let rf = self.repr(from)
+        let rt = self.repr(to)
+        if (rf == Repr.i64 && rt == Repr.f64) || (rf == Repr.f64 && rt == Repr.i64) {
+            self.exact_number(f, from, to, ty)
+            return ty
+        }
+        if rf != Repr.i64 || rt != Repr.i64 {
+            self.not_yet(f, span)
+            self.discard(f, from)
+            self.zero(f, ty)
+            return ty
+        }
+        // `as?` between integers: nil unless the value fits.
+        let v = f.b.local(ValType.i64)
+        let ok = f.b.local(ValType.i32)
+        f.b.set(v)
+        let pf = self.prim(from)
+        let pt = self.prim(to)
+        if (pf == PRIM_UINT64) != (pt == PRIM_UINT64) {
+            f.b.get(v)
+            f.b.i64(0)
+            f.b.op(Op.i64GeS)
+        } else {
+            f.b.i32(1)
+        }
+        f.b.set(ok)
+        self.fits(f, v, to, ok)
+        f.b.get(ok)
+        f.b.open()
+        f.b.get(v)
+        self.coerce(f, to, ty, span)
+        let then = f.b.close()
+        f.b.open()
+        f.b.i32(0)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        ty
+    }
+
+    // `as?` between an integer and a float: nil unless the number is exact.
+    mut fn exact_number(f: Fx, from: Int, to: Int, ty: Int) {
+        let two63 = 9223372036854775808.0
+        let none = Span(start: 0, end: 0)
+        let ok = f.b.local(ValType.i32)
+        if self.repr(from) == Repr.i64 {
+            let v = f.b.local(ValType.i64)
+            let x = f.b.local(ValType.f64)
+            f.b.set(v)
+            f.b.get(v)
+            if self.prim(from) == PRIM_UINT64 {
+                f.b.op(Op.f64ConvertI64U)
+            } else {
+                f.b.op(Op.f64ConvertI64S)
+            }
+            if self.prim(to) == PRIM_FLOAT32 {
+                f.b.op(Op.f32DemoteF64)
+                f.b.op(Op.f64PromoteF32)
+            }
+            f.b.set(x)
+            // Back again must give the same integer (and stay in range).
+            f.b.get(x)
+            f.b.f64v(two63)
+            f.b.op(Op.f64Lt)
+            f.b.get(x)
+            f.b.f64v(-two63)
+            f.b.op(Op.f64Ge)
+            f.b.op(Op.i32And)
+            f.b.open()
+            f.b.get(x)
+            f.b.op(Op.i64TruncF64S)
+            f.b.get(v)
+            f.b.op(Op.i64Eq)
+            if self.prim(from) == PRIM_UINT64 {
+                f.b.get(v)
+                f.b.i64(0)
+                f.b.op(Op.i64GeS)
+                f.b.op(Op.i32And)
+            }
+            let then = f.b.close()
+            f.b.open()
+            f.b.i32(0)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+            f.b.set(ok)
+            f.b.get(ok)
+            f.b.open()
+            f.b.get(x)
+            self.coerce(f, to, ty, none)
+        } else {
+            let x = f.b.local(ValType.f64)
+            let v = f.b.local(ValType.i64)
+            f.b.set(x)
+            // A whole number in the range of Int64.
+            f.b.get(x)
+            f.b.op(Op.f64Trunc)
+            f.b.get(x)
+            f.b.op(Op.f64Eq)
+            f.b.get(x)
+            f.b.f64v(two63)
+            f.b.op(Op.f64Lt)
+            f.b.op(Op.i32And)
+            f.b.get(x)
+            if self.prim(to) == PRIM_UINT64 {
+                f.b.f64v(0.0)
+            } else {
+                f.b.f64v(-two63)
+            }
+            f.b.op(Op.f64Ge)
+            f.b.op(Op.i32And)
+            f.b.set(ok)
+            f.b.get(ok)
+            f.b.open()
+            f.b.get(x)
+            f.b.op(Op.i64TruncF64S)
+            let then = f.b.close()
+            f.b.open()
+            f.b.i64(0)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i64), then, els))
+            f.b.set(v)
+            self.fits(f, v, to, ok)
+            f.b.get(ok)
+            f.b.open()
+            f.b.get(v)
+            self.coerce(f, to, ty, none)
+        }
+        let then = f.b.close()
+        f.b.open()
+        f.b.i32(0)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+    }
+}

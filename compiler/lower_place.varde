@@ -14,28 +14,7 @@ extend Lowerer {
     // The local an operand evaluated before its place (D115) was kept in:
     // `pre_walk` stores them, `place` takes them. -1 if there is none.
     mut fn pre_take(file: Int, e: ExprId) -> Int {
-        let key = pre_key(file, e.node)
-        var i = 0
-        while i < self.pre_keys_list.antall {
-            if self.pre_keys_list[i] == key {
-                let l = self.pre_locals[i]
-                var keys: [Int] = []
-                var locals: [Int] = []
-                var j = 0
-                while j < self.pre_keys_list.antall {
-                    if j != i {
-                        keys.leggTil(self.pre_keys_list[j])
-                        locals.leggTil(self.pre_locals[j])
-                    }
-                    j += 1
-                }
-                self.pre_keys_list = keys
-                self.pre_locals = locals
-                return l
-            }
-            i += 1
-        }
-        -1
+        self.pre_take_key(pre_key(file, e.node))
     }
 
     // Whether the place `target` names is (inside) an array element, so a
@@ -419,7 +398,7 @@ extend Lowerer {
                         if bin != nil {
                             self.not_yet(f, tspan)
                         } else {
-                            self.unported(f, "dictionary assignment", tspan)
+                            self.dict_set(f, target, base, index, value)
                         }
                         return
                     }
@@ -429,7 +408,7 @@ extend Lowerer {
             _ => {}
         }
         if self.writes_element(f, target) {
-            self.unported(f, "assignment to an element", tspan)
+            self.assign_element(f, target, bin, value)
             return
         }
         guard let pl = self.place(f, target) else {
@@ -484,10 +463,11 @@ extend Lowerer {
     // A call of a function or method (also a property read, with no
     // arguments). `receiver` is the expression before the dot; a method
     // called without one works on `self`.
-    mut fn fn_call(f: Fx, span: Span, receiver_in: ExprId?, id: Int, subst_in: Subst, args: [Arg], ty: Int) -> Int {
+    mut fn fn_call(f: Fx, span: Span, receiver_in: ExprId?, id_in: Int, subst_in: Subst, args: [Arg], ty: Int) -> Int {
         let trailing = f.trailing
         f.trailing = nil
-        let info = self.env.fn_info(id)!
+        var id = id_in
+        var info = self.env.fn_info(id)!
         // A message to a service in another module goes through a gate.
         if info.message && f.owner != info.owner {
             self.unported(f, "message call", span)
@@ -498,41 +478,88 @@ extend Lowerer {
         for t in subst_in.types {
             types.leggTil(self.concrete(t, f.subst))
         }
-        let subst = Subst(params: subst_in.params, types: types)
-        // A protocol method on a known type or a protocol value: V10.5.5.
+        var subst = Subst(params: subst_in.params, types: types)
+        // A protocol method: on a known type, call that type's own method
+        // (or the protocol's default made for it); on a protocol value, go
+        // through the dispatcher.
+        var over: Int? = nil
+        var dynamic = false
         if let o = info.owner {
             if self.kind_of(o) == KIND_PROTOCOL && !info.is_static {
-                self.unported(f, "protocol method", span)
-                self.zero(f, ty)
-                return ty
+                var rt: Int? = nil
+                if let r = receiver_in {
+                    if let held = f.receiver {
+                        rt = held.1
+                    } else {
+                        rt = self.type_at(f, expr_span(self.env, f.file, r))
+                    }
+                } else if let sv = f.self_var {
+                    rt = sv.ty
+                }
+                if let known = rt {
+                    if self.is_protocol(known) {
+                        dynamic = true
+                    } else if let found = self.find_impl(known, info.name) {
+                        id = found.0
+                        info = self.env.fn_info(id)!
+                        subst = found.1
+                    } else {
+                        over = known
+                    }
+                }
+                if dynamic && info.mutating {
+                    self.not_yet(f, span)
+                    self.zero(f, ty)
+                    return ty
+                }
             }
         }
         let ret = self.concrete(info.ret, subst)
-        let self_ty = self.self_ty(info, subst)
+        var self_ty = self.self_ty(info, subst)
+        if over != nil {
+            self_ty = over
+        }
         // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
         var receiver = receiver_in
         if self_ty == nil {
             receiver = nil
         }
         var pl: Place? = nil
+        var args_done = false
         if let st = self_ty {
             if info.mutating {
                 // The arguments of a method that changes an array element run
-                // before the element's place is found (D115): V10.5.5.
+                // before the element's place is found (D115): they may grow
+                // or free the array.
+                var owned: [Int] = []
+                var held: [Int] = []
+                var early = false
                 if let r = receiver {
                     if !args.erTom && self.writes_element(f, r) {
-                        self.unported(f, "method on an element", span)
-                        self.zero(f, ty)
-                        return ty
+                        early = true
+                        owned = self.pre_place(f, r)
+                        self.hold_args = true
+                        f.trailing = trailing
+                        held = self.arguments(f, info.params, info.file, subst, args, -1)
                     }
                 }
-                guard let p = self.place(f, receiver) else {
+                let found = self.place(f, receiver)
+                if early {
+                    self.end_pre(f, receiver!, owned)
+                }
+                guard let p = found else {
                     self.not_yet(f, span)
                     self.zero(f, ty)
                     return ty
                 }
                 self.take(f, p)
                 pl = p
+                if early {
+                    for h in held {
+                        self.unhold(f, h)
+                    }
+                    args_done = true
+                }
             } else if let r = receiver {
                 if f.receiver != nil {
                     // Already evaluated and unwrapped by `chained_call`.
@@ -564,7 +591,7 @@ extend Lowerer {
         }
         var lead = -1
         var borrowed = -1
-        if self_ty != nil && !info.builtin && ptr_self {
+        if self_ty != nil && (!info.builtin || dynamic) && ptr_self {
             let s = f.b.local(ValType.i32)
             if args_throw {
                 f.b.set(s)
@@ -581,8 +608,10 @@ extend Lowerer {
             f.temps.leggTil(s)
             lead = s
         }
-        f.trailing = trailing
-        let _ = self.arguments(f, info.params, info.file, subst, args, lead)
+        if !args_done {
+            f.trailing = trailing
+            let _ = self.arguments(f, info.params, info.file, subst, args, lead)
+        }
         // A built-in array method that mutates a field of a class instance
         // (`self.items.leggTil(x)`): `take` copied the field's reference, so
         // the block has two owners and `arr_reserve` would copy the whole
@@ -592,7 +621,7 @@ extend Lowerer {
         // before: the method applied to the value taken. (V10.3.1, stage0
         // probe `stage0_class_field_append_is_amortized`.)
         var steal = false
-        if info.builtin && (info.name == "leggTil" || info.name == "fjernSiste" || info.name == "fjernAlle") {
+        if info.builtin && !dynamic && (info.name == "leggTil" || info.name == "fjernSiste" || info.name == "fjernAlle") {
             if let st = self_ty {
                 if self.arr_elem(st) != nil {
                     if let p = pl {
@@ -620,14 +649,17 @@ extend Lowerer {
                 }
             }
         }
-        if info.builtin {
+        if dynamic {
+            let fid = self.dispatcher(id)
+            f.b.call(fid)
+        } else if info.builtin {
             var owner = ""
             if let o = info.owner {
                 owner = self.env.name_of(o)
             }
             self.builtin(f, owner, info.name, self_ty, ret, info.params, subst, span)
         } else {
-            let fid = self.instance(id, subst)
+            let fid = self.instance_as(id, subst, over)
             f.b.call(fid)
         }
         if let p = pl {

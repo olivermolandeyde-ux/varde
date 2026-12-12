@@ -63,9 +63,10 @@ STATUS: CONTINUE
     - Ny test `lowerer_methods_are_defined_once`: stage0 lar en duplisert metode i en annen fil vinne i det stille.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.5.5, lavering 3: resten av kjernen (planens §7, 5.5).
-    - Port lister og ordbøker (literaler, indeksering, `for` over lister, tilordning til element og ordbok, innebygde metoder som `antall`), closures og kall av verdier, protokoller og dispatch, `throws`/`do`/`catch`/`try`, `defer` i alle former, generics (monomorfisering), `comptime`-verdier, `as?`/`is`, konverteringer og E0294-stedene fra `lower.rs`; fjern alle `unported` som ikke hører til V10.6.
-    - Akseptanse: `varde_lowering_matches_rust_on_run` (alle 49 `tests/run`, IR-dump uten optimalisering lik Rust). De to plantede feilene fra 5.3 som ikke ble fanget (`continue`-dybde, `try`-midlertidige i tekst) skal fanges her.
+  - **Neste konkrete oppgave:** avslutt V10.5.5 (lavering 3). Koden er skrevet og testene er grønne (`varde_lowering_matches_rust_on_run`: 49 av 49 lik Rust; `varde_lowering_matches_rust_collections`: 8 programmer), men dette gjenstår før 5.5 kan krysses av:
+    - Kjør `cargo fmt`, clippy, `cargo test --workspace` og `just types-slow` (nye filer: `compiler/lower_array.varde`, `lower_closure.varde`, `lower_proto.varde`, `lower_error.varde`).
+    - 23 av 25 plantede feil ble fanget. De to som slapp gjennom (`continue`-dybde og `try`-midlertidige i tekst, fra 5.3) trenger egne testprogrammer: en `for`-løkke over en liste med `continue` og pekertype i mønsteret, og en tekstinterpolasjon med `try` midt i.
+    - Legg til en test for E0294-stedene (programmer der Rust gir `not_yet`), skriv 5.5 i `docs/milestones/v10.5.md`, `docs/journal.md` og `docs/ROADMAP.md`, og commit. Deretter 5.6 (optimalisering).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

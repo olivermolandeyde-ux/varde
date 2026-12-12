@@ -166,20 +166,96 @@ extend Lowerer {
             f.b.get(x)
             let els = f.b.close()
             f.b.emit(Instr.if_(BlockType.value(ValType.i64), then, els))
+        } else if (owner == "Array" || owner == "Dictionary") && self.collection_builtin(f, name, self_ty, ret) {
+        } else if owner == "Type" && name == "felter" {
+            // A `Type` value is its list of fields.
+        } else if owner == "Range" && name == "map" {
+            self.range_map(f, ret)
+        } else if name == "spawn" && owner == "" {
+            self.unported(f, "spawn", span)
+        } else if is_host_builtin(owner, name) {
+            // Files, network, clock and log go through the host (V10.6).
+            self.unported(f, "host built-in " + owner + "." + name, span)
+            self.discard_args(f, params, subst, self_ty)
         } else {
-            // Arrays, dictionaries, ranges, `spawn` and the host functions
-            // are V10.5.5; Rust's fall-through (E0294) comes with them.
-            self.unported(f, "built-in " + owner + "." + name, span)
-            var i = params.antall - 1
-            while i >= 0 {
-                let t = self.concrete(params[i].ty, subst)
-                self.discard(f, t)
-                i -= 1
-            }
-            if let st = self_ty {
-                self.discard(f, st)
-            }
+            self.not_yet(f, span)
+            self.discard_args(f, params, subst, self_ty)
         }
+    }
+
+    mut fn discard_args(f: Fx, params: [ParamInfo], subst: Subst, self_ty: Int?) {
+        var i = params.antall - 1
+        while i >= 0 {
+            let t = self.concrete(params[i].ty, subst)
+            self.discard(f, t)
+            i -= 1
+        }
+        if let st = self_ty {
+            self.discard(f, st)
+        }
+    }
+
+    // `(0..<n).map { ... }`: the closure (top) and the range below it.
+    mut fn range_map(f: Fx, ret: Int) {
+        let c = f.b.local(ValType.i32)
+        f.b.set(c)
+        let r = f.b.local(ValType.i32)
+        f.b.set(r)
+        let out = self.arr_elem(ret) ?? TY_ERROR
+        let bound = prim_ty(PRIM_INT)
+        let fn_ty = self.env.types.func(FnTy(params: [bound], ret: out, is_async: false, blocks: false, throwing: false))
+        let parts = self.range_parts(f, r)
+        let i = parts.0
+        let end = parts.1
+        let incl = parts.2
+        let acc = f.b.local(ValType.i32)
+        f.b.i32(0)
+        let drop = self.arr_drop(out)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.set(acc)
+        let exit = f.b.open()
+        let again = f.b.open()
+        f.b.get(i)
+        f.b.get(end)
+        f.b.op(Op.i64GtS)
+        f.b.get(incl)
+        f.b.op(Op.i32Eqz)
+        f.b.get(i)
+        f.b.get(end)
+        f.b.op(Op.i64Eq)
+        f.b.op(Op.i32And)
+        f.b.op(Op.i32Or)
+        f.b.br_if(exit)
+        f.b.get(i)
+        self.call_value(f, c, fn_ty)
+        var yt = ValType.i32
+        if let known = repr_val(self.repr(out)) {
+            yt = known
+        }
+        let y = f.b.local(yt)
+        if self.repr(out) != Repr.void {
+            f.b.set(y)
+        }
+        self.arr_push(f, acc, y, out)
+        f.b.get(incl)
+        f.b.get(i)
+        f.b.get(end)
+        f.b.op(Op.i64Eq)
+        f.b.op(Op.i32And)
+        f.b.br_if(exit)
+        f.b.get(i)
+        f.b.i64(1)
+        f.b.op(Op.i64Add)
+        f.b.set(i)
+        f.b.br(again)
+        f.close_loop()
+        f.close_block(BlockType.empty)
+        for l in [r, c] {
+            f.b.get(l)
+            f.b.call(self.rt.release)
+        }
+        f.b.get(acc)
     }
 
     // ----- assignment to a local -----
@@ -217,9 +293,8 @@ extend Lowerer {
     }
 
     // `for pattern in seq { body }` over an integer range or a string.
-    // Arrays and ranges as values are V10.5.5.
     mut fn for_loop(f: Fx, pattern: PatId, seq: ExprId, body: BlockId) {
-        // 0: a range written in place, 1: a `Range` value, 2: text.
+        // 0: a range written in place, 1: a `Range` value, 2: text, 3: array.
         var kind = -1
         var i = 0
         var end = 0
@@ -227,6 +302,8 @@ extend Lowerer {
         var inclusive = false
         var s = 0
         var at = 0
+        var a = 0
+        var aelem = TY_ERROR
         let elem = self.type_at(f, pat_span(self.env, f.file, pattern))
         let seq_span = expr_span(self.env, f.file, seq)
         let seq_ty = self.type_at(f, seq_span)
@@ -269,9 +346,16 @@ extend Lowerer {
             f.b.call(self.rt.release)
             kind = 1
         } else if self.is_array_ty(seq_ty) {
-            self.unported(f, "for over an array", seq_span)
-            let _ = f.scopes.fjernSiste()
-            return
+            aelem = self.arr_elem(seq_ty) ?? TY_ERROR
+            a = f.b.local(ValType.i32)
+            let _ = self.expr(f, seq)
+            f.b.set(a)
+            f.bind("", Var(local: a, ty: seq_ty, repr: Repr.ptr))
+            // Set every time: the loop may itself be inside a loop.
+            at = f.b.local(ValType.i32)
+            f.b.i32(0)
+            f.b.set(at)
+            kind = 3
         } else if self.prim(seq_ty) == PRIM_STRING {
             s = f.b.local(ValType.i32)
             let _ = self.expr(f, seq)
@@ -325,6 +409,25 @@ extend Lowerer {
             f.b.op(Op.i32Or)
             f.b.br_if(exit)
             f.b.get(i)
+        } else if kind == 3 {
+            f.b.get(at)
+            f.b.get(a)
+            f.b.load(Mem.i32, ARR_LEN)
+            f.b.op(Op.i32GeU)
+            f.b.br_if(exit)
+            var xt = ValType.i32
+            if let known = repr_val(self.repr(aelem)) {
+                xt = known
+            }
+            let x = f.b.local(xt)
+            self.elem_at(f, a, at)
+            f.b.load(mem_of(self.repr(aelem)), ARR_ELEMS)
+            f.b.set(x)
+            f.b.get(at)
+            f.b.i32(1)
+            f.b.op(Op.i32Add)
+            f.b.set(at)
+            self.owned_copy(f, x, aelem)
         } else {
             f.b.get(at)
             f.b.get(s)
@@ -390,4 +493,15 @@ extend Lowerer {
             _ => false,
         }
     }
+}
+
+// The library methods on handles that map onto host calls (V10.6, D125).
+fn is_host_builtin(owner: String, name: String) -> Bool {
+    let pairs = ["Clock.nå", "Clock.sov", "Clock.vent", "Dir.åpne", "Dir.opprett", "Dir.fjern", "File.lesAltNå", "File.lesBytes", "File.lesDel", "Response.lesDel", "File.skriv", "File.skrivBytes", "File.størrelse", "Files.mappe", "Dir.mappe", "Log.skriv", "Net.hent", "Response.status", "Task.verdi", "Tidspunkt.dato", "Tidspunkt.timer"]
+    for p in pairs {
+        if p == owner + "." + name {
+            return true
+        }
+    }
+    false
 }

@@ -143,7 +143,4 @@ extend Lowerer {
         return nil
     }
 
-    // Per-type dispatchers for protocol values: V10.5.5.
-    mut fn build_dispatchers() {
-    }
 }

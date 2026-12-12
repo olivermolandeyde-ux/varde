@@ -843,8 +843,7 @@ extend Lowerer {
             }
             .valueRes => {
                 if trailing == nil {
-                    self.unported(f, "call of a value", span)
-                    return ty
+                    return self.value_call(f, callee, args, ty)
                 }
             }
             .caseRes(t, index) => {
