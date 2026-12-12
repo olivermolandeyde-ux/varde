@@ -299,6 +299,15 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D130 – Sammenslåing på stedet i spenntabellen, fordi runtimen ikke gjenbruker store blokker (V10.5.5)
+Selvsjekken (`varde_checker_checks_the_compiler_itself`) falt med «trap: unreachable» da `compiler/` vokste fra 25 347 til 27 503 linjer. Årsaken ble funnet med kallstakken ved fellen: `rt_alloc` fikk ikke mer minne, og minnet sto på 65 536 sider (4 GiB). Runtimen (`varde-ir/src/rt.rs`, `SMALL = 512`) har frilister bare for blokker opp til 512 byte; en frigitt blokk over det blir aldri brukt igjen. `SpanTable.flush` bygde fire nye store lister ved hver sammenslåing (ca. 1 200 ganger), og de gamle ble liggende som dødt minne.
+Alternativer:
+- (a) endre runtimen slik at store blokker gjenbrukes (størrelsesklasser som er toerpotenser). Riktig på sikt, men det endrer IR-en til alle program, må gjøres likt i Rust-runtimen og i Varde-porten fra V10.5.2, og røres ikke midt i V10.5.
+- (b) slå sammen på stedet fra baksiden. Lista vokser med amortisert fordobling, så det døde minnet er under det dobbelte av sluttstørrelsen, og ingenting i runtimen endres.
+- (c) øke minnegrensen. Umulig: 4 GiB er grensen i wasm32.
+Valg: **(b)**. Innhold og rekkefølge er uendret, så ingen dump endret seg. Selvsjekken går igjen (116 s alene).
+Åpen risiko: samme mønster (store lister som bygges på nytt ofte) andre steder kan gi samme feil når kompilatoren selv kjører som WASM i V10.7. Da må (a) gjøres. Ført i `docs/STUBS.md`.
+
 ## D129 – Laveringen i Varde: arena-nøkler, `unported` og hva testen sammenligner (V10.5.3)
 Porten av `lower.rs` er den største delen av V10 (omtrent 7 000 linjer), så den tas i tre steg (5.3, 5.4, 5.5). Fem valg ved første steg.
 - **Syntakstreet.** Rust bruker `&'a Expr`; Varde har arenaer (D86). Hvert uttrykk leses i treet til filen som lavereres (`Fx.file`; 0 er biblioteket, 1 brukeren), og der Rust bruker adressen til et uttrykk som nøkkel (`pre`, D115) blir nøkkelen paret (fil, node) som ett tall (`pre_key`). Alternativ: kopiere uttrykk inn i én arena; avvist, fordi en konstants verdi og en parameterstandard ligger i en annen fil enn funksjonen (`foreign`).

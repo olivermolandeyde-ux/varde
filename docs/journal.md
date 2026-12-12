@@ -2308,3 +2308,23 @@ Dataprogrammene var like Rust på første kjøring etter at testkildene besto ty
 **Bevisst feil.** 15 plantede feil satt inn én og én. 11 ble fanget med en gang. Tre slapp gjennom (`.none` som 1, vakt uten `unbind`, feltforskyvning i case) og ble fanget etter at to nye programmer kom til (`match_guard_strings`, `optional_cases`) og et mønster i mutasjonsskriptet ble rettet. Én er en ekvivalent endring (`weak`-felt er `Repr.ptr` uansett). Alle filer er tilbakestilt.
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 606; failed 0; ignored 96`. `just types-slow`: `12 passed; 0 failed` på 534 s. Ingen test er fjernet eller svekket. **V10.5.4 er ferdig.** Neste er V10.5.5.
+
+
+## V10.5.5 – lavering 3: resten av kjernen (13. desember 2026)
+Arbeidet følger `docs/milestones/v10.5.md` §7, 5.5, D115 og D129.
+
+**Bygget.** `compiler/lower_array.varde` (lister og ordbøker, skriving til elementer, samlingsmetodene), `lower_closure.varde`, `lower_proto.varde` (protokollverdier, dispatchere, `is`, `as?`), `lower_error.varde` (`do`/`catch`). `builtin` og `fn_call` er skrevet om for protokollkall og tidlige argumenter. Async, meldingskall og vertsfunksjoner gir fortsatt `unported` (V10.6).
+
+**Resultat** (`cargo test -p varde-cli --test lower_varde`):
+```text
+varde_lowering_matches_rust_on_run ... ok (49 av 49 sammenlignet, ingen hoppet over)
+varde_lowering_matches_rust_collections ... ok (10 av 10)
+varde_lowering_matches_rust_not_yet ... ok (3 av 3, E0294 likt med Rust)
+varde_lowering_matches_rust_generated ... ok (156 sammenlignet)
+```
+
+**Bevisst feil.** 25 plantede feil, én og én, alle fanget (første forskjell i IR-dumpen). Først slapp to gjennom, E23 (`continue`-dybde i `for` over liste) og E24 (`try`-midlertidige i tekst); de er de to fra 5.3 som ventet på lister. To nye programmer (`continue_in_owned_for`, `text_with_try_second_part`) fanget dem. Alle filer er tilbakestilt.
+
+**Funn: minnet.** `just types-slow` feilet i `varde_checker_checks_the_compiler_itself` med «trap: unreachable» da `compiler/` ble 27 503 linjer (25 347 ved 5.4). Kallstakken ved fellen (hentet fra `call_stack` i motoren, midlertidig utskrift som er fjernet) viste `rt_alloc` ← `rt_arr_reserve` ← `SpanTable.flush`, og minnet sto på 65 536 sider (4 GiB). Runtimen har frilister bare opp til 512 byte (`SMALL`), så store blokker som bygges på nytt, blir døde. `flush` slår nå sammen på stedet fra baksiden (D130). Selvsjekken tar 116 s alene; alle 12 `types-slow`-tester er grønne (343 s). Samme feil kan komme tilbake når kompilatoren kjører som WASM i V10.7; da får runtimen størrelsesklasser (se `docs/STUBS.md`).
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 608; failed 0; ignored 96`. Ingen test er fjernet eller svekket. **V10.5.5 er ferdig.** Neste er V10.5.6.

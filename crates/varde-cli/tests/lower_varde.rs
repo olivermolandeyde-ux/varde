@@ -397,7 +397,7 @@ fn run_corpus() -> Vec<(String, String)> {
         .collect()
 }
 
-const COLLECTIONS: [(&str, &str); 8] = [
+const COLLECTIONS: [(&str, &str); 10] = [
     (
         "arr_basic",
         "struct P {\n    var x: Int\n}\n\nfn main() {\n    var a = [3, 1, 2]\n    a.leggTil(9)\n    a[0] = 7\n    a[1] += 5\n    var s = 0\n    for v in a {\n        s += v\n    }\n    let last = a.fjernSiste()\n    print(\"\\(a.antall) \\(a.erTom) \\(a.første ?? -1) \\(a.siste ?? -1) \\(s) \\(a[2]) \\(last ?? 0)\")\n    print(\"\\(a)\")\n    var ps = [P(x: 1), P(x: 2)]\n    ps[1].x = 8\n    ps[0].x += 3\n    let q = ps\n    ps[0].x = 0\n    print(\"\\(ps[0].x) \\(ps[1].x) \\(q[0].x)\")\n    a.fjernAlle()\n    print(\"\\(a.antall)\")\n}\n",
@@ -430,6 +430,14 @@ const COLLECTIONS: [(&str, &str); 8] = [
         "cast_numbers",
         "fn main() {\n    let a: Float = 3.0\n    let b: Float = 3.5\n    let i = 7\n    print(\"\\(a as? Int ?? -1) \\(b as? Int ?? -1) \\(i as? Float ?? -1.0) \\(i as? UInt8 ?? 0) \\(300 as? UInt8 ?? 0)\")\n}\n",
     ),
+    (
+        "continue_in_owned_for",
+        "fn main() {\n    let navn = [\"a\", \"bb\", \"ccc\"]\n    var sum = 0\n    for n in navn {\n        if n.antall == 2 { continue }\n        let t = n + \"!\"\n        sum += t.antall\n        if sum > 100 { break }\n    }\n    print(\"\\(sum)\")\n}\n",
+    ),
+    (
+        "text_with_try_second_part",
+        "enum Feil: Error {\n    tom\n}\n\nfn hent(n: Int) throws -> String {\n    if n == 0 { throw Feil.tom }\n    return \"v\\(n)\"\n}\n\nfn bygg(n: Int) throws -> String {\n    return \"x\\(try hent(n))\"\n}\n\nfn main() {\n    print((try? bygg(1)) ?? \"feil\")\n    print((try? bygg(0)) ?? \"feil\")\n}\n",
+    ),
 ];
 
 /// Plan V10.5.5: lists, dictionaries, closures, protocols, errors, generics
@@ -451,6 +459,46 @@ fn varde_lowering_matches_rust_collections() {
         compared, total,
         "every program must be lowered by the Varde lowering, skipped: {skipped:#?}"
     );
+}
+
+/// Programs the checker accepts but the Rust lowering rejects with E0294
+/// ("not yet"). The Varde lowering must give the same error at the same
+/// span.
+const NOT_YET: [(&str, &str); 3] = [
+    (
+        "optional_chain_mut_call",
+        "struct Z {\n    var n: Int\n    mut fn pluss() { n += 1 }\n}\n\nfn main() {\n    var z: Z? = Z(n: 1)\n    z?.pluss()\n    print(\"\\(z?.n ?? 0)\")\n}\n",
+    ),
+    (
+        "method_as_value",
+        "struct S {\n    var n: Int\n    fn f() -> Int { n }\n}\n\nfn main() {\n    let s = S(n: 1)\n    let g = s.f\n    print(\"\\(g())\")\n}\n",
+    ),
+    (
+        "is_on_plain_type",
+        "fn main() {\n    let a = 1\n    print(\"\\(a is Int)\")\n}\n",
+    ),
+];
+
+/// Plan V10.5.5: where Rust reports E0294, the Varde lowering reports the
+/// same error. A program that Rust lowers fine is not allowed here, so the
+/// list stays an honest list of the "not yet" places.
+#[test]
+fn varde_lowering_matches_rust_not_yet() {
+    let mut cases = Vec::new();
+    for (n, src) in NOT_YET.iter() {
+        if let Err(e) = checks(src) {
+            panic!("{n} must pass the checker: {e}");
+        }
+        let want = rust_text(src);
+        assert!(
+            want.starts_with("ERROR"),
+            "{n}: Rust must report an error, got:\n{want}"
+        );
+        cases.push((format!("notyet/{n}"), src.to_string()));
+    }
+    let total = cases.len();
+    let (compared, skipped) = run_in_parts("lownotyet", cases);
+    assert_eq!(compared, total, "skipped: {skipped:#?}");
 }
 
 /// Plan V10.5.5: every program of `tests/run` gives the same IR dump

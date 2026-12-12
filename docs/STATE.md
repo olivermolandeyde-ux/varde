@@ -61,12 +61,14 @@ STATUS: CONTINUE
     - 17 håndskrevne dataprogrammer gir lik IR-dump som Rust (`varde_lowering_matches_rust_data`), og 20 av de 49 programmene i `tests/run` er sammenlignet (minimum hevet fra 14).
     - 14 av 15 bevisst plantede feil ble fanget; tre slapp først gjennom og to nye programmer fanger dem. Den siste er en ekvivalent endring.
     - Ny test `lowerer_methods_are_defined_once`: stage0 lar en duplisert metode i en annen fil vinne i det stille.
+  - **V10.5.5 (lavering 3: resten av kjernen) er levert.** Lister, ordbøker, closures, protokoller med dispatch, `do`/`catch`/`try`, `is`/`as?` og tallkonvertering finnes nå i Varde (`compiler/lower_array.varde`, `lower_closure.varde`, `lower_proto.varde`, `lower_error.varde`).
+    - Alle 49 programmer i `tests/run` gir samme IR-dump som Rust, og ingen er hoppet over (`varde_lowering_matches_rust_on_run`). 10 samlingsprogrammer og 3 programmer der Rust gir E0294 er også like.
+    - 25 av 25 bevisst plantede feil blir fanget, også de to fra 5.3 som slapp gjennom da.
+    - Selvsjekken falt fordi runtimen aldri gjenbruker store frigitte blokker og minnet nådde 4 GiB. Rettet i `SpanTable.flush` (D130); risikoen for V10.7 står i `docs/STUBS.md`.
+    - Hele testsuiten: 608 grønne, 0 feil; `just types-slow` 12 av 12.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** avslutt V10.5.5 (lavering 3). Koden er skrevet og testene er grønne (`varde_lowering_matches_rust_on_run`: 49 av 49 lik Rust; `varde_lowering_matches_rust_collections`: 8 programmer), men dette gjenstår før 5.5 kan krysses av:
-    - Kjør `cargo fmt`, clippy, `cargo test --workspace` og `just types-slow` (nye filer: `compiler/lower_array.varde`, `lower_closure.varde`, `lower_proto.varde`, `lower_error.varde`).
-    - 23 av 25 plantede feil ble fanget. De to som slapp gjennom (`continue`-dybde og `try`-midlertidige i tekst, fra 5.3) trenger egne testprogrammer: en `for`-løkke over en liste med `continue` og pekertype i mønsteret, og en tekstinterpolasjon med `try` midt i.
-    - Legg til en test for E0294-stedene (programmer der Rust gir `not_yet`), skriv 5.5 i `docs/milestones/v10.5.md`, `docs/journal.md` og `docs/ROADMAP.md`, og commit. Deretter 5.6 (optimalisering).
+  - **Neste konkrete oppgave:** V10.5.6, optimalisering. Port `crates/varde-ir/src/opt.rs` (688 linjer: `optimize`, `fold`/`push`/`reduce`/`binary` for konstantfolding også av flyttall, `inline`, `remove_unreachable`, `coalesce_locals`) til `compiler/opt.varde`, og skriv testen `varde_optimizer_matches_rust` i `crates/varde-cli/tests/lower_varde.rs`: for hver kilde i `tests/run` og samlingsprogrammene skal Varde-IR-en etter optimalisering ha samme dump og samme WASM-byte som Rust (`compile_module(src, true)`). Begynn med `fold`, så `inline` og `remove_unreachable`, og til slutt `coalesce_locals`. Plant feil én og én, og skriv journal og milepælsplan når steget er grønt.
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

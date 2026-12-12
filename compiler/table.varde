@@ -136,45 +136,51 @@ class SpanTable {
     }
 
     // Merges the side buffer into the main arrays, keeping the key order.
+    // The merge runs in place from the back (D130): the runtime never
+    // reuses freed blocks above 512 bytes, so building four new arrays at
+    // every merge filled the 4 GiB of memory when the compiler checked
+    // itself.
     fn flush() {
-        if self.new_files.antall == 0 {
+        let k = self.new_files.antall
+        if k == 0 {
             return
         }
-        var files: [Int] = []
-        var starts: [Int] = []
-        var ends: [Int] = []
-        var slots: [Int] = []
-        var a = 0
-        var b = 0
-        while a < self.files.antall || b < self.new_files.antall {
-            var take_new = false
-            if a == self.files.antall {
-                take_new = true
-            } else if b < self.new_files.antall {
-                take_new = span_key_less(self.new_files[b], self.new_starts[b], self.new_ends[b], self.files[a], self.starts[a], self.ends[a])
-            }
-            if take_new {
-                files.leggTil(self.new_files[b])
-                starts.leggTil(self.new_starts[b])
-                ends.leggTil(self.new_ends[b])
-                slots.leggTil(self.new_slots[b])
-                b += 1
-            } else {
-                files.leggTil(self.files[a])
-                starts.leggTil(self.starts[a])
-                ends.leggTil(self.ends[a])
-                slots.leggTil(self.slots[a])
-                a += 1
-            }
+        let n = self.files.antall
+        var i = 0
+        while i < k {
+            self.files.leggTil(0)
+            self.starts.leggTil(0)
+            self.ends.leggTil(0)
+            self.slots.leggTil(0)
+            i += 1
         }
-        self.files = files
-        self.starts = starts
-        self.ends = ends
-        self.slots = slots
-        self.new_files = []
-        self.new_starts = []
-        self.new_ends = []
-        self.new_slots = []
+        var a = n - 1
+        var b = k - 1
+        var w = n + k - 1
+        while b >= 0 {
+            var take_old = false
+            if a >= 0 {
+                take_old = span_key_less(self.new_files[b], self.new_starts[b], self.new_ends[b], self.files[a], self.starts[a], self.ends[a])
+            }
+            if take_old {
+                self.files[w] = self.files[a]
+                self.starts[w] = self.starts[a]
+                self.ends[w] = self.ends[a]
+                self.slots[w] = self.slots[a]
+                a -= 1
+            } else {
+                self.files[w] = self.new_files[b]
+                self.starts[w] = self.new_starts[b]
+                self.ends[w] = self.new_ends[b]
+                self.slots[w] = self.new_slots[b]
+                b -= 1
+            }
+            w -= 1
+        }
+        self.new_files.fjernAlle()
+        self.new_starts.fjernAlle()
+        self.new_ends.fjernAlle()
+        self.new_slots.fjernAlle()
     }
 }
 
