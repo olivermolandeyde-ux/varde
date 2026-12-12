@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0 og V10.5.1 er levert; beslutningene D122–D127 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
+- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0, V10.5.1 og V10.5.2 er levert; beslutningene D122–D128 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -49,11 +49,15 @@ STATUS: CONTINUE
     - Rust lager IR-moduler og skriver dem som tekst. Varde leser teksten, koder den, forsegler lukketabellen og koder på nytt. Alt er likt med Rust byte for byte: 2 003 tilfeldige og spesielle moduler, og 136 ekte moduler fra `tests/run` og eksemplene, med og uten optimalisering (`just ir-slow`; 150 tilfeldige går i `just check`).
     - 17 bevisst plantede feil i den nye koden blir alle fanget.
     - `FuncBuilder` flyttet til 5.3 (D127).
+  - **V10.5.2 (runtime-hjelperne) er levert.** `FuncBuilder` (`compiler/builder.varde`) og alle 37 hjelperne i runtimen (`compiler/rt.varde`) finnes i Varde.
+    - Rust og Varde bygger runtimen hver for seg; IR-dumpen (2 584 linjer), kodefingeravtrykkene og WASM-bytene er like (`varde_runtime_matches_rust`).
+    - 17 bevisst plantede feil blir alle fanget.
+    - `FuncBuilder` kom i 5.2 i stedet for 5.3 (D128).
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.5.2, runtime-hjelperne (planens §7, 5.2).
-    - Port alle hjelperne i `rt.rs` (43 funksjoner) til Varde, bygget som IR med `compiler/ir.varde` og en liten byggerhjelp (selve `FuncBuilder` kommer i 5.3, D127).
-    - Akseptanse: `varde_runtime_matches_rust` (hver hjelper gir samme IR-dump og samme fingeravtrykk som Rust).
+  - **Neste konkrete oppgave:** V10.5.3, lavering 1: verdier og kontrollflyt (planens §7, 5.3).
+    - Port `Repr`, tall og literaler (med negativ null), aritmetikk med sjekk av overløp, sammenligning, `if`, løkker, funksjoner, lokale, skop og frigjøring, tekst og `print` fra `lower.rs` til Varde.
+    - Akseptanse: `varde_lowering_matches_rust_core` (IR-dump uten optimalisering lik Rust på et utvalg av `tests/run` og genererte kilder).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 

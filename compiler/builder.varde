@@ -1,0 +1,194 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.2: builds one IR function: locals, nested blocks and branch depths
+// (Rust's `varde-ir/src/builder.rs`). The closures of the Rust builder
+// take the builder as a parameter; here they capture it, since a class is
+// shared. A label is the absolute nesting depth of a block or loop.
+
+// The bits of a float constant written as 16 hex digits (the translation
+// of Rust's `b.f64(x)`: Varde has no float literals to bits yet, D122).
+fn hex_bits(s: String) -> UInt64 {
+    var acc = UInt64(0)
+    for c in s.bytes {
+        var d = Int(c) - 48
+        if Int(c) >= 97 {
+            d = Int(c) - 87
+        }
+        acc = (acc << UInt64(4)) | UInt64(d)
+    }
+    acc
+}
+
+class FuncBuilder {
+    var params: [ValType]
+    var results: [ValType]
+    var locals: [ValType] = []
+    // The instruction list of each open block; the first is the body.
+    var stack: [[Instr]] = [[]]
+
+    // A new local variable; returns its index.
+    mut fn local(t: ValType) -> Int {
+        self.locals.leggTil(t)
+        self.params.antall + self.locals.antall - 1
+    }
+
+    fn local_type(index: Int) -> ValType {
+        if index < self.params.antall {
+            return self.params[index]
+        }
+        self.locals[index - self.params.antall]
+    }
+
+    mut fn emit(i: Instr) {
+        let n = self.stack.antall - 1
+        if n >= 0 {
+            self.stack[n].leggTil(i)
+        }
+    }
+
+    // ----- shorthands -----
+
+    mut fn get(l: Int) {
+        self.emit(Instr.localGet(l))
+    }
+
+    mut fn set(l: Int) {
+        self.emit(Instr.localSet(l))
+    }
+
+    mut fn tee(l: Int) {
+        self.emit(Instr.localTee(l))
+    }
+
+    mut fn i32(v: Int) {
+        self.emit(Instr.i32Const(v))
+    }
+
+    mut fn i64(v: Int) {
+        self.emit(Instr.i64Const(v))
+    }
+
+    // A float constant by the hex of its IEEE 754 bits.
+    mut fn f64(hex: String) {
+        self.emit(Instr.f64Const(hex_bits(hex)))
+    }
+
+    mut fn op(o: Op) {
+        self.emit(Instr.op(o))
+    }
+
+    mut fn call(f: Int) {
+        self.emit(Instr.call(f))
+    }
+
+    mut fn load(m: Mem, offset: Int) {
+        self.emit(Instr.load(m, offset))
+    }
+
+    mut fn store(m: Mem, offset: Int) {
+        self.emit(Instr.store(m, offset))
+    }
+
+    mut fn global_get(g: Int) {
+        self.emit(Instr.globalGet(g))
+    }
+
+    mut fn global_set(g: Int) {
+        self.emit(Instr.globalSet(g))
+    }
+
+    mut fn drop_value() {
+        self.emit(Instr.drop)
+    }
+
+    mut fn trap() {
+        self.emit(Instr.unreachable)
+    }
+
+    // ----- structure -----
+
+    // The label of the next block or loop opened.
+    fn next_label() -> Int {
+        self.stack.antall
+    }
+
+    // Branch depth from here to `target`.
+    fn depth_to(target: Int) -> Int {
+        self.stack.antall - 1 - target
+    }
+
+    mut fn br(target: Int) {
+        let d = self.depth_to(target)
+        self.emit(Instr.br(d))
+    }
+
+    mut fn br_if(target: Int) {
+        let d = self.depth_to(target)
+        self.emit(Instr.brIf(d))
+    }
+
+    // Opens a nested instruction list (a block, loop or `if` arm) and
+    // returns its label; `close` returns the list for the caller to wrap.
+    mut fn open() -> Int {
+        let label = self.next_label()
+        self.stack.leggTil([])
+        label
+    }
+
+    mut fn close() -> [Instr] {
+        self.stack.fjernSiste() ?? []
+    }
+
+    mut fn block(bt: BlockType, f: (Int) -> Void) {
+        let label = self.next_label()
+        self.stack.leggTil([])
+        f(label)
+        let body = self.close()
+        self.emit(Instr.block(bt, body))
+    }
+
+    mut fn loop_(bt: BlockType, f: (Int) -> Void) {
+        let label = self.next_label()
+        self.stack.leggTil([])
+        f(label)
+        let body = self.close()
+        self.emit(Instr.loop_(bt, body))
+    }
+
+    // `if` with the condition already on the stack.
+    mut fn if_else(bt: BlockType, then: () -> Void, els: () -> Void) {
+        self.stack.leggTil([])
+        then()
+        let t = self.close()
+        self.stack.leggTil([])
+        els()
+        let e = self.close()
+        self.emit(Instr.if_(bt, t, e))
+    }
+
+    mut fn if_(then: () -> Void) {
+        self.if_else(BlockType.empty, then, {})
+    }
+
+    // A `while` loop: `cond` leaves an i32; `body` runs while it is not 0.
+    // The labels let `body` break out or continue.
+    mut fn while_(cond: () -> Void, body: (Int, Int) -> Void) {
+        self.block(BlockType.empty, { exit in
+            self.loop_(BlockType.empty, { again in
+                cond()
+                self.op(Op.i32Eqz)
+                self.br_if(exit)
+                body(exit, again)
+                self.br(again)
+            })
+        })
+    }
+
+    mut fn finish(name: String, export: String?) -> IrFunc {
+        let body = self.stack[0]
+        IrFunc(name: name, params: self.params, results: self.results, locals: self.locals, body: body, export: export)
+    }
+}
+
+fn new_builder(params: [ValType], results: [ValType]) -> FuncBuilder {
+    FuncBuilder(params: params, results: results)
+}

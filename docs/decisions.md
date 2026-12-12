@@ -299,6 +299,12 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D128 – `FuncBuilder` og lukninger i runtime-porten (V10.5.2)
+D127 flyttet `builder.rs` til 5.3. Runtime-hjelperne (5.2) bygges med den, så den kom i 5.2.
+Rusts `FuncBuilder` tar lukninger som får byggeren som parameter (`b.if_(|b| ...)`). Alternativer: (a) beholde lukningene og la dem fange byggeren (`b.if_({ ... })`), siden en klasse er delt; (b) bytte til par av kall (`begin_if` / `end_if`); (c) en egen byggerhjelp uten lukninger.
+Valg: **(a)**. Koden får samme form som Rust, så porten kan gå linje for linje og et skript kan oversette det meste (D112). Stage0 tar lukninger som fanger en klasse uten problem, og IR-dumpen er lik Rust.
+Etiketter er `Int` (absolutt dybde), flyttallskonstanter skrives som 16 heksiffer (`b.f64("4024000000000000")`, oversatt fra `10.0` av oversetteren), og Rusts `Some`/`None` i `for`-løkker er byttet med en vakt (`-1` for «ingen lokal»). `weak` er et nøkkelord i Varde, så lokale med det navnet heter `wk`.
+
 ## D127 – IR-en i Varde: navn, flyttallsbit og når `builder.rs` kommer (V10.5.1)
 Tre valg ved porten av `ir.rs` og `varde-wasmgen`.
 - **Navn.** `Import` finnes allerede i syntakstreet (`compiler/ast.varde`), og Varde har én felles navnerom. Alternativer: (a) `IrImport`, `IrFunc`, `IrGlobal`, `IrModule`; (b) bare `IrImport` og la resten stå; (c) flytte syntakstreets navn. Valg: **(a)**, så alle IR-strukturene har samme prefiks. Rusts `Func` og `Module` har ingen kollisjon nå, men `Module` vil få en i V10.6 (enheter).

@@ -2249,3 +2249,21 @@ test result: ok. 6 passed; 0 failed; 0 ignored
 **Bevisst feil.** 17 plantede feil (wasm 8, ops 2, fingeravtrykk/lukketabell 4, dump 2, leser 1) ble satt inn én og én mot `varde_ir_matches_rust_sample`; alle ble fanget, og alle filer er tilbakestilt (`git status` viser bare nye filer).
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `varde fmt --check`, `cargo test --workspace`): `passed 599; failed 0; ignored 96` (595 + 4 nye, og 2 nye ignorerte som `just ir-slow` kjører). Testen `varde_leb128_matches_rust` kom til etter denne kjøringen og er kjørt for seg (1 passed). Ingen test er fjernet eller svekket. **V10.5.1 er ferdig.** Neste er V10.5.2.
+
+## V10.5.2 – runtime-hjelperne (12. desember 2026)
+Arbeidet følger planen `docs/milestones/v10.5.md` §7, 5.2.
+
+**Bygget.** `compiler/builder.varde` (`FuncBuilder` med lukninger som fanger byggeren, D128) og `compiler/rt.varde` (alle 37 funksjonene i `varde-ir/src/rt.rs`, `rt_new` og `finish`). Et skript oversatte de rette kallene i `rt.rs` (`b.get(x);` til `b.get(x)`, `Op::I32Add` til `Op.i32Add`, lukkesyntaks, flyttallskonstanter til heksbiter) og resten ble rettet for hånd mot kompilatoren: lukninger som tar lukninger i `float_to_str` og `str_split`, `for (a, b) in [...]`, `Option` i `str_concat`, og `weak` som er et nøkkelord. Resultatet ble formatert med `varde fmt`.
+
+**Funn i stage0** (ingen rettelse nødvendig): en klasse kan ikke ha `const` inni seg; `weak` kan ikke brukes som navn på en lokal; en lukning uten kontekst trenger en typeannotering (`let shift: (Int, Int, Int, Int) -> Void = ...`).
+
+**Resultat** (`cargo test -p varde-cli --test rt_varde -- --nocapture`):
+```text
+runtime: 37 functions, 2584 lines of output, 5312 bytes of WASM lines
+rt_matches: 27 lines of Varde, compiled in 0.33 s, ran in 0.10 s
+test result: ok. 1 passed; 0 failed; 0 ignored
+```
+
+**Bevisst feil.** 17 plantede feil (5 i byggeren, 12 i hjelperne) ble satt inn én og én; alle ble fanget, og begge filene er tilbakestilt.
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `varde fmt --check`, `cargo test --workspace`): `passed 601; failed 0; ignored 96`. `just types-slow` (Varde-sjekken mot Rust på hele `compiler/`, nå 28 filer): `12 passed; 0 failed` på 387 s. Ingen test er fjernet eller svekket. **V10.5.2 er ferdig.** Neste er V10.5.3.
