@@ -72,6 +72,16 @@ class FuncBuilder {
         self.emit(Instr.f64Const(hex_bits(hex)))
     }
 
+    // A float constant by its IEEE 754 bits.
+    mut fn f64_bits(bits: UInt64) {
+        self.emit(Instr.f64Const(bits))
+    }
+
+    // A float constant (Rust's `b.f64(x)`).
+    mut fn f64v(x: Float) {
+        self.emit(Instr.f64Const(float_to_bits(x)))
+    }
+
     mut fn op(o: Op) {
         self.emit(Instr.op(o))
     }

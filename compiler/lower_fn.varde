@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: functions, blocks and statements of the lowering, ported from
+// `crates/varde-ir/src/lower.rs` (see `lower.varde`).
+
+// A message that marks a construct whose lowering is not ported yet, as
+// opposed to `NOT_YET`, which Rust also gives (E0294).
+const NOT_PORTED = "not ported yet: "
+
+extend Lowerer {
+    mut fn not_yet(f: Fx, span: Span) {
+        if self.failed == nil {
+            // A span in the library would point into the wrong text.
+            var at = span
+            if f.file != USER_FILE {
+                at = Span(start: 0, end: 0)
+            }
+            self.failed = LowerError(span: at, message: NOT_YET)
+        }
+    }
+
+    // A construct the port has not reached yet (V10.5.4, V10.5.5).
+    mut fn unported(f: Fx, what: String, span: Span) {
+        if self.failed == nil {
+            self.failed = LowerError(span: span, message: NOT_PORTED + what)
+        }
+    }
+
+    // ----- types -----
+
+    mut fn concrete(ty: Int, subst: Subst) -> Int {
+        if subst.params.erTom {
+            return ty
+        }
+        self.env.types.subst(ty, subst)
+    }
+
+    fn repr(ty: Int) -> Repr {
+        match self.env.types.get(ty) {
+            .void => Repr.void,
+            .never => Repr.void,
+            .error => Repr.void,
+            .prim(p) => {
+                if p == PRIM_FLOAT || p == PRIM_FLOAT32 {
+                    return Repr.f64
+                }
+                if p == PRIM_BOOL || p == PRIM_CHAR {
+                    return Repr.i32
+                }
+                if p == PRIM_STRING {
+                    return Repr.ptr
+                }
+                Repr.i64
+            }
+            .named(d, _) => {
+                // An enum whose cases carry no data is just its case number.
+                if let t = self.env.ty_info(d) {
+                    if t.kind == KIND_ENUM {
+                        var plain = true
+                        for c in t.cases {
+                            if !c.fields.erTom {
+                                plain = false
+                            }
+                        }
+                        if plain {
+                            return Repr.i32
+                        }
+                    }
+                }
+                Repr.ptr
+            }
+            _ => Repr.ptr,
+        }
+    }
+
+    fn prim(ty: Int) -> Int? {
+        match self.env.types.get(ty) {
+            .prim(p) => p,
+            _ => nil,
+        }
+    }
+
+    fn optional_inner(ty: Int) -> Int? {
+        match self.env.types.get(ty) {
+            .optional(inner) => inner,
+            _ => nil,
+        }
+    }
+
+    // The type the checker recorded for a span, made concrete.
+    mut fn type_at(f: Fx, span: Span) -> Int {
+        var t = TY_ERROR
+        if let known = self.table.get(f.file, span.start, span.end) {
+            t = known
+        }
+        self.concrete(t, f.subst)
+    }
+
+    mut fn string_literal(s: String) -> Int {
+        if let a = self.strings.get(s) {
+            return a
+        }
+        let a = rt_static_str(self.m, s)
+        self.strings.insert(s, a)
+        a
+    }
+
+    // ----- functions -----
+
+    // The function for `id` with its generic parameters bound by `subst`.
+    mut fn instance(id: Int, subst: Subst) -> Int {
+        self.instance_as(id, subst, nil)
+    }
+
+    // `instance`, with `self` of type `over` for a protocol's default
+    // method used by a concrete type.
+    mut fn instance_as(id: Int, subst: Subst, over: Int?) -> Int {
+        let key = instance_key(id, subst, over)
+        if let f = self.instance_keys.get(key) {
+            return f
+        }
+        let info = self.env.fn_info(id)!
+        var self_repr = Repr.void
+        var st = over
+        if st == nil {
+            st = self.self_ty(info, subst)
+        }
+        if let t = st {
+            self_repr = self.repr(t)
+        }
+        var params = repr_vals(self_repr)
+        for p in info.params {
+            let t = self.concrete(p.ty, subst)
+            params = concat_vals(params, repr_vals(self.repr(t)))
+        }
+        let ret = self.concrete(info.ret, subst)
+        var results = repr_vals(self.repr(ret))
+        if info.mutating {
+            results = concat_vals(results, repr_vals(self_repr))
+        }
+        // An async function, when called, gives its task.
+        if self.is_async_fn(info) {
+            results = [ValType.i32]
+        }
+        let f = self.m.add_func(IrFunc(name: info.name, params: params, results: results, locals: [], body: [], export: nil))
+        self.instance_keys.insert(key, f)
+        if let t = over {
+            self.override_funcs.leggTil(f)
+            self.override_types.leggTil(t)
+        }
+        self.queue_ids.leggTil(f)
+        self.queue_decls.leggTil(id)
+        self.queue_substs.leggTil(subst)
+        f
+    }
+
+    // The type `self` is overridden to in the default method `f`, if any.
+    fn override_of(f: Int) -> Int? {
+        var i = 0
+        while i < self.override_funcs.antall {
+            if self.override_funcs[i] == f {
+                return self.override_types[i]
+            }
+            i += 1
+        }
+        nil
+    }
+
+    mut fn function(id: Int, decl: Int, subst: Subst) {
+        let info = self.env.fn_info(decl)!
+        if self.is_async_fn(info) {
+            self.async_function(id, decl, subst)
+            return
+        }
+        let func = self.m.funcs[id]
+        let ret = self.concrete(info.ret, subst)
+        let f = Fx(b: new_builder(func.params, func.results), subst: subst, ret: ret, file: info.file, mut_self: info.mutating, owner: info.owner)
+        guard let body = info.body else {
+            // Errors come in a later step; a function without a body is a
+            // protocol requirement (docs/STUBS.md).
+            self.not_yet(f, info.span)
+            return
+        }
+        f.captured = captured_names(self.env, f.file, body)
+        var index = 0
+        var st = self.override_of(id)
+        if st == nil {
+            st = self.self_ty(info, f.subst)
+        }
+        if let t = st {
+            let repr = self.repr(t)
+            if repr != Repr.void {
+                f.self_var = Var(local: 0, ty: t, repr: repr)
+                index = 1
+            }
+        }
+        for p in info.params {
+            let t = self.concrete(p.ty, f.subst)
+            let repr = self.repr(t)
+            if repr != Repr.void {
+                f.bind(p.name, Var(local: index, ty: t, repr: repr))
+                index += 1
+            }
+        }
+        let value = self.block_value(f, body, ret)
+        if value != TY_NEVER {
+            let repr = self.repr(ret)
+            self.return_from(f, repr)
+        }
+        let name = "\(info.name)#\(id)"
+        self.m.funcs[id] = f.b.finish(name, nil)
+    }
+
+    // Leaves the function with the value on the stack (if any): runs every
+    // `defer` and releases every variable, innermost first.
+    mut fn return_from(f: Fx, repr: Repr) {
+        var tmp = -1
+        if let t = repr_val(repr) {
+            tmp = f.b.local(t)
+            f.b.set(tmp)
+        }
+        var depth = f.scopes.antall - 1
+        while depth >= 0 {
+            self.cleanup_scope(f, depth)
+            depth -= 1
+        }
+        if tmp >= 0 {
+            f.b.get(tmp)
+        }
+        if f.mut_self {
+            if let s = f.self_var {
+                f.b.get(s.local)
+            }
+        }
+        f.b.emit(Instr.return_)
+    }
+
+    // The type of `self` in a method, if it has one.
+    mut fn self_ty(info: FnInfo, subst: Subst) -> Int? {
+        guard let owner = info.owner else {
+            return nil
+        }
+        if info.is_static {
+            return nil
+        }
+        var t = 0
+        if let r = info.receiver {
+            t = r
+        } else {
+            t = self_type(self.env, owner)
+        }
+        self.concrete(t, subst)
+    }
+
+    // Runs the defers and releases the variables of scope `depth`. The
+    // scope stays: an early exit may leave the same scope again later.
+    mut fn cleanup_scope(f: Fx, depth: Int) {
+        // A defer sees only the names visible where it was written.
+        var inner: [Scope] = []
+        var k = depth + 1
+        while k < f.scopes.antall {
+            inner.leggTil(f.scopes[k])
+            k += 1
+        }
+        while f.scopes.antall > depth + 1 {
+            let _ = f.scopes.fjernSiste()
+        }
+        let loops = f.loops
+        f.loops = []
+        var d = f.scopes[depth].defers.antall - 1
+        while d >= 0 {
+            let blk = f.scopes[depth].defers[d]
+            let _ = self.block_stmts(f, blk)
+            d -= 1
+        }
+        f.loops = loops
+        let scope = f.scopes[depth]
+        var v = scope.vars.antall - 1
+        while v >= 0 {
+            let var_ = scope.vars[v]
+            if var_.repr == Repr.ptr && !f.is_borrowed(var_.local) {
+                f.b.get(var_.local)
+                f.b.call(self.rt.release)
+            }
+            v -= 1
+        }
+        for s in inner {
+            f.scopes.leggTil(s)
+        }
+    }
+
+    mut fn pop_scope(f: Fx) {
+        let depth = f.scopes.antall - 1
+        self.cleanup_scope(f, depth)
+        let _ = f.scopes.fjernSiste()
+    }
+
+    // ----- blocks and statements -----
+
+    // A block whose last expression is its value, of type `want`. Returns
+    // `Never` if the block never finishes.
+    mut fn block_value(f: Fx, b: BlockId, want_in: Int?) -> Int {
+        f.scopes.leggTil(Scope())
+        var want = want_in
+        if let w = want_in {
+            if self.repr(w) == Repr.void {
+                want = nil
+            }
+        }
+        var produced = false
+        let stmts = block_of(self.env, f.file, b).stmts
+        let n = stmts.antall
+        var i = 0
+        while i < n {
+            let s = stmts[i]
+            var diverged = false
+            var tail = false
+            if want != nil && i + 1 == n {
+                match s {
+                    .exprStmt(_) => {
+                        tail = true
+                    }
+                    _ => {}
+                }
+            }
+            if tail {
+                match s {
+                    .exprStmt(e) => {
+                        let t = self.expr(f, e)
+                        self.coerce(f, t, want!, expr_span(self.env, f.file, e))
+                        produced = true
+                        diverged = t == TY_NEVER
+                    }
+                    _ => {}
+                }
+            } else {
+                diverged = self.stmt(f, s)
+            }
+            if diverged {
+                // Every exit path already cleaned up; the rest is dead.
+                let _ = f.scopes.fjernSiste()
+                return TY_NEVER
+            }
+            i += 1
+        }
+        if let w = want {
+            if !produced {
+                self.zero(f, w)
+            }
+        }
+        var repr = Repr.void
+        if let w = want {
+            repr = self.repr(w)
+        }
+        var tmp = -1
+        if let t = repr_val(repr) {
+            tmp = f.b.local(t)
+            f.b.set(tmp)
+        }
+        self.pop_scope(f)
+        if tmp >= 0 {
+            f.b.get(tmp)
+        }
+        if let w = want {
+            return w
+        }
+        TY_VOID
+    }
+
+    // A block used as a statement. Returns true if it never finishes.
+    mut fn block_stmts(f: Fx, b: BlockId) -> Bool {
+        self.block_value(f, b, nil) == TY_NEVER
+    }
+
+    // Drops a value nobody uses.
+    mut fn discard(f: Fx, t: Int) {
+        match self.repr(t) {
+            .void => {}
+            .ptr => f.b.call(self.rt.release),
+            _ => f.b.drop_value(),
+        }
+    }
+
+    // Returns true if the statement never finishes (return, break, ...).
+    mut fn stmt(f: Fx, s: Stmt) -> Bool {
+        match s {
+            .exprStmt(e) => {
+                // `do` as a statement gives no value, whatever its body ends in.
+                match expr_kind(self.env, f.file, e) {
+                    .doExpr(body, catches) => {
+                        return self.do_expr(f, body, catches, TY_VOID) == TY_NEVER
+                    }
+                    _ => {}
+                }
+                let t = self.expr(f, e)
+                self.discard(f, t)
+                t == TY_NEVER
+            }
+            .letStmt(mutable, pattern, _, init) => {
+                let pspan = pat_span(self.env, f.file, pattern)
+                let ty = self.type_at(f, pspan)
+                match pat_kind(self.env, f.file, pattern) {
+                    .bindPat(name) => {
+                        if mutable && f.is_captured(name) {
+                            if let e = init {
+                                let t = self.expr(f, e)
+                                if t == TY_NEVER {
+                                    return true
+                                }
+                                self.coerce(f, t, ty, expr_span(self.env, f.file, e))
+                            } else {
+                                self.zero(f, ty)
+                            }
+                            self.bind_cell(f, name, ty)
+                            return false
+                        }
+                    }
+                    _ => {}
+                }
+                if let e = init {
+                    let t = self.expr(f, e)
+                    if t == TY_NEVER {
+                        return true
+                    }
+                    self.coerce(f, t, ty, expr_span(self.env, f.file, e))
+                } else {
+                    self.zero(f, ty)
+                }
+                self.bind_pattern(f, pattern, ty)
+                false
+            }
+            .assignStmt(target, op, value) => {
+                self.assign(f, target, op, value)
+                false
+            }
+            .returnStmt(value, _) => {
+                let ret = f.ret
+                if let e = value {
+                    let t = self.expr(f, e)
+                    self.coerce(f, t, ret, expr_span(self.env, f.file, e))
+                }
+                let repr = self.repr(ret)
+                self.return_from(f, repr)
+                true
+            }
+            .breakStmt(_) => self.leave_loop(f, true),
+            .continueStmt(_) => self.leave_loop(f, false),
+            .whileStmt(conds, body) => {
+                let depth = f.scopes.antall
+                let exit = f.b.open()
+                let again = f.b.open()
+                // The variables of `while let`, fresh in every round.
+                f.scopes.leggTil(Scope())
+                // Resuming inside the body: no test, straight into it.
+                let awaits = self.awaits_in_block(f, body) != nil
+                let started = self.rewind_guard_start(f, awaits)
+                self.cond_tests(f, conds, exit)
+                self.rewind_guard_end(f, started)
+                f.loops.leggTil(LoopCtx(exit: exit, next: again, break_from: depth, continue_from: depth))
+                let _ = self.block_stmts(f, body)
+                let _ = f.loops.fjernSiste()
+                self.pop_scope(f)
+                f.b.br(again)
+                f.close_loop()
+                f.close_block(BlockType.empty)
+                false
+            }
+            .forStmt(pattern, seq, body) => {
+                self.for_loop(f, pattern, seq, body)
+                false
+            }
+            .guardStmt(conds, body) => {
+                let ok = f.b.open()
+                let fail = f.b.open()
+                let awaits = self.awaits_in_block(f, body) != nil
+                let started = self.rewind_guard_start(f, awaits)
+                self.cond_tests(f, conds, fail)
+                f.b.br(ok)
+                self.rewind_guard_end(f, started)
+                f.close_block(BlockType.empty)
+                let _ = self.block_stmts(f, body)
+                f.close_block(BlockType.empty)
+                false
+            }
+            .deferStmt(b) => {
+                let n = f.scopes.antall - 1
+                if n >= 0 {
+                    f.scopes[n].defers.leggTil(b)
+                }
+                false
+            }
+            .throwStmt(e) => {
+                let t = self.expr(f, e)
+                let et = self.error_type()
+                self.coerce(f, t, et, expr_span(self.env, f.file, e))
+                f.b.global_set(self.err)
+                self.propagate(f)
+                true
+            }
+        }
+    }
+
+    // `break` or `continue`: leaves the scopes from the loop's depth up and
+    // branches. Returns true: the statement never finishes.
+    mut fn leave_loop(f: Fx, is_break: Bool) -> Bool {
+        if f.loops.erTom {
+            return true
+        }
+        let lp = f.loops[f.loops.antall - 1]
+        var target = lp.next
+        var from = lp.continue_from
+        if is_break {
+            target = lp.exit
+            from = lp.break_from
+        }
+        var d = f.scopes.antall - 1
+        while d >= from {
+            self.cleanup_scope(f, d)
+            d -= 1
+        }
+        f.b.br(target)
+        true
+    }
+
+    // Branches to `fail` unless every condition holds. The variables of
+    // `let` conditions go into the innermost scope.
+    mut fn cond_tests(f: Fx, conds: [Cond], fail: Int) {
+        // Declared (and zeroed) first, so a failing condition can release
+        // what the ones before it bound.
+        var mark = 0
+        if !f.scopes.erTom {
+            mark = f.scopes[f.scopes.antall - 1].vars.antall
+        }
+        for c in conds {
+            match c {
+                .letCond(p, _) => self.declare_binds(f, p),
+                _ => {}
+            }
+        }
+        var declared: [Var] = []
+        if !f.scopes.erTom {
+            let scope = f.scopes[f.scopes.antall - 1]
+            var k = mark
+            while k < scope.vars.antall {
+                declared.leggTil(scope.vars[k])
+                k += 1
+            }
+        }
+        let passed = f.b.open()
+        let failed = f.b.open()
+        for c in conds {
+            match c {
+                .exprCond(e) => {
+                    let _ = self.expr(f, e)
+                    f.b.op(Op.i32Eqz)
+                    f.b.br_if(failed)
+                }
+                .letCond(p, e) => self.cond_let(f, p, e, failed),
+            }
+        }
+        f.b.br(passed)
+        f.close_block(BlockType.empty)
+        self.unbind(f, declared)
+        f.b.br(fail)
+        f.close_block(BlockType.empty)
+    }
+
+    // Releases bound variables on a failure path and zeroes them, so the
+    // scope's own cleanup finds nothing more to release.
+    mut fn unbind(f: Fx, vars: [Var]) {
+        for v in vars {
+            if v.repr == Repr.ptr {
+                f.b.get(v.local)
+                f.b.call(self.rt.release)
+                f.b.i32(0)
+                f.b.set(v.local)
+            }
+        }
+    }
+
+    // Creates the variables a pattern binds, in the innermost scope,
+    // holding nothing yet.
+    mut fn declare_binds(f: Fx, p: PatId) {
+        match pat_kind(self.env, f.file, p) {
+            .bindPat(name) => {
+                let ty = self.type_at(f, pat_span(self.env, f.file, p))
+                let repr = self.repr(ty)
+                if let t = repr_val(repr) {
+                    let local = f.b.local(t)
+                    if repr == Repr.ptr {
+                        f.b.i32(0)
+                        f.b.set(local)
+                    }
+                    f.bind(name, Var(local: local, ty: ty, repr: repr))
+                }
+            }
+            .tuplePat(ps) => {
+                for q in ps {
+                    self.declare_binds(f, q)
+                }
+            }
+            .casePat(_, _, args) => {
+                for a in args {
+                    self.declare_binds(f, a.pattern)
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // The value inside the optional in local `o` (not nil), borrowed, in a
+    // new local.
+    mut fn unwrap_into(f: Fx, o: Int, inner: Int) -> Int {
+        let repr = self.repr(inner)
+        var t = ValType.i32
+        if let known = repr_val(repr) {
+            t = known
+        }
+        let v = f.b.local(t)
+        f.b.get(o)
+        if self.opt_boxed(inner) {
+            f.b.load(mem_of(repr), HEADER)
+        }
+        f.b.set(v)
+        v
+    }
+
+    // Whether `T?` is a box around the value (D21): for anything that is
+    // not a pointer, and for `T??`, where nil and `.some(nil)` differ.
+    fn opt_boxed(inner: Int) -> Bool {
+        self.repr(inner) != Repr.ptr || self.optional_inner(inner) != nil
+    }
+
+    // Replaces the owned optional on the stack (not nil) by its owned value.
+    mut fn unwrap_owned(f: Fx, inner: Int) {
+        if !self.opt_boxed(inner) {
+            return
+        }
+        let o = f.b.local(ValType.i32)
+        f.b.set(o)
+        let v = self.unwrap_into(f, o, inner)
+        f.b.get(v)
+        if self.repr(inner) == Repr.ptr {
+            f.b.get(v)
+            f.b.call(self.rt.retain)
+        }
+        f.b.get(o)
+        f.b.call(self.rt.release)
+    }
+
+    // Binds the pattern of a `let`: a name, `_`, or a pattern that always
+    // matches.
+    mut fn bind_pattern(f: Fx, p: PatId, ty: Int) {
+        match pat_kind(self.env, f.file, p) {
+            .bindPat(name) => {
+                let repr = self.repr(ty)
+                if let t = repr_val(repr) {
+                    let local = f.b.local(t)
+                    f.b.set(local)
+                    f.bind(name, Var(local: local, ty: ty, repr: repr))
+                }
+            }
+            .wildcardPat => self.discard(f, ty),
+            _ => {
+                // `let (x, y) = ...`: always matches (the checker made sure).
+                guard let t = repr_val(self.repr(ty)) else {
+                    return
+                }
+                let s = f.b.local(t)
+                f.b.set(s)
+                self.declare_binds(f, p)
+                self.bind(f, p, s, ty)
+                f.b.get(s)
+                self.discard(f, ty)
+            }
+        }
+    }
+
+    mut fn zero(f: Fx, ty: Int) {
+        match self.repr(ty) {
+            .void => {}
+            .i64 => f.b.i64(0),
+            .f64 => f.b.f64("0000000000000000"),
+            _ => f.b.i32(0),
+        }
+    }
+}
+
+// The key of an instance: the declaration, its sorted generic arguments and
+// the `self` override (Rust's `InstanceKey`).
+fn instance_key(id: Int, subst: Subst, over: Int?) -> String {
+    // Sort the pairs by parameter, then argument (Rust's `key.sort()`).
+    var params = subst.params
+    var types = subst.types
+    var i = 1
+    while i < params.antall {
+        var j = i
+        while j > 0 && (params[j - 1] > params[j] || (params[j - 1] == params[j] && types[j - 1] > types[j])) {
+            let p = params[j - 1]
+            params[j - 1] = params[j]
+            params[j] = p
+            let t = types[j - 1]
+            types[j - 1] = types[j]
+            types[j] = t
+            j -= 1
+        }
+        i += 1
+    }
+    var out = "\(id):"
+    var k = 0
+    while k < params.antall {
+        out += "\(params[k])=\(types[k]),"
+        k += 1
+    }
+    if let o = over {
+        out += ":\(o)"
+    }
+    out
+}

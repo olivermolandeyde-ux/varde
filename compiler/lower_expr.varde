@@ -1,0 +1,675 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: expressions of the lowering (values, names, text, unary
+// operators and arithmetic), ported from `crates/varde-ir/src/lower.rs`.
+
+extend Lowerer {
+    fn raw_type(f: Fx, span: Span) -> Int {
+        if let t = self.table.get(f.file, span.start, span.end) {
+            return t
+        }
+        TY_ERROR
+    }
+
+    fn is_protocol(ty: Int) -> Bool {
+        self.env.is_protocol_type(ty)
+    }
+
+    mut fn read_var(f: Fx, v: Var) {
+        if f.has_cell(v.local) {
+            let repr = self.repr(v.ty)
+            f.b.get(v.local)
+            f.b.load(mem_of(repr), HEADER)
+            if repr == Repr.ptr {
+                let tmp = f.b.local(ValType.i32)
+                f.b.tee(tmp)
+                f.b.get(tmp)
+                f.b.call(self.rt.retain)
+            }
+            return
+        }
+        f.b.get(v.local)
+        if v.repr == Repr.ptr {
+            f.b.get(v.local)
+            f.b.call(self.rt.retain)
+        }
+    }
+
+    // Converts the value on the stack from `from` to `to` where the checker
+    // allowed it: `T` into `T?` boxes scalars (D21).
+    mut fn coerce(f: Fx, from: Int, to: Int, span: Span) {
+        if from == to || from == TY_NEVER || from == TY_ERROR {
+            return
+        }
+        if self.is_protocol(to) && !self.is_protocol(from) {
+            self.box_proto(f, from)
+            return
+        }
+        guard let inner = self.optional_inner(to) else {
+            return
+        }
+        if self.repr(from) == Repr.void || self.layers(from) >= self.layers(to) {
+            return
+        }
+        // `Int` into `Int??` goes through `Int?` first.
+        self.coerce(f, from, inner, span)
+        let r = self.repr(inner)
+        if r == Repr.ptr {
+            if self.optional_inner(inner) != nil {
+                self.box_ptr(f)
+            }
+        } else {
+            self.box_scalar(f, r)
+        }
+    }
+
+    // How many `?` wrap a type: 0 for `Int`, 2 for `Int??`.
+    fn layers(ty: Int) -> Int {
+        var t = ty
+        var n = 0
+        while true {
+            if let i = self.optional_inner(t) {
+                n += 1
+                t = i
+            } else {
+                return n
+            }
+        }
+        n
+    }
+
+    // Puts the owned pointer (or nil) on the stack in a box that owns it:
+    // `T??` where `.some(nil)` is not nil.
+    mut fn box_ptr(f: Fx) {
+        if self.box_drop < 0 {
+            let b = new_builder([ValType.i32], [])
+            b.get(0)
+            b.load(Mem.i32, HEADER)
+            b.call(self.rt.release)
+            let id = self.m.add_func(b.finish("drop_box", nil))
+            self.box_drop = self.m.table_index(id)
+        }
+        let drop = self.box_drop
+        let v = f.b.local(ValType.i32)
+        f.b.set(v)
+        f.b.i32(SLOT)
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        let p = f.b.local(ValType.i32)
+        f.b.tee(p)
+        f.b.get(v)
+        f.b.store(Mem.i32, HEADER)
+        f.b.get(p)
+    }
+
+    // Puts the scalar on the stack in a one-slot block.
+    mut fn box_scalar(f: Fx, repr: Repr) {
+        guard let t = repr_val(repr) else {
+            return
+        }
+        let v = f.b.local(t)
+        f.b.set(v)
+        f.b.i32(8)
+        f.b.i32(-1)
+        f.b.call(self.rt.alloc)
+        let p = f.b.local(ValType.i32)
+        f.b.tee(p)
+        f.b.get(v)
+        f.b.store(mem_of(repr), HEADER)
+        f.b.get(p)
+    }
+
+    // ----- expressions -----
+
+    // Lowers `e`, leaving an owned value. Returns its (concrete) type.
+    mut fn expr(f: Fx, e: ExprId) -> Int {
+        let span = expr_span(self.env, f.file, e)
+        var ty = self.type_at(f, span)
+        match expr_kind(self.env, f.file, e) {
+            .intLit(v) => self.literal_int(f, v, ty),
+            .floatLit(bits) => self.literal_float(f, bits, ty),
+            .boolLit(v) => {
+                if v {
+                    f.b.i32(1)
+                } else {
+                    f.b.i32(0)
+                }
+                prim_ty(PRIM_BOOL)
+            }
+            .nilLit => {
+                f.b.i32(0)
+                ty
+            }
+            .strLit(parts) => {
+                self.string(f, parts)
+                prim_ty(PRIM_STRING)
+            }
+            .paren(inner) => self.expr(f, inner),
+            .selfRef => {
+                if let v = f.self_var {
+                    self.read_var(f, v)
+                    return v.ty
+                }
+                self.not_yet(f, span)
+                self.zero(f, ty)
+                ty
+            }
+            .member(base, name) => self.member(f, base, name, ty),
+            .optMember(base, name) => self.member(f, base, name, ty),
+            .arrayExpr(items) => {
+                self.unported(f, "array literal", span)
+                self.zero(f, ty)
+                ty
+            }
+            .dictExpr(pairs) => {
+                self.unported(f, "dictionary literal", span)
+                self.zero(f, ty)
+                ty
+            }
+            .index(base, index) => self.index(f, base, index, ty),
+            .matchExpr(subject, arms) => self.match_expr(f, subject, arms, ty),
+            .closureExpr(c) => {
+                self.closure(f, c, ty)
+                ty
+            }
+            .doExpr(body, catches) => self.do_expr(f, body, catches, ty),
+            .force(inner) => {
+                let t = self.expr(f, inner)
+                guard let w = self.optional_inner(t) else {
+                    return t
+                }
+                // `!` on nil is a bug in the program: trap (spec §11).
+                let o = f.b.local(ValType.i32)
+                f.b.tee(o)
+                f.b.op(Op.i32Eqz)
+                f.b.if_({ f.b.trap() })
+                f.b.get(o)
+                self.unwrap_owned(f, w)
+                w
+            }
+            .implicitMember(name) => self.case_value(f, ty, name.name, [], span),
+            .tupleExpr(items) => {
+                self.unported(f, "tuple", span)
+                self.zero(f, ty)
+                ty
+            }
+            .identExpr(name) => self.ident(f, name, span, ty),
+            .unary(op, inner) => self.unary(f, op, inner, ty, span),
+            .binary(op, a, b) => self.binary(f, op, a, b, ty, span),
+            .isExpr(x, t) => {
+                self.unported(f, "is", span)
+                self.zero(f, ty)
+                ty
+            }
+            .cast(x, t, optional) => {
+                if optional {
+                    self.unported(f, "as?", span)
+                    self.zero(f, ty)
+                    return ty
+                }
+                let from = self.expr(f, x)
+                self.convert(f, from, ty, span)
+                ty
+            }
+            .call(callee, args, trailing) => self.call(f, e, callee, args, trailing),
+            .ifExpr(conds, then, els) => self.if_expr(f, conds, then, els, ty),
+            .blockExpr(b) => self.block_value(f, b, ty),
+            _ => {
+                self.not_yet(f, span)
+                self.zero(f, ty)
+                ty
+            }
+        }
+    }
+
+    // An integer literal: a `Float` where one is expected, else an `i64`.
+    // A literal where `T?` is expected is a `T`, then boxed.
+    mut fn literal_int(f: Fx, v: UInt64, ty: Int) -> Int {
+        var scalar = ty
+        if let inner = self.optional_inner(ty) {
+            scalar = inner
+        }
+        let single = self.prim(scalar) == PRIM_FLOAT32
+        if self.repr(scalar) == Repr.f64 {
+            var x = u64_to_float(v)
+            if single {
+                x = Float(Float32(x))
+            }
+            f.b.f64v(x)
+        } else {
+            f.b.i64(u64_bits(v))
+        }
+        scalar
+    }
+
+    mut fn literal_float(f: Fx, bits: UInt64, ty: Int) -> Int {
+        var scalar = ty
+        if let inner = self.optional_inner(ty) {
+            scalar = inner
+        }
+        let single = self.prim(scalar) == PRIM_FLOAT32
+        if single {
+            // A Float32 holds a value rounded to 32 bits, like the results
+            // of its arithmetic.
+            f.b.f64v(Float(Float32(float_from_bits(bits))))
+        } else {
+            f.b.f64_bits(bits)
+        }
+        scalar
+    }
+
+    mut fn ident(f: Fx, name: String, span: Span, ty: Int) -> Int {
+        if let v = f.lookup(name) {
+            self.read_var(f, v)
+            // After `x != nil`, the checker lets `x` be the wrapped value.
+            if let inner = self.optional_inner(v.ty) {
+                if inner == ty {
+                    self.unwrap_owned(f, inner)
+                    return inner
+                }
+            }
+            return v.ty
+        }
+        // A field of `self`, read without `self.`.
+        if let sv = f.self_var {
+            if let slot = self.slot(sv.ty, name) {
+                f.b.get(sv.local)
+                self.load_field(f, slot)
+                return slot.ty
+            }
+        }
+        var found: ExprRef? = nil
+        if let o = f.owner {
+            found = self.member_const(o, name)
+        }
+        if found == nil {
+            if let id = self.env.globals.get(name) {
+                match self.env.decls[id] {
+                    .constDecl(c) => {
+                        found = ExprRef(file: c.file, expr: c.value)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        // A constant's value is computed where it is used.
+        if let c = found {
+            let t = self.foreign(f, c.file, empty_subst(), c.expr)
+            self.coerce(f, t, ty, span)
+            return ty
+        }
+        if let t = self.type_value(f, name) {
+            return t
+        }
+        if let slot = self.env.resolved_index.get(f.file, span.start, span.end) {
+            match self.env.resolved[slot] {
+                .fnRes(id, params, types) => {
+                    match self.env.types.get(ty) {
+                        .func(_) => {
+                            return self.fn_value(f, id, Subst(params: params, types: types), ty, span)
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        self.not_yet(f, span)
+        self.zero(f, ty)
+        ty
+    }
+
+    // ----- text -----
+
+    mut fn string(f: Fx, parts: [StrSeg]) {
+        let acc = f.b.local(ValType.i32)
+        var first = true
+        // While a later part may throw, the text so far must be released on
+        // the error path.
+        var may_throw = false
+        for p in parts {
+            match p {
+                .interp(x) => {
+                    if has_try(self.env, f.file, x) {
+                        may_throw = true
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mark = f.temps.antall
+        var k = 0
+        while k < parts.antall {
+            if k == 1 && may_throw {
+                f.temps.leggTil(acc)
+            }
+            match parts[k] {
+                .text(t) => {
+                    let a = self.string_literal(t)
+                    f.b.i32(a)
+                }
+                .interp(x) => {
+                    let t = self.expr(f, x)
+                    self.text_of(f, t, expr_span(self.env, f.file, x))
+                }
+            }
+            if first {
+                f.b.set(acc)
+                first = false
+            } else {
+                self.concat_into(f, acc)
+            }
+            k += 1
+        }
+        f.temps = truncate_ints(f.temps, mark)
+        if first {
+            let a = self.string_literal("")
+            f.b.i32(a)
+        } else {
+            f.b.get(acc)
+        }
+    }
+
+    // `acc = acc + top`, releasing both old strings.
+    mut fn concat_into(f: Fx, acc: Int) {
+        let piece = f.b.local(ValType.i32)
+        f.b.set(piece)
+        f.b.get(acc)
+        f.b.get(piece)
+        f.b.call(self.rt.str_concat)
+        f.b.get(acc)
+        f.b.call(self.rt.release)
+        f.b.get(piece)
+        f.b.call(self.rt.release)
+        f.b.set(acc)
+    }
+
+    // Replaces the owned value on the stack by its text form (D24).
+    mut fn text_of(f: Fx, t: Int, span: Span) {
+        if let p = self.prim(t) {
+            if p == PRIM_STRING {
+                return
+            }
+            if p == PRIM_BOOL {
+                f.b.call(self.rt.bool_to_str)
+            } else if p == PRIM_CHAR {
+                f.b.call(self.rt.char_to_str)
+            } else if p == PRIM_FLOAT || p == PRIM_FLOAT32 {
+                f.b.call(self.rt.float_to_str)
+            } else if p == PRIM_UINT64 {
+                f.b.call(self.rt.uint_to_str)
+            } else {
+                f.b.call(self.rt.int_to_str)
+            }
+            return
+        }
+        var plain = false
+        match self.env.types.get(t) {
+            .func(_) => {
+                plain = true
+            }
+            .error => {
+                plain = true
+            }
+            .never => {
+                plain = true
+            }
+            _ => {}
+        }
+        if plain {
+            self.not_yet(f, span)
+            self.discard(f, t)
+            f.b.i32(0)
+            return
+        }
+        // Compound values: a text function per type (D26).
+        let text = self.text_fn(t, false)
+        if let vt = repr_val(self.repr(t)) {
+            let v = f.b.local(vt)
+            f.b.tee(v)
+            f.b.call(text)
+            f.b.get(v)
+            self.discard(f, t)
+        } else {
+            f.b.call(text)
+        }
+    }
+
+    // ----- operators -----
+
+    mut fn unary(f: Fx, op: UnOp, inner: ExprId, ty: Int, span: Span) -> Int {
+        match op {
+            .neg => {
+                let r = self.repr(ty)
+                match expr_kind(self.env, f.file, inner) {
+                    .intLit(v) => {
+                        if r == Repr.f64 {
+                            f.b.f64v(-u64_to_float(v))
+                            return ty
+                        }
+                        // `-9223372036854775808` is a literal, not 0 - overflow.
+                        f.b.i64(u64_bits(v).omsluttGange(annet: -1))
+                        self.check_range(f, ty)
+                        return ty
+                    }
+                    _ => {}
+                }
+                if r == Repr.f64 {
+                    let _ = self.expr(f, inner)
+                    f.b.op(Op.f64Neg)
+                    return ty
+                }
+                f.b.i64(0)
+                let _ = self.expr(f, inner)
+                self.arith(f, BinOp.sub, ty, span)
+                ty
+            }
+            .not => {
+                let _ = self.expr(f, inner)
+                f.b.op(Op.i32Eqz)
+                ty
+            }
+            .bitNot => {
+                let _ = self.expr(f, inner)
+                f.b.i64(-1)
+                f.b.op(Op.i64Xor)
+                self.wrap_range(f, ty)
+                ty
+            }
+            // Async code runs to completion until V5 connects the host, and
+            // comptime values are computed when used (docs/STUBS.md).
+            .awaitOp => self.expr(f, inner),
+            .comptimeOp => self.expr(f, inner),
+            // The calls inside check the register themselves.
+            .tryOp => self.expr(f, inner),
+            .tryForce => {
+                f.handlers.leggTil(Handler.trap)
+                let t = self.expr(f, inner)
+                let _ = f.handlers.fjernSiste()
+                t
+            }
+            .tryOpt => {
+                let end = f.b.open()
+                let failed = f.b.open()
+                f.handlers.leggTil(Handler.jump(label: failed, depth: f.scopes.antall, temps: f.temps.antall))
+                let t = self.expr(f, inner)
+                let _ = f.handlers.fjernSiste()
+                if self.repr(t) == Repr.void {
+                    // `try? call()` of something with no value: a box that is not nil.
+                    f.b.i32(0)
+                    self.box_scalar(f, Repr.i32)
+                } else {
+                    self.coerce(f, t, ty, expr_span(self.env, f.file, inner))
+                }
+                f.b.br(end)
+                f.close_block(BlockType.empty)
+                // The error is dropped; the value is nil.
+                f.b.global_get(self.err)
+                f.b.call(self.rt.release)
+                f.b.i32(0)
+                f.b.global_set(self.err)
+                f.b.i32(0)
+                f.close_block(BlockType.value(ValType.i32))
+                ty
+            }
+        }
+    }
+
+    // Traps if the i64 on the stack does not fit the small integer type.
+    mut fn check_range(f: Fx, ty: Int) {
+        guard let p = self.prim(ty) else {
+            return
+        }
+        if width(p) == 64 {
+            return
+        }
+        let v = f.b.local(ValType.i64)
+        f.b.tee(v)
+        if p == PRIM_INT8 || p == PRIM_INT16 || p == PRIM_INT32 {
+            self.wrap_range(f, ty)
+            f.b.get(v)
+            f.b.op(Op.i64Ne)
+        } else {
+            f.b.i64((1 << width(p)) - 1)
+            f.b.op(Op.i64GtU)
+        }
+        f.b.if_({ f.b.trap() })
+        f.b.get(v)
+    }
+
+    // Keeps the low bits of the i64 on the stack, as `~` and `<<` do.
+    mut fn wrap_range(f: Fx, ty: Int) {
+        guard let p = self.prim(ty) else {
+            return
+        }
+        if p == PRIM_INT8 {
+            f.b.op(Op.i64Extend8S)
+        } else if p == PRIM_INT16 {
+            f.b.op(Op.i64Extend16S)
+        } else if p == PRIM_INT32 {
+            f.b.op(Op.i64Extend32S)
+        } else if p == PRIM_UINT8 || p == PRIM_UINT16 || p == PRIM_UINT32 {
+            f.b.i64((1 << width(p)) - 1)
+            f.b.op(Op.i64And)
+        }
+    }
+
+    // Arithmetic on the two values of type `ty` on the stack.
+    mut fn arith(f: Fx, op: BinOp, ty: Int, span: Span) {
+        let r = self.repr(ty)
+        if r == Repr.f64 {
+            // `%` on floats is a type error (spec §4).
+            match op {
+                .add => f.b.op(Op.f64Add),
+                .sub => f.b.op(Op.f64Sub),
+                .mul => f.b.op(Op.f64Mul),
+                _ => f.b.op(Op.f64Div),
+            }
+            if self.prim(ty) == PRIM_FLOAT32 {
+                f.b.op(Op.f32DemoteF64)
+                f.b.op(Op.f64PromoteF32)
+            }
+            return
+        }
+        if r == Repr.i64 {
+            if self.prim(ty) == PRIM_UINT64 {
+                self.arith_u64(f, op)
+                return
+            }
+            match op {
+                .add => f.b.call(self.rt.add_ovf),
+                .sub => f.b.call(self.rt.sub_ovf),
+                .mul => f.b.call(self.rt.mul_ovf),
+                // WebAssembly traps on division by zero and MIN / -1.
+                .div => f.b.op(Op.i64DivS),
+                _ => f.b.op(Op.i64RemS),
+            }
+            self.check_range(f, ty)
+            return
+        }
+        if r == Repr.ptr && op == BinOp.add && self.prim(ty) == PRIM_STRING {
+            let acc = f.b.local(ValType.i32)
+            let piece = f.b.local(ValType.i32)
+            f.b.set(piece)
+            f.b.set(acc)
+            f.b.get(piece)
+            self.concat_into(f, acc)
+            f.b.get(acc)
+            return
+        }
+        self.not_yet(f, span)
+    }
+
+    // UInt64 arithmetic: the values are the bits of a u64.
+    mut fn arith_u64(f: Fx, op: BinOp) {
+        let x = f.b.local(ValType.i64)
+        let y = f.b.local(ValType.i64)
+        let r = f.b.local(ValType.i64)
+        f.b.set(y)
+        f.b.set(x)
+        match op {
+            .add => {
+                f.b.get(x)
+                f.b.get(y)
+                f.b.op(Op.i64Add)
+                f.b.tee(r)
+                f.b.get(x)
+                f.b.op(Op.i64LtU)
+                f.b.if_({ f.b.trap() })
+            }
+            .sub => {
+                f.b.get(x)
+                f.b.get(y)
+                f.b.op(Op.i64LtU)
+                f.b.if_({ f.b.trap() })
+                f.b.get(x)
+                f.b.get(y)
+                f.b.op(Op.i64Sub)
+                f.b.set(r)
+            }
+            .mul => {
+                f.b.get(x)
+                f.b.get(y)
+                f.b.op(Op.i64Mul)
+                f.b.set(r)
+                // Overflowed if x != 0 and r / x != y.
+                f.b.get(x)
+                f.b.op(Op.i64Eqz)
+                f.b.op(Op.i32Eqz)
+                f.b.get(r)
+                f.b.i64(1)
+                f.b.get(x)
+                f.b.get(x)
+                f.b.op(Op.i64Eqz)
+                f.b.emit(Instr.select)
+                f.b.op(Op.i64DivU)
+                f.b.get(y)
+                f.b.op(Op.i64Ne)
+                f.b.op(Op.i32And)
+                f.b.if_({ f.b.trap() })
+            }
+            _ => {
+                f.b.get(x)
+                f.b.get(y)
+                if op == BinOp.div {
+                    f.b.op(Op.i64DivU)
+                } else {
+                    f.b.op(Op.i64RemU)
+                }
+                f.b.set(r)
+            }
+        }
+        f.b.get(r)
+    }
+}
+
+// A `UInt64` as a `Float` (Rust's `v as f64`), rounded to nearest even.
+fn u64_to_float(v: UInt64) -> Float {
+    let bits = u64_bits(v)
+    if bits >= 0 {
+        return bits.somFloat()
+    }
+    // At least 2^63: halve with the lowest bit kept as a sticky bit, so the
+    // rounding is done once.
+    let half = Int((v >> UInt64(1)) | (v & UInt64(1)))
+    half.somFloat() * 2.0
+}

@@ -1,0 +1,1088 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: operators, `if`, calls and the simple built-ins of the lowering,
+// ported from `crates/varde-ir/src/lower.rs`.
+
+// Which argument goes to which parameter: positional ones in order, labelled
+// ones by name. The checker has made sure they keep the order of the
+// parameters.
+fn match_args(names: [String], args: [Arg]) -> [Arg?] {
+    var out: [Arg?] = []
+    var i = 0
+    while i < names.antall {
+        out.leggTil(nil)
+        i += 1
+    }
+    var next = 0
+    for arg in args {
+        var at = next
+        if let label = arg.name {
+            var i = next
+            while i < names.antall {
+                if names[i] == label.name {
+                    at = i
+                    break
+                }
+                i += 1
+            }
+        }
+        if at < out.antall {
+            out[at] = arg
+        }
+        next = at + 1
+    }
+    out
+}
+
+extend Lowerer {
+    // ----- numbers -----
+
+    // `ok = ok && the i64 in local v fits integer type ty`.
+    mut fn fits(f: Fx, v: Int, ty: Int, ok: Int) {
+        guard let p = self.prim(ty) else {
+            return
+        }
+        if width(p) == 64 {
+            return
+        }
+        f.b.get(v)
+        if p == PRIM_INT8 || p == PRIM_INT16 || p == PRIM_INT32 {
+            self.wrap_range(f, ty)
+            f.b.get(v)
+            f.b.op(Op.i64Eq)
+        } else {
+            f.b.i64((1 << width(p)) - 1)
+            f.b.op(Op.i64LeU)
+        }
+        f.b.get(ok)
+        f.b.op(Op.i32And)
+        f.b.set(ok)
+    }
+
+    // `String` to a number: the number if the text is one, else nil.
+    mut fn parse_number(f: Fx, to: Int, ty: Int) {
+        let s = f.b.local(ValType.i32)
+        f.b.tee(s)
+        let float = self.repr(to) == Repr.f64
+        var vt = ValType.i64
+        if float {
+            vt = ValType.f64
+        }
+        let v = f.b.local(vt)
+        let ok = f.b.local(ValType.i32)
+        if float {
+            f.b.call(self.rt.parse_float)
+        } else {
+            f.b.call(self.rt.parse_int)
+        }
+        f.b.set(ok)
+        f.b.set(v)
+        f.b.get(s)
+        f.b.call(self.rt.release)
+        if !float {
+            self.fits(f, v, to, ok)
+        }
+        f.b.get(ok)
+        f.b.open()
+        f.b.get(v)
+        if float {
+            self.convert(f, prim_ty(PRIM_FLOAT), to, Span(start: 0, end: 0))
+        }
+        self.coerce(f, to, ty, Span(start: 0, end: 0))
+        let then = f.b.close()
+        f.b.open()
+        f.b.i32(0)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+    }
+
+    // `as` and `Int(x)` between number types; narrowing traps if the value
+    // does not fit (spec §4).
+    mut fn convert(f: Fx, from: Int, to: Int, span: Span) {
+        let pf = self.prim(from)
+        let pt = self.prim(to)
+        let rf = self.repr(from)
+        let rto = self.repr(to)
+        if rf == Repr.i64 && rto == Repr.i64 {
+            // Between the signed and the u64 world, negative bits trap.
+            if (pf == PRIM_UINT64) != (pt == PRIM_UINT64) {
+                self.trap_negative(f)
+            }
+            self.check_range(f, to)
+        } else if rf == Repr.f64 && rto == Repr.f64 {
+            if pt == PRIM_FLOAT32 {
+                f.b.op(Op.f32DemoteF64)
+                f.b.op(Op.f64PromoteF32)
+            }
+        } else if rf == Repr.i64 && rto == Repr.f64 {
+            if pf == PRIM_UINT64 {
+                f.b.op(Op.f64ConvertI64U)
+            } else {
+                f.b.op(Op.f64ConvertI64S)
+            }
+            if pt == PRIM_FLOAT32 {
+                f.b.op(Op.f32DemoteF64)
+                f.b.op(Op.f64PromoteF32)
+            }
+        } else if rf == Repr.f64 && rto == Repr.i64 {
+            // Truncates toward zero; NaN and out-of-range trap. UInt64 values
+            // of 2^63 and above trap too (docs/STUBS.md).
+            f.b.op(Op.i64TruncF64S)
+            if pt == PRIM_UINT64 {
+                self.trap_negative(f)
+            }
+            self.check_range(f, to)
+        } else if rf == Repr.i32 && rto == Repr.i64 {
+            // A code point; a small integer type may not hold it.
+            f.b.op(Op.i64ExtendI32U)
+            self.check_range(f, to)
+        } else if from == to {
+        } else {
+            self.not_yet(f, span)
+        }
+    }
+
+    mut fn trap_negative(f: Fx) {
+        let v = f.b.local(ValType.i64)
+        f.b.tee(v)
+        f.b.i64(0)
+        f.b.op(Op.i64LtS)
+        f.b.if_({ f.b.trap() })
+        f.b.get(v)
+    }
+
+    // ----- binary operators -----
+
+    mut fn binary(f: Fx, op: BinOp, a: ExprId, b: ExprId, ty: Int, span: Span) -> Int {
+        match op {
+            .and => {
+                return self.logic(f, false, a, b, ty)
+            }
+            .or => {
+                return self.logic(f, true, a, b, ty)
+            }
+            .add => {
+                return self.arith_binary(f, op, a, b, ty, span)
+            }
+            .sub => {
+                return self.arith_binary(f, op, a, b, ty, span)
+            }
+            .mul => {
+                return self.arith_binary(f, op, a, b, ty, span)
+            }
+            .div => {
+                return self.arith_binary(f, op, a, b, ty, span)
+            }
+            .rem => {
+                return self.arith_binary(f, op, a, b, ty, span)
+            }
+            .bitAnd => {
+                let _ = self.expr(f, a)
+                let _ = self.expr(f, b)
+                f.b.op(Op.i64And)
+                return ty
+            }
+            .bitOr => {
+                let _ = self.expr(f, a)
+                let _ = self.expr(f, b)
+                f.b.op(Op.i64Or)
+                return ty
+            }
+            .bitXor => {
+                let _ = self.expr(f, a)
+                let _ = self.expr(f, b)
+                f.b.op(Op.i64Xor)
+                return ty
+            }
+            .shl => {
+                return self.shift(f, true, a, b, ty, span)
+            }
+            .shr => {
+                return self.shift(f, false, a, b, ty, span)
+            }
+            .rangeExcl => {
+                return self.range_value(f, false, a, b, ty, span)
+            }
+            .rangeIncl => {
+                return self.range_value(f, true, a, b, ty, span)
+            }
+            .coalesce => {
+                return self.coalesce(f, a, b, ty)
+            }
+            _ => {}
+        }
+        // Comparisons.
+        var a_nil = false
+        var b_nil = false
+        match expr_kind(self.env, f.file, a) {
+            .nilLit => {
+                a_nil = true
+            }
+            _ => {}
+        }
+        match expr_kind(self.env, f.file, b) {
+            .nilLit => {
+                b_nil = true
+            }
+            _ => {}
+        }
+        if (op == BinOp.eq || op == BinOp.ne) && (a_nil || b_nil) {
+            // `x == nil`: only whether there is a value.
+            var x = a
+            if a_nil {
+                x = b
+            }
+            let t = self.expr(f, x)
+            if self.optional_inner(t) == nil && self.repr(t) != Repr.ptr {
+                // A value that is never optional is never nil.
+                self.discard(f, t)
+                if op == BinOp.ne {
+                    f.b.i32(1)
+                } else {
+                    f.b.i32(0)
+                }
+                return ty
+            }
+            let o = f.b.local(ValType.i32)
+            f.b.tee(o)
+            f.b.op(Op.i32Eqz)
+            if op == BinOp.ne {
+                f.b.op(Op.i32Eqz)
+            }
+            f.b.get(o)
+            self.discard(f, t)
+            return ty
+        }
+        if op == BinOp.eq || op == BinOp.ne {
+            if let opt = self.optional_operands(f, a, b) {
+                return self.optional_equality(f, op, a, b, opt, ty, span)
+            }
+        }
+        let operand = self.type_at(f, expr_span(self.env, f.file, a))
+        let other = self.type_at(f, expr_span(self.env, f.file, b))
+        if self.optional_inner(operand) != nil || self.optional_inner(other) != nil {
+            self.not_yet(f, span)
+            f.b.i32(0)
+            return ty
+        }
+        var held = -1
+        var k = 0
+        for x in [a, b] {
+            let t = self.expr(f, x)
+            self.coerce(f, t, operand, expr_span(self.env, f.file, x))
+            if k == 0 {
+                held = self.hold(f, operand, has_try(self.env, f.file, b))
+            }
+            k += 1
+        }
+        if held >= 0 {
+            // The left value waits while the right may throw.
+            var vt = ValType.i32
+            if let known = repr_val(self.repr(operand)) {
+                vt = known
+            }
+            let r = f.b.local(vt)
+            f.b.set(r)
+            self.unhold(f, held)
+            f.b.get(r)
+        }
+        self.compare(f, op, operand, span)
+        ty
+    }
+
+    // `a && b` and `a || b`.
+    mut fn logic(f: Fx, is_or: Bool, a: ExprId, b: ExprId, ty: Int) -> Int {
+        let _ = self.expr(f, a)
+        f.b.open()
+        if is_or {
+            f.b.i32(1)
+        } else {
+            let _ = self.expr(f, b)
+        }
+        let then = f.b.close()
+        f.b.open()
+        if is_or {
+            let _ = self.expr(f, b)
+        } else {
+            f.b.i32(0)
+        }
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        ty
+    }
+
+    mut fn arith_binary(f: Fx, op: BinOp, a: ExprId, b: ExprId, ty: Int, span: Span) -> Int {
+        var held = -1
+        var k = 0
+        for x in [a, b] {
+            let t = self.expr(f, x)
+            self.coerce(f, t, ty, expr_span(self.env, f.file, x))
+            if k == 0 {
+                // The left value waits while the right may throw.
+                held = self.hold(f, ty, has_try(self.env, f.file, b))
+            }
+            k += 1
+        }
+        if held >= 0 {
+            // The right value is on the stack above nothing: put it away,
+            // bring the left one back, then the right.
+            var vt = ValType.i32
+            if let known = repr_val(self.repr(ty)) {
+                vt = known
+            }
+            let r = f.b.local(vt)
+            f.b.set(r)
+            self.unhold(f, held)
+            f.b.get(r)
+        }
+        self.arith(f, op, ty, span)
+        ty
+    }
+
+    // D25: a shift by a negative amount or by the width or more traps; bits
+    // shifted out are dropped.
+    mut fn shift(f: Fx, left: Bool, a: ExprId, b: ExprId, ty: Int, span: Span) -> Int {
+        guard let p = self.prim(ty) else {
+            self.not_yet(f, span)
+            return ty
+        }
+        let _ = self.expr(f, a)
+        let _ = self.expr(f, b)
+        let n = f.b.local(ValType.i64)
+        f.b.tee(n)
+        f.b.i64(width(p))
+        f.b.op(Op.i64GeU)
+        f.b.if_({ f.b.trap() })
+        f.b.get(n)
+        if left {
+            f.b.op(Op.i64Shl)
+            self.wrap_range(f, ty)
+        } else if p == PRIM_UINT64 {
+            f.b.op(Op.i64ShrU)
+        } else {
+            f.b.op(Op.i64ShrS)
+        }
+        ty
+    }
+
+    // A `Range` value: start, end, whether the end is included.
+    mut fn range_value(f: Fx, inclusive: Bool, a: ExprId, b: ExprId, ty: Int, span: Span) -> Int {
+        var bound = TY_ERROR
+        match self.env.types.get(ty) {
+            .named(_, args) => {
+                if !args.erTom {
+                    bound = args[0]
+                }
+            }
+            _ => {}
+        }
+        if self.repr(bound) != Repr.i64 {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        let lo = f.b.local(ValType.i64)
+        let hi = f.b.local(ValType.i64)
+        var k = 0
+        for x in [a, b] {
+            let t = self.expr(f, x)
+            self.coerce(f, t, bound, expr_span(self.env, f.file, x))
+            if k == 0 {
+                f.b.set(lo)
+            } else {
+                f.b.set(hi)
+            }
+            k += 1
+        }
+        let r = f.b.local(ValType.i32)
+        f.b.i32(3 * SLOT)
+        f.b.i32(-1)
+        f.b.call(self.rt.alloc)
+        f.b.tee(r)
+        f.b.get(lo)
+        f.b.store(Mem.i64, HEADER)
+        f.b.get(r)
+        f.b.get(hi)
+        f.b.store(Mem.i64, HEADER + SLOT)
+        f.b.get(r)
+        if inclusive {
+            f.b.i32(1)
+        } else {
+            f.b.i32(0)
+        }
+        f.b.store(Mem.i32, HEADER + 2 * SLOT)
+        f.b.get(r)
+        ty
+    }
+
+    mut fn coalesce(f: Fx, a: ExprId, b: ExprId, ty: Int) -> Int {
+        let ta = self.expr(f, a)
+        guard let inner = self.optional_inner(ta) else {
+            return ta
+        }
+        let o = f.b.local(ValType.i32)
+        f.b.tee(o)
+        f.b.open()
+        f.b.get(o)
+        // `a ?? b` with an optional `b` stays optional.
+        if ty != ta {
+            self.unwrap_owned(f, inner)
+        }
+        let then = f.b.close()
+        f.b.open()
+        let tb = self.expr(f, b)
+        self.coerce(f, tb, ty, expr_span(self.env, f.file, b))
+        let els = f.b.close()
+        f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
+        ty
+    }
+
+    // The optional type of `a == b` if either side is optional.
+    mut fn optional_operands(f: Fx, a: ExprId, b: ExprId) -> Int? {
+        let ta = self.type_at(f, expr_span(self.env, f.file, a))
+        let tb = self.type_at(f, expr_span(self.env, f.file, b))
+        if self.optional_inner(ta) != nil {
+            return ta
+        }
+        if self.optional_inner(tb) != nil {
+            return tb
+        }
+        nil
+    }
+
+    // `a == b` where one side is optional: equal if both are nil, or both
+    // have equal values.
+    mut fn optional_equality(f: Fx, op: BinOp, a: ExprId, b: ExprId, opt: Int, ty: Int, span: Span) -> Int {
+        var inner = opt
+        if let i = self.optional_inner(opt) {
+            inner = i
+        }
+        var locals: [Int] = []
+        for x in [a, b] {
+            let t = self.expr(f, x)
+            self.coerce(f, t, opt, expr_span(self.env, f.file, x))
+            let l = f.b.local(ValType.i32)
+            f.b.set(l)
+            locals.leggTil(l)
+        }
+        let oa = locals[0]
+        let ob = locals[1]
+        // Equal if both are nil, or both have equal values.
+        f.b.get(oa)
+        f.b.op(Op.i32Eqz)
+        f.b.get(ob)
+        f.b.op(Op.i32Eqz)
+        f.b.op(Op.i32Or)
+        f.b.open()
+        f.b.get(oa)
+        f.b.op(Op.i32Eqz)
+        f.b.get(ob)
+        f.b.op(Op.i32Eqz)
+        f.b.op(Op.i32And)
+        let then = f.b.close()
+        f.b.open()
+        for o in [oa, ob] {
+            let v = self.unwrap_into(f, o, inner)
+            self.owned_copy(f, v, inner)
+        }
+        self.compare(f, BinOp.eq, inner, span)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        if op == BinOp.ne {
+            f.b.op(Op.i32Eqz)
+        }
+        for o in [oa, ob] {
+            f.b.get(o)
+            f.b.call(self.rt.release)
+        }
+        ty
+    }
+
+    // Pushes a borrowed local as an owned value.
+    mut fn owned_copy(f: Fx, v: Int, ty: Int) {
+        let repr = self.repr(ty)
+        if repr == Repr.void {
+            return
+        }
+        f.b.get(v)
+        if repr == Repr.ptr {
+            f.b.get(v)
+            f.b.call(self.rt.retain)
+        }
+    }
+
+    // The instruction for `op` among six: eq, ne, lt, le, gt, ge.
+    fn pick_op(op: BinOp, ops: [Op]) -> Op {
+        match op {
+            .eq => ops[0],
+            .ne => ops[1],
+            .lt => ops[2],
+            .le => ops[3],
+            .gt => ops[4],
+            _ => ops[5],
+        }
+    }
+
+    // Compares the two values of type `t` on the stack, leaving a Bool.
+    mut fn compare(f: Fx, op: BinOp, t: Int, span: Span) {
+        let r = self.repr(t)
+        if r == Repr.i64 && self.prim(t) == PRIM_UINT64 {
+            f.b.op(self.pick_op(op, [Op.i64Eq, Op.i64Ne, Op.i64LtU, Op.i64LeU, Op.i64GtU, Op.i64GeU]))
+        } else if r == Repr.i64 {
+            f.b.op(self.pick_op(op, [Op.i64Eq, Op.i64Ne, Op.i64LtS, Op.i64LeS, Op.i64GtS, Op.i64GeS]))
+        } else if r == Repr.f64 {
+            f.b.op(self.pick_op(op, [Op.f64Eq, Op.f64Ne, Op.f64Lt, Op.f64Le, Op.f64Gt, Op.f64Ge]))
+        } else if r == Repr.i32 {
+            f.b.op(self.pick_op(op, [Op.i32Eq, Op.i32Ne, Op.i32LtU, Op.i32LeU, Op.i32GtU, Op.i32GeU]))
+        } else if r == Repr.ptr && self.prim(t) == PRIM_STRING {
+            let x = f.b.local(ValType.i32)
+            let y = f.b.local(ValType.i32)
+            f.b.set(y)
+            f.b.set(x)
+            f.b.get(x)
+            f.b.get(y)
+            f.b.call(self.rt.str_cmp)
+            for l in [x, y] {
+                f.b.get(l)
+                f.b.call(self.rt.release)
+            }
+            f.b.i32(0)
+            f.b.op(self.pick_op(op, [Op.i32Eq, Op.i32Ne, Op.i32LtS, Op.i32LeS, Op.i32GtS, Op.i32GeS]))
+        } else if self.is_named_or_tuple(t) {
+            self.unported(f, "compare of data", span)
+            f.b.drop_value()
+            f.b.drop_value()
+            f.b.i32(0)
+        } else {
+            self.not_yet(f, span)
+            f.b.drop_value()
+            f.b.drop_value()
+            f.b.i32(0)
+        }
+    }
+
+    fn is_named_or_tuple(t: Int) -> Bool {
+        match self.env.types.get(t) {
+            .named(_, _) => true,
+            .tuple(_) => true,
+            _ => false,
+        }
+    }
+
+    // ----- if -----
+
+    mut fn if_expr(f: Fx, conds: [Cond], then: BlockId, els: ExprId?, ty: Int) -> Int {
+        let repr = self.repr(ty)
+        var want: Int? = nil
+        if repr != Repr.void {
+            want = ty
+        }
+        let end = f.b.open()
+        let fail = f.b.open()
+        // The variables of `if let` live in the `then` branch.
+        f.scopes.leggTil(Scope())
+        self.cond_tests(f, conds, fail)
+        let then_never = self.block_value(f, then, want) == TY_NEVER
+        if then_never {
+            let _ = f.scopes.fjernSiste()
+        } else {
+            self.pop_scope(f)
+        }
+        f.b.br(end)
+        f.close_block(BlockType.empty)
+        var else_never = false
+        if let e = els {
+            let t = self.expr(f, e)
+            if let w = want {
+                self.coerce(f, t, w, expr_span(self.env, f.file, e))
+            } else {
+                self.discard(f, t)
+            }
+            else_never = t == TY_NEVER
+        } else if let w = want {
+            self.zero(f, w)
+        }
+        f.close_block(repr_block(repr))
+        if then_never && else_never {
+            f.b.trap()
+            return TY_NEVER
+        }
+        if let w = want {
+            return w
+        }
+        TY_VOID
+    }
+
+    // ----- errors and held values -----
+
+    // After a call that may throw: if the error register is set, send the
+    // error to the innermost handler.
+    mut fn check_error(f: Fx) {
+        f.b.global_get(self.err)
+        f.b.open()
+        self.propagate(f)
+        let then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, then, []))
+    }
+
+    // On an error path: releases the temporaries held from `from` up.
+    mut fn release_temps(f: Fx, from: Int) {
+        var i = f.temps.antall - 1
+        while i >= from {
+            f.b.get(f.temps[i])
+            f.b.call(self.rt.release)
+            i -= 1
+        }
+    }
+
+    // Moves the owned value on the stack (of type `ty`) into a local an error
+    // path will release, if `later` may throw (contains `try`). Returns the
+    // local to `unhold` when the value is used, or -1.
+    mut fn hold(f: Fx, ty: Int, later: Bool) -> Int {
+        let repr = self.repr(ty)
+        if !later || repr == Repr.void {
+            return -1
+        }
+        var vt = ValType.i32
+        if let known = repr_val(repr) {
+            vt = known
+        }
+        let l = f.b.local(vt)
+        f.b.set(l)
+        if repr == Repr.ptr {
+            f.temps.leggTil(l)
+        }
+        l
+    }
+
+    // Puts a held value back on the stack; nobody else releases it now.
+    mut fn unhold(f: Fx, held: Int) {
+        if held < 0 {
+            return
+        }
+        var i = f.temps.antall - 1
+        while i >= 0 {
+            if f.temps[i] == held {
+                var rest: [Int] = []
+                var j = 0
+                while j < f.temps.antall {
+                    if j != i {
+                        rest.leggTil(f.temps[j])
+                    }
+                    j += 1
+                }
+                f.temps = rest
+                break
+            }
+            i -= 1
+        }
+        f.b.get(held)
+    }
+
+    // Sends the error in the register on: to a `do`/`try?`, a trap for
+    // `try!`, or out of the function (with a zero result).
+    mut fn propagate(f: Fx) {
+        if f.handlers.erTom {
+            self.release_temps(f, 0)
+            let ret = f.ret
+            self.zero(f, ret)
+            let repr = self.repr(ret)
+            self.return_from(f, repr)
+            return
+        }
+        match f.handlers[f.handlers.antall - 1] {
+            .trap => f.b.trap(),
+            .jump(label, depth, temps) => {
+                self.release_temps(f, temps)
+                var d = f.scopes.antall - 1
+                while d >= depth {
+                    self.cleanup_scope(f, d)
+                    d -= 1
+                }
+                f.b.br(label)
+            }
+        }
+    }
+
+    // ----- calls -----
+
+    // Lowers the arguments of a call in the order of the parameters. With
+    // `hold_args` set, the values are kept in locals and returned.
+    mut fn arguments(f: Fx, params: [ParamInfo], file: Int, subst: Subst, args: [Arg], lead: Int) -> [Int] {
+        let keep = self.hold_args
+        self.hold_args = false
+        var names: [String] = []
+        for p in params {
+            names.leggTil(p.name)
+        }
+        let trailing = f.trailing
+        f.trailing = nil
+        var last = 0
+        if params.antall > 0 {
+            last = params.antall - 1
+        }
+        let given = match_args(names, args)
+        // Values already computed wait in locals while a later argument may
+        // throw, so the error path can release them.
+        var throws_after: [Bool] = []
+        var j = 0
+        while j < given.antall {
+            var any = false
+            var k = j + 1
+            while k < given.antall {
+                if let a = given[k] {
+                    if has_try(self.env, f.file, a.value) {
+                        any = true
+                    }
+                }
+                k += 1
+            }
+            throws_after.leggTil(any)
+            j += 1
+        }
+        var held: [Int] = []
+        var some_held = false
+        var idx = 0
+        while idx < params.antall {
+            let p = params[idx]
+            let arg = given[idx]
+            let pty = self.concrete(p.ty, subst)
+            var is_trailing = false
+            if let c = trailing {
+                if idx == last && arg == nil {
+                    is_trailing = true
+                    self.closure(f, c, pty)
+                    let h = self.hold(f, pty, keep || throws_after[idx] || lead >= 0 || some_held)
+                    held.leggTil(h)
+                    if h >= 0 {
+                        some_held = true
+                    }
+                }
+            }
+            if !is_trailing {
+                var t = pty
+                var at = Span(start: 0, end: 0)
+                if let a = arg {
+                    t = self.expr(f, a.value)
+                    at = expr_span(self.env, f.file, a.value)
+                } else if let d = p.default {
+                    t = self.foreign(f, file, subst, d)
+                } else {
+                    self.zero(f, pty)
+                }
+                self.coerce(f, t, pty, at)
+                // Once one value is held, the later ones are held too, so the
+                // stack order of the arguments survives.
+                let h = self.hold(f, pty, keep || throws_after[idx] || lead >= 0 || some_held)
+                held.leggTil(h)
+                if h >= 0 {
+                    some_held = true
+                }
+            }
+            idx += 1
+        }
+        if keep {
+            return held
+        }
+        // The receiver goes back first, then the arguments in order.
+        if lead >= 0 {
+            self.unhold(f, lead)
+        }
+        for h in held {
+            self.unhold(f, h)
+        }
+        []
+    }
+
+    mut fn call(f: Fx, e: ExprId, callee: ExprId, args: [Arg], trailing: Closure?) -> Int {
+        let span = expr_span(self.env, f.file, e)
+        let ty = self.type_at(f, span)
+        guard let slot = self.env.resolved_index.get(f.file, span.start, span.end) else {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        match self.env.resolved[slot] {
+            .fnRes(id, params, types) => {
+                var receiver: ExprId? = nil
+                match expr_kind(self.env, f.file, callee) {
+                    .member(base, _) => {
+                        receiver = base
+                    }
+                    .optMember(base, _) => {
+                        receiver = base
+                    }
+                    _ => {}
+                }
+                f.trailing = trailing
+                let subst = Subst(params: params, types: types)
+                if let base = receiver {
+                    if self.optional_inner(self.raw_type(f, expr_span(self.env, f.file, base))) != nil {
+                        return self.chained_call(f, span, base, id, subst, args, ty)
+                    }
+                }
+                return self.fn_call(f, span, receiver, id, subst, args, ty)
+            }
+            .valueRes => {
+                if trailing == nil {
+                    self.unported(f, "call of a value", span)
+                    return ty
+                }
+            }
+            .caseRes(t, index) => {
+                if trailing == nil {
+                    self.unported(f, "enum case call", span)
+                    self.zero(f, ty)
+                    return ty
+                }
+            }
+            .constructRes(t) => {
+                if trailing == nil {
+                    self.unported(f, "construction", span)
+                    self.zero(f, ty)
+                    return ty
+                }
+            }
+            .convertRes(to_raw) => {
+                if args.antall == 1 {
+                    let to = self.concrete(to_raw, f.subst)
+                    let from = self.expr(f, args[0].value)
+                    let pf = self.prim(from)
+                    let pt = self.prim(to)
+                    if pf == PRIM_STRING && pt != nil && prim_is_number(pt!) {
+                        self.parse_number(f, to, ty)
+                        return ty
+                    }
+                    var ok = false
+                    if let p = pf {
+                        if prim_is_number(p) {
+                            ok = true
+                        }
+                        if p == PRIM_CHAR && to != prim_ty(PRIM_FLOAT) && to != prim_ty(PRIM_FLOAT32) {
+                            ok = true
+                        }
+                    }
+                    if ok && pt != nil {
+                        self.convert(f, from, to, span)
+                        return to
+                    }
+                    self.not_yet(f, span)
+                    self.discard(f, from)
+                    self.zero(f, ty)
+                    return ty
+                }
+            }
+        }
+        self.not_yet(f, span)
+        self.zero(f, ty)
+        ty
+    }
+
+    // A call on an optional receiver (`a?.f()`): nil if `a` is nil.
+    mut fn chained_call(f: Fx, span: Span, base: ExprId, id: Int, subst: Subst, args: [Arg], ty: Int) -> Int {
+        if self.env.fn_info(id)!.mutating {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        let trailing = f.trailing
+        f.trailing = nil
+        let bt = self.expr(f, base)
+        guard let inner = self.optional_inner(bt) else {
+            self.not_yet(f, span)
+            self.discard(f, bt)
+            self.zero(f, ty)
+            return ty
+        }
+        let o = f.b.local(ValType.i32)
+        f.b.tee(o)
+        f.b.open()
+        f.b.get(o)
+        self.unwrap_owned(f, inner)
+        var vt = ValType.i32
+        if let known = repr_val(self.repr(inner)) {
+            vt = known
+        }
+        let v = f.b.local(vt)
+        if self.repr(inner) != Repr.void {
+            f.b.set(v)
+        }
+        f.receiver = (v, inner)
+        f.trailing = trailing
+        let rt = self.fn_call(f, span, base, id, subst, args, ty)
+        // `T??` flattens: an optional result stays as it is.
+        self.coerce(f, rt, ty, span)
+        let then = f.b.close()
+        f.b.open()
+        self.zero(f, ty)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
+        ty
+    }
+
+    fn kind_of(d: Int) -> Int? {
+        if let t = self.env.ty_info(d) {
+            return t.kind
+        }
+        nil
+    }
+
+    // A call of a function or method (also a property read, with no
+    // arguments). `receiver` is the expression before the dot; a method
+    // called without one works on `self`.
+    mut fn fn_call(f: Fx, span: Span, receiver_in: ExprId?, id: Int, subst_in: Subst, args: [Arg], ty: Int) -> Int {
+        let trailing = f.trailing
+        f.trailing = nil
+        let info = self.env.fn_info(id)!
+        // A message to a service in another module goes through a gate.
+        if info.message && f.owner != info.owner {
+            self.unported(f, "message call", span)
+            self.zero(f, ty)
+            return ty
+        }
+        var types: [Int] = []
+        for t in subst_in.types {
+            types.leggTil(self.concrete(t, f.subst))
+        }
+        let subst = Subst(params: subst_in.params, types: types)
+        // A protocol method on a known type or a protocol value: V10.5.5.
+        if let o = info.owner {
+            if self.kind_of(o) == KIND_PROTOCOL && !info.is_static {
+                self.unported(f, "protocol method", span)
+                self.zero(f, ty)
+                return ty
+            }
+        }
+        let ret = self.concrete(info.ret, subst)
+        let self_ty = self.self_ty(info, subst)
+        // `Punkt.origo()`: the receiver is the type, nothing to evaluate.
+        var receiver = receiver_in
+        if self_ty == nil {
+            receiver = nil
+        }
+        if let st = self_ty {
+            if info.mutating {
+                self.unported(f, "mutating method", span)
+                self.zero(f, ty)
+                return ty
+            }
+            if let r = receiver {
+                if f.receiver != nil {
+                    // Already evaluated and unwrapped by `chained_call`.
+                    let (v, _) = f.receiver!
+                    f.receiver = nil
+                    f.b.get(v)
+                } else {
+                    let t = self.expr(f, r)
+                    self.coerce(f, t, st, expr_span(self.env, f.file, r))
+                }
+            } else if let v = f.self_var {
+                self.read_var(f, v)
+            } else {
+                self.not_yet(f, span)
+            }
+        }
+        // Builtins take `self` owned; Varde methods borrow it. While an
+        // argument may throw, the receiver waits in a local the error path
+        // releases (`lead`).
+        var args_throw = false
+        for a in args {
+            if has_try(self.env, f.file, a.value) {
+                args_throw = true
+            }
+        }
+        var ptr_self = false
+        if let st = self_ty {
+            ptr_self = self.repr(st) == Repr.ptr && !info.mutating
+        }
+        var lead = -1
+        var borrowed = -1
+        if self_ty != nil && !info.builtin && ptr_self {
+            let s = f.b.local(ValType.i32)
+            if args_throw {
+                f.b.set(s)
+                f.temps.leggTil(s)
+                lead = s
+            } else {
+                f.b.tee(s)
+            }
+            borrowed = s
+        } else if self_ty != nil && ptr_self && args_throw {
+            // A library method takes `self` owned: held, then handed on.
+            let s = f.b.local(ValType.i32)
+            f.b.set(s)
+            f.temps.leggTil(s)
+            lead = s
+        }
+        f.trailing = trailing
+        let _ = self.arguments(f, info.params, info.file, subst, args, lead)
+        if info.builtin {
+            var owner = ""
+            if let o = info.owner {
+                owner = self.env.name_of(o)
+            }
+            self.builtin(f, owner, info.name, self_ty, ret, info.params, subst, span)
+        } else {
+            let fid = self.instance(id, subst)
+            f.b.call(fid)
+        }
+        if borrowed >= 0 {
+            f.b.get(borrowed)
+            f.b.call(self.rt.release)
+        }
+        // An async function only makes its task here; its error comes out of
+        // the `await`.
+        if self.is_async_fn(info) || (info.builtin && info.is_async) {
+            self.unported(f, "async call", span)
+            return ret
+        }
+        if info.throwing {
+            self.check_error(f)
+        }
+        if ret == TY_NEVER {
+            f.b.trap()
+        }
+        ret
+    }
+}
+
+extend Lowerer {
+    // Lowers an expression from another declaration (a constant's value, a
+    // parameter default), where only that declaration's names count.
+    mut fn foreign(f: Fx, file: Int, subst: Subst, e: ExprId) -> Int {
+        let scopes = f.scopes
+        f.scopes = [Scope()]
+        let loops = f.loops
+        f.loops = []
+        let old_subst = f.subst
+        f.subst = subst
+        let old_file = f.file
+        f.file = file
+        let t = self.expr(f, e)
+        f.file = old_file
+        f.subst = old_subst
+        f.loops = loops
+        f.scopes = scopes
+        t
+    }
+
+    // A property read or a name after a dot: a call without arguments, an
+    // enum case, a constant or a field. Cases, constants and fields come
+    // with V10.5.4.
+    mut fn member(f: Fx, base: ExprId, name: Ident, ty: Int) -> Int {
+        if let slot = self.env.resolved_index.get(f.file, name.span.start, name.span.end) {
+            match self.env.resolved[slot] {
+                .fnRes(id, params, types) => {
+                    let subst = Subst(params: params, types: types)
+                    if self.optional_inner(self.raw_type(f, expr_span(self.env, f.file, base))) != nil {
+                        return self.chained_call(f, name.span, base, id, subst, [], ty)
+                    }
+                    return self.fn_call(f, name.span, base, id, subst, [], ty)
+                }
+                _ => {}
+            }
+        }
+        self.unported(f, "member", name.span)
+        self.zero(f, ty)
+        ty
+    }
+}

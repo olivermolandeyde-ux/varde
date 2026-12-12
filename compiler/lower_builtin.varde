@@ -1,0 +1,480 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: the simple library functions the compiler implements itself,
+// and assignment to locals, ported from `crates/varde-ir/src/lower.rs`.
+// Arrays, dictionaries, ranges as values and the host functions come with
+// V10.5.5.
+
+extend Lowerer {
+    // Consumes the string on the stack after `use_it` has borrowed it.
+    mut fn with_str(f: Fx, use_it: (Int) -> Void) {
+        let s = f.b.local(ValType.i32)
+        f.b.set(s)
+        use_it(s)
+        f.b.get(s)
+        f.b.call(self.rt.release)
+    }
+
+    // A library function the compiler implements. `self` (if any) and the
+    // arguments are on the stack, owned; it leaves the result.
+    mut fn builtin(f: Fx, owner: String, name: String, self_ty: Int?, ret: Int, params: [ParamInfo], subst: Subst, span: Span) {
+        if owner == "" && name == "print" {
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.call(self.rt.print)
+            })
+        } else if owner == "String" && name == "antall" {
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.call(self.rt.str_chars)
+            })
+        } else if owner == "String" && name == "erTom" {
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.load(Mem.i32, STR_LEN)
+                f.b.op(Op.i32Eqz)
+            })
+        } else if owner == "Float" && name == "sqrt" {
+            f.b.op(Op.f64Sqrt)
+        } else if owner == "Float" && name == "somInt" {
+            f.b.op(Op.i64TruncF64S)
+        } else if owner == "Float" && name == "avrundet" {
+            // Halves away from zero: 2.5 -> 3.0, -2.5 -> -3.0.
+            let x = f.b.local(ValType.f64)
+            let t = f.b.local(ValType.f64)
+            f.b.tee(x)
+            f.b.op(Op.f64Trunc)
+            f.b.tee(t)
+            f.b.get(x)
+            f.b.get(t)
+            f.b.op(Op.f64Sub)
+            f.b.op(Op.f64Abs)
+            f.b.f64v(0.5)
+            f.b.op(Op.f64Ge)
+            f.b.if_({
+                f.b.get(t)
+                f.b.f64v(1.0)
+                f.b.f64v(-1.0)
+                f.b.get(x)
+                f.b.f64v(0.0)
+                f.b.op(Op.f64Ge)
+                f.b.emit(Instr.select)
+                f.b.op(Op.f64Add)
+                f.b.set(t)
+            })
+            f.b.drop_value()
+            f.b.get(t)
+        } else if owner == "String" && name == "bytes" {
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.call(self.rt.str_bytes)
+            })
+        } else if owner == "String" && name == "fraBytes" {
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            let s = f.b.local(ValType.i32)
+            f.b.get(a)
+            f.b.call(self.rt.bytes_pack)
+            f.b.set(s)
+            f.b.get(s)
+            f.b.call(self.rt.utf8_valid)
+            f.b.if_else(BlockType.value(ValType.i32), {
+                f.b.get(s)
+            }, {
+                f.b.get(s)
+                f.b.call(self.rt.release)
+                f.b.i32(0)
+            })
+            f.b.get(a)
+            f.b.call(self.rt.release)
+        } else if owner == "String" && (name == "store" || name == "små") {
+            var upper = 0
+            if name == "store" {
+                upper = 1
+            }
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.i32(upper)
+                f.b.call(self.rt.str_case)
+            })
+        } else if owner == "String" && (name == "inneholder" || name == "starterMed" || name == "splitt") {
+            let arg = f.b.local(ValType.i32)
+            f.b.set(arg)
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.get(arg)
+                if name == "inneholder" {
+                    f.b.i32(0)
+                    f.b.call(self.rt.str_find)
+                    f.b.i32(0)
+                    f.b.op(Op.i32GeS)
+                } else if name == "starterMed" {
+                    f.b.i32(0)
+                    f.b.call(self.rt.str_starts)
+                } else {
+                    f.b.call(self.rt.str_split)
+                }
+            })
+            f.b.get(arg)
+            f.b.call(self.rt.release)
+        } else if owner == "String" && name == "gjentatt" {
+            let n = f.b.local(ValType.i64)
+            f.b.set(n)
+            self.with_str(f, { s in
+                f.b.get(s)
+                f.b.get(n)
+                f.b.call(self.rt.str_repeat)
+            })
+        } else if owner == "Char" && name == "siffer" {
+            let c = f.b.local(ValType.i32)
+            f.b.i32(48)
+            f.b.op(Op.i32Sub)
+            f.b.tee(c)
+            f.b.i32(9)
+            f.b.op(Op.i32LeU)
+            f.b.open()
+            f.b.get(c)
+            f.b.op(Op.i64ExtendI32U)
+            self.box_scalar(f, Repr.i64)
+            let then = f.b.close()
+            f.b.open()
+            f.b.i32(0)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        } else if owner == "Int" && name == "fra" {
+            self.parse_number(f, prim_ty(PRIM_INT), ret)
+        } else if (owner == "Int" || owner == "UInt32") && (name == "omsluttPluss" || name == "omsluttGange") {
+            if name == "omsluttPluss" {
+                f.b.op(Op.i64Add)
+            } else {
+                f.b.op(Op.i64Mul)
+            }
+            self.wrap_range(f, ret)
+        } else if owner == "Int" && name == "somFloat" {
+            f.b.op(Op.f64ConvertI64S)
+        } else if owner == "Int" && name == "absolutt" {
+            // 0 - x for negative x, which traps for Int.min.
+            let x = f.b.local(ValType.i64)
+            f.b.tee(x)
+            f.b.i64(0)
+            f.b.op(Op.i64LtS)
+            f.b.open()
+            f.b.i64(0)
+            f.b.get(x)
+            f.b.call(self.rt.sub_ovf)
+            let then = f.b.close()
+            f.b.open()
+            f.b.get(x)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i64), then, els))
+        } else {
+            // Arrays, dictionaries, ranges, `spawn` and the host functions
+            // are V10.5.5; Rust's fall-through (E0294) comes with them.
+            self.unported(f, "built-in " + owner + "." + name, span)
+            var i = params.antall - 1
+            while i >= 0 {
+                let t = self.concrete(params[i].ty, subst)
+                self.discard(f, t)
+                i -= 1
+            }
+            if let st = self_ty {
+                self.discard(f, st)
+            }
+        }
+    }
+
+    // ----- assignment to a local -----
+
+    // `x = v` and `x += v` for a local that lives in a register. Fields,
+    // elements, cells and dictionaries are V10.5.4 and V10.5.5.
+    mut fn assign(f: Fx, target: ExprId, op: AssignOp, value: ExprId) {
+        var bin: BinOp? = nil
+        match op {
+            .set => {}
+            .add => {
+                bin = BinOp.add
+            }
+            .sub => {
+                bin = BinOp.sub
+            }
+            .mul => {
+                bin = BinOp.mul
+            }
+            .div => {
+                bin = BinOp.div
+            }
+            .rem => {
+                bin = BinOp.rem
+            }
+        }
+        var place: Var? = nil
+        var inner = target
+        var peeling = true
+        while peeling {
+            match expr_kind(self.env, f.file, inner) {
+                .paren(x) => {
+                    inner = x
+                }
+                _ => {
+                    peeling = false
+                }
+            }
+        }
+        match expr_kind(self.env, f.file, inner) {
+            .identExpr(name) => {
+                if let v = f.lookup(name) {
+                    if !f.has_cell(v.local) {
+                        place = v
+                    }
+                }
+            }
+            .selfRef => {
+                place = f.self_var
+            }
+            _ => {}
+        }
+        guard let p = place else {
+            self.unported(f, "assignment", expr_span(self.env, f.file, target))
+            return
+        }
+        let ty = p.ty
+        guard let vt = repr_val(p.repr) else {
+            return
+        }
+        let v = f.b.local(vt)
+        let vspan = expr_span(self.env, f.file, value)
+        if let b = bin {
+            f.b.get(p.local)
+            let held = self.hold(f, ty, has_try(self.env, f.file, value))
+            let t = self.expr(f, value)
+            self.coerce(f, t, ty, vspan)
+            if held >= 0 {
+                let r = f.b.local(vt)
+                f.b.set(r)
+                self.unhold(f, held)
+                f.b.get(r)
+            }
+            self.arith(f, b, ty, expr_span(self.env, f.file, target))
+            f.b.set(v)
+            f.b.get(v)
+            f.b.set(p.local)
+        } else {
+            let t = self.expr(f, value)
+            self.coerce(f, t, ty, vspan)
+            f.b.set(v)
+            // The old value goes after the new one exists: `s = s + "x"`.
+            if p.repr == Repr.ptr {
+                f.b.get(p.local)
+                f.b.call(self.rt.release)
+            }
+            f.b.get(v)
+            f.b.set(p.local)
+        }
+    }
+
+    // ----- for -----
+
+    fn is_range(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                if let k = self.env.known.get("Range") {
+                    return k == d
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // Start, end and whether the end is included, from the `Range` block in
+    // local `r` (borrowed), as new locals.
+    mut fn range_parts(f: Fx, r: Int) -> (Int, Int, Int) {
+        let i = f.b.local(ValType.i64)
+        let end = f.b.local(ValType.i64)
+        let incl = f.b.local(ValType.i32)
+        f.b.get(r)
+        f.b.load(Mem.i64, HEADER)
+        f.b.set(i)
+        f.b.get(r)
+        f.b.load(Mem.i64, HEADER + SLOT)
+        f.b.set(end)
+        f.b.get(r)
+        f.b.load(Mem.i32, HEADER + 2 * SLOT)
+        f.b.set(incl)
+        (i, end, incl)
+    }
+
+    // `for pattern in seq { body }` over an integer range or a string.
+    // Arrays and ranges as values are V10.5.5.
+    mut fn for_loop(f: Fx, pattern: PatId, seq: ExprId, body: BlockId) {
+        // 0: a range written in place, 1: a `Range` value, 2: text.
+        var kind = -1
+        var i = 0
+        var end = 0
+        var incl = 0
+        var inclusive = false
+        var s = 0
+        var at = 0
+        let elem = self.type_at(f, pat_span(self.env, f.file, pattern))
+        let seq_span = expr_span(self.env, f.file, seq)
+        let seq_ty = self.type_at(f, seq_span)
+        // The scope of the loop itself: the sequence and the counters.
+        f.scopes.leggTil(Scope())
+        let outer = f.scopes.antall
+        // Resuming inside the body: the sequence and counters are in the
+        // frame already, and the head has run for this element.
+        let awaits = self.awaits_in_block(f, body) != nil
+        let init_guard = self.rewind_guard_start(f, awaits)
+        var range_lo: ExprId? = nil
+        var range_hi: ExprId? = nil
+        match expr_kind(self.env, f.file, seq) {
+            .binary(bop, lo, hi) => {
+                if bop == BinOp.rangeExcl || bop == BinOp.rangeIncl {
+                    range_lo = lo
+                    range_hi = hi
+                    inclusive = bop == BinOp.rangeIncl
+                }
+            }
+            _ => {}
+        }
+        if range_lo != nil && self.repr(elem) == Repr.i64 {
+            i = f.b.local(ValType.i64)
+            end = f.b.local(ValType.i64)
+            let _ = self.expr(f, range_lo!)
+            f.b.set(i)
+            let _ = self.expr(f, range_hi!)
+            f.b.set(end)
+            kind = 0
+        } else if self.is_range(seq_ty) && self.repr(elem) == Repr.i64 {
+            let r = f.b.local(ValType.i32)
+            let _ = self.expr(f, seq)
+            f.b.set(r)
+            let parts = self.range_parts(f, r)
+            i = parts.0
+            end = parts.1
+            incl = parts.2
+            f.b.get(r)
+            f.b.call(self.rt.release)
+            kind = 1
+        } else if self.is_array_ty(seq_ty) {
+            self.unported(f, "for over an array", seq_span)
+            let _ = f.scopes.fjernSiste()
+            return
+        } else if self.prim(seq_ty) == PRIM_STRING {
+            s = f.b.local(ValType.i32)
+            let _ = self.expr(f, seq)
+            f.b.set(s)
+            // Released with the loop's scope, also on `return`.
+            f.bind("", Var(local: s, ty: seq_ty, repr: Repr.ptr))
+            at = f.b.local(ValType.i32)
+            f.b.i32(0)
+            f.b.set(at)
+            kind = 2
+        } else {
+            self.not_yet(f, seq_span)
+            let _ = f.scopes.fjernSiste()
+            return
+        }
+        self.rewind_guard_end(f, init_guard)
+        let unsigned = self.prim(elem) == PRIM_UINT64
+        let exit = f.b.open()
+        let again = f.b.open()
+        let head_guard = self.rewind_guard_start(f, awaits)
+        // Test, then put the next element on the stack.
+        if kind == 0 {
+            f.b.get(i)
+            f.b.get(end)
+            if inclusive && !unsigned {
+                f.b.op(Op.i64GtS)
+            } else if inclusive {
+                f.b.op(Op.i64GtU)
+            } else if !unsigned {
+                f.b.op(Op.i64GeS)
+            } else {
+                f.b.op(Op.i64GeU)
+            }
+            f.b.br_if(exit)
+            f.b.get(i)
+        } else if kind == 1 {
+            // Past the end, or at it when it is not included.
+            f.b.get(i)
+            f.b.get(end)
+            if unsigned {
+                f.b.op(Op.i64GtU)
+            } else {
+                f.b.op(Op.i64GtS)
+            }
+            f.b.get(incl)
+            f.b.op(Op.i32Eqz)
+            f.b.get(i)
+            f.b.get(end)
+            f.b.op(Op.i64Eq)
+            f.b.op(Op.i32And)
+            f.b.op(Op.i32Or)
+            f.b.br_if(exit)
+            f.b.get(i)
+        } else {
+            f.b.get(at)
+            f.b.get(s)
+            f.b.load(Mem.i32, STR_LEN)
+            f.b.op(Op.i32GeU)
+            f.b.br_if(exit)
+            let v = f.b.local(ValType.i64)
+            f.b.get(s)
+            f.b.get(at)
+            f.b.call(self.rt.str_next)
+            f.b.tee(v)
+            f.b.op(Op.i32WrapI64)
+            f.b.set(at)
+            f.b.get(v)
+            f.b.i64(32)
+            f.b.op(Op.i64ShrU)
+            f.b.op(Op.i32WrapI64)
+        }
+        f.scopes.leggTil(Scope())
+        self.bind_pattern(f, pattern, elem)
+        self.rewind_guard_end(f, head_guard)
+        let next = f.b.open()
+        f.loops.leggTil(LoopCtx(exit: exit, next: next, break_from: outer, continue_from: outer + 1))
+        let _ = self.block_stmts(f, body)
+        let _ = f.loops.fjernSiste()
+        f.close_block(BlockType.empty)
+        self.pop_scope(f)
+        if kind == 0 {
+            if inclusive {
+                // Stop before stepping past the end, which may be Int.max.
+                f.b.get(i)
+                f.b.get(end)
+                f.b.op(Op.i64Eq)
+                f.b.br_if(exit)
+            }
+            f.b.get(i)
+            f.b.i64(1)
+            f.b.op(Op.i64Add)
+            f.b.set(i)
+        }
+        if kind == 1 {
+            f.b.get(incl)
+            f.b.get(i)
+            f.b.get(end)
+            f.b.op(Op.i64Eq)
+            f.b.op(Op.i32And)
+            f.b.br_if(exit)
+            f.b.get(i)
+            f.b.i64(1)
+            f.b.op(Op.i64Add)
+            f.b.set(i)
+        }
+        f.b.br(again)
+        f.close_loop()
+        f.close_block(BlockType.empty)
+        self.pop_scope(f)
+    }
+
+    fn is_array_ty(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .array(_) => true,
+            .dict(_, _) => true,
+            _ => false,
+        }
+    }
+}

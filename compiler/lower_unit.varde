@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: the entry of the lowering: picks the unit to build, lowers every
+// function that is asked for and seals the module. Ported from `lower_unit`
+// in `crates/varde-ir/src/lower.rs` and `pick_target` in `lower_ui.rs`.
+//
+// The optimiser (V10.5.6) is not ported yet: `optimize` is accepted and has
+// no effect, so the result is the module Rust gives with `optimize == false`.
+
+// The name the module's entry is exported as (Rust's `varde_rt::ENTRY`).
+const ENTRY_NAME = "main"
+
+// Lowers a checked program. `unit` names an `app`, a `tjeneste` or `main`;
+// without a name, the only unit there is.
+fn lower_unit(env: Env, table: SpanInts, optimize: Bool, unit: String?) -> Lowered {
+    let m = IrModule()
+    let rt = rt_new(m)
+    // The error being thrown (a protocol box of `Error`), or 0.
+    let err = m.add_global(IrGlobal(name: "error", ty: ValType.i32, mutable: true, init: Instr.i32Const(0)))
+    let l = Lowerer(env: env, table: table, m: m, rt: rt)
+    l.err = err
+    let out = Lowered(module: m)
+    guard let target = l.pick_target(unit) else {
+        out.error = l.failed
+        return out
+    }
+    var main_fn = -1
+    match target {
+        .main(d) => {
+            main_fn = l.instance(d, empty_subst())
+        }
+        .unit(d, kind) => {
+            // `app`, `tjeneste` and the compiler unit are V10.6.
+            l.failed = LowerError(span: Span(start: 0, end: 0), message: NOT_PORTED + "unit")
+            out.error = l.failed
+            return out
+        }
+    }
+    // Dispatchers for protocol values need every type that is boxed, and
+    // building them may need new functions: repeat until nothing changes.
+    while true {
+        while l.qhead < l.queue_ids.antall {
+            let at = l.qhead
+            l.qhead += 1
+            l.function(l.queue_ids[at], l.queue_decls[at], l.queue_substs[at])
+            if let d = l.failed {
+                out.error = d
+                return out
+            }
+        }
+        let known = l.type_ids.antall
+        l.build_dispatchers()
+        if l.qhead == l.queue_ids.antall && l.type_ids.antall == known {
+            break
+        }
+    }
+    if main_fn >= 0 {
+        let f = m.funcs[main_fn]
+        if !f.params.erTom || !f.results.erTom {
+            out.error = LowerError(span: Span(start: 0, end: 0), message: NOT_YET)
+            return out
+        }
+        m.funcs[main_fn].export = ENTRY_NAME
+    }
+    l.rt.finish(m)
+    // After optimisation, so the fingerprints describe the code that is
+    // emitted, and every table slot is covered (D68).
+    m.seal_table()
+    out
+}
+
+extend Lowerer {
+    // The unit to build: `unit` by name, or the only one there is.
+    mut fn pick_target(unit: String?) -> Target? {
+        let nowhere = Span(start: 0, end: 0)
+        // The user's top-level functions and types, in name order.
+        var main: Int? = nil
+        var unit_names: [String] = []
+        var unit_decls: [Int] = []
+        var unit_kinds: [Int] = []
+        let names = self.env.globals.names
+        let values = self.env.globals.values
+        var i = 0
+        while i < names.antall {
+            let d = values[i]
+            match self.env.decls[d] {
+                .fnDecl(fi) => {
+                    if fi.file == USER_FILE && fi.owner == nil && names[i] == "main" {
+                        main = d
+                    }
+                }
+                .typeDecl(t) => {
+                    if t.file == USER_FILE && (t.kind == KIND_APP || t.kind == KIND_SERVICE || t.kind == KIND_COMPILER) {
+                        // Aliases name the same declaration twice.
+                        if !contains_int(unit_decls, d) {
+                            unit_names.leggTil(t.name)
+                            unit_decls.leggTil(d)
+                            unit_kinds.leggTil(t.kind)
+                        }
+                    }
+                }
+                _ => {}
+            }
+            i += 1
+        }
+        if let name = unit {
+            if name == "main" {
+                if let m = main {
+                    return Target.main(m)
+                }
+                self.failed = LowerError(span: nowhere, message: "no 'main' function")
+                return nil
+            }
+            var k = 0
+            while k < unit_names.antall {
+                if unit_names[k] == name {
+                    return Target.unit(decl: unit_decls[k], kind: unit_kinds[k])
+                }
+                k += 1
+            }
+            self.failed = LowerError(span: nowhere, message: "no app, service or compiler named '\(name)'")
+            return nil
+        }
+        if let m = main {
+            return Target.main(m)
+        }
+        if unit_names.antall == 1 {
+            return Target.unit(decl: unit_decls[0], kind: unit_kinds[0])
+        }
+        if unit_names.erTom {
+            self.failed = LowerError(span: nowhere, message: "no 'main' function; add: fn main() { }")
+            return nil
+        }
+        var listed = ""
+        var k = 0
+        while k < unit_names.antall {
+            if k > 0 {
+                listed += ", "
+            }
+            listed += unit_names[k]
+            k += 1
+        }
+        self.failed = LowerError(span: nowhere, message: "this file has several units (\(listed)); choose one with --unit")
+        return nil
+    }
+
+    // Per-type dispatchers for protocol values: V10.5.5.
+    mut fn build_dispatchers() {
+    }
+}

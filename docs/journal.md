@@ -2267,3 +2267,23 @@ test result: ok. 1 passed; 0 failed; 0 ignored
 **Bevisst feil.** 17 plantede feil (5 i byggeren, 12 i hjelperne) ble satt inn én og én; alle ble fanget, og begge filene er tilbakestilt.
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `varde fmt --check`, `cargo test --workspace`): `passed 601; failed 0; ignored 96`. `just types-slow` (Varde-sjekken mot Rust på hele `compiler/`, nå 28 filer): `12 passed; 0 failed` på 387 s. Ingen test er fjernet eller svekket. **V10.5.2 er ferdig.** Neste er V10.5.3.
+
+## V10.5.3 – lavering 1: verdier og kontrollflyt (12. desember 2026)
+Arbeidet følger planen `docs/milestones/v10.5.md` §7, 5.3 og D129.
+
+**Bygget.** `compiler/lower.varde` (typer, `Repr`, `Fx`, `Lowerer`, hjelpere som `has_try` og `captured_names`), `lower_fn.varde` (funksjoner, skop, setninger), `lower_expr.varde` (uttrykk, tekst, enkle operatorer), `lower_call.varde` (binære operatorer, `if`, kall, `foreign`, `member`), `lower_builtin.varde` (innebygde funksjoner, tilordning, `for`), `lower_unit.varde` (inngang, `pick_target`), `lower_stubs.varde` (det som kommer i 5.4/5.5/V10.6) og `float_bits.varde`. `FuncBuilder` fikk `f64v(Float)` og `f64_bits(UInt64)`.
+
+**Funn i stage0** (ingen rettelse nødvendig): `throws` er et nøkkelord og kan ikke være navn på en lokal; en `match`-arm med tilordning trenger blokk (`=> { x = 1 }`); `return` kan ikke stå som uttrykk i en arm; `varde` har ingen tegnliteral, så `Char` kommer bare fra `for c in "tekst"`. Navnene `contains_int` og `hex_digit` fantes fra før (felles navnerom).
+
+**Resultat** (`cargo test -p varde-cli --test lower_varde`):
+```text
+varde_lowering_matches_rust_core ... ok (24 av 24 sammenlignet)
+varde_lowering_matches_rust_sample_of_run ... ok (compared 14 of 49)
+varde_lowering_matches_rust_generated ... ok (minst 140 av 240 sammenlignet)
+```
+Første kjøring av `core` ga 22 av 24 like; de to siste manglet `foreign` (parameterstandard) og `member` (egenskap uten parenteser) og var begge `unported`. Etter at de var porten var alle 24 like. Første kjøring mot `tests/run` fant en ekte forskjell: Varde ga E0294 for navnet på en type (`felter(Punkt)`) der Rust lavererer; stubben `type_value` svarer nå `unported`, og stubbene `slot` og `member_const` likeså, slik at en manglende port aldri ser ut som en Rust-feil.
+
+**Bevisst feil.** 20 plantede feil satt inn én og én; 17 fanget (differanse i IR-dumpen), 3 uten forskjell fordi koden de endrer ikke nås ennå (se milepælsplanen). Alle filer er tilbakestilt.
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 604; failed 0; ignored 96` (601 + 3 nye). `just types-slow` er kjørt etter at filene kom til i `compiler/` (se under). Ingen test er fjernet eller svekket. **V10.5.3 er ferdig.** Neste er V10.5.4.
+

@@ -1,0 +1,661 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: lowers a checked program to the IR, ported from Rust's
+// `crates/varde-ir/src/lower.rs` function by function (D112, D128).
+//
+// Ownership follows D22: every expression leaves an owned (+1) value; the
+// receiver of a value (a variable, a callee) owns it. Variables are
+// released when their block ends, parameters when their function returns.
+// Runtime helpers borrow their arguments (D23).
+//
+// Differences that Varde needs, and nothing else:
+// - The syntax trees are arenas (D86), so Rust's `&'a Expr` is an `ExprId`
+//   read in the tree of the file being lowered (`Fx.file`). Where Rust uses
+//   the address of an expression as a key (`pre`), the key is the pair
+//   (file, node id) as one number.
+// - Rust's `HashMap`s are sorted tables (D124); a generic substitution is a
+//   `Subst` (parallel lists).
+// - Rust closures that take the builder capture it (D128).
+// - The parts that belong to V10.6 (`async`, `app`, `tjeneste`, the message
+//   format) are not ported: their hooks are empty or answer "no" (D125).
+// - Operations that are not yet ported (V10.5.4 and V10.5.5) call
+//   `unported`, which fails with its own message, so a test can tell a
+//   missing port from a construct Rust cannot lower either.
+
+const SLOT = 8
+
+// The message of E0294.
+const NOT_YET = "this is valid Varde, but the compiler cannot generate code for it yet"
+
+// ----- representations (D21) -----
+
+// How a value of a type is held in WebAssembly.
+enum Repr {
+    // No value (`()`, `Never`).
+    void
+    // Every integer type.
+    i64
+    // `Float` and `Float32`.
+    f64
+    // `Bool` and `Char`.
+    i32
+    // A reference-counted block, or 0 for nil.
+    ptr
+}
+
+fn repr_val(r: Repr) -> ValType? {
+    match r {
+        .void => nil,
+        .i64 => ValType.i64,
+        .f64 => ValType.f64,
+        .i32 => ValType.i32,
+        .ptr => ValType.i32,
+    }
+}
+
+// `Repr::val().into_iter().collect()`: zero or one value type.
+fn repr_vals(r: Repr) -> [ValType] {
+    if let t = repr_val(r) {
+        return [t]
+    }
+    []
+}
+
+fn concat_vals(a: [ValType], b: [ValType]) -> [ValType] {
+    var out = a
+    for t in b {
+        out.leggTil(t)
+    }
+    out
+}
+
+fn repr_block(r: Repr) -> BlockType {
+    if let t = repr_val(r) {
+        return BlockType.value(t)
+    }
+    BlockType.empty
+}
+
+// The memory access for a value of `repr`.
+fn mem_of(r: Repr) -> Mem {
+    match r {
+        .i64 => Mem.i64,
+        .f64 => Mem.f64,
+        _ => Mem.i32,
+    }
+}
+
+// Bits in an integer type.
+fn width(p: Int) -> Int {
+    if p == PRIM_INT8 || p == PRIM_UINT8 {
+        return 8
+    }
+    if p == PRIM_INT16 || p == PRIM_UINT16 {
+        return 16
+    }
+    if p == PRIM_INT32 || p == PRIM_UINT32 {
+        return 32
+    }
+    64
+}
+
+// ----- the state of the lowering -----
+
+// Where a thrown error goes from here.
+enum Handler {
+    // A `do` block or a `try?`: leave the scopes from `depth` up and
+    // branch to `label`. Temporaries held from `temps` up are released on
+    // the way.
+    jump(label: Int, depth: Int, temps: Int)
+    // `try!`: an error is a bug, trap.
+    trap
+}
+
+// A local variable.
+struct Var {
+    var local: Int
+    var ty: Int
+    var repr: Repr
+}
+
+class Scope {
+    var names: [String] = []
+    var vars: [Var] = []
+    var defers: [BlockId] = []
+}
+
+struct LoopCtx {
+    var exit: Int
+    var next: Int
+    // `break` leaves the scopes from this depth up.
+    var break_from: Int
+    // `continue` leaves the scopes from this depth up.
+    var continue_from: Int
+}
+
+// A stored field of a struct or class instance.
+struct Slot {
+    var name: String
+    var ty: Int
+    var repr: Repr
+    // Holds a weak cell, not the object (spec §6).
+    var is_weak: Bool
+    // A `@tilstand` field: writing it asks for a new picture (D30).
+    var state: Bool
+    var offset: Int
+    var init: ExprRef?
+}
+
+// Something that can be assigned to or mutated in place.
+enum Place {
+    local(Var)
+    // `parent` is the local holding the instance: a unique struct block
+    // (borrowed) or a class instance (owned when `owned`). When `unique`,
+    // the parent is a struct whose block is unique, so the field's value
+    // can be moved out and back.
+    field(parent: Int, owned: Bool, unique: Bool, slot: Slot)
+    // An element of a unique array: `addr` holds the address of its slot
+    // minus `ARR_ELEMS`.
+    elem(addr: Int, ty: Int, repr: Repr)
+}
+
+struct TypeFns {
+    // Table index of the drop function, or -1 if nothing to release.
+    var drop: Int
+    // `unique(block) -> block`: the block itself if it has one owner,
+    // otherwise a copy (copy-on-write, D21).
+    var unique: Int
+}
+
+// One function being lowered.
+class Fx {
+    var b: FuncBuilder
+    var subst: Subst
+    var scopes: [Scope] = [Scope()]
+    var loops: [LoopCtx] = []
+    var ret: Int
+    // The file whose spans and syntax tree the expressions come from.
+    var file: Int
+    // `self` in a method: borrowed from the caller, never released here.
+    var self_var: Var? = nil
+    // A `mut fn` gives its (possibly copied) `self` back as a last result.
+    var mut_self: Bool
+    // The type whose method this is, for its constants.
+    var owner: Int?
+    // Locals holding a cell (a `var` a closure captures): the value is in
+    // the cell's slot, shared with the closure (spec §6).
+    var cells: [Int] = []
+    // Locals borrowed from a closure's environment: never released here.
+    var borrowed: [Int] = []
+    // Names closures in this function use; a `var` with such a name lives
+    // in a cell.
+    var captured: [String] = []
+    // The trailing closure of the call being lowered, for its last parameter.
+    var trailing: Closure? = nil
+    // Innermost last; empty: errors leave the function.
+    var handlers: [Handler] = []
+    // A receiver `chained_call` evaluated for the call it is about to
+    // make: local and type (owned).
+    var receiver: (Int, Int)? = nil
+    // Locals holding owned values half way through an expression that may
+    // still throw (see `hold`).
+    var temps: [Int] = []
+
+    fn lookup(name: String) -> Var? {
+        var s = self.scopes.antall - 1
+        while s >= 0 {
+            let scope = self.scopes[s]
+            var i = scope.names.antall - 1
+            while i >= 0 {
+                if scope.names[i] == name {
+                    return scope.vars[i]
+                }
+                i -= 1
+            }
+            s -= 1
+        }
+        nil
+    }
+
+    mut fn bind(name: String, v: Var) {
+        let n = self.scopes.antall - 1
+        if n >= 0 {
+            self.scopes[n].names.leggTil(name)
+            self.scopes[n].vars.leggTil(v)
+        }
+    }
+
+    // Wraps the instructions since `open` in a block.
+    mut fn close_block(bt: BlockType) {
+        let body = self.b.close()
+        self.b.emit(Instr.block(bt, body))
+    }
+
+    mut fn close_loop() {
+        let body = self.b.close()
+        self.b.emit(Instr.loop_(BlockType.empty, body))
+    }
+
+    fn has_cell(local: Int) -> Bool {
+        contains_int(self.cells, local)
+    }
+
+    fn is_borrowed(local: Int) -> Bool {
+        contains_int(self.borrowed, local)
+    }
+
+    fn is_captured(name: String) -> Bool {
+        contains_name(self.captured, name)
+    }
+}
+
+// `Vec::truncate`.
+fn truncate_ints(list: [Int], n: Int) -> [Int] {
+    var out: [Int] = []
+    var i = 0
+    while i < n && i < list.antall {
+        out.leggTil(list[i])
+        i += 1
+    }
+    out
+}
+
+// What `lower_unit` and `pick_target` found: the function to run.
+enum Target {
+    main(Int)
+    unit(decl: Int, kind: Int)
+}
+
+// The first thing that could not be lowered, or a message from
+// `pick_target`.
+struct LowerError {
+    var span: Span
+    var message: String
+}
+
+// The result of lowering.
+class Lowered {
+    var module: IrModule
+    var error: LowerError? = nil
+}
+
+class Lowerer {
+    var env: Env
+    var table: SpanInts
+    var m: IrModule
+    var rt: Rt
+    // Functions made for generic arguments: the key is the declaration, the
+    // sorted arguments and the `self` override as text (Rust's `InstanceKey`).
+    var instance_keys: NameTable = NameTable()
+    // The queue of functions waiting for their bodies; `qhead` is the first.
+    var queue_ids: [Int] = []
+    var queue_decls: [Int] = []
+    var queue_substs: [Subst] = []
+    var qhead: Int = 0
+    // Operands of a write evaluated before its place (D115), by the
+    // address of their expression (here: file and node as one number): an
+    // index (an `Int` local) or the class instance a field is written in
+    // (an owned local). `place` takes them.
+    var pre_keys_list: [Int] = []
+    var pre_locals: [Int] = []
+    // Set for one `arguments` call: keep every argument in a local and
+    // return them, for the caller to put on the stack later (D115).
+    var hold_args: Bool = false
+    var strings: NameTable = NameTable()
+    // The first construct that cannot be lowered yet.
+    var failed: LowerError? = nil
+    // Per struct or class type: how to drop and how to copy its block.
+    var type_fns: SpanInts = SpanInts()
+    // Table index of the drop function of a box around a pointer, or -1.
+    var box_drop: Int = -1
+    // `text(value) -> String` per type; the key is the type and whether
+    // the quoted form used inside collections (D26) is meant.
+    var text_fns: NameTable = NameTable()
+    // `cmp(a, b) -> -1 | 0 | 1` per type.
+    var cmp_fns: NameTable = NameTable()
+    // `eq(a, b) -> Bool` per type (structural, D28).
+    var eq_fns: NameTable = NameTable()
+    // Table index of the close function per kind of handle.
+    var handle_drops: NameTable = NameTable()
+    // `self` type of a protocol default method made for one type: function,
+    // type.
+    var override_funcs: [Int] = []
+    var override_types: [Int] = []
+    // Types that occur inside protocol values; the index is the type id.
+    var type_ids: [Int] = []
+    // Per protocol method: the function that calls the right implementation
+    // for a protocol value.
+    var dispatch: NameTable = NameTable()
+    // Per protocol: `conforms(type_id) -> Bool`.
+    var conform_fns: NameTable = NameTable()
+    // The error register (D27).
+    var err: Int = 0
+    // Text functions of protocol values, rebuilt with the dispatchers.
+    var proto_text_tys: [Int] = []
+    var proto_text_quoted: [Bool] = []
+    var proto_text_funcs: [Int] = []
+}
+
+fn pre_key(file: Int, node: Int) -> Int {
+    file * 4294967296 + node
+}
+
+// A table key for a type and a flag.
+fn ty_flag_key(t: Int, flag: Bool) -> String {
+    if flag {
+        return "\(t)q"
+    }
+    "\(t)"
+}
+
+// ----- syntax helpers -----
+
+// The kind of expression `e` in file `file`.
+fn expr_kind(env: Env, file: Int, e: ExprId) -> ExprKind {
+    match env.asts[file].nodes[e.node].kind {
+        .exprNode(k) => k,
+        _ => ExprKind.errorExpr,
+    }
+}
+
+fn expr_span(env: Env, file: Int, e: ExprId) -> Span {
+    env.asts[file].nodes[e.node].span
+}
+
+fn pat_kind(env: Env, file: Int, p: PatId) -> PatternKind {
+    match env.asts[file].nodes[p.node].kind {
+        .patNode(k) => k,
+        _ => PatternKind.wildcardPat,
+    }
+}
+
+fn pat_span(env: Env, file: Int, p: PatId) -> Span {
+    env.asts[file].nodes[p.node].span
+}
+
+fn block_of(env: Env, file: Int, b: BlockId) -> Block {
+    match env.asts[file].nodes[b.node].kind {
+        .blockNode(blk) => blk,
+        _ => Block(stmts: []),
+    }
+}
+
+fn block_span(env: Env, file: Int, b: BlockId) -> Span {
+    env.asts[file].nodes[b.node].span
+}
+
+// Whether evaluating `e` may throw: only an expression with `try` can
+// (closures run later, so their bodies do not count).
+fn has_try(env: Env, file: Int, e: ExprId) -> Bool {
+    match expr_kind(env, file, e) {
+        .unary(op, inner) => {
+            match op {
+                .tryOp => true,
+                _ => has_try(env, file, inner),
+            }
+        }
+        .closureExpr(_) => false,
+        .strLit(parts) => {
+            for p in parts {
+                match p {
+                    .interp(x) => {
+                        if has_try(env, file, x) {
+                            return true
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            false
+        }
+        .paren(x) => has_try(env, file, x),
+        .force(x) => has_try(env, file, x),
+        .isExpr(x, _) => has_try(env, file, x),
+        .member(x, _) => has_try(env, file, x),
+        .optMember(x, _) => has_try(env, file, x),
+        .cast(x, _, _) => has_try(env, file, x),
+        .tupleExpr(xs) => any_try(env, file, xs),
+        .arrayExpr(xs) => any_try(env, file, xs),
+        .dictExpr(pairs) => {
+            for p in pairs {
+                if has_try(env, file, p.key) || has_try(env, file, p.value) {
+                    return true
+                }
+            }
+            false
+        }
+        .binary(_, a, b) => has_try(env, file, a) || has_try(env, file, b),
+        .index(a, b) => has_try(env, file, a) || has_try(env, file, b),
+        .call(callee, args, _) => {
+            if has_try(env, file, callee) {
+                return true
+            }
+            for a in args {
+                if has_try(env, file, a.value) {
+                    return true
+                }
+            }
+            false
+        }
+        .intLit(_) => false,
+        .floatLit(_) => false,
+        .boolLit(_) => false,
+        .nilLit => false,
+        .identExpr(_) => false,
+        .selfRef => false,
+        .implicitMember(_) => false,
+        .errorExpr => false,
+        // Blocks, `if`, `match`, `do`: assume they may.
+        _ => true,
+    }
+}
+
+fn any_try(env: Env, file: Int, xs: [ExprId]) -> Bool {
+    for x in xs {
+        if has_try(env, file, x) {
+            return true
+        }
+    }
+    false
+}
+
+// Names (and `self`) used inside the closures of a function body, or
+// anywhere in a closure body (`inside`).
+class NameSet {
+    var names: [String] = []
+
+    mut fn insert(n: String) {
+        if !contains_name(self.names, n) {
+            self.names.leggTil(n)
+        }
+    }
+}
+
+fn captured_names(env: Env, file: Int, body: BlockId) -> [String] {
+    let out = NameSet()
+    walk_block(env, file, body, false, out)
+    out.names
+}
+
+fn walk_block(env: Env, file: Int, b: BlockId, inside: Bool, out: NameSet) {
+    for s in block_of(env, file, b).stmts {
+        match s {
+            .letStmt(_, pattern, _, init) => {
+                walk_pattern(env, file, pattern, inside, out)
+                if let e = init {
+                    walk(env, file, e, inside, out)
+                }
+            }
+            .returnStmt(value, _) => {
+                if let e = value {
+                    walk(env, file, e, inside, out)
+                }
+            }
+            .breakStmt(_) => {}
+            .continueStmt(_) => {}
+            .throwStmt(e) => walk(env, file, e, inside, out),
+            .exprStmt(e) => walk(env, file, e, inside, out),
+            .whileStmt(conds, body) => {
+                walk_conds(env, file, conds, inside, out)
+                walk_block(env, file, body, inside, out)
+            }
+            .guardStmt(conds, body) => {
+                walk_conds(env, file, conds, inside, out)
+                walk_block(env, file, body, inside, out)
+            }
+            .forStmt(pattern, seq, body) => {
+                walk_pattern(env, file, pattern, inside, out)
+                walk(env, file, seq, inside, out)
+                walk_block(env, file, body, inside, out)
+            }
+            .deferStmt(b2) => walk_block(env, file, b2, inside, out),
+            .assignStmt(target, _, value) => {
+                walk(env, file, target, inside, out)
+                walk(env, file, value, inside, out)
+            }
+        }
+    }
+}
+
+fn walk_conds(env: Env, file: Int, conds: [Cond], inside: Bool, out: NameSet) {
+    for c in conds {
+        match c {
+            .exprCond(e) => walk(env, file, e, inside, out),
+            .letCond(p, e) => {
+                walk_pattern(env, file, p, inside, out)
+                walk(env, file, e, inside, out)
+            }
+        }
+    }
+}
+
+fn walk_pattern(env: Env, file: Int, p: PatId, inside: Bool, out: NameSet) {
+    match pat_kind(env, file, p) {
+        .literalPat(e) => walk(env, file, e, inside, out),
+        .rangePat(low, high, _) => {
+            walk(env, file, low, inside, out)
+            walk(env, file, high, inside, out)
+        }
+        .tuplePat(ps) => {
+            for q in ps {
+                walk_pattern(env, file, q, inside, out)
+            }
+        }
+        .casePat(_, _, args) => {
+            for a in args {
+                walk_pattern(env, file, a.pattern, inside, out)
+            }
+        }
+        _ => {}
+    }
+}
+
+fn walk(env: Env, file: Int, e: ExprId, inside: Bool, out: NameSet) {
+    match expr_kind(env, file, e) {
+        .identExpr(n) => {
+            if inside {
+                out.insert(n)
+            }
+        }
+        .selfRef => {
+            if inside {
+                out.insert("self")
+            }
+        }
+        .strLit(parts) => {
+            for part in parts {
+                match part {
+                    .interp(x) => walk(env, file, x, inside, out),
+                    _ => {}
+                }
+            }
+        }
+        .paren(x) => walk(env, file, x, inside, out),
+        .unary(_, x) => walk(env, file, x, inside, out),
+        .force(x) => walk(env, file, x, inside, out),
+        .isExpr(x, _) => walk(env, file, x, inside, out),
+        .member(x, _) => walk(env, file, x, inside, out),
+        .optMember(x, _) => walk(env, file, x, inside, out),
+        .cast(x, _, _) => walk(env, file, x, inside, out),
+        .tupleExpr(xs) => {
+            for x in xs {
+                walk(env, file, x, inside, out)
+            }
+        }
+        .arrayExpr(xs) => {
+            for x in xs {
+                walk(env, file, x, inside, out)
+            }
+        }
+        .dictExpr(pairs) => {
+            for p in pairs {
+                walk(env, file, p.key, inside, out)
+                walk(env, file, p.value, inside, out)
+            }
+        }
+        .binary(_, a, b) => {
+            walk(env, file, a, inside, out)
+            walk(env, file, b, inside, out)
+        }
+        .index(a, b) => {
+            walk(env, file, a, inside, out)
+            walk(env, file, b, inside, out)
+        }
+        .call(callee, args, trailing) => {
+            walk(env, file, callee, inside, out)
+            for a in args {
+                walk(env, file, a.value, inside, out)
+            }
+            if let c = trailing {
+                walk_block(env, file, c.body, true, out)
+            }
+        }
+        .ifExpr(conds, then, els) => {
+            walk_conds(env, file, conds, inside, out)
+            walk_block(env, file, then, inside, out)
+            if let x = els {
+                walk(env, file, x, inside, out)
+            }
+        }
+        .blockExpr(b) => walk_block(env, file, b, inside, out),
+        .matchExpr(subject, arms) => {
+            walk(env, file, subject, inside, out)
+            for arm in arms {
+                for p in arm.patterns {
+                    walk_pattern(env, file, p, inside, out)
+                }
+                if let g = arm.guard_expr {
+                    walk(env, file, g, inside, out)
+                }
+                walk(env, file, arm.body, inside, out)
+            }
+        }
+        .doExpr(body, catches) => {
+            walk_block(env, file, body, inside, out)
+            for c in catches {
+                if let p = c.pattern {
+                    walk_pattern(env, file, p, inside, out)
+                }
+                walk_block(env, file, c.body, inside, out)
+            }
+        }
+        .closureExpr(c) => walk_block(env, file, c.body, true, out),
+        _ => {}
+    }
+}
+
+// Where a statement is (for messages).
+fn stmt_span(env: Env, file: Int, s: Stmt) -> Span {
+    match s {
+        .letStmt(_, pattern, _, _) => pat_span(env, file, pattern),
+        .returnStmt(_, span) => span,
+        .breakStmt(span) => span,
+        .continueStmt(span) => span,
+        .throwStmt(e) => expr_span(env, file, e),
+        .exprStmt(e) => expr_span(env, file, e),
+        .whileStmt(_, body) => block_span(env, file, body),
+        .guardStmt(_, body) => block_span(env, file, body),
+        .forStmt(_, _, body) => block_span(env, file, body),
+        .deferStmt(b) => block_span(env, file, b),
+        .assignStmt(target, _, _) => expr_span(env, file, target),
+    }
+}

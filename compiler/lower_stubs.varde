@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3: the operations of the lowering that later steps port (V10.5.4,
+// V10.5.5) or that belong to V10.6 (D125). Each one records that it was
+// reached (`unported`) and gives a value of the right type, so the rest of
+// the lowering type-checks. A test treats a lowering that reached one as
+// "not ported yet", never as a difference from Rust.
+
+extend Lowerer {
+    // `async` functions and messages are V10.6.
+    fn is_async_fn(info: FnInfo) -> Bool {
+        (info.is_async || info.message) && !info.builtin
+    }
+
+    mut fn async_function(id: Int, decl: Int, subst: Subst) {
+        let info = self.env.fn_info(decl)!
+        let f = Fx(b: new_builder([], []), subst: subst, ret: TY_VOID, file: info.file, mut_self: false, owner: nil)
+        self.unported(f, "async function", info.span)
+    }
+
+    // The ranges of `await` in a block: none, the async context is V10.6.
+    fn awaits_in_block(f: Fx, b: BlockId) -> (Int, Int)? {
+        nil
+    }
+
+    fn awaits_in_expr(f: Fx, e: ExprId) -> (Int, Int)? {
+        nil
+    }
+
+    mut fn rewind_guard_start(f: Fx, awaits: Bool) -> Bool {
+        false
+    }
+
+    mut fn rewind_guard_end(f: Fx, started: Bool) {
+    }
+
+    mut fn do_expr(f: Fx, body: BlockId, catches: [Catch], ty: Int) -> Int {
+        self.unported(f, "do", block_span(self.env, f.file, body))
+        ty
+    }
+
+    mut fn bind_cell(f: Fx, name: String, ty: Int) {
+        self.unported(f, "captured var", Span(start: 0, end: 0))
+    }
+
+    mut fn error_type() -> Int {
+        TY_ERROR
+    }
+
+    mut fn propagate(f: Fx) {
+        self.unported(f, "throw", Span(start: 0, end: 0))
+    }
+
+    mut fn cond_let(f: Fx, p: PatId, e: ExprId, failed: Int) {
+        self.unported(f, "let condition", pat_span(self.env, f.file, p))
+    }
+
+    mut fn bind(f: Fx, p: PatId, v: Int, ty: Int) {
+        self.unported(f, "pattern", pat_span(self.env, f.file, p))
+    }
+
+    // Fields: V10.5.4. Until then, a type with fields is not lowered.
+    mut fn slot(ty: Int, name: String) -> Slot? {
+        match self.env.types.get(ty) {
+            .named(_, _) => {
+                self.unported(nil_fx(), "field", Span(start: 0, end: 0))
+            }
+            _ => {}
+        }
+        nil
+    }
+
+    mut fn load_field(f: Fx, slot: Slot) {
+        self.unported(f, "field", Span(start: 0, end: 0))
+    }
+
+    mut fn member_const(owner: Int, name: String) -> ExprRef? {
+        self.unported(nil_fx(), "constant of a type", Span(start: 0, end: 0))
+        nil
+    }
+
+    mut fn type_value(f: Fx, name: String) -> Int? {
+        if let d = self.env.globals.get(name) {
+            match self.env.decls[d] {
+                .typeDecl(_) => {
+                    self.unported(f, "type value", Span(start: 0, end: 0))
+                    return TY_ERROR
+                }
+                _ => {}
+            }
+        }
+        nil
+    }
+
+    mut fn fn_value(f: Fx, id: Int, subst: Subst, ty: Int, span: Span) -> Int {
+        self.unported(f, "function value", span)
+        self.zero(f, ty)
+        ty
+    }
+
+    mut fn index(f: Fx, base: ExprId, index: ExprId, ty: Int) -> Int {
+        self.unported(f, "index", expr_span(self.env, f.file, base))
+        self.zero(f, ty)
+        ty
+    }
+
+    mut fn match_expr(f: Fx, subject: ExprId, arms: [Arm], ty: Int) -> Int {
+        self.unported(f, "match", expr_span(self.env, f.file, subject))
+        self.zero(f, ty)
+        ty
+    }
+
+    mut fn closure(f: Fx, c: Closure, ty: Int) {
+        self.unported(f, "closure", block_span(self.env, f.file, c.body))
+        self.zero(f, ty)
+    }
+
+    mut fn case_value(f: Fx, ty: Int, name: String, args: [Int], span: Span) -> Int {
+        self.unported(f, "enum case", span)
+        self.zero(f, ty)
+        ty
+    }
+
+    mut fn box_proto(f: Fx, from: Int) {
+        self.unported(f, "protocol box", Span(start: 0, end: 0))
+    }
+
+    mut fn text_fn(t: Int, quoted: Bool) -> Int {
+        self.rt.str_eq
+    }
+
+}
+
+// A placeholder for stubs that have no function context to report from.
+fn nil_fx() -> Fx {
+    Fx(b: new_builder([], []), subst: empty_subst(), ret: TY_VOID, file: USER_FILE, mut_self: false, owner: nil)
+}

@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.3 (D122): the IEEE 754 bits of a `Float` and a `Float` from its
+// bits, with only float and integer arithmetic. Varde has no bit casts;
+// scaling by 2 is exact, so both directions are exact for every finite
+// value. NaN is the canonical quiet NaN. The stage0 probe
+// `tests/stage0_v10_5/float_bits.varde` checks this code against Python.
+
+fn float_to_bits(x: Float) -> UInt64 {
+    let top: UInt64 = 9223372036854775808
+    if x != x {
+        return UInt64(9221120237041090560)
+    }
+    var neg = x < 0.0
+    if x == 0.0 {
+        neg = 1.0 / x < 0.0
+    }
+    var a = x
+    if neg {
+        a = -x
+    }
+    var sign = UInt64(0)
+    if neg {
+        sign = top
+    }
+    if a == 1.0 / 0.0 {
+        return sign | UInt64(9218868437227405312)
+    }
+    if a == 0.0 {
+        return sign
+    }
+    let two53 = 9007199254740992.0
+    let two52 = 4503599627370496.0
+    var e = 0
+    while a >= two53 {
+        a = a / 2.0
+        e += 1
+    }
+    while a < two52 {
+        a = a * 2.0
+        e -= 1
+    }
+    var m = a.somInt()
+    var biased = e + 52 + 1023
+    if biased <= 0 {
+        m = m >> (1 - biased)
+        return sign | UInt64(m)
+    }
+    sign | (UInt64(biased) << UInt64(52)) | UInt64(m - 4503599627370496)
+}
+
+fn float_from_bits(bits: UInt64) -> Float {
+    let neg = bits >> UInt64(63) == UInt64(1)
+    let exp = Int((bits >> UInt64(52)) & UInt64(2047))
+    let frac = Int(bits & UInt64(4503599627370495))
+    var a = 0.0
+    if exp == 2047 {
+        if frac != 0 {
+            return 0.0 / 0.0
+        }
+        a = 1.0 / 0.0
+    } else if exp == 0 {
+        a = frac.somFloat()
+        var k = 0
+        while k < 1074 {
+            a = a * 0.5
+            k += 1
+        }
+    } else {
+        a = (frac + 4503599627370496).somFloat()
+        var k = exp - 1075
+        while k > 0 {
+            a = a * 2.0
+            k -= 1
+        }
+        while k < 0 {
+            a = a * 0.5
+            k += 1
+        }
+    }
+    if neg {
+        return -a
+    }
+    a
+}
