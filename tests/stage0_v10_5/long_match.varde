@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.0: a match over an enum with 80 cases without payload, like the
+// encoder's table from `Op` (77 cases in Rust) to opcode bytes.
+
+enum Op {
+    c0
+    c1
+    c2
+    c3
+    c4
+    c5
+    c6
+    c7
+    c8
+    c9
+    c10
+    c11
+    c12
+    c13
+    c14
+    c15
+    c16
+    c17
+    c18
+    c19
+    c20
+    c21
+    c22
+    c23
+    c24
+    c25
+    c26
+    c27
+    c28
+    c29
+    c30
+    c31
+    c32
+    c33
+    c34
+    c35
+    c36
+    c37
+    c38
+    c39
+    c40
+    c41
+    c42
+    c43
+    c44
+    c45
+    c46
+    c47
+    c48
+    c49
+    c50
+    c51
+    c52
+    c53
+    c54
+    c55
+    c56
+    c57
+    c58
+    c59
+    c60
+    c61
+    c62
+    c63
+    c64
+    c65
+    c66
+    c67
+    c68
+    c69
+    c70
+    c71
+    c72
+    c73
+    c74
+    c75
+    c76
+    c77
+    c78
+    c79
+}
+
+fn code(o: Op) -> Int {
+    match o {
+        .c0 => 69,
+        .c1 => 106,
+        .c2 => 143,
+        .c3 => 180,
+        .c4 => 217,
+        .c5 => 254,
+        .c6 => 35,
+        .c7 => 72,
+        .c8 => 109,
+        .c9 => 146,
+        .c10 => 183,
+        .c11 => 220,
+        .c12 => 1,
+        .c13 => 38,
+        .c14 => 75,
+        .c15 => 112,
+        .c16 => 149,
+        .c17 => 186,
+        .c18 => 223,
+        .c19 => 4,
+        .c20 => 41,
+        .c21 => 78,
+        .c22 => 115,
+        .c23 => 152,
+        .c24 => 189,
+        .c25 => 226,
+        .c26 => 7,
+        .c27 => 44,
+        .c28 => 81,
+        .c29 => 118,
+        .c30 => 155,
+        .c31 => 192,
+        .c32 => 229,
+        .c33 => 10,
+        .c34 => 47,
+        .c35 => 84,
+        .c36 => 121,
+        .c37 => 158,
+        .c38 => 195,
+        .c39 => 232,
+        .c40 => 13,
+        .c41 => 50,
+        .c42 => 87,
+        .c43 => 124,
+        .c44 => 161,
+        .c45 => 198,
+        .c46 => 235,
+        .c47 => 16,
+        .c48 => 53,
+        .c49 => 90,
+        .c50 => 127,
+        .c51 => 164,
+        .c52 => 201,
+        .c53 => 238,
+        .c54 => 19,
+        .c55 => 56,
+        .c56 => 93,
+        .c57 => 130,
+        .c58 => 167,
+        .c59 => 204,
+        .c60 => 241,
+        .c61 => 22,
+        .c62 => 59,
+        .c63 => 96,
+        .c64 => 133,
+        .c65 => 170,
+        .c66 => 207,
+        .c67 => 244,
+        .c68 => 25,
+        .c69 => 62,
+        .c70 => 99,
+        .c71 => 136,
+        .c72 => 173,
+        .c73 => 210,
+        .c74 => 247,
+        .c75 => 28,
+        .c76 => 65,
+        .c77 => 102,
+        .c78 => 139,
+        .c79 => 176,
+    }
+}
+
+fn main() {
+    let ops = [Op.c0, Op.c1, Op.c2, Op.c3, Op.c4, Op.c5, Op.c6, Op.c7, Op.c8, Op.c9, Op.c10, Op.c11, Op.c12, Op.c13, Op.c14, Op.c15, Op.c16, Op.c17, Op.c18, Op.c19, Op.c20, Op.c21, Op.c22, Op.c23, Op.c24, Op.c25, Op.c26, Op.c27, Op.c28, Op.c29, Op.c30, Op.c31, Op.c32, Op.c33, Op.c34, Op.c35, Op.c36, Op.c37, Op.c38, Op.c39, Op.c40, Op.c41, Op.c42, Op.c43, Op.c44, Op.c45, Op.c46, Op.c47, Op.c48, Op.c49, Op.c50, Op.c51, Op.c52, Op.c53, Op.c54, Op.c55, Op.c56, Op.c57, Op.c58, Op.c59, Op.c60, Op.c61, Op.c62, Op.c63, Op.c64, Op.c65, Op.c66, Op.c67, Op.c68, Op.c69, Op.c70, Op.c71, Op.c72, Op.c73, Op.c74, Op.c75, Op.c76, Op.c77, Op.c78, Op.c79]
+    var sum = 0
+    for o in ops {
+        sum += code(o: o)
+    }
+    print("\(ops.antall) \(sum) \(code(o: Op.c0)) \(code(o: Op.c79))")
+}

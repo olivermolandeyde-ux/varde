@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.0 (D123): the IR as a recursive enum with lists in its cases, as
+// in Rust, built through a stack of open blocks in a class (like Rust's
+// `FuncBuilder`) and walked recursively, also 2 000 blocks deep.
+
+enum Instr {
+    nop
+    i64c(Int)
+    call(Int)
+    block(Int, [Instr])
+    hvis(Int, [Instr], [Instr])
+}
+
+class Builder {
+    var stack: [[Instr]] = [[]]
+
+    mut fn emit(i: Instr) {
+        let n = self.stack.antall - 1
+        self.stack[n].leggTil(i)
+    }
+
+    mut fn open() {
+        self.stack.leggTil([])
+    }
+
+    mut fn close() -> [Instr] {
+        self.stack.fjernSiste() ?? []
+    }
+}
+
+fn count(xs: [Instr]) -> Int {
+    var n = 0
+    for x in xs {
+        n += 1
+        match x {
+            .block(_, body) => {
+                n += count(xs: body)
+            }
+            .hvis(_, a, b) => {
+                n += count(xs: a) + count(xs: b)
+            }
+            _ => {}
+        }
+    }
+    n
+}
+
+fn build(size: Int, depth: Int) -> Int {
+    let b = Builder()
+    var i = 0
+    while i < size {
+        var d = 0
+        while d < depth {
+            b.open()
+            d += 1
+        }
+        b.emit(i: Instr.i64c(i))
+        b.emit(i: Instr.call(i))
+        d = 0
+        while d < depth {
+            let body = b.close()
+            b.emit(i: Instr.block(0, body))
+            d += 1
+        }
+        i += 1
+    }
+    count(xs: b.close())
+}
+
+fn main() {
+    print("\(build(size: 1000, depth: 3))")
+    print("\(build(size: 1, depth: 2000))")
+}

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.0: what the WASM encoder needs from 64-bit integers: arithmetic
+// shifts, masks, wrapping, LEB128 with and without sign (also i64::MIN and
+// u64::MAX), and reading a UInt64's bits as an Int without a trap. The
+// expected log was computed by Python, not by stage0.
+
+fn hex2(b: Int) -> String {
+    let d = "0123456789abcdef"
+    var s = ""
+    var i = 0
+    for c in d {
+        if i == b / 16 {
+            s += "\(c)"
+        }
+        i += 1
+    }
+    i = 0
+    for c in d {
+        if i == b % 16 {
+            s += "\(c)"
+        }
+        i += 1
+    }
+    s
+}
+
+fn sleb(v: Int) -> String {
+    var x = v
+    var out = ""
+    var more = true
+    while more {
+        let byte = x & 127
+        x = x >> 7
+        if (x == 0 && (byte & 64) == 0) || (x == -1 && (byte & 64) != 0) {
+            more = false
+            out += hex2(b: byte)
+        } else {
+            out += hex2(b: byte | 128)
+        }
+    }
+    out
+}
+
+fn uleb(v: UInt64) -> String {
+    var x = v
+    var out = ""
+    while true {
+        let byte = Int(x & UInt64(127))
+        x = x >> UInt64(7)
+        if x == UInt64(0) {
+            out += hex2(b: byte)
+            return out
+        }
+        out += hex2(b: byte | 128)
+    }
+    out
+}
+
+// Reinterprets the bits of a UInt64 as an Int, without a trap.
+fn as_int(u: UInt64) -> Int {
+    if u <= UInt64(9223372036854775807) {
+        return Int(u)
+    }
+    Int(u - UInt64(9223372036854775807) - UInt64(1)) + (-9223372036854775807 - 1)
+}
+
+fn main() {
+    let umax: UInt64 = 18446744073709551615
+    let utop: UInt64 = 9223372036854775808
+    let ints = [0, 1, -1, 63, 64, -64, -65, 127, 128, 624485, -123456, 2147483647, -2147483648, 9223372036854775807, -9223372036854775807 - 1]
+    for v in ints {
+        print("sleb \(v) \(sleb(v: v))")
+    }
+    let us = [UInt64(0), UInt64(127), UInt64(128), UInt64(624485), UInt64(4294967295), umax]
+    for u in us {
+        print("uleb \(u) \(uleb(v: u))")
+    }
+    print("shr \(-9 >> 1) \(-1 >> 63) \(9223372036854775807 >> 62)")
+    print("and \(-1 & 255) or \(256 | 1) xor \(-1 ^ 5)")
+    print("wrap \(9223372036854775807.omsluttPluss(annet: 1)) \(4611686018427387904.omsluttGange(annet: 4))")
+    print("as_int \(as_int(u: umax)) \(as_int(u: utop)) \(as_int(u: UInt64(5)))")
+    print("u64 \(umax >> UInt64(60)) \(UInt64(1) << UInt64(63))")
+}

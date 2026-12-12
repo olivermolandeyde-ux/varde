@@ -2198,3 +2198,34 @@ Planen `docs/milestones/v10.5.md` (revisjon 1) er skrevet før noe kode, som AGE
 - Laveringen bruker `HashMap` for instanser, strenger og hjelpefunksjoner. Om rekkefølgen påvirker utdata, må kartlegges i 5.0.
 
 Sammenligningen har tre nivåer: IR-dump (med og uten optimalisering), WASM-byte og kjøring med riktig utdata og `varde_live == 0`. Neste er V10.5.0.
+
+## V10.5.0 – grunnlinje, inventar og prober (12. desember 2026)
+Oliver ba meg fortsette. Arbeidet følger planen `docs/milestones/v10.5.md` §7, 5.0.
+
+**Inventar.** 297 `fn`-deklarasjoner i V10.5-filene i Rust (`ir.rs` 28, `builder.rs` 32, `lower.rs` 164, `rt.rs` 43, `opt.rs` 18, `lower_compiler.rs` 2, `varde-wasmgen` 10), uten testmodulene. De står i planens §2.1.1.
+
+**Grensen mot V10.6** (D125). Jeg satte en midlertidig teller i hver funksjon i `lower_async.rs`, `lower_service.rs`, `lower_ui.rs`, `lower_wire.rs` og `lower_compiler.rs`, kompilerte alle 295 kilder (49 `tests/run`, 22 eksempler, 114 `tests/check/ok`, 110 `tests/parse/ok`) og så hvilke funksjoner som kjørte. Telleren og testen som kjørte den er fjernet igjen; `git status` viste bare de nye filene. Resultat:
+- Alle 49 `tests/run` og 15 av 22 eksempler bruker bare syv V10.6-funksjoner (`pick_target`, `is_async_fn`, `awaits_in_block`, `awaits_in_expr`, `cond_tests_rewind`, `rewind_guard_start`, `rewind_guard_end`), og i en funksjon uten `async` gjør de ingenting.
+- Eksemplene `01`, `13`, `16` og `17` er enheter (V10.6). `14` gir E0203, `15` gir E0295 og `18` gir E1023, også i Rust.
+- 102 av 114 filer i `tests/check/ok` har ingen `main`, og 104 av 110 i `tests/parse/ok` gir en feil.
+
+**Hashrekkefølge** (D124). Alle bruk av `HashMap` og `HashSet` i `lower.rs` og `opt.rs` ble lest. Der noe gås gjennom, sorteres det først (`instances`-nøkkelen, `dispatch`, `conform_fns`, de fangede navnene i en closure og intervallene i `coalesce_locals`). Ingen utdata hviler på hashrekkefølge.
+
+**Prober** (`cargo test -p varde-cli --test stage0_v10_5 -- --nocapture`, 7 tester):
+```text
+ir_builder: 4739 instructions per unit at 1000, 4756 at 20000 (ratio 1.00)
+byte_output: 380 instructions per unit at 10000, 344 at 1000000 (ratio 0.91)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.96s
+```
+Forventet utdata for `int_bits` og `float_bits` er regnet ut av Python (`struct` for bitene i flyttall), ikke av stage0. Første forsøk på `int_bits` ga `E1122` på `UInt64(18446744073709551615)`; en type på `let` (`let x: UInt64 = ...`) virker. Det viste seg at feilen kommer to ganger fra Rust-sjekken, fordi `conversion` og `argument` begge sjekker argumentet (lik i Varde-sjekken, D112). Ført i `docs/STUBS.md`, ikke rettet.
+
+**Bevisst feil.** Subnormal-skiftet i `float_bits` (`1 - biased` → `2 - biased`) ble fanget av `stage0_float_bits`, og fila ble tilbakestilt.
+
+**Beslutninger:** D122 (flyttall som byte), D123 (IR som rekursiv enum), D124 (hashrekkefølge), D125 (grensen mot V10.6), D126 (IR-dumpen leses av Varde i koderens tester).
+
+**Hendelse.** Første `just check` etter endringene ble stoppet av signal 14 etter 5:26: maskinen hadde lastgjennomsnitt rundt 43 fra annet arbeid, og `cargo test` nådde 300-sekundersgrensen. Ingen av prosessene var mine. En andre kjøring havnet også over grensen (5:01), og `ps` viste en fremmed prosess (`copilot`) på ca. 800 % CPU, som jeg lot stå. Trinnene i `just check` (fmt, clippy uten advarsler, `varde fmt --check`, `cargo test --workspace`) ble så kjørt for hånd med 1 200 s som tidsgrense i stedet for 300 s; justfilen er ikke endret:
+```text
+passed 595; failed 0; ignored 94 (588 + de 7 nye probene)
+perl -e 'alarm shift; exec @ARGV or die' 1200 cargo test --workspace -q  1237.72s user 13.33s system 474% cpu 4:23.64 total
+```
+Ingen test er fjernet eller svekket. **V10.5.0 er ferdig.** Neste er V10.5.1.
