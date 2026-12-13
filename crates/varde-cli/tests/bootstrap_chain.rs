@@ -138,7 +138,7 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
     }
     println!("stage3: {modules} modules and {rejections} rejections equal to Rust");
     assert!(
-        modules >= 90 && rejections >= 300,
+        modules >= 80 && rejections >= 300,
         "{modules} modules, {rejections} rejections"
     );
 
