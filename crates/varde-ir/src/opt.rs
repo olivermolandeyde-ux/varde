@@ -367,11 +367,16 @@ fn binary(a: &Instr, b: &Instr, op: &Instr, checked: Checked) -> Option<Instr> {
         (F64Const(x), F64Const(y), Instr::Op(o)) => {
             let (x, y) = (*x, *y);
             let b = |v: bool| Some(I32Const(i32::from(v)));
+            // The sign of a NaN made by arithmetic depends on the host CPU
+            // (x86 gives 0xfff8..., ARM 0x7ff8...). WASM allows either, so
+            // fold to the canonical quiet NaN: the output is then the same on
+            // every machine and matches the Varde port (D122, D132).
+            let f = |v: f64| Some(F64Const(if v.is_nan() { f64::NAN } else { v }));
             match o {
-                Op::F64Add => Some(F64Const(x + y)),
-                Op::F64Sub => Some(F64Const(x - y)),
-                Op::F64Mul => Some(F64Const(x * y)),
-                Op::F64Div => Some(F64Const(x / y)),
+                Op::F64Add => f(x + y),
+                Op::F64Sub => f(x - y),
+                Op::F64Mul => f(x * y),
+                Op::F64Div => f(x / y),
                 Op::F64Eq => b(x == y),
                 Op::F64Ne => b(x != y),
                 Op::F64Lt => b(x < y),
