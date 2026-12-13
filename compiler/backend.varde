@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.7: the whole chain in Varde: parse, check, lower, optimise and
+// encode. `compile_source` is Rust's `varde_cli::compile` (a source in, the
+// bytes of a module or the diagnostics out). The `kompilator` unit around
+// it, which speaks the V9 memory ABI (D78), is `selfhost/unit.varde`: a
+// program has one entry, so the unit cannot live among files that tests
+// give a `main` (D131).
+
+// The result of a compilation in the ABI's shape: the module, or the
+// diagnostics as UTF-8 text (status 0 and 1).
+enum Kompileringsresultat {
+    ok([UInt8])
+    feil(String)
+}
+
+// One diagnostic as a line of text: `line:column: error[CODE]: message`,
+// the position counted in characters from 1 (Rust's `Diagnostic::render`
+// with the code added, D131).
+fn diagnostic_line(file: SourceFile, start: Int, code: String, message: String) -> String {
+    let (line, col) = line_col(file, start)
+    "\(line):\(col): error[\(code)]: \(message)"
+}
+
+fn parse_error_lines(file: SourceFile, errors: [ParseError]) -> [String] {
+    var out: [String] = []
+    for e in errors {
+        out.leggTil(diagnostic_line(file, e.start, e.code, message_text(e.code, "en", e.args)))
+    }
+    out
+}
+
+fn type_error_lines(file: SourceFile, errors: [TypeError]) -> [String] {
+    var out: [String] = []
+    for e in errors {
+        out.leggTil(diagnostic_line(file, e.start, e.code, message_text(e.code, "en", e.args)))
+    }
+    out
+}
+
+fn joined_lines(lines: [String]) -> String {
+    lines.sammen("\n")
+}
+
+// Compiles a source to a module: Rust's `compile`, in the same steps. The
+// diagnostics are those of the first step that fails.
+fn compile_source(source: String) -> Kompileringsresultat {
+    let file = SourceFile(path: "", text: source, line_starts: line_starts_of(source))
+    let parsed = parse_source(source)
+    if !parsed.errors.erTom {
+        return Kompileringsresultat.feil(joined_lines(parse_error_lines(file, parsed.errors)))
+    }
+    let library = std_source()
+    let std = parse_source(library)
+    if !std.errors.erTom {
+        return Kompileringsresultat.feil("1:1: error[E0000]: internal compiler error: the standard library does not parse")
+    }
+    let checked = check_program(std.ast, parsed.ast)
+    let split = split_errors(checked.env.errors)
+    if !split.library.erTom {
+        let e = split.library[0]
+        let text = "internal compiler error in the standard library: " + message_text(e.code, "en", e.args)
+        return Kompileringsresultat.feil(diagnostic_line(file, 0, "E0000", text))
+    }
+    if !split.user.erTom {
+        return Kompileringsresultat.feil(joined_lines(type_error_lines(file, split.user)))
+    }
+    let out = lower_unit(checked.env, checked.table, true, nil)
+    if let e = out.error {
+        let (code, _) = lookup_full(e.message)
+        return Kompileringsresultat.feil(diagnostic_line(file, e.span.start, code, e.message))
+    }
+    Kompileringsresultat.ok(encode_module(out.module))
+}

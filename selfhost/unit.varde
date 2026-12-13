@@ -1,0 +1,11 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.7: the Varde compiler as a `kompilator` unit (D78, D131). Build it
+// with the files of `compiler/`: the host writes the source into the input
+// buffer, calls `varde_compile` and reads the module (status 0), the
+// diagnostics (status 1) or the reason the input was refused (status 2).
+
+kompilator VardeKompilator {
+    fn kompilere(kilde: String) -> Kompileringsresultat {
+        compile_source(kilde)
+    }
+}
