@@ -28,6 +28,10 @@ const RT_LIVE_EXPORT = "varde_live"
 
 // Largest payload served from the free lists; larger blocks are not reused.
 const SMALL = 512
+// Where the lists of the large classes start, in bytes from `freelists`:
+// `(SMALL / 8 + 1) * 4`. The list of class `c` (1024 bytes is 10, 2 GiB is
+// 31) is at `BIG_LISTS + 4 * c`.
+const BIG_LISTS = 260
 
 // Address of byte `i` of string `s`, minus `STR_BYTES`.
 fn rt_byte_at(b: FuncBuilder, s: Int, i: Int) {
@@ -1295,30 +1299,82 @@ class Rt {
         b.i32(-8)
         b.op(Op.i32And)
         b.set(size)
+        // The list of this size.
+        b.i32(self.freelists)
+        b.get(size)
+        b.i32(1)
+        b.op(Op.i32ShrU)
+        b.op(Op.i32Add)
+        b.set(cls)
+        // A large block is as big as the next power of two (`need` is the
+        // rounded size and `i` the class while it is found), so that it
+        // fits any request of the same class when it is freed (D139).
+        b.get(size)
+        b.i32(SMALL)
+        b.op(Op.i32GtU)
+        b.if_({
+            b.i32(1024)
+            b.set(need)
+            b.i32(10)
+            b.set(i)
+            b.while_(
+                {
+                    b.get(need)
+                    b.get(size)
+                    b.op(Op.i32LtU)
+                    b.get(i)
+                    b.i32(31)
+                    b.op(Op.i32LtU)
+                    b.op(Op.i32And)
+                },
+                { un1, un2 in
+                    b.get(need)
+                    b.i32(1)
+                    b.op(Op.i32Shl)
+                    b.set(need)
+                    b.get(i)
+                    b.i32(1)
+                    b.op(Op.i32Add)
+                    b.set(i)
+                },
+            )
+            // More than 2 GiB cannot be served.
+            b.get(need)
+            b.get(size)
+            b.op(Op.i32LtU)
+            b.if_({ b.trap() })
+            b.get(need)
+            b.set(size)
+            b.i32(self.freelists + BIG_LISTS)
+            b.get(i)
+            b.i32(2)
+            b.op(Op.i32Shl)
+            b.op(Op.i32Add)
+            b.set(cls)
+        })
         b.block(BlockType.empty, { got in
             // From the free list of this size, if there is one.
-            b.get(size)
-            b.i32(SMALL)
-            b.op(Op.i32LeU)
+            b.get(cls)
+            b.load(Mem.i32, 0)
+            b.tee(p)
             b.if_({
-                b.i32(self.freelists)
-                b.get(size)
-                b.i32(1)
-                b.op(Op.i32ShrU)
-                b.op(Op.i32Add)
-                b.set(cls)
                 b.get(cls)
-                b.load(Mem.i32, 0)
-                b.tee(p)
-                b.if_({
-                    b.get(cls)
-                    b.get(p)
-                    b.load(Mem.i32, HEADER)
-                    b.store(Mem.i32, 0)
-                    b.br(got)
-                })
+                b.get(p)
+                b.load(Mem.i32, HEADER)
+                b.store(Mem.i32, 0)
+                b.br(got)
             })
             // Otherwise from the top of the heap, growing memory if needed.
+            // An address that wraps around is out of memory, not a write
+            // past its end.
+            b.global_get(self.heap_top)
+            b.i32(HEADER)
+            b.op(Op.i32Add)
+            b.get(size)
+            b.op(Op.i32Add)
+            b.global_get(self.heap_top)
+            b.op(Op.i32LtU)
+            b.if_({ b.trap() })
             b.global_get(self.heap_top)
             b.tee(p)
             b.i32(HEADER)
@@ -1397,6 +1453,8 @@ class Rt {
         let wk = b.local(ValType.i32)
         let size = b.local(ValType.i32)
         let cls = b.local(ValType.i32)
+        let r = b.local(ValType.i32)
+        let c = b.local(ValType.i32)
         b.global_get(self.live)
         b.i32(1)
         b.op(Op.i32Sub)
@@ -1413,26 +1471,57 @@ class Rt {
         })
         b.get(p)
         b.load(Mem.i32, SIZE)
-        b.tee(size)
+        b.set(size)
+        b.i32(self.freelists)
+        b.get(size)
+        b.i32(1)
+        b.op(Op.i32ShrU)
+        b.op(Op.i32Add)
+        b.set(cls)
+        // A large block has a power of two as its size: find its class.
+        b.get(size)
         b.i32(SMALL)
-        b.op(Op.i32LeU)
-        // ponytail: large blocks are not reused; a size-sorted list would
-        // help programs that free many big arrays.
+        b.op(Op.i32GtU)
         b.if_({
-            b.i32(self.freelists)
-            b.get(size)
-            b.i32(1)
-            b.op(Op.i32ShrU)
+            b.i32(1024)
+            b.set(r)
+            b.i32(10)
+            b.set(c)
+            b.while_(
+                {
+                    b.get(r)
+                    b.get(size)
+                    b.op(Op.i32LtU)
+                    b.get(c)
+                    b.i32(31)
+                    b.op(Op.i32LtU)
+                    b.op(Op.i32And)
+                },
+                { un1, un2 in
+                    b.get(r)
+                    b.i32(1)
+                    b.op(Op.i32Shl)
+                    b.set(r)
+                    b.get(c)
+                    b.i32(1)
+                    b.op(Op.i32Add)
+                    b.set(c)
+                },
+            )
+            b.i32(self.freelists + BIG_LISTS)
+            b.get(c)
+            b.i32(2)
+            b.op(Op.i32Shl)
             b.op(Op.i32Add)
             b.set(cls)
-            b.get(p)
-            b.get(cls)
-            b.load(Mem.i32, 0)
-            b.store(Mem.i32, HEADER)
-            b.get(cls)
-            b.get(p)
-            b.store(Mem.i32, 0)
         })
+        b.get(p)
+        b.get(cls)
+        b.load(Mem.i32, 0)
+        b.store(Mem.i32, HEADER)
+        b.get(cls)
+        b.get(p)
+        b.store(Mem.i32, 0)
         b.finish("rt_free", nil)
     }
 
@@ -2385,7 +2474,7 @@ fn rt_new(m: IrModule) -> Rt {
     m.memory_export = RT_MEMORY
     var zeros: [UInt8] = []
     var z = 0
-    while z < (SMALL / 8 + 1) * 4 {
+    while z < BIG_LISTS + 32 * 4 {
         zeros.leggTil(UInt8(0))
         z += 1
     }

@@ -15,8 +15,14 @@ use crate::ir::{
 
 use ValType::{F64, I32, I64};
 
-/// Largest payload served from the free lists; larger blocks are not reused.
+/// Largest payload served from the exact-size free lists. A larger block is
+/// rounded up to a power of two (at least 1024) and has one free list per
+/// class, so a freed block serves any later request of its class (D139).
 const SMALL: i32 = 512;
+/// Where the lists of the large classes start, in bytes from `freelists`:
+/// the list of class `c` (1024 bytes is 10, 2 GiB is 31) is at
+/// `BIG_LISTS + 4 * c`.
+const BIG_LISTS: i32 = (SMALL / 8 + 1) * 4;
 
 #[derive(Clone)]
 pub struct Rt {
@@ -108,7 +114,7 @@ impl Rt {
             results: vec![],
         });
         m.memory_export = Some(varde_rt::MEMORY.into());
-        let freelists = m.add_data(&[0; (SMALL as usize / 8 + 1) * 4]);
+        let freelists = m.add_data(&[0; BIG_LISTS as usize + 32 * 4]);
         let scratch = m.add_data(&[0; 32]);
         let true_str = static_str(m, "true");
         let false_str = static_str(m, "false");
@@ -1382,30 +1388,82 @@ impl Rt {
         b.i32(!7);
         b.op(Op::I32And);
         b.set(size);
+        // The list of this size.
+        b.i32(self.freelists as i32);
+        b.get(size);
+        b.i32(1);
+        b.op(Op::I32ShrU);
+        b.op(Op::I32Add);
+        b.set(cls);
+        // A large block is as big as the next power of two (`need` is the
+        // rounded size and `i` the class while it is found), so that it
+        // fits any request of the same class when it is freed (D139).
+        b.get(size);
+        b.i32(SMALL);
+        b.op(Op::I32GtU);
+        b.if_(|b| {
+            b.i32(1024);
+            b.set(need);
+            b.i32(10);
+            b.set(i);
+            b.while_(
+                |b| {
+                    b.get(need);
+                    b.get(size);
+                    b.op(Op::I32LtU);
+                    b.get(i);
+                    b.i32(31);
+                    b.op(Op::I32LtU);
+                    b.op(Op::I32And);
+                },
+                |b, _, _| {
+                    b.get(need);
+                    b.i32(1);
+                    b.op(Op::I32Shl);
+                    b.set(need);
+                    b.get(i);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(i);
+                },
+            );
+            // More than 2 GiB cannot be served.
+            b.get(need);
+            b.get(size);
+            b.op(Op::I32LtU);
+            b.if_(|b| b.trap());
+            b.get(need);
+            b.set(size);
+            b.i32(self.freelists as i32 + BIG_LISTS);
+            b.get(i);
+            b.i32(2);
+            b.op(Op::I32Shl);
+            b.op(Op::I32Add);
+            b.set(cls);
+        });
         b.block(BlockType::Empty, |b, got| {
             // From the free list of this size, if there is one.
-            b.get(size);
-            b.i32(SMALL);
-            b.op(Op::I32LeU);
+            b.get(cls);
+            b.load(Mem::I32, 0);
+            b.tee(p);
             b.if_(|b| {
-                b.i32(self.freelists as i32);
-                b.get(size);
-                b.i32(1);
-                b.op(Op::I32ShrU);
-                b.op(Op::I32Add);
-                b.set(cls);
                 b.get(cls);
-                b.load(Mem::I32, 0);
-                b.tee(p);
-                b.if_(|b| {
-                    b.get(cls);
-                    b.get(p);
-                    b.load(Mem::I32, HEADER);
-                    b.store(Mem::I32, 0);
-                    b.br(got);
-                });
+                b.get(p);
+                b.load(Mem::I32, HEADER);
+                b.store(Mem::I32, 0);
+                b.br(got);
             });
             // Otherwise from the top of the heap, growing memory if needed.
+            // An address that wraps around is out of memory, not a write
+            // past its end.
+            b.global_get(self.heap_top);
+            b.i32(HEADER as i32);
+            b.op(Op::I32Add);
+            b.get(size);
+            b.op(Op::I32Add);
+            b.global_get(self.heap_top);
+            b.op(Op::I32LtU);
+            b.if_(|b| b.trap());
             b.global_get(self.heap_top);
             b.tee(p);
             b.i32(HEADER as i32);
@@ -1484,6 +1542,8 @@ impl Rt {
         let weak = b.local(I32);
         let size = b.local(I32);
         let cls = b.local(I32);
+        let r = b.local(I32);
+        let c = b.local(I32);
         b.global_get(self.live);
         b.i32(1);
         b.op(Op::I32Sub);
@@ -1500,26 +1560,57 @@ impl Rt {
         });
         b.get(p);
         b.load(Mem::I32, SIZE);
-        b.tee(size);
+        b.set(size);
+        b.i32(self.freelists as i32);
+        b.get(size);
+        b.i32(1);
+        b.op(Op::I32ShrU);
+        b.op(Op::I32Add);
+        b.set(cls);
+        // A large block has a power of two as its size: find its class.
+        b.get(size);
         b.i32(SMALL);
-        b.op(Op::I32LeU);
-        // ponytail: large blocks are not reused; a size-sorted list would
-        // help programs that free many big arrays.
+        b.op(Op::I32GtU);
         b.if_(|b| {
-            b.i32(self.freelists as i32);
-            b.get(size);
-            b.i32(1);
-            b.op(Op::I32ShrU);
+            b.i32(1024);
+            b.set(r);
+            b.i32(10);
+            b.set(c);
+            b.while_(
+                |b| {
+                    b.get(r);
+                    b.get(size);
+                    b.op(Op::I32LtU);
+                    b.get(c);
+                    b.i32(31);
+                    b.op(Op::I32LtU);
+                    b.op(Op::I32And);
+                },
+                |b, _, _| {
+                    b.get(r);
+                    b.i32(1);
+                    b.op(Op::I32Shl);
+                    b.set(r);
+                    b.get(c);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(c);
+                },
+            );
+            b.i32(self.freelists as i32 + BIG_LISTS);
+            b.get(c);
+            b.i32(2);
+            b.op(Op::I32Shl);
             b.op(Op::I32Add);
             b.set(cls);
-            b.get(p);
-            b.get(cls);
-            b.load(Mem::I32, 0);
-            b.store(Mem::I32, HEADER);
-            b.get(cls);
-            b.get(p);
-            b.store(Mem::I32, 0);
         });
+        b.get(p);
+        b.get(cls);
+        b.load(Mem::I32, 0);
+        b.store(Mem::I32, HEADER);
+        b.get(cls);
+        b.get(p);
+        b.store(Mem::I32, 0);
         b.finish("rt_free", None)
     }
 
