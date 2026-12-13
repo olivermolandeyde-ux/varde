@@ -724,3 +724,46 @@ extend Lowerer {
         f.b.get(acc)
     }
 }
+
+// ----- apps and services -----
+
+extend Lowerer {
+    // A new instance of an app or component with every field at its
+    // default and the handles `uses` asks for (numbered from
+    // `first_handle`). Returns the local holding it (owned).
+    mut fn unit_instance(f: Fx, ty: Int, first_handle: Int) -> Int {
+        let slots = self.slots(ty) ?? []
+        var file = f.file
+        var fields = 0
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                let i = self.env.ty_info(d)!
+                file = i.file
+                fields = i.fields.antall
+            }
+            _ => {}
+        }
+        var values: [Int] = []
+        var i = 0
+        while i < slots.antall {
+            let slot = slots[i]
+            if i < fields {
+                if let init = slot.init {
+                    let t = self.foreign(f, file, empty_subst(), init)
+                    self.coerce(f, t, slot.ty, expr_span(self.env, file, init))
+                } else {
+                    self.zero(f, slot.ty)
+                }
+            } else {
+                f.b.i32(first_handle + (i - fields))
+                self.new_handle(f, slot.ty)
+            }
+            values.leggTil(self.stash(f, slot.repr, false))
+            i += 1
+        }
+        self.alloc_instance(f, ty, slots, values)
+        let inst = f.b.local(ValType.i32)
+        f.b.set(inst)
+        inst
+    }
+}

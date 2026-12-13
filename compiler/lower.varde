@@ -354,6 +354,14 @@ class Lowerer {
     var hoist_name: String = ""
     // Event handlers made so far in the view being lowered (V10.6).
     var handler_count: Int = 0
+    // Wire format functions per type, and the global holding the read position.
+    var enc_fns: NameTable = NameTable()
+    var dec_fns: NameTable = NameTable()
+    var dec_pos: Int = -1
+    // Error encoding functions and the message call functions (services).
+    var err_enc: Int = -1
+    var err_dec: Int = -1
+    var msg_calls: NameTable = NameTable()
 }
 
 fn pre_key(file: Int, node: Int) -> Int {

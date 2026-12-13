@@ -29,7 +29,7 @@ use std::path::PathBuf;
 
 /// The number of cases that may still wait for V10.6 (plan §5). V10.6.7
 /// makes it 0.
-const MAX_PENDING: usize = 49;
+const MAX_PENDING: usize = 35;
 
 fn root() -> PathBuf {
     corpus::root()

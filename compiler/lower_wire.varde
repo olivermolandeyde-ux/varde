@@ -1,0 +1,512 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.6: the format of messages between an app and a service (D32): one
+// encoding function and one decoding function per type, made on first use.
+// Everything is a `String` of bytes; both sides know the types, so nothing in
+// the stream says what comes next. Ported from `lower_wire.rs`.
+
+extend Lowerer {
+    // A new string of `n` zeroed bytes with `put` run on it.
+    mut fn small(f: Fx, n: Int, put: (Int) -> Void) -> Int {
+        let s = f.b.local(ValType.i32)
+        f.b.i32(n)
+        f.b.call(self.rt.str_new)
+        f.b.set(s)
+        put(s)
+        s
+    }
+
+    // `acc = acc + piece`, where `piece` is the string in local `p`.
+    mut fn join(f: Fx, acc: Int, p: Int) {
+        f.b.get(p)
+        self.concat_into(f, acc)
+    }
+
+    // A fixed-size piece: the string `acc` gets `n` bytes written by `put`.
+    mut fn put_piece(f: Fx, acc: Int, n: Int, put: (Int) -> Void) {
+        let p = self.small(f, n, put)
+        self.join(f, acc, p)
+    }
+
+    mut fn wire_failed() {
+        if self.failed == nil {
+            self.failed = LowerError(span: Span(start: 0, end: 0), message: NOT_YET)
+        }
+    }
+
+    // `enc(value) -> String` for a borrowed value of `ty`.
+    mut fn enc_fn(ty: Int) -> Int {
+        let key = "\(ty)"
+        if let known = self.enc_fns.get(key) {
+            return known
+        }
+        let repr = self.repr(ty)
+        let params = repr_vals(repr)
+        let id = self.m.add_func(IrFunc(name: "enc", params: params, results: [ValType.i32], locals: [], body: [], export: nil))
+        self.enc_fns.insert(key, id)
+        let f = scratch(params, [ValType.i32])
+        let acc = f.b.local(ValType.i32)
+        let empty = self.string_literal("")
+        f.b.i32(empty)
+        f.b.set(acc)
+        let v = 0
+        let t = self.env.types.get(ty)
+        var is_void = false
+        match t {
+            .void => {
+                is_void = true
+            }
+            _ => {}
+        }
+        if is_void {
+        } else if repr == Repr.i64 {
+            self.put_piece(f, acc, 8, { s in
+                f.b.get(s)
+                f.b.get(v)
+                f.b.store(Mem.i64, STR_BYTES)
+            })
+        } else if repr == Repr.f64 {
+            self.put_piece(f, acc, 8, { s in
+                f.b.get(s)
+                f.b.get(v)
+                f.b.store(Mem.f64, STR_BYTES)
+            })
+        } else if repr == Repr.i32 {
+            self.put_piece(f, acc, 4, { s in
+                f.b.get(s)
+                f.b.get(v)
+                f.b.store(Mem.i32, STR_BYTES)
+            })
+        } else {
+            self.enc_body(f, acc, v, ty, repr)
+        }
+        f.b.get(acc)
+        self.m.funcs[id] = f.b.finish("enc", nil)
+        id
+    }
+
+    mut fn enc_body(f: Fx, acc: Int, v: Int, ty: Int, repr: Repr) {
+        match self.env.types.get(ty) {
+            .prim(p) => {
+                if p == PRIM_STRING {
+                    self.put_piece(f, acc, 4, { s in
+                        f.b.get(s)
+                        f.b.get(v)
+                        f.b.load(Mem.i32, STR_LEN)
+                        f.b.store(Mem.i32, STR_BYTES)
+                    })
+                    // `concat_into` releases what it joins: give it its own reference.
+                    f.b.get(v)
+                    f.b.call(self.rt.retain)
+                    f.b.get(v)
+                    self.concat_into(f, acc)
+                } else {
+                    self.wire_failed()
+                }
+            }
+            .optional(inner) => {
+                self.put_piece(f, acc, 1, { s in
+                    f.b.get(s)
+                    f.b.get(v)
+                    f.b.i32(0)
+                    f.b.op(Op.i32Ne)
+                    f.b.store(Mem.i32store8, STR_BYTES)
+                })
+                f.b.get(v)
+                f.b.open()
+                let x = self.unwrap_into(f, v, inner)
+                let e = self.enc_fn(inner)
+                if self.repr(inner) != Repr.void {
+                    f.b.get(x)
+                }
+                f.b.call(e)
+                self.concat_into(f, acc)
+                let then = f.b.close()
+                f.b.emit(Instr.if_(BlockType.empty, then, []))
+            }
+            .array(_) => {
+                self.enc_array(f, acc, v, ty)
+            }
+            .dict(_, _) => {
+                self.enc_array(f, acc, v, ty)
+            }
+            .named(d, _) => {
+                let kind = self.kind_of(d)
+                if kind == KIND_ENUM {
+                    self.enc_enum(f, acc, v, ty, repr)
+                } else if kind == KIND_STRUCT {
+                    self.enc_fields(f, acc, v, ty)
+                } else {
+                    // Classes, functions and handles cannot be sent (the checker
+                    // keeps most of them out of messages).
+                    self.wire_failed()
+                }
+            }
+            .tuple(_) => {
+                self.enc_fields(f, acc, v, ty)
+            }
+            _ => {
+                self.wire_failed()
+            }
+        }
+    }
+
+    mut fn enc_array(f: Fx, acc: Int, v: Int, ty: Int) {
+        let elem = self.arr_elem(ty) ?? TY_ERROR
+        let n = f.b.local(ValType.i32)
+        f.b.get(v)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.set(n)
+        self.put_piece(f, acc, 4, { s in
+            f.b.get(s)
+            f.b.get(n)
+            f.b.store(Mem.i32, STR_BYTES)
+        })
+        let e = self.enc_fn(elem)
+        let er = self.repr(elem)
+        var evt = ValType.i32
+        if let k = repr_val(er) {
+            evt = k
+        }
+        self.count_loop(f, n, { i in
+            let x = f.b.local(evt)
+            self.elem_at(f, v, i)
+            f.b.load(mem_of(er), ARR_ELEMS)
+            f.b.set(x)
+            if er != Repr.void {
+                f.b.get(x)
+            }
+            f.b.call(e)
+            self.concat_into(f, acc)
+        })
+    }
+
+    mut fn enc_enum(f: Fx, acc: Int, v: Int, ty: Int, repr: Repr) {
+        let cases = self.enum_cases(ty) ?? []
+        let tag = f.b.local(ValType.i32)
+        f.b.get(v)
+        if repr == Repr.ptr {
+            f.b.load(Mem.i32, HEADER)
+        }
+        f.b.set(tag)
+        self.put_piece(f, acc, 4, { s in
+            f.b.get(s)
+            f.b.get(tag)
+            f.b.store(Mem.i32, STR_BYTES)
+        })
+        if repr == Repr.ptr {
+            var i = 0
+            while i < cases.antall {
+                let fields = cases[i].fields
+                if !fields.erTom {
+                    f.b.get(tag)
+                    f.b.i32(i)
+                    f.b.op(Op.i32Eq)
+                    f.b.open()
+                    var j = 0
+                    while j < fields.antall {
+                        let ft = fields[j].ty
+                        let r = self.repr(ft)
+                        let x = self.field_into(f, v, r, case_offset(j))
+                        let e = self.enc_fn(ft)
+                        if r != Repr.void {
+                            f.b.get(x)
+                        }
+                        f.b.call(e)
+                        self.concat_into(f, acc)
+                        j += 1
+                    }
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                }
+                i += 1
+            }
+        }
+    }
+
+    // The fields of a struct or a tuple, one after the other.
+    mut fn enc_fields(f: Fx, acc: Int, v: Int, ty: Int) {
+        for slot in self.slots(ty) ?? [] {
+            let x = self.field_into(f, v, slot.repr, slot.offset)
+            let e = self.enc_fn(slot.ty)
+            if slot.repr != Repr.void {
+                f.b.get(x)
+            }
+            f.b.call(e)
+            self.concat_into(f, acc)
+        }
+    }
+
+    // Checks that `n` more bytes are left in the string in local `buf`
+    // from the position in the global `dec_pos`, and traps otherwise (a
+    // corrupt message).
+    mut fn dec_room(f: Fx, buf: Int, n: Int) {
+        let pos = self.dec_pos_global()
+        f.b.global_get(pos)
+        f.b.i32(n)
+        f.b.op(Op.i32Add)
+        f.b.get(buf)
+        f.b.load(Mem.i32, STR_LEN)
+        f.b.op(Op.i32GtU)
+        f.b.if_({
+            f.b.trap()
+        })
+    }
+
+    mut fn dec_pos_global() -> Int {
+        if self.dec_pos >= 0 {
+            return self.dec_pos
+        }
+        let g = self.m.add_global(IrGlobal(name: "dec_pos", ty: ValType.i32, mutable: true, init: Instr.i32Const(0)))
+        self.dec_pos = g
+        g
+    }
+
+    // Reads a fixed-size value at `dec_pos`; leaves it on the stack.
+    mut fn dec_load(f: Fx, buf: Int, m: Mem, size: Int) {
+        self.dec_room(f, buf, size)
+        let pos = self.dec_pos_global()
+        f.b.get(buf)
+        f.b.global_get(pos)
+        f.b.op(Op.i32Add)
+        f.b.load(m, STR_BYTES)
+        f.b.global_get(pos)
+        f.b.i32(size)
+        f.b.op(Op.i32Add)
+        f.b.global_set(pos)
+    }
+
+    // Like `dec_room`, for a size in local `n`.
+    mut fn dec_room_dyn(f: Fx, buf: Int, n: Int) {
+        let pos = self.dec_pos_global()
+        f.b.global_get(pos)
+        f.b.get(n)
+        f.b.op(Op.i32Add)
+        f.b.get(buf)
+        f.b.load(Mem.i32, STR_LEN)
+        f.b.op(Op.i32GtU)
+        f.b.if_({
+            f.b.trap()
+        })
+    }
+
+    // `dec(buf) -> value` (+1): reads a value of `ty` from the string at
+    // `dec_pos`, which moves past it.
+    mut fn dec_fn(ty: Int) -> Int {
+        let key = "\(ty)"
+        if let known = self.dec_fns.get(key) {
+            return known
+        }
+        let repr = self.repr(ty)
+        let results = repr_vals(repr)
+        let id = self.m.add_func(IrFunc(name: "dec", params: [ValType.i32], results: results, locals: [], body: [], export: nil))
+        self.dec_fns.insert(key, id)
+        let f = scratch([ValType.i32], results)
+        let buf = 0
+        var is_void = false
+        match self.env.types.get(ty) {
+            .void => {
+                is_void = true
+            }
+            _ => {}
+        }
+        if is_void {
+        } else if repr == Repr.i64 {
+            self.dec_load(f, buf, Mem.i64, 8)
+        } else if repr == Repr.f64 {
+            self.dec_load(f, buf, Mem.f64, 8)
+        } else if repr == Repr.i32 {
+            self.dec_load(f, buf, Mem.i32, 4)
+        } else {
+            self.dec_body(f, buf, ty, repr)
+        }
+        self.m.funcs[id] = f.b.finish("dec", nil)
+        id
+    }
+
+    mut fn dec_body(f: Fx, buf: Int, ty: Int, repr: Repr) {
+        let pos = self.dec_pos_global()
+        match self.env.types.get(ty) {
+            .prim(p) => {
+                if p == PRIM_STRING {
+                    let n = f.b.local(ValType.i32)
+                    self.dec_load(f, buf, Mem.i32, 4)
+                    f.b.set(n)
+                    self.dec_room_dyn(f, buf, n)
+                    let s = f.b.local(ValType.i32)
+                    f.b.get(n)
+                    f.b.call(self.rt.str_new)
+                    f.b.set(s)
+                    f.b.get(s)
+                    f.b.i32(STR_BYTES)
+                    f.b.op(Op.i32Add)
+                    f.b.get(buf)
+                    f.b.global_get(pos)
+                    f.b.op(Op.i32Add)
+                    f.b.i32(STR_BYTES)
+                    f.b.op(Op.i32Add)
+                    f.b.get(n)
+                    f.b.emit(Instr.memoryCopy)
+                    f.b.global_get(pos)
+                    f.b.get(n)
+                    f.b.op(Op.i32Add)
+                    f.b.global_set(pos)
+                    f.b.get(s)
+                } else {
+                    self.wire_failed()
+                    self.zero(f, ty)
+                }
+            }
+            .optional(inner) => {
+                self.dec_room(f, buf, 1)
+                let flag = f.b.local(ValType.i32)
+                f.b.get(buf)
+                f.b.global_get(pos)
+                f.b.op(Op.i32Add)
+                f.b.load(Mem.i32u8, STR_BYTES)
+                f.b.set(flag)
+                f.b.global_get(pos)
+                f.b.i32(1)
+                f.b.op(Op.i32Add)
+                f.b.global_set(pos)
+                f.b.get(flag)
+                f.b.open()
+                let d = self.dec_fn(inner)
+                f.b.get(buf)
+                f.b.call(d)
+                self.coerce(f, inner, ty, Span(start: 0, end: 0))
+                let then = f.b.close()
+                f.b.open()
+                f.b.i32(0)
+                let els = f.b.close()
+                f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+            }
+            .array(_) => {
+                self.dec_array(f, buf, ty)
+            }
+            .dict(_, _) => {
+                self.dec_array(f, buf, ty)
+            }
+            .named(d, _) => {
+                let kind = self.kind_of(d)
+                if kind == KIND_ENUM {
+                    self.dec_enum(f, buf, ty, repr)
+                } else if kind != KIND_STRUCT {
+                    self.wire_failed()
+                    self.zero(f, ty)
+                } else {
+                    self.dec_fields(f, buf, ty)
+                }
+            }
+            .tuple(_) => {
+                self.dec_fields(f, buf, ty)
+            }
+            _ => {
+                self.wire_failed()
+                self.zero(f, ty)
+            }
+        }
+    }
+
+    mut fn dec_array(f: Fx, buf: Int, ty: Int) {
+        let elem = self.arr_elem(ty) ?? TY_ERROR
+        let n = f.b.local(ValType.i32)
+        self.dec_load(f, buf, Mem.i32, 4)
+        f.b.set(n)
+        // Every element takes at least a byte: a count larger than what is
+        // left is corrupt.
+        self.dec_room_dyn(f, buf, n)
+        let a = f.b.local(ValType.i32)
+        f.b.get(n)
+        let drop = self.arr_drop(elem)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.set(a)
+        let d = self.dec_fn(elem)
+        let er = self.repr(elem)
+        var evt = ValType.i32
+        if let k = repr_val(er) {
+            evt = k
+        }
+        self.count_loop(f, n, { i in
+            let x = f.b.local(evt)
+            f.b.get(buf)
+            f.b.call(d)
+            if er != Repr.void {
+                f.b.set(x)
+            }
+            self.arr_push(f, a, x, elem)
+        })
+        f.b.get(a)
+    }
+
+    mut fn dec_enum(f: Fx, buf: Int, ty: Int, repr: Repr) {
+        let cases = self.enum_cases(ty) ?? []
+        let tag = f.b.local(ValType.i32)
+        self.dec_load(f, buf, Mem.i32, 4)
+        f.b.set(tag)
+        f.b.get(tag)
+        f.b.i32(cases.antall)
+        f.b.op(Op.i32GeU)
+        f.b.if_({
+            f.b.trap()
+        })
+        if repr == Repr.i32 {
+            f.b.get(tag)
+            return
+        }
+        var width = 0
+        for c in cases {
+            if c.fields.antall > width {
+                width = c.fields.antall
+            }
+        }
+        let drop = self.enum_drop(ty)
+        let p = f.b.local(ValType.i32)
+        f.b.i32(SLOT * (width + 1))
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        f.b.tee(p)
+        f.b.get(tag)
+        f.b.store(Mem.i32, HEADER)
+        var i = 0
+        while i < cases.antall {
+            let fields = cases[i].fields
+            if !fields.erTom {
+                f.b.get(tag)
+                f.b.i32(i)
+                f.b.op(Op.i32Eq)
+                f.b.open()
+                var j = 0
+                while j < fields.antall {
+                    let ft = fields[j].ty
+                    let r = self.repr(ft)
+                    let dd = self.dec_fn(ft)
+                    f.b.get(p)
+                    f.b.get(buf)
+                    f.b.call(dd)
+                    if r != Repr.void {
+                        f.b.store(mem_of(r), case_offset(j))
+                    }
+                    j += 1
+                }
+                let then = f.b.close()
+                f.b.emit(Instr.if_(BlockType.empty, then, []))
+            }
+            i += 1
+        }
+        f.b.get(p)
+    }
+
+    // A struct or tuple: its fields in order, then the instance.
+    mut fn dec_fields(f: Fx, buf: Int, ty: Int) {
+        let slots = self.slots(ty) ?? []
+        var values: [Int] = []
+        for slot in slots {
+            let dd = self.dec_fn(slot.ty)
+            f.b.get(buf)
+            f.b.call(dd)
+            values.leggTil(self.stash(f, slot.repr, false))
+        }
+        self.alloc_instance(f, ty, slots, values)
+    }
+}

@@ -1,0 +1,657 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.6: services and the messages to them (D32): the service module with
+// its mailbox, the call of a message from another module, and how thrown
+// errors travel. Ported from `lower_service.rs`.
+
+// How much of a reply the caller makes room for.
+const REPLY_CAP = 16384
+
+extend Lowerer {
+    // The messages of a service, in the order they are declared: the number
+    // of a message is its place in this list.
+    fn messages_of(service: Int) -> [Int] {
+        var ids: [Int] = []
+        if let info = self.env.ty_info(service) {
+            for d in info.members.values {
+                if let fi = self.env.fn_info(d) {
+                    if fi.message {
+                        ids.leggTil(d)
+                    }
+                }
+            }
+        }
+        // Sorted, once each.
+        var out: [Int] = []
+        for d in ids {
+            var at = out.antall
+            while at > 0 && out[at - 1] > d {
+                at -= 1
+            }
+            if at > 0 && out[at - 1] == d {
+                continue
+            }
+            if at < out.antall && out[at] == d {
+                continue
+            }
+            var next: [Int] = []
+            var i = 0
+            while i < out.antall {
+                if i == at {
+                    next.leggTil(d)
+                }
+                next.leggTil(out[i])
+                i += 1
+            }
+            if at == out.antall {
+                next.leggTil(d)
+            }
+            out = next
+        }
+        out
+    }
+
+    // `lager.leggTil(...)` where `lager` is a gate to a service: the
+    // arguments go to the function that makes the call; what comes out is
+    // the task of that call.
+    mut fn message_call(f: Fx, span: Span, receiver: ExprId?, id: Int, args: [Arg], ty: Int) -> Int {
+        let info = self.env.fn_info(id)!
+        guard let r = receiver else {
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        let _ = self.expr(f, r)
+        let _ = self.arguments(f, info.params, info.file, empty_subst(), args, -1)
+        let call = self.msg_call_fn(id)
+        f.b.call(call)
+        self.task_ty(info.ret)
+    }
+
+    // The enums that can be thrown across a message: every error enum.
+    mut fn error_enums() -> [(Int, Int)] {
+        var out: [(Int, Int)] = []
+        guard let error = self.env.known.get("Error") else {
+            return out
+        }
+        var d = 0
+        while d < self.env.decls.antall {
+            var ok = false
+            if let t = self.env.ty_info(d) {
+                ok = t.kind == KIND_ENUM && t.generics.erTom
+            }
+            if ok {
+                let ty = self.env.types.intern(Ty.named(d, []))
+                if self.conforms(ty, error) {
+                    out.leggTil((d, ty))
+                }
+            }
+            d += 1
+        }
+        out
+    }
+
+    // `err_enc(box) -> String`: the declaration number of the error's type
+    // and the error itself.
+    mut fn err_enc_fn() -> Int {
+        if self.err_enc >= 0 {
+            return self.err_enc
+        }
+        let id = self.m.add_func(IrFunc(name: "err_enc", params: [ValType.i32], results: [ValType.i32], locals: [], body: [], export: nil))
+        self.err_enc = id
+        let f = scratch([ValType.i32], [ValType.i32])
+        let empty = self.string_literal("")
+        for pair in self.error_enums() {
+            let d = pair.0
+            let ty = pair.1
+            let tid = self.type_id(ty)
+            let repr = self.repr(ty)
+            f.b.get(0)
+            f.b.load(Mem.i32, HEADER)
+            f.b.i32(tid)
+            f.b.op(Op.i32Eq)
+            f.b.open()
+            let acc = f.b.local(ValType.i32)
+            let head = f.b.local(ValType.i32)
+            f.b.i32(4)
+            f.b.call(self.rt.str_new)
+            f.b.tee(head)
+            f.b.i32(d)
+            f.b.store(Mem.i32, STR_BYTES)
+            f.b.get(head)
+            f.b.set(acc)
+            var xvt = ValType.i32
+            if let k = repr_val(repr) {
+                xvt = k
+            }
+            let x = f.b.local(xvt)
+            if repr != Repr.void {
+                f.b.get(0)
+                f.b.load(mem_of(repr), HEADER + SLOT)
+                f.b.set(x)
+            }
+            let e = self.enc_fn(ty)
+            if repr != Repr.void {
+                f.b.get(x)
+            }
+            f.b.call(e)
+            self.concat_into(f, acc)
+            f.b.get(acc)
+            f.b.emit(Instr.return_)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+        }
+        f.b.i32(empty)
+        self.m.funcs[id] = f.b.finish("err_enc", nil)
+        id
+    }
+
+    // `err_dec(buf) -> box`: the error that `err_enc` wrote.
+    mut fn err_dec_fn() -> Int {
+        if self.err_dec >= 0 {
+            return self.err_dec
+        }
+        let id = self.m.add_func(IrFunc(name: "err_dec", params: [ValType.i32], results: [ValType.i32], locals: [], body: [], export: nil))
+        self.err_dec = id
+        let f = scratch([ValType.i32], [ValType.i32])
+        let pos = self.dec_pos_global()
+        let n = f.b.local(ValType.i32)
+        f.b.get(0)
+        f.b.global_get(pos)
+        f.b.op(Op.i32Add)
+        f.b.load(Mem.i32, STR_BYTES)
+        f.b.set(n)
+        f.b.global_get(pos)
+        f.b.i32(4)
+        f.b.op(Op.i32Add)
+        f.b.global_set(pos)
+        for pair in self.error_enums() {
+            f.b.get(n)
+            f.b.i32(pair.0)
+            f.b.op(Op.i32Eq)
+            f.b.open()
+            let dd = self.dec_fn(pair.1)
+            f.b.get(0)
+            f.b.call(dd)
+            self.box_proto(f, pair.1)
+            f.b.emit(Instr.return_)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+        }
+        f.b.trap()
+        self.m.funcs[id] = f.b.finish("err_dec", nil)
+        id
+    }
+
+    // The async function that calls message `msg` of a service through a
+    // gate: `(gate, args...) -> task`. The task throws what the handler
+    // throws, or `TjenesteFeil.krasjet` if the service crashes.
+    mut fn msg_call_fn(msg: Int) -> Int {
+        let key = "\(msg)"
+        if let known = self.msg_calls.get(key) {
+            return known
+        }
+        let info = self.env.fn_info(msg)!
+        let service = info.owner!
+        var index = 0
+        var mi = 0
+        for m in self.messages_of(service) {
+            if m == msg {
+                index = mi
+            }
+            mi += 1
+        }
+        var arg_tys: [Int] = []
+        for p in info.params {
+            arg_tys.leggTil(p.ty)
+        }
+        let ret = info.ret
+        var params = [ValType.i32]
+        for t in arg_tys {
+            if let vt = repr_val(self.repr(t)) {
+                params.leggTil(vt)
+            }
+        }
+        let err_dec = self.err_dec_fn()
+        let pos = self.dec_pos_global()
+        let rt = self.async_rt()
+        var enc: [Int] = []
+        for t in arg_tys {
+            enc.leggTil(self.enc_fn(t))
+        }
+        let dec_ret = self.dec_fn(ret)
+        let call = self.host("gate_call")
+        let id = self.custom_async("message", params, { f, locals in
+            let ctx = f.async_ctx!
+            let gate = locals[0]
+            let req = f.b.local(ValType.i32)
+            let tl = f.b.local(ValType.i32)
+            // First time: encode the request and start the call.
+            f.b.get(ctx.state)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+            f.b.i32(4)
+            f.b.call(self.rt.str_new)
+            f.b.tee(req)
+            f.b.i32(index)
+            f.b.store(Mem.i32, STR_BYTES)
+            var at = 1
+            var k = 0
+            while k < arg_tys.antall {
+                let r = self.repr(arg_tys[k])
+                if r != Repr.void {
+                    f.b.get(locals[at])
+                }
+                f.b.call(enc[k])
+                self.concat_into(f, req)
+                if r == Repr.ptr {
+                    f.b.get(locals[at])
+                    f.b.call(self.rt.release)
+                }
+                if r != Repr.void {
+                    at += 1
+                }
+                k += 1
+            }
+            let reply = f.b.local(ValType.i32)
+            f.b.i32(REPLY_CAP)
+            f.b.call(self.rt.str_new)
+            f.b.set(reply)
+            f.b.get(gate)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(req)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(req)
+            f.b.load(Mem.i32, STR_LEN)
+            f.b.get(reply)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.i32(REPLY_CAP)
+            f.b.emit(Instr.callImport(call))
+            // The task owns the reply buffer.
+            let op = f.b.local(ValType.i32)
+            f.b.set(op)
+            f.b.i32(-1)
+            f.b.get(reply)
+            f.b.call(rt.task_new)
+            f.b.set(tl)
+            f.b.get(tl)
+            f.b.get(op)
+            f.b.call(rt.op_register)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+            self.wait_for(f, tl, 1)
+            // Done: the gate and the request are no longer needed.
+            f.b.get(gate)
+            f.b.call(self.rt.release)
+            f.b.get(req)
+            f.b.call(self.rt.release)
+            // The call itself failed (the service crashed, the gate closed).
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_STATUS)
+            f.b.i32(2)
+            f.b.op(Op.i32Eq)
+            f.b.open()
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_ERROR)
+            f.b.call(self.rt.retain)
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_ERROR)
+            f.b.global_set(self.err)
+            f.b.get(tl)
+            f.b.call(self.rt.release)
+            self.async_exit(f, Repr.void, true, nil)
+            let then2 = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then2, []))
+            // The reply: a byte saying ok or thrown, then the value or the error.
+            let buf = f.b.local(ValType.i32)
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_FRAME)
+            f.b.set(buf)
+            f.b.get(buf)
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_RESULT)
+            f.b.store(Mem.i32, STR_LEN)
+            f.b.i32(1)
+            f.b.global_set(pos)
+            f.b.get(buf)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.load(Mem.i32u8, 0)
+            f.b.open()
+            f.b.get(buf)
+            f.b.call(err_dec)
+            f.b.global_set(self.err)
+            f.b.get(tl)
+            f.b.call(self.rt.release)
+            self.async_exit(f, Repr.void, true, nil)
+            let then3 = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then3, []))
+            let rr = self.repr(ret)
+            var value = -1
+            if let vt = repr_val(rr) {
+                value = f.b.local(vt)
+            }
+            f.b.get(buf)
+            f.b.call(dec_ret)
+            if value >= 0 {
+                f.b.set(value)
+            }
+            f.b.get(tl)
+            f.b.call(self.rt.release)
+            var held: Int? = nil
+            if value >= 0 {
+                held = value
+            }
+            self.async_exit(f, rr, false, held)
+        })
+        self.msg_calls.insert(key, id)
+        id
+    }
+
+    // The async function that serves one request for message `msg`:
+    // `(self, gate, request, payload) -> task`. It decodes the arguments,
+    // runs the handler, sends the reply and lets the next request in.
+    mut fn serve_fn(msg: Int, busy: Int, pump: Int) -> Int {
+        let info = self.env.fn_info(msg)!
+        var arg_tys: [Int] = []
+        for p in info.params {
+            arg_tys.leggTil(p.ty)
+        }
+        let ret = info.ret
+        let handler = self.instance(msg, empty_subst())
+        let err_enc = self.err_enc_fn()
+        let pos = self.dec_pos_global()
+        var dec: [Int] = []
+        for t in arg_tys {
+            dec.leggTil(self.dec_fn(t))
+        }
+        let enc_ret = self.enc_fn(ret)
+        let reply_fn = self.host("gate_reply")
+        self.custom_async("serve", [ValType.i32, ValType.i32, ValType.i32, ValType.i32], { f, locals in
+            let ctx = f.async_ctx!
+            let svc = locals[0]
+            let gate = locals[1]
+            let request = locals[2]
+            let payload = locals[3]
+            let tl = f.b.local(ValType.i32)
+            f.b.get(ctx.state)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+            // The message number is skipped; the arguments follow.
+            f.b.i32(4)
+            f.b.global_set(pos)
+            f.b.get(svc)
+            var k = 0
+            while k < arg_tys.antall {
+                f.b.get(payload)
+                f.b.call(dec[k])
+                k += 1
+            }
+            f.b.call(handler)
+            f.b.set(tl)
+            let then = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then, []))
+            self.wait_for(f, tl, 1)
+            // The reply: 0 and the value, or 1 and the error.
+            let tag = f.b.local(ValType.i32)
+            let body = f.b.local(ValType.i32)
+            let failed = f.b.local(ValType.i32)
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_STATUS)
+            f.b.i32(2)
+            f.b.op(Op.i32Eq)
+            f.b.set(failed)
+            f.b.get(failed)
+            f.b.open()
+            f.b.i32(1)
+            f.b.set(tag)
+            f.b.get(tl)
+            f.b.load(Mem.i32, T_ERROR)
+            f.b.call(err_enc)
+            f.b.set(body)
+            let then2 = f.b.close()
+            f.b.open()
+            f.b.i32(0)
+            f.b.set(tag)
+            let rr = self.repr(ret)
+            if rr != Repr.void {
+                f.b.get(tl)
+                f.b.load(Mem.i64, T_RESULT)
+                match rr {
+                    .i64 => {}
+                    .f64 => f.b.op(Op.f64ReinterpretI64),
+                    _ => f.b.op(Op.i32WrapI64),
+                }
+            }
+            f.b.call(enc_ret)
+            f.b.set(body)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, then2, els))
+            let head = f.b.local(ValType.i32)
+            f.b.i32(1)
+            f.b.call(self.rt.str_new)
+            f.b.tee(head)
+            f.b.get(tag)
+            f.b.store(Mem.i32store8, STR_BYTES)
+            f.b.get(head)
+            f.b.get(body)
+            f.b.call(self.rt.str_concat)
+            let whole = f.b.local(ValType.i32)
+            f.b.set(whole)
+            f.b.get(gate)
+            f.b.get(request)
+            f.b.i32(0)
+            f.b.get(whole)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(whole)
+            f.b.load(Mem.i32, STR_LEN)
+            f.b.emit(Instr.callImport(reply_fn))
+            for l in [whole, head, body, tl, payload] {
+                f.b.get(l)
+                f.b.call(self.rt.release)
+            }
+            f.b.get(svc)
+            f.b.call(self.rt.release)
+            // Next request.
+            f.b.i32(0)
+            f.b.global_set(busy)
+            f.b.call(pump)
+            self.async_exit(f, Repr.void, false, nil)
+        })
+    }
+
+    // Builds the exports of a service module: `start`, `gate_message`,
+    // `alloc`, `resume`.
+    mut fn service_entry(decl: Int) {
+        let ty = self.env.types.intern(Ty.named(decl, []))
+        let art = self.async_rt()
+        let svc = self.m.add_global(int_global("service"))
+        let busy = self.m.add_global(int_global("busy"))
+        let mailbox = self.m.add_global(int_global("mailbox"))
+        let ptr_drop = self.m.table_index(self.rt.arr_ptr_drop)
+        let pump = self.m.add_func(IrFunc(name: "pump", params: [], results: [], locals: [], body: [], export: nil))
+        var serves: [Int] = []
+        for m in self.messages_of(decl) {
+            serves.leggTil(self.serve_fn(m, busy, pump))
+        }
+
+        // pump(): start the next request if none is being served.
+        let b = new_builder([], [])
+        let q = b.local(ValType.i32)
+        let n = b.local(ValType.i32)
+        let t = b.local(ValType.i32)
+        b.global_get(busy)
+        b.if_({
+            b.emit(Instr.return_)
+        })
+        b.global_get(mailbox)
+        b.tee(q)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.emit(Instr.return_)
+        })
+        b.get(q)
+        b.load(Mem.i32, ARR_LEN)
+        b.tee(n)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.emit(Instr.return_)
+        })
+        b.get(q)
+        b.load(Mem.i32, ARR_ELEMS)
+        b.set(t)
+        b.get(q)
+        b.i32(ARR_ELEMS)
+        b.op(Op.i32Add)
+        b.get(q)
+        b.i32(ARR_ELEMS + 8)
+        b.op(Op.i32Add)
+        b.get(n)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.i32(8)
+        b.op(Op.i32Mul)
+        b.emit(Instr.memoryCopy)
+        b.get(q)
+        b.get(n)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.store(Mem.i32, ARR_LEN)
+        b.i32(1)
+        b.global_set(busy)
+        b.get(t)
+        b.call(art.enqueue)
+        b.get(t)
+        b.call(self.rt.release)
+        self.m.funcs[pump] = b.finish("pump", nil)
+
+        // start(): make the service.
+        let f = scratch([], [])
+        f.owner = decl
+        let inst = self.unit_instance(f, ty, 2)
+        f.b.get(inst)
+        f.b.global_set(svc)
+        f.b.call(art.run)
+        let _ = self.m.add_func(f.b.finish("start", "start"))
+
+        // alloc(len) and resume(op, status, value), as in an app.
+        let b2 = new_builder([ValType.i32], [ValType.i32])
+        b2.get(0)
+        b2.i32(-1)
+        b2.call(self.rt.alloc)
+        b2.i32(HEADER)
+        b2.op(Op.i32Add)
+        let _ = self.m.add_func(b2.finish("alloc", "alloc"))
+        let b3 = new_builder([ValType.i32, ValType.i32, ValType.i64], [])
+        b3.get(0)
+        b3.get(1)
+        b3.get(2)
+        b3.call(art.complete_op)
+        b3.call(art.run)
+        let _ = self.m.add_func(b3.finish("resume", "resume"))
+
+        // gate_message(gate, request, ptr, len): a request arrives.
+        let g = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [])
+        let payload = g.local(ValType.i32)
+        let msg = g.local(ValType.i32)
+        let gt = g.local(ValType.i32)
+        let gq = g.local(ValType.i32)
+        let gn = g.local(ValType.i32)
+        g.get(3)
+        g.call(self.rt.str_new)
+        g.tee(payload)
+        g.i32(STR_BYTES)
+        g.op(Op.i32Add)
+        g.get(2)
+        g.get(3)
+        g.emit(Instr.memoryCopy)
+        // The buffer the host got from `alloc` is ours to free.
+        g.get(2)
+        g.i32(HEADER)
+        g.op(Op.i32Sub)
+        g.call(self.rt.release)
+        // A request shorter than a message number is nonsense.
+        g.get(3)
+        g.i32(4)
+        g.op(Op.i32LtU)
+        g.if_({
+            g.trap()
+        })
+        g.get(payload)
+        g.load(Mem.i32, STR_BYTES)
+        g.set(msg)
+        let reply_fn = self.host("gate_reply")
+        var i = 0
+        while i < serves.antall {
+            let serve = serves[i]
+            g.get(msg)
+            g.i32(i)
+            g.op(Op.i32Eq)
+            g.if_({
+                g.global_get(svc)
+                g.call(self.rt.retain)
+                g.global_get(svc)
+                g.get(0)
+                g.get(1)
+                g.get(payload)
+                g.call(serve)
+                g.set(gt)
+            })
+            i += 1
+        }
+        // Unknown message: answer with an error and stop.
+        g.get(gt)
+        g.op(Op.i32Eqz)
+        g.if_({
+            g.get(0)
+            g.get(1)
+            g.i32(3)
+            g.i32(0)
+            g.i32(0)
+            g.emit(Instr.callImport(reply_fn))
+            g.get(payload)
+            g.call(self.rt.release)
+            g.emit(Instr.return_)
+        })
+        // Queue it; `pump` starts it when the one before is done.
+        g.global_get(mailbox)
+        g.tee(gq)
+        g.op(Op.i32Eqz)
+        g.if_({
+            g.i32(4)
+            g.i32(ptr_drop)
+            g.call(self.rt.arr_alloc)
+            g.set(gq)
+        })
+        g.get(gq)
+        g.get(gq)
+        g.load(Mem.i32, ARR_LEN)
+        g.i32(1)
+        g.op(Op.i32Add)
+        g.i32(1)
+        g.call(self.rt.arr_reserve)
+        g.set(gq)
+        g.get(gq)
+        g.load(Mem.i32, ARR_LEN)
+        g.set(gn)
+        g.get(gq)
+        g.get(gn)
+        g.i32(8)
+        g.op(Op.i32Mul)
+        g.op(Op.i32Add)
+        g.get(gt)
+        g.store(Mem.i32, ARR_ELEMS)
+        g.get(gq)
+        g.get(gn)
+        g.i32(1)
+        g.op(Op.i32Add)
+        g.store(Mem.i32, ARR_LEN)
+        g.get(gq)
+        g.global_set(mailbox)
+        g.call(pump)
+        g.call(art.run)
+        let _ = self.m.add_func(g.finish("gate_message", "gate_message"))
+    }
+}

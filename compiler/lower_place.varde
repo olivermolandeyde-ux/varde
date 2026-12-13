@@ -470,9 +470,7 @@ extend Lowerer {
         var info = self.env.fn_info(id)!
         // A message to a service in another module goes through a gate.
         if info.message && f.owner != info.owner {
-            self.unported(f, "message call", span)
-            self.zero(f, ty)
-            return ty
+            return self.message_call(f, span, receiver_in, id, args, ty)
         }
         var types: [Int] = []
         for t in subst_in.types {
