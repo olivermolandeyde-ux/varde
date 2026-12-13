@@ -2398,3 +2398,16 @@ backend_stack_need_is_measured                ... ok (kompilatoren trenger 2 982
 
 **Hele testsuiten** (fmt, clippy uten advarsler) kjøres i 5.9. Ingen test er fjernet eller svekket. **V10.5.8 er ferdig.** Neste er V10.5.9.
 
+
+## V10.5.9 – gate og rapport (13. desember 2026)
+
+**Gate.** `VARDE_TIME_SCALE=4 just ci` på x86-64 Linux (skyen, 4 kjerner) er grønn; det filtrerte utdraget står i `docs/reports/v10.5-ci-utdata.txt`. `backend-slow` tok 4 469 s (13 bestått), `types-slow` 649 s (12), `parser-slow` 2 015 s (28).
+
+**Funn i gaten.**
+- Tidsgrensene i `justfile` er målt på Mac og er for stramme i skyen. Løst med `VARDE_TIME_SCALE` (D134).
+- `fuzz_smoke` (`parser_never_panics`, iterasjon 142 467) fant en ekte feil i Rust-optimereren: `-do { return 5 }` ga en ugyldig modul med optimalisering på. Siste `return` ble fjernet etter folding, og folding kan trekke en `return` med operander under ut av en blokk. Rettet ved å fjerne den før folding, likt i `opt.rs` og `opt.varde` (D135). Regresjonstest plantet og fanget.
+- Den uavhengige gjennomgangen (fersk underagent) ga 5.9 karakter 3 på førsteutkastet og fant: tre feil rader i funksjonstabellen (navnet ble slått opp i alle filer), `compiler_entry`/`compiler_abi` som ikke er portert (D136), pending-listen som bare var `>=`-grenser og ordsjekken som ga treff inni andre ord, at dokumentene ikke var synkronisert, og at `just ci`-utdata manglet. Alt er rettet eller ført som kjent svakhet.
+
+**Endringer.** Pending-listen er festet (`PENDING_V10_6`, 24 navn, likhetssjekk i `compare`, heltordsjekk, og en rask test som sjekker at hvert navn er en ekte kilde som Rust kompilerer). Tabellen er laget på nytt per fil.
+
+Ingen test er fjernet eller svekket. **Neste er V10.6.**

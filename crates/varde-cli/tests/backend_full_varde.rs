@@ -47,9 +47,9 @@ struct Stats {
 }
 
 /// The words of the V10.6 parts. A source that Varde cannot compile yet
-/// must contain one.
+/// must contain one, as a whole word (not inside another word).
 const V10_6_WORDS: [&str; 11] = [
-    "app ",
+    "app",
     "tjeneste",
     "kompilator",
     "async",
@@ -58,9 +58,53 @@ const V10_6_WORDS: [&str; 11] = [
     "@tilstand",
     "service",
     "message",
-    "compiler ",
+    "compiler",
     "@state",
 ];
+
+/// The 24 sources that wait for V10.6 (measured by V10.5.8, D133). The list
+/// is a contract: a source that is not here must compile equal to Rust or
+/// be rejected equal to Rust. V10.6 empties it.
+const PENDING_V10_6: [&str; 24] = [
+    "tests/check/ok/app_uses.varde",
+    "tests/check/ok/blocking_in_service.varde",
+    "tests/check/ok/component.varde",
+    "tests/check/ok/event_await.varde",
+    "tests/check/ok/service_field_may_block.varde",
+    "tests/check/ok/service_messages.varde",
+    "tests/check/ok/service_uses.varde",
+    "tests/check/ok/teller.varde",
+    "tests/check/ok/view_control_flow.varde",
+    "tests/check/ok/view_modifiers.varde",
+    "tests/parse/ok/app_full.varde",
+    "tests/parse/ok/app_view_english.varde",
+    "tests/parse/ok/service_english.varde",
+    "tests/parse/ok/service_full.varde",
+    "tests/parse/ok/teller_target.varde",
+    "tests/parse/ok/view_with_control_flow.varde",
+    "examples/01_teller.varde",
+    "examples/13_capabilities.varde",
+    "examples/16_tjeneste.varde",
+    "examples/17_komponenter.varde",
+    "templates/app/main.varde",
+    "spec/block04",
+    "spec/block05",
+    "spec/block07",
+];
+
+/// Whether `word` occurs in `src` and is not part of a longer word.
+fn uses_word(src: &str, word: &str) -> bool {
+    src.match_indices(word).any(|(at, _)| {
+        let before = src[..at].chars().next_back();
+        let after = src[at + word.len()..].chars().next();
+        let inside = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !inside(before) && !inside(after)
+    })
+}
+
+fn uses_a_v10_6_part(src: &str) -> bool {
+    V10_6_WORDS.iter().any(|w| uses_word(src, w))
+}
 
 /// Compares the sources, in four parts at a time, and counts what they gave.
 /// Equality with Rust is checked inside `run_in_parts`.
@@ -72,10 +116,20 @@ fn compare(tag: &str, cases: Vec<(String, String)>) -> Stats {
     for name in &pending {
         let src = &sources.iter().find(|(n, _)| n == name).unwrap().1;
         assert!(
-            V10_6_WORDS.iter().any(|w| src.contains(w)),
+            uses_a_v10_6_part(src),
             "{name}: Varde says 'not ported yet', but the source uses no V10.6 part"
         );
     }
+    // Exactly the listed sources wait, no more and no fewer.
+    let mut want: Vec<&str> = sources
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| PENDING_V10_6.contains(n))
+        .collect();
+    let mut got: Vec<&str> = pending.iter().map(String::as_str).collect();
+    want.sort_unstable();
+    got.sort_unstable();
+    assert_eq!(got, want, "{tag}: the sources that wait for V10.6 changed");
     let mut stats = Stats {
         pending,
         ..Stats::default()
@@ -391,6 +445,33 @@ fn varde_backend_matches_rust_on_corpus_rest() {
         "only {} of {total} sources compile",
         stats.modules
     );
+}
+
+/// The list of V10.6 sources is real: every name is a source of the corpus
+/// that Rust compiles and that uses a V10.6 part.
+#[test]
+fn the_v10_6_list_names_real_sources() {
+    let mut all: Vec<(String, String)> = Vec::new();
+    for dir in [
+        "tests/check",
+        "tests/parse",
+        "examples",
+        "templates/app",
+        "spec",
+    ] {
+        all.extend(files(dir));
+    }
+    for name in PENDING_V10_6 {
+        let (_, src) = all
+            .iter()
+            .find(|(n, _)| n == name)
+            .unwrap_or_else(|| panic!("{name} is not a source of the corpus"));
+        assert!(compiles(src), "{name}: Rust does not compile it");
+        assert!(uses_a_v10_6_part(src), "{name}: no V10.6 part in it");
+    }
+    assert!(uses_word("app Teller {", "app"));
+    assert!(!uses_word("Knapp {", "app"));
+    assert!(!uses_word("let message_count = 1", "message"));
 }
 
 /// A sample of every group for `just check` (plan §9).
