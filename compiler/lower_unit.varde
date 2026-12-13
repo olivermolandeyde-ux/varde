@@ -34,10 +34,10 @@ fn lower_unit(env: Env, table: SpanInts, optimize: Bool, unit: String?) -> Lower
             } else if kind == KIND_APP {
                 l.app_entry(d)
             } else {
-                // `app` and the compiler unit are not ported yet.
-                l.failed = LowerError(span: Span(start: 0, end: 0), message: NOT_PORTED + "unit")
-                out.error = l.failed
-                return out
+                if let e = l.compiler_entry(d) {
+                    out.error = e
+                    return out
+                }
             }
         }
     }

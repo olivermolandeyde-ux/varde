@@ -64,35 +64,10 @@ const FUZZ_SKIPS: [&str; 11] = [
     "@state",
 ];
 
-/// The 24 sources that wait for V10.6 (measured by V10.5.8, D133). The list
-/// is a contract: a source that is not here must compile equal to Rust or
-/// be rejected equal to Rust. V10.6 empties it.
-const PENDING_V10_6: [&str; 24] = [
-    "tests/check/ok/app_uses.varde",
-    "tests/check/ok/blocking_in_service.varde",
-    "tests/check/ok/component.varde",
-    "tests/check/ok/event_await.varde",
-    "tests/check/ok/service_field_may_block.varde",
-    "tests/check/ok/service_messages.varde",
-    "tests/check/ok/service_uses.varde",
-    "tests/check/ok/teller.varde",
-    "tests/check/ok/view_control_flow.varde",
-    "tests/check/ok/view_modifiers.varde",
-    "tests/parse/ok/app_full.varde",
-    "tests/parse/ok/app_view_english.varde",
-    "tests/parse/ok/service_english.varde",
-    "tests/parse/ok/service_full.varde",
-    "tests/parse/ok/teller_target.varde",
-    "tests/parse/ok/view_with_control_flow.varde",
-    "examples/01_teller.varde",
-    "examples/13_capabilities.varde",
-    "examples/16_tjeneste.varde",
-    "examples/17_komponenter.varde",
-    "templates/app/main.varde",
-    "spec/block04",
-    "spec/block05",
-    "spec/block07",
-];
+/// The sources that wait for V10.6. There were 24 when V10.5 closed (D133);
+/// V10.6 ported the rest and emptied the list, so every source of the corpus
+/// must now compile equal to Rust or be rejected equal to Rust.
+const PENDING_V10_6: [&str; 0] = [];
 
 /// Compares the sources, in four parts at a time, and counts what they gave.
 /// Equality with Rust is checked inside `run_in_parts`.

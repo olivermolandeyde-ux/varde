@@ -1,0 +1,304 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.6: the `kompilator` unit and its V9 memory ABI (decision D78), ported
+// from `lower_compiler.rs`.
+//
+// A compiler unit owns a `kompilere(String) -> Kompileringsresultat`
+// function, where `Kompileringsresultat` is declared in the unit's package as
+//
+//     enum Kompileringsresultat { ok([UInt8]) feil(String) }
+//
+// The declaration is verified structurally (name, no generics, exactly these
+// two cases with exactly these payload types); the case order is free, the
+// tag and payload offset are derived from the declaration. The legacy
+// `-> [UInt8]` signature stays accepted. `throws` and `async` are rejected.
+//
+// Status codes returned by `varde_compile`:
+//   0 = success, result buffer contains WASM bytes
+//   1 = compiler error, error buffer contains UTF-8 diagnostic text
+//   2 = invalid input (too large or not UTF-8)
+
+// Largest source accepted through the ABI, as in the V9 selfhost module.
+const INPUT_CAPACITY = 4194304
+
+extend Lowerer {
+    // Builds the exports of a compiler unit: the V9 memory ABI around the
+    // unit's `kompilere` function. A unit that does not fit gives an error.
+    mut fn compiler_entry(decl: Int) -> LowerError? {
+        let nowhere = Span(start: 0, end: 0)
+        guard let info = self.env.ty_info(decl) else {
+            return LowerError(span: nowhere, message: "not a compiler unit")
+        }
+        var found = info.members.get("kompilere")
+        if found == nil {
+            found = info.members.get("compile")
+        }
+        guard let compile = found else {
+            return LowerError(span: info.span, message: "a compiler unit needs a 'kompilere(kilde: String) -> Kompileringsresultat' function")
+        }
+        guard let function = self.env.fn_info(compile) else {
+            return LowerError(span: info.span, message: "the compiler function has no signature")
+        }
+        let one_string = function.params.antall == 1 && self.prim(function.params[0].ty) == PRIM_STRING
+        if function.throwing {
+            return LowerError(span: function.span, message: "the compiler function 'kompilere' must not be 'throws': report failures with the 'feil' case of 'Kompileringsresultat'")
+        }
+        // Either the dedicated enum (verified by structure) or the legacy `[UInt8]`.
+        let abi = self.compiler_abi(function.ret)
+        var returns_legacy_bytes = false
+        match self.env.types.get(function.ret) {
+            .array(e) => {
+                returns_legacy_bytes = self.prim(e) == PRIM_UINT8
+            }
+            _ => {}
+        }
+        if !one_string || !(abi != nil || returns_legacy_bytes) || function.is_async {
+            return LowerError(span: function.span, message: "the compiler function 'kompilere' must be 'fn kompilere(kilde: String) -> Kompileringsresultat' (not async), with the enum declared exactly as: enum Kompileringsresultat { ok([UInt8]) feil(String) } (the legacy '-> [UInt8]' is still accepted)")
+        }
+        let compile_fn = self.instance(compile, empty_subst())
+
+        let input = self.m.add_global(int_global("compiler_input"))
+        let result = self.m.add_global(int_global("compiler_result"))
+        let error = self.m.add_global(int_global("compiler_error"))
+        let too_large = rt_static_str(self.m, "the source is larger than the compiler's input buffer")
+        let not_utf8 = rt_static_str(self.m, "the source is not valid UTF-8")
+
+        // varde_input_ptr(): allocate the writable raw input buffer once.
+        let b = new_builder([], [ValType.i32])
+        let p = b.local(ValType.i32)
+        b.global_get(input)
+        b.tee(p)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.i32(INPUT_CAPACITY)
+            b.i32(-1)
+            b.call(self.rt.alloc)
+            b.tee(p)
+            b.global_set(input)
+        })
+        b.get(p)
+        b.i32(HEADER)
+        b.op(Op.i32Add)
+        let _ = self.m.add_func(b.finish("varde_input_ptr", "varde_input_ptr"))
+
+        // varde_input_capacity().
+        let c = new_builder([], [ValType.i32])
+        c.i32(INPUT_CAPACITY)
+        let _ = self.m.add_func(c.finish("varde_input_capacity", "varde_input_capacity"))
+
+        // varde_compile(len): copy the input into a String, run the unit,
+        // handle the result, and publish either result or error.
+        let d = new_builder([ValType.i32], [ValType.i32])
+        let dp = d.local(ValType.i32)
+        let s = d.local(ValType.i32)
+        let ret = d.local(ValType.i32)
+        let out = d.local(ValType.i32)
+        let is_ok = d.local(ValType.i32)
+        let err_msg = d.local(ValType.i32)
+        let prev = d.local(ValType.i32)
+        d.global_get(result)
+        d.tee(prev)
+        d.if_({
+            d.get(prev)
+            d.call(self.rt.release)
+        })
+        d.i32(0)
+        d.global_set(result)
+
+        d.global_get(error)
+        d.tee(prev)
+        d.if_({
+            d.get(prev)
+            d.call(self.rt.release)
+        })
+        d.i32(0)
+        d.global_set(error)
+        d.get(0)
+        d.i32(INPUT_CAPACITY)
+        d.op(Op.i32GtU)
+        d.if_({
+            d.i32(too_large)
+            d.global_set(error)
+            d.i32(2)
+            d.emit(Instr.return_)
+        })
+        // Make sure the input buffer exists before the copy.
+        d.global_get(input)
+        d.tee(dp)
+        d.op(Op.i32Eqz)
+        d.if_({
+            d.i32(INPUT_CAPACITY)
+            d.i32(-1)
+            d.call(self.rt.alloc)
+            d.tee(dp)
+            d.global_set(input)
+        })
+        d.get(0)
+        d.call(self.rt.str_new)
+        d.set(s)
+        d.get(s)
+        d.i32(STR_BYTES)
+        d.op(Op.i32Add)
+        d.get(dp)
+        d.i32(HEADER)
+        d.op(Op.i32Add)
+        d.get(0)
+        d.emit(Instr.memoryCopy)
+        // The ABI receives UTF-8 source, like the V9 compiler.
+        d.get(s)
+        d.call(self.rt.utf8_valid)
+        d.op(Op.i32Eqz)
+        d.if_({
+            d.get(s)
+            d.call(self.rt.release)
+            d.i32(not_utf8)
+            d.global_set(error)
+            d.i32(2)
+            d.emit(Instr.return_)
+        })
+        // The unit owns the String passed to it.
+        d.get(s)
+        d.call(compile_fn)
+        d.set(ret)
+        if let ok_index = abi {
+            // An enum cell: the case index at HEADER, field 0 of the case at
+            // `case_offset(0)`. Both cases have exactly one field.
+            let payload = case_offset(0)
+            d.get(ret)
+            d.load(Mem.i32, HEADER)
+            d.i32(ok_index)
+            d.op(Op.i32Eq)
+            d.set(is_ok)
+            d.get(is_ok)
+            d.if_else(BlockType.value(ValType.i32), {
+                // `ok`: `bytes_pack` borrows the array, the enum owns it.
+                d.get(ret)
+                d.load(Mem.i32, payload)
+                d.set(out)
+                d.get(out)
+                d.call(self.rt.bytes_pack)
+                d.set(out)
+                d.get(out)
+                d.global_set(result)
+                d.get(ret)
+                d.call(self.rt.release)
+                d.i32(0)
+            }, {
+                // `feil`: keep the text alive past the enum's release.
+                d.get(ret)
+                d.load(Mem.i32, payload)
+                d.set(err_msg)
+                d.get(err_msg)
+                d.call(self.rt.retain)
+                d.get(err_msg)
+                d.global_set(error)
+                d.get(ret)
+                d.call(self.rt.release)
+                d.i32(1)
+            })
+        } else {
+            // Legacy [UInt8] return: always success. `bytes_pack` borrows
+            // the array, so the unit's returned value is released here.
+            d.get(ret)
+            d.call(self.rt.bytes_pack)
+            d.set(out)
+            d.get(ret)
+            d.call(self.rt.release)
+            d.get(out)
+            d.global_set(result)
+            d.i32(0)
+        }
+        let _ = self.m.add_func(d.finish("varde_compile", "varde_compile"))
+
+        // Pointer/length getters for the two owned output blocks.
+        let ptr_names = ["varde_result_ptr", "varde_error_ptr"]
+        let ptr_globals = [result, error]
+        var k = 0
+        while k < 2 {
+            let g = ptr_globals[k]
+            let e = new_builder([], [ValType.i32])
+            let q = e.local(ValType.i32)
+            e.global_get(g)
+            e.tee(q)
+            e.if_else(BlockType.value(ValType.i32), {
+                e.get(q)
+                e.i32(STR_BYTES)
+                e.op(Op.i32Add)
+            }, {
+                e.i32(0)
+            })
+            let _ = self.m.add_func(e.finish(ptr_names[k], ptr_names[k]))
+            k += 1
+        }
+        let len_names = ["varde_result_len", "varde_error_len"]
+        k = 0
+        while k < 2 {
+            let g = ptr_globals[k]
+            let e = new_builder([], [ValType.i32])
+            e.global_get(g)
+            e.if_else(BlockType.value(ValType.i32), {
+                e.global_get(g)
+                e.load(Mem.i32, STR_LEN)
+            }, {
+                e.i32(0)
+            })
+            let _ = self.m.add_func(e.finish(len_names[k], len_names[k]))
+            k += 1
+        }
+        nil
+    }
+
+    // The index of the `ok` case when `ty` is the dedicated
+    // `Kompileringsresultat` enum, verified by structure: a non-generic enum
+    // of exactly that name with exactly the cases `ok([UInt8])` and
+    // `feil(String)` in either order. nil for anything else, including the
+    // prelude `Result`.
+    fn compiler_abi(ty: Int) -> Int? {
+        var decl = 0
+        var args: [Int] = []
+        match self.env.types.get(ty) {
+            .named(d, a) => {
+                decl = d
+                args = a
+            }
+            _ => {
+                return nil
+            }
+        }
+        guard let info = self.env.ty_info(decl) else {
+            return nil
+        }
+        if info.kind != KIND_ENUM || info.name != "Kompileringsresultat" || !args.erTom || !info.generics.erTom || info.cases.antall != 2 {
+            return nil
+        }
+        var ok = -1
+        var feil = -1
+        var i = 0
+        while i < info.cases.antall {
+            if ok < 0 && info.cases[i].name == "ok" {
+                ok = i
+            }
+            if feil < 0 && info.cases[i].name == "feil" {
+                feil = i
+            }
+            i += 1
+        }
+        if ok < 0 || feil < 0 {
+            return nil
+        }
+        if info.cases[ok].fields.antall != 1 || info.cases[feil].fields.antall != 1 {
+            return nil
+        }
+        var bytes = false
+        match self.env.types.get(info.cases[ok].fields[0].ty) {
+            .array(e) => {
+                bytes = self.prim(e) == PRIM_UINT8
+            }
+            _ => {}
+        }
+        let text = self.prim(info.cases[feil].fields[0].ty) == PRIM_STRING
+        if bytes && text {
+            return ok
+        }
+        nil
+    }
+}
