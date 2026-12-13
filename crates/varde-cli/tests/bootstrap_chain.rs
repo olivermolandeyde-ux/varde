@@ -85,13 +85,16 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
     let positives: Vec<(String, String)> = varde_files("tests/run")
         .into_iter()
         .chain(varde_files("examples"))
+        // Apps, services, compiler units and async: with no unit named,
+        // Rust builds the one unit of a file or says there are several.
+        .chain(varde_files("tests/units"))
         .collect();
     let negatives: Vec<(String, String)> = varde_files("tests/check/err")
         .into_iter()
         .chain(varde_files("tests/parse/err"))
         .collect();
     assert!(
-        positives.len() >= 49 + 22 && negatives.len() >= 300,
+        positives.len() >= 49 + 22 + 40 && negatives.len() >= 300,
         "the corpora changed size ({} and {})",
         positives.len(),
         negatives.len()
@@ -135,7 +138,7 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
     }
     println!("stage3: {modules} modules and {rejections} rejections equal to Rust");
     assert!(
-        modules >= 60 && rejections >= 300,
+        modules >= 90 && rejections >= 300,
         "{modules} modules, {rejections} rejections"
     );
 
