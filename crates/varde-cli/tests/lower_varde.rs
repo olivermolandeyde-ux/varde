@@ -42,7 +42,7 @@ const PARTS: usize = 4;
 /// What Rust prints for a source: its IR dump without optimisation, or the
 /// first diagnostic.
 fn rust_text(src: &str) -> String {
-    rust_text_with(src, false)
+    rust_text_with(src, false, None)
 }
 
 /// The bytes, 32 to a line with the offset in front, so a difference shows
@@ -61,19 +61,22 @@ fn wasm_lines(bytes: &[u8]) -> String {
 
 /// `rust_text`, with or without the optimiser. The optimised text also has
 /// the WASM bytes of the module, so the encoder is part of the comparison.
-fn rust_text_with(src: &str, optimize: bool) -> String {
+fn rust_text_with(src: &str, optimize: bool, unit: Option<&str>) -> String {
     let src = src.to_string();
-    corpus::big_stack(move || match varde_cli::compile_module(&src, optimize) {
-        Ok(m) => {
-            let mut text = ir_dump::dump(&m);
-            if optimize {
-                text.push_str(&wasm_lines(&varde_wasmgen::emit(&m)));
+    let unit = unit.map(str::to_string);
+    corpus::big_stack(move || {
+        match varde_cli::compile_module_unit(&src, optimize, unit.as_deref()) {
+            Ok(m) => {
+                let mut text = ir_dump::dump(&m);
+                if optimize {
+                    text.push_str(&wasm_lines(&varde_wasmgen::emit(&m)));
+                }
+                text
             }
-            text
-        }
-        Err(errors) => {
-            let d = &errors[0];
-            format!("ERROR {} {} {}\n", d.span.start, d.span.end, d.message)
+            Err(errors) => {
+                let d = &errors[0];
+                format!("ERROR {} {} {}\n", d.span.start, d.span.end, d.message)
+            }
         }
     })
 }
@@ -90,6 +93,14 @@ fn checks(src: &str) -> Result<(), String> {
             .collect::<Vec<_>>()
             .join("; ")),
     })
+}
+
+/// A case name may end in `#Unit`: the unit of the file to lower.
+fn split_unit(name: &str) -> (&str, Option<&str>) {
+    match name.split_once('#') {
+        Some((n, u)) => (n, Some(u)),
+        None => (name, None),
+    }
 }
 
 /// The driver: one function per source.
@@ -111,12 +122,17 @@ fn driver(cases: &[(String, String)], optimize: bool) -> (String, String) {
     let mut calls = String::new();
     let mut expected = String::new();
     for (i, (name, src)) in cases.iter().enumerate() {
+        let (_, unit) = split_unit(name);
+        let unit_arg = unit.map_or("nil".to_string(), |u| format!("\"{u}\""));
         main.push_str(&format!(
-            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let parsed = parse_source({})\n    let checked = check_program(std_ast, parsed.ast)\n    let out = lower_unit(checked.env, checked.table, {flag}, nil)\n    if let e = out.error {{\n        if e.message.starterMed(NOT_PORTED) {{\n            print(\"UNPORTED \\(e.message)\")\n        }} else {{\n            print(\"ERROR \\(e.span.start) \\(e.span.end) \\(e.message)\")\n        }}\n    }} else {{\n        for l in dump_module(out.module) {{\n            print(l)\n        }}\n{wasm}    }}\n}}\n\n",
+            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let parsed = parse_source({})\n    let checked = check_program(std_ast, parsed.ast)\n    let out = lower_unit(checked.env, checked.table, {flag}, {unit_arg})\n    if let e = out.error {{\n        if e.message.starterMed(NOT_PORTED) {{\n            print(\"UNPORTED \\(e.message)\")\n        }} else {{\n            print(\"ERROR \\(e.span.start) \\(e.span.end) \\(e.message)\")\n        }}\n    }} else {{\n        for l in dump_module(out.module) {{\n            print(l)\n        }}\n{wasm}    }}\n}}\n\n",
             source_literal(src)
         ));
         calls.push_str(&format!("    case{i}(std.ast)\n"));
-        expected.push_str(&format!("FILE {name}\n{}", rust_text_with(src, optimize)));
+        expected.push_str(&format!(
+            "FILE {name}\n{}",
+            rust_text_with(src, optimize, unit)
+        ));
     }
     main.push_str("fn main() {\n    let std = parse_source(std_text())\n");
     main.push_str(&calls);
@@ -642,6 +658,84 @@ fn varde_lowering_matches_rust_on_run() {
     assert_eq!(
         compared, total,
         "every program must be lowered by the Varde lowering, skipped: {skipped:#?}"
+    );
+}
+
+/// The units a source declares: `app Name`, `tjeneste Name` and so on.
+fn units_of(src: &str) -> Vec<String> {
+    let mut names = Vec::new();
+    for line in src.lines() {
+        let mut words = line.split_whitespace();
+        if let (Some(kind), Some(name)) = (words.next(), words.next())
+            && matches!(
+                kind,
+                "app" | "tjeneste" | "kompilator" | "compiler" | "service"
+            )
+        {
+            let name: String = name
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
+            if !names.contains(&name) {
+                names.push(name);
+            }
+        }
+    }
+    names
+}
+
+/// The sources with a unit: the files of `tests/units`, the examples and
+/// the app template, once with no unit chosen and once per unit.
+fn unit_corpus() -> Vec<(String, String)> {
+    let mut cases = Vec::new();
+    for dir in ["tests/units", "examples", "templates/app"] {
+        let mut files: Vec<_> = std::fs::read_dir(corpus::root().join(dir))
+            .map(|d| d.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default();
+        files.sort();
+        for p in files {
+            if p.extension().is_none_or(|x| x != "varde") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&p).unwrap();
+            let units = units_of(&src);
+            if units.is_empty() {
+                continue;
+            }
+            let name = format!("{dir}/{}", p.file_name().unwrap().to_string_lossy());
+            let mut chosen = vec![name.clone()];
+            chosen.extend(units.iter().map(|u| format!("{name}#{u}")));
+            for c in chosen {
+                cases.push((c, src.clone()));
+            }
+        }
+    }
+    cases
+}
+
+/// V10.5 acceptance 1, for the units: the IR dump (before the optimiser)
+/// of every source with a unit is the same in Varde and Rust, for no unit
+/// chosen and for each unit.
+#[test]
+#[ignore = "slow: run by `just backend-slow`"]
+fn varde_lowering_matches_rust_on_units() {
+    let mut cases = Vec::new();
+    let mut unchecked = 0;
+    for (name, src) in unit_corpus() {
+        if checks(&src).is_ok() {
+            cases.push((name, src));
+        } else {
+            unchecked += 1;
+        }
+    }
+    let total = cases.len();
+    println!("{total} unit cases pass the checker, {unchecked} do not");
+    assert!(total >= 60, "only {total} unit cases pass the checker");
+    let (compared, skipped) = run_in_parts("lowunits", cases);
+    println!("compared {compared} of {total}");
+    assert_eq!(
+        compared, total,
+        "every unit must be lowered by the Varde lowering, skipped: {skipped:#?}"
     );
 }
 
