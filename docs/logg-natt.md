@@ -1,0 +1,13 @@
+<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
+# Nattlogg (13–14 des 2026)
+
+Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmark mot Rust, del av V11), og fortsett til Oliver våkner. Kort stil: én linje per kjøring eller handling.
+
+## Før denne loggen startet (siden V10.6)
+- V10.6 gate grønn (CI 3 t 14 min), rapport, karakterer 4.
+- V10.7: bootstrap stage1=stage2=stage3 (964 170 B), rapport, karakterer 5/5/5/4.
+- V10.8.0: utdaterte V10-påstander rettet. V10.1 avkrysset i hovedplanen.
+- secrets/azure-vm lagt inn (mailserver på VM-en, ikke rør).
+
+## Logg
+- 13.12 20:18 UTC: startet ren-kloning `VARDE_TIME_SCALE=4 just ci` i /tmp/clean (commit fd830ab).
