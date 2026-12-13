@@ -162,6 +162,103 @@ fn varde_backend_matches_rust_on_units() {
     );
 }
 
+// ----- the shape of `Kompileringsresultat` (D136) -----
+
+/// The declarations `compiler_unit.rs` uses as near misses of the enum the
+/// `kompilator` unit must return.
+const NEAR_MISSES: [(&str, &str, &str); 7] = [
+    (
+        "wrong_name",
+        "enum Resultat {\n    ok([UInt8])\n    feil(String)\n}\n",
+        "Resultat",
+    ),
+    (
+        "extra_case",
+        "enum Kompileringsresultat {\n    ok([UInt8])\n    feil(String)\n    avbrutt\n}\n",
+        "Kompileringsresultat",
+    ),
+    (
+        "missing_case",
+        "enum Kompileringsresultat {\n    ok([UInt8])\n}\n",
+        "Kompileringsresultat",
+    ),
+    (
+        "wrong_ok_payload",
+        "enum Kompileringsresultat {\n    ok(String)\n    feil(String)\n}\n",
+        "Kompileringsresultat",
+    ),
+    (
+        "wrong_feil_payload",
+        "enum Kompileringsresultat {\n    ok([UInt8])\n    feil(Int)\n}\n",
+        "Kompileringsresultat",
+    ),
+    (
+        "two_ok_fields",
+        "enum Kompileringsresultat {\n    ok([UInt8], Int)\n    feil(String)\n}\n",
+        "Kompileringsresultat",
+    ),
+    (
+        "renamed_case",
+        "enum Kompileringsresultat {\n    suksess([UInt8])\n    feil(String)\n}\n",
+        "Kompileringsresultat",
+    ),
+];
+
+/// D136: a `kompilator` unit whose result enum is not the required shape
+/// is rejected by the Varde compiler with the diagnostic Rust gives (the
+/// Rust side of this is `a_user_enum_that_is_not_the_required_shape_is_rejected`
+/// in `compiler_unit.rs`), and the correct shape is built.
+#[test]
+fn the_varde_compiler_rejects_a_wrong_compiler_result_like_rust() {
+    let mut cases = Vec::new();
+    for (what, decl, name) in NEAR_MISSES {
+        let body = match what {
+            "missing_case" => format!("{name}.ok(kilde.bytes)"),
+            "wrong_feil_payload" => format!("{name}.feil(1)"),
+            _ => format!("{name}.feil(\"x\")"),
+        };
+        let src = format!(
+            "{decl}\nkompilator Ekko {{\n    fn kompilere(kilde: String) -> {name} {{\n        return {body}\n    }}\n}}\n"
+        );
+        cases.push((format!("nearmiss/{what}#Ekko"), src));
+    }
+    cases.push((
+        "nearmiss/generic#Ekko".to_string(),
+        "enum Kompileringsresultat<T> {\n    ok([UInt8])\n    feil(String)\n}\n\nkompilator Ekko {\n    fn kompilere(kilde: String) -> Kompileringsresultat<Int> {\n        return Kompileringsresultat.feil(\"x\")\n    }\n}\n".to_string(),
+    ));
+    cases.push((
+        "nearmiss/prelude_result#Ekko".to_string(),
+        "kompilator Ekko {\n    fn kompilere(kilde: String) -> Result<[UInt8], String> {\n        Result.ok(kilde.bytes)\n    }\n}\n".to_string(),
+    ));
+    cases.push((
+        "nearmiss/right_shape#Ekko".to_string(),
+        "enum Kompileringsresultat {\n    ok([UInt8])\n    feil(String)\n}\n\nkompilator Ekko {\n    fn kompilere(kilde: String) -> Kompileringsresultat {\n        return Kompileringsresultat.ok(kilde.bytes)\n    }\n}\n".to_string(),
+    ));
+    let (printed, pending) = run_parts_with("shape", cases, false, false);
+    assert!(pending.is_empty(), "{pending:?}");
+    for (name, text) in &printed {
+        if name.ends_with("right_shape#Ekko") {
+            assert!(text.starts_with("W "), "the right shape is built: {text}");
+        } else {
+            assert!(
+                text.starts_with("ERROR"),
+                "{name}: the near miss was accepted"
+            );
+        }
+        if name.contains("/wrong_")
+            || name.contains("/extra_")
+            || name.contains("/missing_")
+            || name.contains("/two_")
+            || name.contains("/renamed_")
+        {
+            assert!(
+                text.contains("enum Kompileringsresultat { ok([UInt8]) feil(String) }"),
+                "{name}: not rejected by the ABI check: {text}"
+            );
+        }
+    }
+}
+
 // ----- fuzz of unit sources -----
 
 /// The unit sources the mutants are made from: every file of `tests/units`

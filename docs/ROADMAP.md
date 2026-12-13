@@ -121,8 +121,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | V10.3 | **Parser og AST** i Varde | ferdig (rapport: `docs/reports/v10.3.md`) |
 | V10.4 | **Typesjekk** i Varde | ferdig (rapport: `docs/reports/v10.4.md`) |
 | V10.5 | **IR og backend** i Varde: kjernen av språket til WebAssembly | ferdig (rapport: `docs/reports/v10.5.md`) |
-| V10.1b | «Hello»-porten: Varde-kompilatoren bygger sitt første program. Krever V10.2–V10.5 | delvis oppfylt i V10.5 (D136); avsluttes i V10.6 |
-| V10.6 | Hele språket: apper, tjenester, async, protokoller, comptime | pågår (plan: `docs/milestones/v10.6.md`; neste er 6.0) |
+| V10.1b | «Hello»-porten: Varde-kompilatoren bygger sitt første program. Krever V10.2–V10.5 | oppfylt i V10.6 (D136): enheten lavert av Varde er lik Rusts |
+| V10.6 | Hele språket: apper, tjenester, async, protokoller, comptime | implementert (6.0–6.7); gate og rapport (6.8) pågår (plan: `docs/milestones/v10.6.md`) |
 | V10.7 | Selvkompilering: stage1 → stage2 → stage3, og stage2 = stage3 | ikke startet |
 | V10.8 | Herding: ren checkout, full CI, begge arkitekturer, dokumentasjon, V10-tagg | ikke startet |
 

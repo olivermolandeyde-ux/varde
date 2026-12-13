@@ -237,8 +237,12 @@ fn build_unit() -> Vec<u8> {
 
 impl Unit {
     fn new() -> Unit {
+        Unit::from_wasm(build_unit())
+    }
+
+    fn from_wasm(wasm: Vec<u8>) -> Unit {
         Unit {
-            instance: Instance::from_owned(build_unit(), u64::MAX).expect("the unit loads"),
+            instance: Instance::from_owned(wasm, u64::MAX).expect("the unit loads"),
             host: NoHost,
         }
     }
@@ -297,7 +301,61 @@ const HELLO: &str = "fn main() {\n    print(\"hello\")\n}\n";
 /// or too large gives status 2.
 #[test]
 fn varde_compiler_builds_hello() {
-    let mut u = Unit::new();
+    hello_gate(&mut Unit::new());
+}
+
+/// V10.6.6 (D136): the same gate for the unit that the Varde compiler
+/// lowered itself. The package (`compiler/*.varde` and `selfhost/unit.varde`)
+/// goes through `compile_unit_source` for `VardeKompilator`; the module must
+/// be the one Rust makes, byte for byte, and must pass `hello_gate`.
+#[test]
+#[ignore = "slow: run by `just backend-slow`"]
+fn varde_lowered_compiler_unit_builds_hello() {
+    let dir = std::env::temp_dir().join(format!("varde-unit-varde-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp package");
+    for from in [root().join("compiler"), root().join("selfhost")] {
+        for entry in std::fs::read_dir(from).expect("directory") {
+            let path = entry.expect("entry").path();
+            if path.extension().is_some_and(|e| e == "varde") {
+                std::fs::copy(&path, dir.join(path.file_name().unwrap())).expect("copy");
+            }
+        }
+    }
+    let package = varde_cli::package::load(&dir).expect("the package loads");
+    std::fs::remove_dir_all(&dir).ok();
+    let name = "unit#VardeKompilator".to_string();
+    let (main, expected) = backend_driver::driver(&[(name.clone(), package.source)]);
+    let started = std::time::Instant::now();
+    let actual = varde_driver::run("varde_unit", &main, 100_000_000_000);
+    println!(
+        "the unit lowered by Varde in {:.0} s",
+        started.elapsed().as_secs_f64()
+    );
+    let got = backend_driver::split_cases(&actual);
+    let want = backend_driver::split_cases(&expected);
+    assert_eq!(got.len(), 1);
+    assert!(
+        want[0].1.starts_with("W "),
+        "Rust must build the unit: {}",
+        want[0].1.lines().next().unwrap_or("")
+    );
+    assert_eq!(
+        got[0].1.lines().next(),
+        want[0].1.lines().next(),
+        "Varde: {}",
+        got[0].1.lines().take(3).collect::<Vec<_>>().join("\n")
+    );
+    assert!(got[0].1 == want[0].1, "the unit is not the one Rust makes");
+    let wasm = module_bytes(&got[0].1);
+    assert_eq!(
+        wasm,
+        build_unit(),
+        "differs from the unit `package::compile` builds"
+    );
+    hello_gate(&mut Unit::from_wasm(wasm));
+}
+
+fn hello_gate(u: &mut Unit) {
     assert_eq!(u.i32("varde_input_capacity"), 4 << 20);
     let o = u.compile_bytes(HELLO.as_bytes());
     assert_eq!(o.status, 0, "error: {}", String::from_utf8_lossy(&o.error));

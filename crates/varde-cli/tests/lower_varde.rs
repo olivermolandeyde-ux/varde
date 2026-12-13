@@ -717,7 +717,6 @@ fn unit_corpus() -> Vec<(String, String)> {
 /// of every source with a unit is the same in Varde and Rust, for no unit
 /// chosen and for each unit.
 #[test]
-#[ignore = "slow: run by `just backend-slow`"]
 fn varde_lowering_matches_rust_on_units() {
     let mut cases = Vec::new();
     let mut unchecked = 0;
