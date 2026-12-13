@@ -1,0 +1,16 @@
+tjeneste Leser {
+    uses fil: File
+    melding les() throws -> String {
+        try fil.lesAltNå()
+    }
+}
+
+app K {
+    uses leser: Leser
+    @tilstand var tekst = ""
+    vis { Kolonne { Tekst(tekst)
+        Knapp("Les") { await les() } } }
+    async fn les() {
+        do { tekst = try await leser.les() } catch { tekst = "feil \(feil)" }
+    }
+}

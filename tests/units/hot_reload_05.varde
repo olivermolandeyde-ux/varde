@@ -1,0 +1,14 @@
+app Vente {
+    uses klokke: Clock
+    @tilstand var tekst = "start"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Vent") { await vent() }
+        }
+    }
+    async fn vent() {
+        await klokke.vent(millisekunder: 100)
+        tekst = "ferdig"
+    }
+}

@@ -1,0 +1,6 @@
+{ENUM}
+kompilator Ekko {{
+    async fn kompilere(kilde: String) -> Kompileringsresultat {{
+        return Kompileringsresultat.ok(kilde.bytes)
+    }}
+}}

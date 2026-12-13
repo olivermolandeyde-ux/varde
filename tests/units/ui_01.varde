@@ -1,0 +1,8 @@
+app Klokke {
+    uses klokke: Clock
+    uses logg: Log
+    vis {
+        Tekst("\(klokke.nå().dato()) kl \(klokke.nå().timer)")
+    }
+    fn x() { logg.skriv("hei") }
+}

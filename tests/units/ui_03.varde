@@ -1,0 +1,30 @@
+app Lopp {
+    uses klokke: Clock
+    @tilstand var logg: [String] = []
+    vis {
+        Kolonne {
+            Tekst("\(logg.sammen(" "))")
+            Knapp("Gå") { await gå() }
+        }
+    }
+    async fn gå() {
+        for i in 0..<3 {
+            logg.leggTil("a\(i)")
+            await klokke.vent(millisekunder: 10)
+            logg.leggTil("b\(i)")
+        }
+        var n = 0
+        while n < 2 {
+            await klokke.vent(millisekunder: 5)
+            n += 1
+            logg.leggTil("w\(n)")
+        }
+        if n == 2 {
+            await klokke.vent(millisekunder: 1)
+            logg.leggTil("ja")
+        } else {
+            logg.leggTil("nei")
+        }
+        logg.leggTil("slutt")
+    }
+}

@@ -1,0 +1,42 @@
+enum Tregt: Error {
+    for_sent
+}
+
+app Feil {
+    uses klokke: Clock
+    @tilstand var logg = ""
+    vis {
+        Kolonne {
+            Tekst(logg)
+            Knapp("Gå") { await gå() }
+        }
+    }
+    async fn hent(n: Int) throws -> Int {
+        await klokke.vent(millisekunder: 1)
+        if n > 1 { throw Tregt.for_sent }
+        return n
+    }
+    async fn gå() {
+        do {
+            let a = try await hent(n: 1)
+            logg += "a\(a) "
+            let b = try await hent(n: 2)
+            logg += "b\(b) "
+        } catch Tregt.for_sent {
+            await klokke.vent(millisekunder: 1)
+            logg += "sent "
+        } catch {
+            logg += "annet "
+        }
+        match logg.antall {
+            0 => {
+                await klokke.vent(millisekunder: 1)
+                logg += "null"
+            }
+            _ => {
+                await klokke.vent(millisekunder: 1)
+                logg += "ikke null"
+            }
+        }
+    }
+}

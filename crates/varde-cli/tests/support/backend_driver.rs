@@ -43,11 +43,27 @@ pub fn diagnostic_lines(src: &str, errors: &[varde_syntax::Diagnostic]) -> Strin
 /// What Rust makes of a source: the bytes of `compile`, or the text of its
 /// diagnostics.
 pub fn rust_text(src: &str) -> String {
+    rust_text_unit(src, None)
+}
+
+/// `rust_text` for one named unit of the file.
+pub fn rust_text_unit(src: &str, unit: Option<&str>) -> String {
     let src = src.to_string();
-    corpus::big_stack(move || match varde_cli::compile(&src) {
-        Ok(wasm) => wasm_lines(&wasm),
-        Err(errors) => format!("ERROR {}\n", diagnostic_lines(&src, &errors)),
-    })
+    let unit = unit.map(str::to_string);
+    corpus::big_stack(
+        move || match varde_cli::compile_unit(&src, unit.as_deref()) {
+            Ok(wasm) => wasm_lines(&wasm),
+            Err(errors) => format!("ERROR {}\n", diagnostic_lines(&src, &errors)),
+        },
+    )
+}
+
+/// A case name may end in `#Unit`: the unit of the file to build.
+pub fn split_unit(name: &str) -> (&str, Option<&str>) {
+    match name.split_once('#') {
+        Some((n, u)) => (n, Some(u)),
+        None => (name, None),
+    }
 }
 
 pub const PRINT_WASM: &str = "fn print_wasm(bytes: [UInt8]) {\n    var at = 0\n    while at < bytes.antall {\n        var chunk: [UInt8] = []\n        var i = at\n        while i < at + 32 && i < bytes.antall {\n            chunk.leggTil(bytes[i])\n            i += 1\n        }\n        let off = [UInt8(at / 65536), UInt8((at / 256) % 256), UInt8(at % 256)]\n        print(\"W \\(hex_text(off)) \\(hex_text(chunk))\")\n        at += 32\n    }\n}\n\n";
@@ -58,12 +74,14 @@ pub fn driver(cases: &[(String, String)]) -> (String, String) {
     let mut calls = String::new();
     let mut expected = String::new();
     for (i, (name, src)) in cases.iter().enumerate() {
+        let (_, unit) = split_unit(name);
+        let unit_arg = unit.map_or("nil".to_string(), |u| format!("\"{u}\""));
         main.push_str(&format!(
-            "fn case{i}() {{\n    print(\"FILE {name}\")\n    match compile_source({}) {{\n        .ok(bytes) => print_wasm(bytes)\n        .feil(text) => print(\"ERROR \\(text)\")\n    }}\n}}\n\n",
+            "fn case{i}() {{\n    print(\"FILE {name}\")\n    match compile_unit_source({}, {unit_arg}) {{\n        .ok(bytes) => print_wasm(bytes)\n        .feil(text) => print(\"ERROR \\(text)\")\n    }}\n}}\n\n",
             source_literal(src)
         ));
         calls.push_str(&format!("    case{i}()\n"));
-        expected.push_str(&format!("FILE {name}\n{}", rust_text(src)));
+        expected.push_str(&format!("FILE {name}\n{}", rust_text_unit(src, unit)));
     }
     main.push_str("fn main() {\n");
     main.push_str(&calls);
@@ -121,6 +139,18 @@ pub fn run_parts(
     cases: Vec<(String, String)>,
     allow_pending: bool,
 ) -> (Vec<(String, String)>, Vec<String>) {
+    run_parts_with(tag, cases, allow_pending, false)
+}
+
+/// `run_parts`. With `any_pending`, a "not ported yet" answer is pending
+/// also when Rust gives an error (a unit with a mistake in it: the error
+/// comes from the part that is not ported).
+pub fn run_parts_with(
+    tag: &str,
+    cases: Vec<(String, String)>,
+    allow_pending: bool,
+    any_pending: bool,
+) -> (Vec<(String, String)>, Vec<String>) {
     let chunk = cases.len().div_ceil(PARTS).max(1);
     let handles: Vec<_> = cases
         .chunks(chunk)
@@ -143,7 +173,11 @@ pub fn run_parts(
                 let mut failure = None;
                 let mut pending = Vec::new();
                 for ((name, got), (_, want)) in a.iter().zip(&e) {
-                    if got != want && allow_pending && is_pending(got, want) {
+                    if got != want
+                        && allow_pending
+                        && (is_pending(got, want)
+                            || (any_pending && got.contains("not ported yet")))
+                    {
                         pending.push(name.clone());
                     } else if got != want && failure.is_none() {
                         let g: Vec<&str> = got.lines().collect();
@@ -174,4 +208,34 @@ pub fn run_parts(
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
     (all, pending_all)
+}
+
+/// The words of the V10.6 parts. A source that Varde cannot compile yet
+/// must contain one, as a whole word (not inside another word).
+pub const V10_6_WORDS: [&str; 11] = [
+    "app",
+    "tjeneste",
+    "kompilator",
+    "async",
+    "await",
+    "spawn",
+    "@tilstand",
+    "service",
+    "message",
+    "compiler",
+    "@state",
+];
+
+/// Whether `word` occurs in `src` and is not part of a longer word.
+pub fn uses_word(src: &str, word: &str) -> bool {
+    src.match_indices(word).any(|(at, _)| {
+        let before = src[..at].chars().next_back();
+        let after = src[at + word.len()..].chars().next();
+        let inside = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        !inside(before) && !inside(after)
+    })
+}
+
+pub fn uses_a_v10_6_part(src: &str) -> bool {
+    V10_6_WORDS.iter().any(|w| uses_word(src, w))
 }

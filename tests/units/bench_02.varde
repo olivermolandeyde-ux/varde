@@ -1,0 +1,13 @@
+tjeneste Ekko {
+    melding ekko(n: Int) -> Int { n + 1 }
+}
+
+app K {
+    uses ekko: Ekko
+    @tilstand var n = 0
+    vis { Kolonne { Tekst("\(n)")
+        Knapp("Kjør") { await kjør() } } }
+    async fn kjør() {
+        do { n = try await ekko.ekko(n) } catch { n = -1 }
+    }
+}

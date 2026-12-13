@@ -1,0 +1,4 @@
+async fn f() throws -> String {
+    let fil = try await Dir.åpne("a.txt")
+    try await fil.lesAlt()
+}

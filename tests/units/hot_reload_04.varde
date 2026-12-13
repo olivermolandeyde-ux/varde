@@ -1,0 +1,13 @@
+fn gange(x: Int) -> Int {{ x * 2 }}
+fn pluss(x: Int) -> Int {{ x + 100 }}
+
+app Test {{
+    @tilstand var f: (Int) -> Int = {first}
+    @tilstand var g: (Int) -> Int = {second}
+    @tilstand var antall = 3
+    vis {{
+        Kolonne {{
+            Tekst("\(f(antall))")
+        }}
+    }}
+}}

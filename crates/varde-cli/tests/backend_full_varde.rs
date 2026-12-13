@@ -24,7 +24,9 @@ mod lower_gen;
 #[path = "support/varde_driver.rs"]
 mod varde_driver;
 
-use backend_driver::{FUEL, driver, module_bytes, run_parts, rust_text, split_cases};
+use backend_driver::{
+    FUEL, driver, module_bytes, run_parts, rust_text, split_cases, uses_a_v10_6_part, uses_word,
+};
 use corpus::Source;
 use lex_dump::source_literal;
 use std::path::PathBuf;
@@ -45,22 +47,6 @@ struct Stats {
     /// are listed here and fail the test if they do not use such a part.
     pending: Vec<String>,
 }
-
-/// The words of the V10.6 parts. A source that Varde cannot compile yet
-/// must contain one, as a whole word (not inside another word).
-const V10_6_WORDS: [&str; 11] = [
-    "app",
-    "tjeneste",
-    "kompilator",
-    "async",
-    "await",
-    "spawn",
-    "@tilstand",
-    "service",
-    "message",
-    "compiler",
-    "@state",
-];
 
 /// The 24 sources that wait for V10.6 (measured by V10.5.8, D133). The list
 /// is a contract: a source that is not here must compile equal to Rust or
@@ -91,20 +77,6 @@ const PENDING_V10_6: [&str; 24] = [
     "spec/block05",
     "spec/block07",
 ];
-
-/// Whether `word` occurs in `src` and is not part of a longer word.
-fn uses_word(src: &str, word: &str) -> bool {
-    src.match_indices(word).any(|(at, _)| {
-        let before = src[..at].chars().next_back();
-        let after = src[at + word.len()..].chars().next();
-        let inside = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
-        !inside(before) && !inside(after)
-    })
-}
-
-fn uses_a_v10_6_part(src: &str) -> bool {
-    V10_6_WORDS.iter().any(|w| uses_word(src, w))
-}
 
 /// Compares the sources, in four parts at a time, and counts what they gave.
 /// Equality with Rust is checked inside `run_in_parts`.

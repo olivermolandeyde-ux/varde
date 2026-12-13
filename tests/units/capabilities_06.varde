@@ -1,0 +1,11 @@
+app A {
+    uses filer: Files
+    uses nett: Net
+    @tilstand var t = ""
+    vis { Tekst(t) }
+    async fn hent() {
+        let d = filer.mappe("x")
+        t = (try? await (try await nett.hent("https://a")).tekst()) ?? ""
+        let _ = d
+    }
+}

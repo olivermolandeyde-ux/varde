@@ -1,0 +1,5 @@
+kompilator Ekko {
+    fn kompilere(kilde: String) -> [UInt8] {
+        kilde.bytes
+    }
+}

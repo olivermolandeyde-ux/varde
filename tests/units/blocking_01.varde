@@ -1,0 +1,4 @@
+tjeneste S {
+    melding m() -> Int { tung() }
+    fn hjelp() -> Int { tung() }
+}

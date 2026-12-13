@@ -1,0 +1,4 @@
+async fn f() throws -> String {
+    let fil = File()
+    try await fil.lesAlt()
+}

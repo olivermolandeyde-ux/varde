@@ -1,0 +1,24 @@
+enum E: Error { nei }
+tjeneste S {
+    var n = 0
+    melding pluss(a: String) -> Int { n += 1
+ return n }
+    melding feil() throws { throw E.nei }
+    melding krasj() { let a = [1]
+ print("\(a[3])") }
+    restart .alltid(maks: 1000, perSekunder: 1)
+}
+app K {
+    uses s: S
+    @tilstand var t = ""
+    vis { Kolonne { Tekst(t)
+        Knapp("Kall") { await kall() } } }
+    async fn kall() {
+        do {
+            let a = try await s.pluss("hei")
+            try await s.feil()
+            t = "\(a)"
+        } catch E.nei { t = "nei" } catch { t = "krasjet" }
+        do { try await s.krasj() } catch { t = "krasjet" }
+    }
+}

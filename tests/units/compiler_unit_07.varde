@@ -1,0 +1,10 @@
+enum Kompileringsresultat<T> {
+    ok([UInt8])
+    feil(String)
+}
+
+kompilator Ekko {
+    fn kompilere(kilde: String) -> Kompileringsresultat<Int> {
+        return Kompileringsresultat.feil("x")
+    }
+}

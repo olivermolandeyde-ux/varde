@@ -1,0 +1,8 @@
+{TUNG}tjeneste T {{
+    fn h() {{ tung() }}
+    melding m() {{}}
+}}
+app A {{
+    uses t: T
+    vis {{ Knapp("x") {{ t.h() }} }}
+}}

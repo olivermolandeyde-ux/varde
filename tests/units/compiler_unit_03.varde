@@ -1,0 +1,6 @@
+{ENUM}
+kompilator Ekko {{
+    fn kompilere(kilde: String) throws -> {ret} {{
+        return {value}
+    }}
+}}

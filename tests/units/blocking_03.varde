@@ -1,0 +1,6 @@
+{TUNG}tjeneste T {{
+    melding m() {{}}
+}}
+extend T {{
+    fn h() {{ tung() }}
+}}

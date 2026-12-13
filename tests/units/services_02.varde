@@ -1,0 +1,32 @@
+tjeneste Rekke {
+    uses klokke: Clock
+    var logg = ""
+    melding sakte() {
+        await klokke.vent(millisekunder: 100)
+        logg += "s"
+    }
+    melding raskt() { logg += "r" }
+    melding hent() -> String { logg }
+}
+
+app Klient {
+    uses rekke: Rekke
+    @tilstand var tekst = ""
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Sakte") { await sakte() }
+            Knapp("Raskt") { await raskt() }
+            Knapp("Hent") { await hent() }
+        }
+    }
+    async fn sakte() {
+        do { try await rekke.sakte() } catch { tekst = "feil" }
+    }
+    async fn raskt() {
+        do { try await rekke.raskt() } catch { tekst = "feil" }
+    }
+    async fn hent() {
+        do { tekst = try await rekke.hent() } catch { tekst = "feil" }
+    }
+}

@@ -1,0 +1,13 @@
+app Test {{
+    @tilstand var z = 0
+    vis {{
+        Kolonne {{
+            Tekst("\(f(z))")
+            Knapp("Øk") {{ z += 1 }}
+        }}
+    }}
+}}
+
+fn f(x: Int) -> Int {{
+    if x > 0 {{ x }} else {{ {body} }}
+}}

@@ -1,0 +1,52 @@
+app Filer {
+    uses filer: Files
+    uses nett: Net
+    @tilstand var tekst = "-"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Skriv") { await skriv() }
+            Knapp("Les") { await les() }
+            Knapp("Mangler") { await mangler() }
+            Knapp("Hent") { await hent("https://tindr.example/nytt") }
+            Knapp("Hent mangler") { await hent("https://tindr.example/borte") }
+        }
+    }
+    async fn skriv() {
+        let mappe = filer.mappe(navn: "notater")
+        do {
+            let fil = try await mappe.opprett("a.txt")
+            try await fil.skriv("hei fra varde")
+            tekst = "skrevet"
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+    async fn les() {
+        let mappe = filer.mappe(navn: "notater")
+        do {
+            let fil = try await mappe.åpne("a.txt")
+            tekst = try await fil.lesAlt()
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+    async fn mangler() {
+        let mappe = filer.mappe(navn: "notater")
+        do {
+            let fil = try await mappe.åpne("finnes-ikke.txt")
+            tekst = try await fil.lesAlt()
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+    async fn hent(adresse: String) {
+        do {
+            let svar = try await nett.hent(adresse)
+            let t = try await svar.tekst()
+            tekst = "\(svar.status): \(t)"
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+}

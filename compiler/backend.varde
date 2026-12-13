@@ -44,6 +44,12 @@ fn joined_lines(lines: [String]) -> String {
 // Compiles a source to a module: Rust's `compile`, in the same steps. The
 // diagnostics are those of the first step that fails.
 fn compile_source(source: String) -> Kompileringsresultat {
+    compile_unit_source(source, nil)
+}
+
+// Rust's `compile_unit`: the same, for one named unit of the file (an `app`,
+// a `tjeneste`, a `kompilator` or `main`); without a name, the only one.
+fn compile_unit_source(source: String, unit: String?) -> Kompileringsresultat {
     let file = SourceFile(path: "", text: source, line_starts: line_starts_of(source))
     let parsed = parse_source(source)
     if !parsed.errors.erTom {
@@ -64,7 +70,7 @@ fn compile_source(source: String) -> Kompileringsresultat {
     if !split.user.erTom {
         return Kompileringsresultat.feil(joined_lines(type_error_lines(file, split.user)))
     }
-    let out = lower_unit(checked.env, checked.table, true, nil)
+    let out = lower_unit(checked.env, checked.table, true, unit)
     if let e = out.error {
         let (code, _) = lookup_full(e.message)
         return Kompileringsresultat.feil(diagnostic_line(file, e.span.start, code, e.message))

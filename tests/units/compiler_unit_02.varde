@@ -1,0 +1,12 @@
+{decl}
+kompilator Ekko {{
+    fn kompilere(kilde: String) -> Kompileringsresultat {{
+        if kilde == "feil" {{
+            return Kompileringsresultat.feil("compiler error: invalid syntax")
+        }}
+        if kilde == "dyn" {{
+            return Kompileringsresultat.feil("dynamic error: " + kilde)
+        }}
+        return Kompileringsresultat.ok(kilde.bytes)
+    }}
+}}

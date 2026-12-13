@@ -1,0 +1,16 @@
+fn gange(x: Int) -> Int {{ x * {factor} }}
+
+fn lag() -> (Int) -> Int {{
+    let h: (Int) -> Int = gange
+    return {{ (x: Int) -> Int in h(x) + 0 }}
+}}
+
+app Test {{
+    @tilstand var f = lag()
+    @tilstand var antall = 3
+    vis {{
+        Kolonne {{
+            Tekst("\(f(antall))")
+        }}
+    }}
+}}

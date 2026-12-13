@@ -1,0 +1,18 @@
+tjeneste Sover {
+    uses klokke: Clock
+    melding tid() -> Int {
+        let før = klokke.nå().timer
+        klokke.sov(millisekunder: 7_200_000)
+        klokke.nå().timer - før
+    }
+}
+
+app K {
+    uses sover: Sover
+    @tilstand var tekst = ""
+    vis { Kolonne { Tekst(tekst)
+        Knapp("Sov") { await sov() } } }
+    async fn sov() {
+        do { tekst = "timer \(try await sover.tid())" } catch { tekst = "feil" }
+    }
+}

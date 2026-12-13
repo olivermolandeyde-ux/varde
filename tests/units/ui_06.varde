@@ -1,0 +1,23 @@
+app Race {
+    uses klokke: Clock
+    @tilstand var tekst = "start"
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Løp") { await løp() }
+        }
+    }
+    async fn vent(ms: Int, svar: Int) -> Int {
+        await klokke.vent(millisekunder: ms)
+        return svar
+    }
+    async fn løp() {
+        let a = spawn { await vent(50, 1) }
+        let b = spawn { await vent(20, 2) }
+        let vinner = await første(a, b)
+        tekst = match vinner {
+            .venstre(x) => "a \(x)"
+            .høyre(x) => "b \(x)"
+        }
+    }
+}

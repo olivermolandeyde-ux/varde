@@ -1,0 +1,94 @@
+enum LagerFeil: Error {
+    forLite(ønsket: Int, finnes: Int)
+    ukjentVare(String)
+}
+
+tjeneste Lager {
+    var varer: [String: Int] = [:]
+    var uttak = 0
+
+    melding leggTil(navn: String, antall: Int) {
+        varer[navn] = (varer[navn] ?? 0) + antall
+    }
+
+    melding ta(navn: String, antall: Int) throws -> Int {
+        guard let finnes = varer[navn] else { throw LagerFeil.ukjentVare(navn) }
+        guard finnes >= antall else {
+            throw LagerFeil.forLite(ønsket: antall, finnes: finnes)
+        }
+        varer[navn] = finnes - antall
+        uttak += 1
+        return finnes - antall
+    }
+
+    melding status() -> (Int, Int) {
+        (varer.antall, uttak)
+    }
+
+    melding krasj() {
+        let a = [1]
+        print("\(a[5])")
+    }
+
+    restart .alltid(maks: 5, perSekunder: 60)
+}
+
+app Butikk {
+    uses lager: Lager
+    @tilstand var tekst = ""
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Fyll") { await fyll() }
+            Knapp("Ta for mye") { await taForMye() }
+            Knapp("Ukjent") { await ukjent() }
+            Knapp("Krasj") { await krasj() }
+            Knapp("Status") { await status() }
+        }
+    }
+    async fn fyll() {
+        do {
+            try await lager.leggTil("skruer", 100)
+            let igjen = try await lager.ta("skruer", 30)
+            tekst = "igjen \(igjen)"
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+    async fn taForMye() {
+        do {
+            let _ = try await lager.ta("skruer", 1000)
+        } catch LagerFeil.forLite(ønsket, finnes) {
+            tekst = "ville ha \(ønsket), finnes \(finnes)"
+        } catch {
+            tekst = "annen feil"
+        }
+    }
+    async fn ukjent() {
+        do {
+            let _ = try await lager.ta("mutre", 1)
+        } catch LagerFeil.ukjentVare(navn) {
+            tekst = "ukjent \(navn)"
+        } catch {
+            tekst = "annen feil"
+        }
+    }
+    async fn krasj() {
+        do {
+            try await lager.krasj()
+            tekst = "overlevde"
+        } catch TjenesteFeil.krasjet {
+            tekst = "krasjet"
+        } catch {
+            tekst = "annen feil \(feil)"
+        }
+    }
+    async fn status() {
+        do {
+            let (typer, uttak) = try await lager.status()
+            tekst = "\(typer) typer, \(uttak) uttak"
+        } catch {
+            tekst = "feil \(feil)"
+        }
+    }
+}

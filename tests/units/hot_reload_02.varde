@@ -1,0 +1,12 @@
+app Test {{
+    @tilstand var f = {{ (x: Int) -> Int in x * 2 }}
+    fn lagre(c: (Int) -> Int) -> String {{
+        f = c
+        "satt"
+    }}
+    vis {{
+        Kolonne {{
+            Tekst(lagre({{ (x: Int) -> Int in x * {factor} }}))
+        }}
+    }}
+}}

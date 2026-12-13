@@ -1,0 +1,11 @@
+fn gange(x: Int) -> Int {{ x * {factor} }}
+
+app Test {{
+    @tilstand var f: (Int) -> Int = gange
+    @tilstand var antall = 3
+    vis {{
+        Kolonne {{
+            Tekst("\(f(antall))")
+        }}
+    }}
+}}

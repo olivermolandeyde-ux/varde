@@ -1,0 +1,6 @@
+{decl}
+kompilator Ekko {{
+    fn kompilere(kilde: String) -> {name} {{
+        return {body}
+    }}
+}}
