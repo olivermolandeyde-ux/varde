@@ -10,6 +10,8 @@
 
 use std::path::{Path, PathBuf};
 
+use varde_wasm::{Host, Instance, Memory, Trap, Value};
+
 /// The compiler source is added in V10.2; keeping the path here makes the
 /// expected layout explicit without creating a fake compiler file.
 pub const COMPILER_SOURCE: &str = "compiler/main.varde";
@@ -141,4 +143,92 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> Result<(), String> {
     let tmp = path.with_extension("tmp");
     std::fs::write(&tmp, bytes).map_err(|e| format!("{}: {e}", tmp.display()))?;
     std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+/// What one run of a compiler unit gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompilerRun {
+    /// 0: `result` is the module; 1: `error` holds the diagnostics; 2: the
+    /// unit refused the input (`error` says why).
+    pub status: i32,
+    pub result: Vec<u8>,
+    pub error: Vec<u8>,
+    /// `varde_live` after the call: heap blocks still alive.
+    pub live: i32,
+    /// Memory pages (64 KiB) the unit had at the end.
+    pub pages: u32,
+}
+
+/// A host with no imports: a compiler unit asks for nothing.
+struct NoHost;
+
+impl Host for NoHost {
+    fn call(
+        &mut self,
+        module: &str,
+        name: &str,
+        _args: &[Value],
+        _memory: &mut Memory,
+    ) -> Result<Vec<Value>, Trap> {
+        Err(Trap::Host(format!("unexpected import {module}.{name}")))
+    }
+}
+
+/// Runs a `kompilator` unit (stage1, stage2 or stage3) on `varde-wasm`
+/// through the V9 memory ABI: the source goes into the input buffer,
+/// `varde_compile(len)` runs, and the module or the diagnostics are read
+/// back. `fuel` is the instruction budget. Nothing in this function calls
+/// the Rust compiler.
+pub fn run_compiler(unit: &[u8], source: &[u8], fuel: u64) -> Result<CompilerRun, String> {
+    let mut instance = Instance::from_owned(unit.to_vec(), fuel)
+        .map_err(|e| format!("the unit does not load: {e:?}"))?;
+    let mut host = NoHost;
+    let mut call =
+        |instance: &mut Instance<'_>, name: &str, args: &[Value]| -> Result<i32, String> {
+            instance
+                .invoke(&mut host, name, args)
+                .map_err(|t| format!("{name}: {t}"))?
+                .first()
+                .and_then(|v| v.as_i32())
+                .ok_or_else(|| format!("{name} gave no i32"))
+        };
+    let capacity = call(&mut instance, "varde_input_capacity", &[])?;
+    if i64::from(capacity) < source.len() as i64 {
+        return Err(format!(
+            "the source ({} bytes) is larger than the unit's input buffer ({capacity})",
+            source.len()
+        ));
+    }
+    let input = call(&mut instance, "varde_input_ptr", &[])?;
+    instance
+        .memory_mut()
+        .write(input as usize, source)
+        .map_err(|t| format!("writing the source: {t}"))?;
+    let status = call(
+        &mut instance,
+        "varde_compile",
+        &[Value::i32(source.len() as i32)],
+    )?;
+    let mut read = |instance: &mut Instance<'_>, what: &str| -> Result<Vec<u8>, String> {
+        let ptr = call(instance, &format!("varde_{what}_ptr"), &[])?;
+        let len = call(instance, &format!("varde_{what}_len"), &[])?;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        instance
+            .memory()
+            .read(ptr as usize, len as usize)
+            .map(<[u8]>::to_vec)
+            .map_err(|t| format!("reading the {what}: {t}"))
+    };
+    let result = read(&mut instance, "result")?;
+    let error = read(&mut instance, "error")?;
+    let live = call(&mut instance, "varde_live", &[])?;
+    Ok(CompilerRun {
+        status,
+        result,
+        error,
+        live,
+        pages: instance.memory().pages(),
+    })
 }
