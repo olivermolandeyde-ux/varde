@@ -1,0 +1,84 @@
+enum Feil: Error {
+    nei
+    maks(Int)
+}
+
+app Hoist {
+    uses klokke: Clock
+    @tilstand var tekst = ""
+    @tilstand var n = 0
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("A") { await a() }
+            Knapp("B") { await b() }
+            Knapp("C") { await c() }
+        }
+    }
+    async fn tall(x: Int) -> Int {
+        await klokke.vent(millisekunder: 1)
+        return x + 1
+    }
+    async fn sjekk(x: Int) throws -> Int {
+        if x > 5 { throw Feil.maks(x) }
+        return x
+    }
+    async fn lista() -> [Int] {
+        await klokke.vent(millisekunder: 1)
+        return [1, 2, 3]
+    }
+    async fn valgfri(x: Int) -> Int? {
+        await klokke.vent(millisekunder: 1)
+        if x > 100 { return nil }
+        return x
+    }
+    async fn a() {
+        if await tall(1) > 1 {
+            tekst = "stor"
+        } else if await tall(0) == 1 {
+            tekst = "mellom"
+        }
+        while n < 4 {
+            n += await tall(0)
+        }
+        let s = await tall(1) + 2 * 3
+        let u = await tall(s)
+        tekst = "\(tekst) \(s) \(u)"
+    }
+    async fn b() {
+        do {
+            let t = await tall(1)
+            let r = try await sjekk(t)
+            let q = try await sjekk(r + 10)
+            tekst = "ok \(q)"
+        } catch Feil.maks(m) {
+            tekst = "maks \(m)"
+        } catch {
+            tekst = "annet"
+        }
+    }
+    async fn c() {
+        let xs = await lista()
+        var sum = 0
+        for x in xs {
+            sum += await tall(x)
+        }
+        for y in await lista() {
+            sum += y
+        }
+        guard let z = await valgfri(sum) else {
+            tekst = "ingen"
+            return
+        }
+        sum += z
+        let m = await tall(sum)
+        match m {
+            7 => {
+                tekst = "sju"
+            }
+            _ => {
+                tekst = "andre"
+            }
+        }
+    }
+}

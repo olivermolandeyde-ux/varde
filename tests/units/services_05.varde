@@ -1,0 +1,86 @@
+struct Punkt {
+    var x: Int
+    var y: Float
+    var navn: String
+}
+
+enum Form {
+    sirkel(Float)
+    rektangel(Int, Int)
+    tom
+}
+
+enum Svar: Error {
+    nei
+    maks(Int)
+    tekst(String, Bool)
+}
+
+tjeneste Verktoy {
+    var tellere: [Int] = []
+
+    melding tall(a: Int, b: UInt8, c: Int16, d: UInt32, e: Float, f: Bool) -> Int {
+        Int(b) + a
+    }
+
+    melding lister(a: [Int], b: [String], c: [[Int]]) -> [Int] {
+        a
+    }
+
+    melding ordbok(d: [String: Int], e: [Int: String]) -> [String: Int] {
+        d
+    }
+
+    melding valgfri(a: Int?, b: String?, c: [Int]?) -> String? {
+        b
+    }
+
+    melding former(p: Punkt, f: Form, ps: [Punkt]) -> Form {
+        f
+    }
+
+    melding par(a: (Int, String), b: (Float, Bool, [Int])) -> (Int, String) {
+        a
+    }
+
+    melding feil(n: Int) throws -> [Form] {
+        if n == 0 { throw Svar.nei }
+        if n == 1 { throw Svar.maks(n) }
+        if n == 2 { throw Svar.tekst("x", true) }
+        return [.tom]
+    }
+
+    melding tom() {
+        tellere.leggTil(1)
+    }
+}
+
+app Prove {
+    uses v: Verktoy
+    @tilstand var tekst = ""
+    vis {
+        Kolonne {
+            Tekst(tekst)
+            Knapp("Kjør") { await kjor() }
+        }
+    }
+    async fn kjor() {
+        do {
+            let t = try await v.tall(1, 2, 3, 4, 5.5, true)
+            let l = try await v.lister([1, 2], ["a"], [[1], [2, 3]])
+            let o = try await v.ordbok(["a": 1], [1: "b"])
+            let g = try await v.valgfri(nil, "x", [1])
+            let f = try await v.former(Punkt(x: 1, y: 2.5, navn: "p"), .rektangel(1, 2), [])
+            let p = try await v.par((1, "a"), (2.5, true, [1]))
+            let fe = try await v.feil(3)
+            try await v.tom()
+            tekst = "\(t) \(l.antall) \(o.antall) \(g ?? "") \(p.0) \(fe.antall)"
+        } catch Svar.maks(n) {
+            tekst = "maks \(n)"
+        } catch Svar.tekst(s, b) {
+            tekst = "tekst \(s) \(b)"
+        } catch {
+            tekst = "feil"
+        }
+    }
+}
