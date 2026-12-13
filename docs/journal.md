@@ -2426,3 +2426,23 @@ Arbeidet følger `docs/milestones/v10.6.md`. Rekkefølgen ble en annen enn planl
 - `backend-slow` kjørte ikke «hello»-porten for den lavrerte enheten; den ble lagt til i `justfile`.
 
 Ingen test er fjernet eller svekket. Terskelen for enhetsfuzzen ble ikke senket etter en feil; den ble delt i fire deler med en samlet grense.
+
+## 2026-12-13 – V10.7 Selvkompilering
+**Gjort.**
+- V10.7.0 (måling): stage1 bygget av Rust på 1,8 s (964 170 byte); stage1 på «hello» 1 s (81 sider, 5 MiB, `live` 2); stage1 på pakken (33 549 linjer, 1 121 321 byte) 423 s, 2 859 sider (178 MiB), og resultatet er lik stage1. Enheten velges uten navn, så ABI-en er uendret (D140).
+- V10.7.1: `Harness::run(Stage1..3)`, `bootstrap()`, `for_repo`, `varde bootstrap`, `just bootstrap` og `the_bootstrap_chain`. Første lokale kjøring: 885 s (stage2 440 s, stage3 443 s), alle tre 964 170 byte.
+- V10.7.2: `CompilerUnit` og korpuset på stage3. Første kjøring: «stage3: 68 modules and 602 rejections equal to Rust»; etter at `tests/units` kom med: 80 moduler og 630 avvisninger.
+- V10.7.3 (ren kopi): `git clone` av grenen til `/tmp/clean`, `just bootstrap`: bestått på 1 083,7 s, alle stadier 964 170 byte, 80 moduler og 630 avvisninger. Kopien ble slettet.
+- V10.7.4: `VARDE_TIME_SCALE=4 just ci`, 15:14–18:57 UTC: 122 «test result: ok», 725 bestått, 0 feilet. `bootstrap` i CI-en: stage1 2 s, stage2 456 s, stage3 439 s, 2 859 sider, 80 moduler og 630 avvisninger, 1 095,6 s.
+
+**Plantede feil (utdata fra kjøringene).**
+- `SMALL = 520` i `compiler/rt.varde`: stage2 og stage3 ble like (964 170 byte hver), men testen feilet med «the module Varde makes is not the one Rust makes» (stage1 ≠ stage2). Derfor kreves begge likhetene (D140).
+- `i32(k+1)` i første av tre tilstandsnummer for `await` i `compiler/lower_async.varde`: kjeden bestod (alle stadier 964 174 byte), korpusfasen feilet med 10 avvik (`examples/13_capabilities`, `async_hoist_01`, `byte_files_01`, `hot_reload_05`, `leaks_01`, `ui_02`–`ui_06`).
+- Revisoren (fersk agent) plantet to egne: kolonneregning i `source_map.varde` (byte i stedet for tegn): kjeden bestod, korpusfasen feilet (4 diagnostikker feil, f.eks. `e_unicode_space_then_error.varde` 6:13 mot 6:17); og motsatt rekkefølge i `lower_closure.varde` `sorted_names`: stage1 (964 170) ≠ stage2/3 (963 828), `stage2 == stage3` holdt.
+
+**Funn.**
+- Overvåkingen min slo alarm på ordet «panicked» fra `checker_stack_need_is_measured`, som med vilje fanger felle-kall; testen bestod. Sjekk `test result: FAILED`.
+- Revisoren (karakter 4, dokumentasjon 3) fant at `varde bootstrap` ga exit 0 selv om stage1 ≠ stage2, at tellelinjen i korpustesten sa «equal to Rust» før feilene var sjekket, at terskelene var løse (300 mot 599/630 målt), at «`varde_live` er 0» ikke var testet slik planen sa, at fartsfeil i `bootstrap()` ikke hadde raske tester, og at journal og flere dokumenter var utdaterte. Alt rettet: `Report::judge` feiler på stage1 ≠ stage2 og sier første avvikende byte, nye raske tester (avvist kilde, for stor kilde, kjeden stopper, tre stadier), `live` sjekkes etter hver kompilering (D141), importene til enheten sjekkes, terskler på målte tall, opprydding av arbeidsmappen, utdaterte dokumenter rettet.
+
+Ingen test er fjernet eller svekket.
+STATUS: CONTINUE

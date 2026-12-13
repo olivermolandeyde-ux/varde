@@ -100,14 +100,7 @@ fn bootstrap(work: &Path) -> Result<(), String> {
         "memory of the compiler when it made stage2 and stage3: {:?} pages of 64 KiB",
         report.pages
     );
-    println!(
-        "stage2 and stage3 are identical; stage1 {} stage2",
-        if report.stage1_equals_stage2 {
-            "equals"
-        } else {
-            "differs from"
-        }
-    );
+    println!("stage1, stage2 and stage3 are identical");
     Ok(())
 }
 

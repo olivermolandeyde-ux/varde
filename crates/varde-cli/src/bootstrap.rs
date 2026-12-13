@@ -7,16 +7,13 @@
 //! makes of the same source when it runs on `varde-wasm` through the V9
 //! memory ABI ([`run_compiler`]), and stage3 is what stage2 makes of it.
 //! Nothing after stage1 calls the Rust compiler. The criterion is byte
-//! identity of stage2 and stage3 ([`verify_identical`]); a stage that was
-//! not run is an error, never a file that looks like one.
+//! identity: stage1 = stage2 = stage3 ([`Report::judge`], D140, which is
+//! stricter than stage2 = stage3 alone). A stage that was not run is an
+//! error, never a file that looks like one.
 
 use std::path::{Path, PathBuf};
 
 use varde_wasm::{Host, Instance, Memory, Trap, Value};
-
-/// The compiler source is added in V10.2; keeping the path here makes the
-/// expected layout explicit without creating a fake compiler file.
-pub const COMPILER_SOURCE: &str = "compiler/main.varde";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
@@ -88,10 +85,6 @@ impl Harness {
             work: work.into(),
             fuel: u64::MAX,
         }
-    }
-
-    pub fn with_default_paths(work: impl Into<PathBuf>) -> Self {
-        Self::new(COMPILER_SOURCE, work)
     }
 
     /// The compiler of this repository: `compiler/*.varde` and
@@ -220,8 +213,8 @@ impl Harness {
         }
     }
 
-    /// The whole chain: stage1, stage2, stage3, and the check that stage2
-    /// and stage3 are the same bytes.
+    /// The whole chain: stage1, stage2, stage3, and the check that all
+    /// three are the same bytes ([`Report::judge`]).
     pub fn bootstrap(&self) -> Result<Report, String> {
         let mut stages = Vec::new();
         let mut seconds = Vec::new();
@@ -235,19 +228,42 @@ impl Harness {
             }
             stages.push(artifact);
         }
+        Report::judge(stages, seconds, pages)
+    }
+}
+
+impl Report {
+    /// Turns three finished stages into a report, or says how they differ.
+    /// Both comparisons are required (D140): stage2 = stage3 alone would
+    /// miss a Varde compiler that is wrong in the same way each time it
+    /// builds itself, and stage1 = stage2 shows that the module Varde makes
+    /// is the one Rust makes.
+    pub fn judge(
+        stages: Vec<Artifact>,
+        seconds: Vec<f64>,
+        pages: Vec<u32>,
+    ) -> Result<Report, String> {
+        if stages.len() != 3 {
+            return Err(format!(
+                "a bootstrap has three stages, not {}",
+                stages.len()
+            ));
+        }
         verify_identical(&stages[1].path, &stages[2].path)?;
-        let stage1_equals_stage2 = verify_identical(&stages[0].path, &stages[1].path).is_ok();
+        verify_identical(&stages[0].path, &stages[1].path)
+            .map_err(|e| format!("{e}; the module Varde makes is not the one Rust makes"))?;
         Ok(Report {
             stages,
             seconds,
             pages,
-            stage1_equals_stage2,
+            stage1_equals_stage2: true,
         })
     }
 }
 
-/// The final bootstrap criterion is byte identity between stage2 and stage3.
-/// This helper is deliberately separate from `run`: it cannot claim that the
+/// Byte identity of two stage files ([`Report::judge`] applies it to stage2
+/// and stage3, and to stage1 and stage2). It is deliberately separate from
+/// `run`: it cannot claim that the
 /// stages were produced, only compare two artifacts that a later milestone
 /// actually built.
 pub fn verify_identical(stage2: &Path, stage3: &Path) -> Result<(), String> {
@@ -256,8 +272,13 @@ pub fn verify_identical(stage2: &Path, stage3: &Path) -> Result<(), String> {
     if a == b {
         Ok(())
     } else {
+        let at = a
+            .iter()
+            .zip(&b)
+            .position(|(x, y)| x != y)
+            .unwrap_or(a.len().min(b.len()));
         Err(format!(
-            "bootstrap mismatch: {} and {} differ ({} vs {} bytes)",
+            "bootstrap mismatch: {} and {} differ ({} vs {} bytes, first difference at byte {at})",
             stage2.display(),
             stage3.display(),
             a.len(),
@@ -329,6 +350,16 @@ impl CompilerUnit {
             .first()
             .and_then(|v| v.as_i32())
             .ok_or_else(|| format!("{name} gave no i32"))
+    }
+
+    /// The host functions the unit imports, as `module.name`. A compiler
+    /// unit may ask the host for nothing but `tindr.log_write`.
+    pub fn imports(&self) -> Vec<String> {
+        self.instance
+            .import_keys()
+            .into_iter()
+            .map(|(module, name, _, _)| format!("{module}.{name}"))
+            .collect()
     }
 
     /// The size of the input buffer (`varde_input_capacity`).

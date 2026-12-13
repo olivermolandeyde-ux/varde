@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-use varde_cli::bootstrap::{Harness, Stage, verify_identical};
+use varde_cli::bootstrap::{Artifact, Harness, Report, Stage, verify_identical};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
 
@@ -18,9 +18,26 @@ fn workspace() -> PathBuf {
     root
 }
 
-const FIXTURE: &str = "kompilator Mini {
-    fn kompilere(kilde: String) -> [UInt8] {
-        kilde.bytes
+/// A compiler that hands the source back as its "module".
+const FIXTURE: &str = "enum Kompileringsresultat {
+    ok([UInt8])
+    feil(String)
+}
+kompilator Mini {
+    fn kompilere(kilde: String) -> Kompileringsresultat {
+        return Kompileringsresultat.ok(kilde.bytes)
+    }
+}
+";
+
+/// A compiler that rejects every source.
+const REJECTS: &str = "enum Kompileringsresultat {
+    ok([UInt8])
+    feil(String)
+}
+kompilator Nei {
+    fn kompilere(kilde: String) -> Kompileringsresultat {
+        return Kompileringsresultat.feil(\"no good\")
     }
 }
 ";
@@ -105,5 +122,110 @@ fn byte_identity_is_checked_only_when_both_artifacts_exist() {
     std::fs::write(&three, b"abd").unwrap();
     let error = verify_identical(&two, &three).expect_err("different bytes");
     assert!(error.contains("differ"), "{error}");
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Stage2 is made by running stage1; when stage1 rejects the source, the
+/// error says so and carries the diagnostics, and nothing is stored.
+#[test]
+fn a_stage_that_rejects_the_source_is_an_error() {
+    let root = workspace();
+    let source = root.join("main.varde");
+    std::fs::write(&source, REJECTS).unwrap();
+    let work = root.join("out");
+    let harness = Harness::new(&source, &work);
+    harness.run(Stage::Stage1).expect("stage0 builds it");
+    let error = harness.run(Stage::Stage2).expect_err("stage1 says no");
+    assert!(error.contains("rejected the compiler source"), "{error}");
+    assert!(error.contains("no good"), "{error}");
+    assert!(!work.join("stage2.wasm").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// A source larger than the unit's 4 MiB input buffer is the harness's
+/// error, not a stored stage.
+#[test]
+fn a_source_the_unit_cannot_take_is_an_error() {
+    let root = workspace();
+    let source = root.join("main.varde");
+    let mut text = FIXTURE.to_string();
+    while text.len() <= (4 << 20) {
+        text.push_str("// padding to pass the input capacity of the compiler unit\n");
+    }
+    std::fs::write(&source, text).unwrap();
+    let work = root.join("out");
+    let harness = Harness::new(&source, &work);
+    harness.run(Stage::Stage1).expect("stage0 builds it");
+    let error = harness.run(Stage::Stage2).expect_err("too large");
+    assert!(
+        error.contains("larger than the unit's input buffer"),
+        "{error}"
+    );
+    assert!(!work.join("stage2.wasm").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The whole chain stops at the first stage that is not a module, and
+/// leaves no stage3 behind.
+#[test]
+fn the_whole_chain_stops_at_a_broken_stage() {
+    let root = workspace();
+    let source = root.join("main.varde");
+    std::fs::write(&source, FIXTURE).unwrap();
+    let work = root.join("out");
+    let error = Harness::new(&source, &work)
+        .bootstrap()
+        .expect_err("stage2 is not a module");
+    assert!(error.contains("not a WebAssembly module"), "{error}");
+    assert!(work.join("stage1.wasm").exists());
+    assert!(!work.join("stage2.wasm").exists());
+    assert!(!work.join("stage3.wasm").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+fn stages_with(dir: &std::path::Path, bytes: [&[u8]; 3]) -> Vec<Artifact> {
+    [Stage::Stage1, Stage::Stage2, Stage::Stage3]
+        .into_iter()
+        .zip(bytes)
+        .map(|(stage, b)| {
+            let path = dir.join(stage.artifact());
+            std::fs::write(&path, b).unwrap();
+            Artifact {
+                stage,
+                path,
+                bytes: b.len(),
+            }
+        })
+        .collect()
+}
+
+/// D140: a bootstrap is only a bootstrap when all three stages are the same
+/// bytes. One deviating byte in any of them, or in two of them in the same
+/// way, is an error that says where the first difference is.
+#[test]
+fn the_report_needs_all_three_stages_to_be_identical() {
+    let root = workspace();
+    let wasm: &[u8] = b"\0asm\x01\0\0\0abcdef";
+    let mut other = wasm.to_vec();
+    other[10] ^= 1;
+
+    let good = stages_with(&root, [wasm, wasm, wasm]);
+    let report = Report::judge(good, vec![1.0, 2.0, 3.0], vec![5, 5]).expect("identical");
+    assert!(report.stage1_equals_stage2);
+
+    // stage3 deviates by one byte.
+    let bad = stages_with(&root, [wasm, wasm, &other]);
+    let error = Report::judge(bad, vec![], vec![]).expect_err("stage3 differs");
+    assert!(error.contains("differ"), "{error}");
+    assert!(error.contains("first difference at byte 10"), "{error}");
+
+    // stage2 and stage3 are the same, but not what stage1 is: the case
+    // that `stage2 == stage3` alone would let through.
+    let bad = stages_with(&root, [wasm, &other, &other]);
+    let error = Report::judge(bad, vec![], vec![]).expect_err("stage1 differs");
+    assert!(error.contains("not the one Rust makes"), "{error}");
+
+    let error = Report::judge(vec![], vec![], vec![]).expect_err("no stages");
+    assert!(error.contains("three stages"), "{error}");
     std::fs::remove_dir_all(root).unwrap();
 }

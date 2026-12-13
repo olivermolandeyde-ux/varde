@@ -35,8 +35,10 @@ fn root() -> PathBuf {
 #[test]
 #[ignore = "slow: run by `just bootstrap`"]
 fn the_bootstrap_chain() {
-    let work = std::env::temp_dir().join(format!("varde-chain-{}", std::process::id()));
-    let harness = Harness::for_repo(&root(), &work).expect("the package is assembled");
+    let work = Work(std::env::temp_dir().join(format!("varde-chain-{}", std::process::id())));
+    let harness = Harness::for_repo(&root(), &work.0).expect("the package is assembled");
+    // `bootstrap` itself fails when stage1, stage2 and stage3 are not the
+    // same bytes (D140); the checks below say it again in the test's terms.
     let report = harness.bootstrap().expect("the bootstrap runs");
     for (a, secs) in report.stages.iter().zip(&report.seconds) {
         println!("{}: {} bytes, {secs:.0} s", a.stage.name(), a.bytes);
@@ -54,7 +56,28 @@ fn the_bootstrap_chain() {
         "the module Varde makes is not the one Rust makes"
     );
     stage3_compiles_the_corpus(&stage3);
-    std::fs::remove_dir_all(work).ok();
+}
+
+/// The work directory of a run, removed when the run ends, also when it
+/// fails.
+struct Work(PathBuf);
+
+impl Drop for Work {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// The corpus phase alone, on stage1 (the same bytes as stage2 and stage3
+/// when the chain holds): about 3 minutes instead of 18, for working on
+/// the corpus or its checks. `just bootstrap` runs the whole chain.
+#[test]
+#[ignore = "slow: the corpus phase of `just bootstrap`, on stage1 only"]
+fn the_corpus_on_stage1() {
+    let work = Work(std::env::temp_dir().join(format!("varde-stage1-{}", std::process::id())));
+    let harness = Harness::for_repo(&root(), &work.0).expect("the package is assembled");
+    let stage1 = harness.build_stage1().expect("stage0 builds stage1");
+    stage3_compiles_the_corpus(&std::fs::read(&stage1.path).unwrap());
 }
 
 fn varde_files(dir: &str) -> Vec<(String, String)> {
@@ -93,14 +116,30 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
         .into_iter()
         .chain(varde_files("tests/parse/err"))
         .collect();
+    // The sizes measured in V10.7: a corpus that shrinks is an error, one
+    // that grows raises these on purpose.
     assert!(
-        positives.len() >= 49 + 22 + 40 && negatives.len() >= 300,
+        positives.len() >= 49 + 22 + 40 && negatives.len() >= 599,
         "the corpora changed size ({} and {})",
         positives.len(),
         negatives.len()
     );
+    // Heap blocks alive after a compilation: the result and the diagnostics
+    // are the only ones, so the number is the same after every compilation
+    // with the same status. One that grows is a leak.
+    let mut live_after: [Option<i32>; 2] = [None, None];
     for (name, src) in positives.iter().chain(&negatives) {
         let run = unit.compile(src.as_bytes()).expect("stage3 runs");
+        if let Some(slot) = live_after.get_mut(run.status as usize) {
+            match *slot {
+                None => *slot = Some(run.live),
+                Some(live) if live == run.live => {}
+                Some(live) => failures.push(format!(
+                    "{name}: {} blocks alive after status {}, {live} after the first",
+                    run.live, run.status
+                )),
+            }
+        }
         match varde_cli::compile(src) {
             Ok(want) => {
                 modules += 1;
@@ -136,10 +175,21 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
             }
         }
     }
-    println!("stage3: {modules} modules and {rejections} rejections equal to Rust");
+    println!(
+        "stage3: {modules} modules and {rejections} rejections compared with Rust, {} differences; \
+         blocks alive after a compilation (ok, rejected): {live_after:?}",
+        failures.len()
+    );
     assert!(
-        modules >= 80 && rejections >= 300,
+        modules >= 80 && rejections >= 630,
         "{modules} modules, {rejections} rejections"
+    );
+
+    // A compiler unit asks the host for nothing but the log.
+    let imports = unit.imports();
+    assert!(
+        imports.iter().all(|i| i == "tindr.log_write"),
+        "the compiler unit imports {imports:?}"
     );
 
     // What the ABI refuses: status 2, no module, and the reason.

@@ -127,9 +127,10 @@ memory ABI and builds stage2; stage2 builds stage3. The criterion is
 test corpus like Rust. One stage takes about 7 minutes. `varde build` still runs
 the Rust compiler. See `docs/milestones/v10.7.md` and `docs/reports/v10.7.md`.
 
-V10 is split into V10.1–V10.8 (see `docs/analysis/v10-selfhost.md`). Only
-V10.0, the analysis, exists. The compiler is still Rust; there is no Varde
-lexer, parser, type checker or code generator yet. V10.1 has started: `File.skrivBytes` now writes raw bytes. `File.lesBytes`,
-`String.fraBytes`, a `kompilator` unit that emits the V9 memory ABI (returning `enum Kompileringsresultat { ok([UInt8]) feil(String) }`; status 0/1/2; legacy `-> [UInt8]` accepted until V10.5, see D78),
-multi-file packages and a bootstrap harness skeleton remain. `just bootstrap` does not exist and must not be claimed until
-stage2 and stage3 are byte-identical.
+V10 is split into V10.1–V10.8 (see `docs/analysis/v10-selfhost.md`). The
+compiler exists in Varde (`compiler/*.varde`, lexer to WebAssembly encoder, plus
+the `VardeKompilator` unit in `selfhost/unit.varde`) and builds itself:
+`just bootstrap` gives stage1 = stage2 = stage3 byte for byte (D140). `varde build`
+is still the Rust compiler; the Varde one runs through `varde bootstrap` and
+through the compiler-unit ABI (`kompilator`; status 0/1/2; legacy `-> [UInt8]`
+still accepted, see D78 and D141).

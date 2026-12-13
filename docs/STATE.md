@@ -2,7 +2,7 @@ STATUS: CONTINUE
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
-- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
+- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0–V10.6 ferdige (V10.1b, «hello»-porten, er oppfylt i V10.6). V10.7 (selvkompilering) er levert og venter på karakterer; V10.8 (herding og taggen `v10`) er neste. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
 - **Oppgave:** V10.7, selvkompilering. Planen er `docs/milestones/v10.7.md`. V10.7.0–V10.7.3 er levert; V10.7.4 (gate og rapport) pågår. V10.6 er ferdig (rapport: `docs/reports/v10.6.md`); beslutningene D122–D140 står i `docs/decisions.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
@@ -81,7 +81,7 @@ STATUS: CONTINUE
   - **Neste konkrete oppgave:** avslutt V10.7.4 (full `VARDE_TIME_SCALE=4 just ci` med `bootstrap`, `docs/reports/v10.7.md`, karakterer fra en fersk underagent), deretter V10.8 (herding: ren checkout, `just bootstrap`, full CI, dokumentasjon, `v10`-tagg). ARM64 kan ikke kjøres i skyen og må føres ærlig.
   - Skyen er x86-64, utviklingsmaskinen ARM. Tester som sammenligner bytene med Rust må ikke avhenge av maskinen (D132).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
-- **Blokkert:** Ingenting. V10.1b (hello-porten) er oppfylt av `varde_lowered_compiler_unit_builds_hello`: enheten er lavert av Varde selv og er lik Rusts enhet byte for byte (D136). Den gamle signaturen `-> [UInt8]` tas opp igjen i V10.7 (D131). Kjente hull står i `docs/STUBS.md`.
+- **Blokkert:** Ingenting. V10.1b (hello-porten) er oppfylt av `varde_lowered_compiler_unit_builds_hello`: enheten er lavert av Varde selv og er lik Rusts enhet byte for byte (D136). Den gamle signaturen `-> [UInt8]` beholdes (D141). Kjente hull står i `docs/STUBS.md`.
 
 ## Husk
 - Repoet ligger i `~/Documents/Prosjekter/varde` (tidligere `~/Developer/varde` og `~/Desktop/varde`, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
