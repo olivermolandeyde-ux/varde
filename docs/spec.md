@@ -122,7 +122,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     restart        = "restart" expr ;                (* a compile-time constant, §10 *)
     compiler_decl  = ( "compiler" | "kompilator" ) ident "{" { member sep } "}" ;
 
-A compiler unit (V10.1) is a module with the compiler ABI: it holds ordinary members and must define `fn kompilere(kilde: String)` returning `Kompileringsresultat` (or, until V10.5, `[UInt8]`; D78). `compiler`, `kompilator` and the other unit words are contextual: they are names everywhere else.
+A compiler unit (V10.1) is a module with the compiler ABI: it holds ordinary members and must define `fn kompilere(kilde: String)` returning `Kompileringsresultat` (or the older `[UInt8]`, which is still accepted; D78, D141). `compiler`, `kompilator` and the other unit words are contextual: they are names everywhere else.
 
 ### 3.5 Statements
 

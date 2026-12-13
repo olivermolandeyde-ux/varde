@@ -44,5 +44,19 @@ Modulen har ingen fil-, nett-, klokke- eller UI-tilgang. Den kompilerer hele
 filer; `--unit`, `pkg`, `fmt` og `lsp` ligger fortsatt i CLI-en på verten.
 `just selfhost` kjører beviset på vår egen motor.
 
+### Kompilatormodulen skrevet i Varde (V10.7)
+
+`varde bootstrap` (fra roten av repoet, ca. 15 minutter) skriver `stage3.wasm`
+til `target/bootstrap/`: den samme kompilatoren skrevet i Varde, bygget av seg
+selv, med samme eksporter som over (`varde_input_ptr`, `varde_input_capacity`,
+`varde_compile`, `varde_result_ptr/len`, `varde_error_ptr/len`, `varde_live`).
+Forskjeller fra Rust-modulen: den importerer bare `tindr.log_write` (ingen
+WASI, ingen `random_get`); feiltekstene er én linje per feil
+(`linje:kolonne: error[KODE]: melding`, engelsk, D131); modulen kompilerer
+filer med én enhet (eller ingen), og en fil med flere enheter gir E0295 siden
+ABI-en ikke har et enhetsnavn. Den er ca. 240 ganger tregere enn Rust-modulen
+(1,8 s mot ca. 430 s for kompilatorens egen kilde på `varde-wasm`). Rust-modulen
+over er fortsatt den som `just selfhost` bruker.
+
 ## Lisens (D100)
 Ingen ny kontraktsversjon. Varde er nå under VTL 1.0, den samme lisensen som Tindr OS (`LICENSE`). Alle filer har `SPDX-License-Identifier: LicenseRef-VTL-1.0`, også krates som skal inn i Tindr (`varde-rt`, `varde-wasm`, `varde-aot`). Ingen kode er endret. Taggene `v0`–`v9` er utgitt under Apache-2.0 og forblir det. Hvis `tindr-os` sjekker lisensen til krates den henter, må den godta `LicenseRef-VTL-1.0`.
