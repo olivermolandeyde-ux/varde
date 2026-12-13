@@ -2411,3 +2411,18 @@ backend_stack_need_is_measured                ... ok (kompilatoren trenger 2 982
 **Endringer.** Pending-listen er festet (`PENDING_V10_6`, 24 navn, likhetssjekk i `compare`, heltordsjekk, og en rask test som sjekker at hvert navn er en ekte kilde som Rust kompilerer). Tabellen er laget på nytt per fil.
 
 Ingen test er fjernet eller svekket. **Neste er V10.6.**
+
+
+## V10.6 – hele språket i Varde-backenden (13. desember 2026)
+
+Arbeidet følger `docs/milestones/v10.6.md`. Rekkefølgen ble en annen enn planlagt: async og verten først (6.1 og 6.5 hører sammen, siden verts-oppgavene er async), så meldingsformatet og tjenestene, så apper, og til slutt kompilatorenheten. Fem nye filer i `compiler/` (`lower_async`, `lower_ui`, `lower_wire`, `lower_service`, `lower_compiler`, 4 587 linjer), og krokene i de eldre lavereringsfilene ble gjort ekte.
+
+**Resultat.** `VARDE_TIME_SCALE=4 just ci` grønn på x86-64 (3 t 14 min, 118 «ok», 721 bestått, 0 feilet; utdrag i `docs/reports/v10.6-ci-utdata.txt`). `PENDING_V10_6` er tom, og `MAX_PENDING` er fjernet. 88 enhetssaker er like Rust (49 moduler, 39 avvisninger), enhetsfuzz 12 259 mutanter like, uoptimert IR for 64 enhetskilder lik, modulene fra Varde kjører i scenarioene fra `ui.rs` og `services.rs`, og Varde lavrer `VardeKompilator` selv (431 s) til samme enhet som Rust.
+
+**Funn.**
+- Hoisting av `await` krevde ikke syntetiske setninger, bare en `mode` per setning og tre felt på `Lowerer` (D137).
+- 15 plantede feil: 12 fanget med en gang, 2 slapp gjennom (array i en melding, `await` i en betingelse) og ga to nye kilder, 1 måtte kjøres for seg. Alle er fanget.
+- Pakken har vokst til 33 542 linjer, og da falt både «hello»-porten og selvkompileringstesten med «out of bounds memory access»: runtimen gjenbrukte ikke store blokker, og en adresse som gikk rundt nær 4 GiB ga skriving utenfor minnet. Rettet i Rust og Varde likt med størrelsesklasser (D139).
+- `backend-slow` kjørte ikke «hello»-porten for den lavrerte enheten; den ble lagt til i `justfile`.
+
+Ingen test er fjernet eller svekket. Terskelen for enhetsfuzzen ble ikke senket etter en feil; den ble delt i fire deler med en samlet grense.
