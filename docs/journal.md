@@ -2365,6 +2365,6 @@ cargo test --workspace --no-fail-fast: EXIT=0, 0 feil (596 bestått, 88 ignorert
 backend_varde: 4 passed; 0 failed (58 s)
 just types-slow: 12 passed; 0 failed på 548 s, topp-RSS for hele testprosessen 4 687 MiB
 ```
-Tallet 596 mot 612 tidligere skyldes at sandkassen mangler de lokale filene `examples/varde.lock` og `varde/`, som er utelatt med vilje; ingen test er fjernet eller svekket. Jeg har ikke gjort en ny runde med plantede feil i 5.7 i denne økta.
+Summen 596 bestått (88 ignorert) er lavere enn 612 (96 ignorert) fra forrige runde. Årsaken er ikke undersøkt (summen er regnet fra testutdata med awk og kan telle annerledes, og sandkassen mangler de lokale filene `examples/varde.lock` og `varde/`); det må sjekkes i 5.8. Ingen test er fjernet eller svekket med vilje. Jeg har ikke gjort en ny runde med plantede feil i 5.7 i denne økta.
 
 **V10.5.7 er ferdig.** Neste er V10.5.8.
