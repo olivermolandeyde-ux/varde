@@ -301,61 +301,96 @@ impl Host for NoHost {
     }
 }
 
-/// Runs a `kompilator` unit (stage1, stage2 or stage3) on `varde-wasm`
-/// through the V9 memory ABI: the source goes into the input buffer,
+/// A loaded `kompilator` unit (stage1, stage2 or stage3) running on
+/// `varde-wasm`. It can compile many sources one after another, as the V9
+/// memory ABI allows: the source goes into the input buffer,
 /// `varde_compile(len)` runs, and the module or the diagnostics are read
-/// back. `fuel` is the instruction budget. Nothing in this function calls
-/// the Rust compiler.
-pub fn run_compiler(unit: &[u8], source: &[u8], fuel: u64) -> Result<CompilerRun, String> {
-    let mut instance = Instance::from_owned(unit.to_vec(), fuel)
-        .map_err(|e| format!("the unit does not load: {e:?}"))?;
-    let mut host = NoHost;
-    let mut call =
-        |instance: &mut Instance<'_>, name: &str, args: &[Value]| -> Result<i32, String> {
-            instance
-                .invoke(&mut host, name, args)
-                .map_err(|t| format!("{name}: {t}"))?
-                .first()
-                .and_then(|v| v.as_i32())
-                .ok_or_else(|| format!("{name} gave no i32"))
-        };
-    let capacity = call(&mut instance, "varde_input_capacity", &[])?;
-    if i64::from(capacity) < source.len() as i64 {
-        return Err(format!(
-            "the source ({} bytes) is larger than the unit's input buffer ({capacity})",
-            source.len()
-        ));
+/// back. `fuel` is the instruction budget of the instance. Nothing here
+/// calls the Rust compiler.
+pub struct CompilerUnit {
+    instance: Instance<'static>,
+    host: NoHost,
+}
+
+impl CompilerUnit {
+    pub fn load(unit: &[u8], fuel: u64) -> Result<Self, String> {
+        let instance = Instance::from_owned(unit.to_vec(), fuel)
+            .map_err(|e| format!("the unit does not load: {e:?}"))?;
+        Ok(Self {
+            instance,
+            host: NoHost,
+        })
     }
-    let input = call(&mut instance, "varde_input_ptr", &[])?;
-    instance
-        .memory_mut()
-        .write(input as usize, source)
-        .map_err(|t| format!("writing the source: {t}"))?;
-    let status = call(
-        &mut instance,
-        "varde_compile",
-        &[Value::i32(source.len() as i32)],
-    )?;
-    let mut read = |instance: &mut Instance<'_>, what: &str| -> Result<Vec<u8>, String> {
-        let ptr = call(instance, &format!("varde_{what}_ptr"), &[])?;
-        let len = call(instance, &format!("varde_{what}_len"), &[])?;
+
+    fn call(&mut self, name: &str, args: &[Value]) -> Result<i32, String> {
+        self.instance
+            .invoke(&mut self.host, name, args)
+            .map_err(|t| format!("{name}: {t}"))?
+            .first()
+            .and_then(|v| v.as_i32())
+            .ok_or_else(|| format!("{name} gave no i32"))
+    }
+
+    /// The size of the input buffer (`varde_input_capacity`).
+    pub fn capacity(&mut self) -> Result<i32, String> {
+        self.call("varde_input_capacity", &[])
+    }
+
+    /// `varde_live`: heap blocks alive now (the result of the last call is
+    /// one of them).
+    pub fn live(&mut self) -> Result<i32, String> {
+        self.call("varde_live", &[])
+    }
+
+    /// Compiles `source`; an error here is the unit or the harness failing,
+    /// not a diagnostic about the source (that is `status` 1).
+    pub fn compile(&mut self, source: &[u8]) -> Result<CompilerRun, String> {
+        let capacity = self.capacity()?;
+        if i64::from(capacity) < source.len() as i64 {
+            return Err(format!(
+                "the source ({} bytes) is larger than the unit's input buffer ({capacity})",
+                source.len()
+            ));
+        }
+        let input = self.call("varde_input_ptr", &[])?;
+        self.instance
+            .memory_mut()
+            .write(input as usize, source)
+            .map_err(|t| format!("writing the source: {t}"))?;
+        self.compile_len(source.len() as i32)
+    }
+
+    /// `varde_compile(len)` on whatever is in the input buffer; `len` may
+    /// be more than the buffer holds, to see the unit refuse it.
+    pub fn compile_len(&mut self, len: i32) -> Result<CompilerRun, String> {
+        let status = self.call("varde_compile", &[Value::i32(len)])?;
+        let result = self.read("result")?;
+        let error = self.read("error")?;
+        let live = self.live()?;
+        Ok(CompilerRun {
+            status,
+            result,
+            error,
+            live,
+            pages: self.instance.memory().pages(),
+        })
+    }
+
+    fn read(&mut self, what: &str) -> Result<Vec<u8>, String> {
+        let ptr = self.call(&format!("varde_{what}_ptr"), &[])?;
+        let len = self.call(&format!("varde_{what}_len"), &[])?;
         if len == 0 {
             return Ok(Vec::new());
         }
-        instance
+        self.instance
             .memory()
             .read(ptr as usize, len as usize)
             .map(<[u8]>::to_vec)
             .map_err(|t| format!("reading the {what}: {t}"))
-    };
-    let result = read(&mut instance, "result")?;
-    let error = read(&mut instance, "error")?;
-    let live = call(&mut instance, "varde_live", &[])?;
-    Ok(CompilerRun {
-        status,
-        result,
-        error,
-        live,
-        pages: instance.memory().pages(),
-    })
+    }
+}
+
+/// Runs a `kompilator` unit once on one source (see [`CompilerUnit`]).
+pub fn run_compiler(unit: &[u8], source: &[u8], fuel: u64) -> Result<CompilerRun, String> {
+    CompilerUnit::load(unit, fuel)?.compile(source)
 }
