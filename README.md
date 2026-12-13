@@ -191,7 +191,7 @@ Other things to know:
 | `crates/varde-host-mock` | fake Tindr host for tests |
 | `crates/varde-cli` | the `varde` binary, LSP, packaging; most end-to-end tests |
 | `crates/varde-selfhost` | compiler packaged as a WASI module |
-| `compiler/` | the V10 compiler written in Varde (incomplete) |
+| `compiler/` | the V10 compiler written in Varde (51 files; the bootstrap is `just bootstrap`) |
 | `std/` | the standard library, written in Varde |
 | `api/` | `.vapi` host contract files |
 | `examples/` | runnable programs, each with a hand-written `.expected` where it prints output |
@@ -329,7 +329,9 @@ CI).
 | `just bench` | compile-speed benchmark (100 000 lines under 5 s), and the AOT benchmarks | AOT-vs-Rust timing only on ARM64; **on x86-64 it prints `skipping` and times nothing** | exit code 0. On ARM64 a table of ratios |
 | `just x86-static` | LLVM decodes all generated x86-64 code (static; not execution) | any, needs `clang` and `llvm-objdump` | exit code 0; test output reports functions and instructions decoded and no invalid instruction |
 | `just x86-native` | the 8 native x86-64 tests; first prints a warning on non-x86 hosts | **x86-64 Unix only** | `8 passed; 0 failed; 0 ignored`. On ARM64: `IGNORED; nothing ran natively` and `8 ignored` — not a pass |
-| `just ci` | `test` + `fuzz` + `bench` + `slow` + `selfhost` + `x86-static`. This includes `check`, `slow` and `selfhost`, so there is no need to run them separately. About 10 minutes on the development machine. | any (see `bench`) | exit code 0 |
+| `just parser-slow`, `just types-slow`, `just ir-slow`, `just backend-slow` | the large differential tests of the Varde compiler against the Rust compiler (V10.2–V10.6): parser, type checker, IR and encoder, and the backend with fuzzing and the compiler compiling itself. Each is `#[ignore]`d in `just check`. | any (4 cores, about 8 GB of memory per test; run one at a time) | exit code 0 |
+| `just bootstrap` | V10.7: stage1 (built by Rust) builds stage2 on `varde-wasm`, stage2 builds stage3; `stage1 == stage2 == stage3`; then stage3 compiles the corpus like Rust. About 18 minutes. | any | exit code 0 and `1 passed` |
+| `just ci` | `test` + `fuzz` + `bench` + `slow` + `parser-slow` + `types-slow` + `ir-slow` + `backend-slow` + `bootstrap` + `selfhost` + `x86-static`. About 3 to 4 hours on 4 cores with `VARDE_TIME_SCALE=4` (D134; the time limits are scaled; the development machine is faster). | any (see `bench`) | exit code 0 |
 | `cargo test --release -p varde-aot` | all AOT tests in release mode (release can expose bugs that debug hides). The ignored tests (native harness on non-x86, decoding, benchmarks) are listed as `ignored` | any | all `test result:` lines `ok`. On ARM64 expect 13 ignored (8 native, 3 decoding, 2 benchmarks) |
 | `cargo test -p varde-aot --test native_x86 -- --nocapture` | the 8 native tests directly, printing the environment for each | **x86-64 Unix only** | each test prints `arch=x86_64 os=linux native` (or `macos`), then `test result: ok. 8 passed; 0 failed; 0 ignored` |
 
@@ -409,7 +411,7 @@ cargo test --release -p varde-aot
 just ci
 ```
 
-`just ci` takes about ten minutes or more, depending on the machine. It needs
+`just ci` takes several hours (see the table above; `VARDE_TIME_SCALE=4 just ci`). It needs
 `clang` and `llvm-objdump` on `PATH`. If you only want the quick check, run
 `just check`.
 

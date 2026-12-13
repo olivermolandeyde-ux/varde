@@ -267,6 +267,7 @@ de normative reglene; `docs/developing-no.md` forklarer kompilatoren.
 ## Kompilatorstatus
 
 Kompilatoren til Varde 1.0 er skrevet i Rust. V9 kompilerer den til
-WebAssembly og kjører den på Vardes egen motor. En kompilator skrevet i Varde
-som kompilerer seg selv er planlagt i V10 og er **ikke** implementert; se
-`docs/analysis/v10-selfhost.md`.
+WebAssembly og kjører den på Vardes egen motor. En annen kompilator, skrevet i
+Varde (V10, `compiler/`), gir samme WebAssembly som Rust-kompilatoren og bygger
+seg selv med `just bootstrap`. `varde build` bruker fortsatt Rust-kompilatoren;
+se `docs/developing-no.md`.

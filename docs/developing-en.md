@@ -114,7 +114,18 @@ One branch per milestone, small commits, tag `vN` after `just ci` is green and
 `docs/reports/vN.md` grades every task at least 4. Update `docs/STATE.md` and
 `docs/journal.md` before ending a round.
 
-## V10 status: full self-hosting is not implemented
+## V10 status: the compiler is written in Varde and builds itself
+
+The Varde compiler lives in `compiler/*.varde` (51 files, about 33 500 lines)
+with the unit `selfhost/unit.varde`. For every source it gives the same
+WebAssembly module as the Rust compiler byte for byte, or the same diagnostic
+(`docs/reports/v10.5.md`, `docs/reports/v10.6.md`). `just bootstrap` (or
+`varde bootstrap` from the repository root) runs the chain: stage0 (Rust) builds
+stage1, the `VardeKompilator` unit; stage1 runs on `varde-wasm` through the V9
+memory ABI and builds stage2; stage2 builds stage3. The criterion is
+`stage1 == stage2 == stage3` (964 170 bytes; D140), after which stage3 compiles the
+test corpus like Rust. One stage takes about 7 minutes. `varde build` still runs
+the Rust compiler. See `docs/milestones/v10.7.md` and `docs/reports/v10.7.md`.
 
 V10 is split into V10.1–V10.8 (see `docs/analysis/v10-selfhost.md`). Only
 V10.0, the analysis, exists. The compiler is still Rust; there is no Varde
