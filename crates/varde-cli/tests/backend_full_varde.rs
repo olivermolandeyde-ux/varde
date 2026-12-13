@@ -195,7 +195,7 @@ fn limit_sources() -> Vec<(String, String)> {
         ("UInt64", "0", "18446744073709551615"),
     ] {
         widths.push_str(&format!(
-            "    let lo_{ty}: {ty} = {lo}\n    let hi_{ty}: {ty} = {hi}\n    print(\"{ty} \\(lo_{ty}) \\(hi_{ty}) \\(hi_{ty} / 2) \\(lo_{ty} + 1)\")\n"
+            "    let lo_{ty}: {ty} = {lo}\n    let hi_{ty}: {ty} = {hi}\n    print(\"{ty} \\(lo_{ty}) \\(hi_{ty}) \\(hi_{ty} / 2) \\(lo_{ty} + 1)\")\n    print(\"{ty} \\(~lo_{ty}) \\(~hi_{ty}) \\(hi_{ty} << 3) \\(lo_{ty} << 1) \\(hi_{ty} >> 2)\")\n"
         ));
     }
     widths.push_str("}\n");
@@ -251,6 +251,24 @@ fn limit_sources() -> Vec<(String, String)> {
     locals.push_str("    print(\"\\(t)\")\n}\n");
     add("many_locals", locals);
     found
+}
+
+/// Sources with exactly 49, 50, 51 and 52 type errors: the compiler shows
+/// the first 50 and then the count of those it held back (E0126), so the
+/// step from 50 to 51 is the one that matters (found by a planted fault in
+/// 5.8 that the 10 000 errors of the bomb did not show).
+fn error_count_sources() -> Vec<(String, String)> {
+    [49, 50, 51, 52]
+        .iter()
+        .map(|&n| {
+            let mut src = String::from("fn main() {\n");
+            for i in 0..n {
+                src.push_str(&format!("    let a{i}: String = {i}\n"));
+            }
+            src.push_str("}\n");
+            (format!("limit/errors_{n}"), src)
+        })
+        .collect()
 }
 
 /// Counts and groups for the corpus. They can only be raised (plan §5).
@@ -359,6 +377,7 @@ fn varde_backend_matches_rust_on_corpus_rest() {
     cases.extend(files("compiler"));
     cases.extend(files("tests/stage0"));
     cases.extend(limit_sources());
+    cases.extend(error_count_sources());
     cases.extend(generated(0..240));
     let total = cases.len();
     let stats = compare("full_rest", cases);
@@ -382,10 +401,15 @@ fn varde_backend_matches_rust_sample() {
     ] {
         cases.extend(files(group).into_iter().step_by(7).take(n));
     }
-    cases.extend(limit_sources().into_iter().take(2));
+    cases.extend(
+        limit_sources()
+            .into_iter()
+            .filter(|(n, _)| n.ends_with("every_width") || n.ends_with("constant_limits")),
+    );
+    cases.extend(error_count_sources());
     cases.extend(generated(0..3));
     let stats = compare("full_sample", cases);
-    assert!(stats.modules >= 3 && stats.rejected >= 6, "{stats:?}");
+    assert!(stats.modules >= 3 && stats.rejected >= 10, "{stats:?}");
 }
 
 // ---- Determinism.

@@ -2370,3 +2370,31 @@ test result: ok. 4 passed; 0 failed ... finished in 67.88s
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace --no-fail-fast`, x86-64): `passed 597; failed 0; ignored 88` (ARM-Mac teller 612 / 96, fordi `varde-aot/tests/jit.rs::arm64` bare kompileres på aarch64). `types-slow`: `12 passed; 0 failed` på 645 s (x86-skyen er tregere enn Mac), selvsjekken traff ikke minnegrensen. **V10.5.7 er ferdig.** Neste er V10.5.8.
 
+
+## V10.5.8 – full differensial, fuzz og robusthet (14. desember 2026)
+Arbeidet følger `docs/milestones/v10.5.md` §7, 5.8 og D133. Testene står i `crates/varde-cli/tests/backend_full_varde.rs`; hjelperne som `backend_varde.rs` delte, ligger nå i `tests/support/backend_driver.rs`. Store tester er `#[ignore]` og kjøres av `just backend-slow` (én om gangen); et utvalg av hver går i `just check`.
+
+**Resultat** (`just backend-slow`, x86-64, ca. 80 min til sammen):
+```text
+varde_backend_matches_rust_on_corpus_programs ... ok (72 kilder: 64 moduler og 3 avvisninger like Rust; 5 venter på V10.6)
+varde_backend_matches_rust_on_corpus_parse    ... ok (409 kilder: 403 avvisninger like; 6 venter på V10.6)
+varde_backend_matches_rust_on_corpus_check    ... ok (418 kilder: 2 moduler og 406 avvisninger like; 10 venter på V10.6)
+varde_backend_matches_rust_on_corpus_rest     ... ok (spesifikasjonen, std, compiler/, stage0-prober, 12 grensekilder, 4 feilantall og 150 genererte)
+varde_backend_compiles_the_compiler_itself    ... ok (28 616 linjer, 228 s, samme modul som Rust byte for byte)
+backend_is_deterministic                      ... ok (16 kilder i begge rekkefølger og en tredje runde)
+backend_differential_fuzz_matches_rust_0..3   ... ok (11 773 mutanter, 1 323 kompilert til moduler, 10 450 avvist, alle like Rust)
+backend_survives_bombs                        ... ok (10 000 funksjoner, lokale og caser, 10 000 feil, største nøsting og én til, 990 ledd, 80 000 byte tekst)
+backend_stack_use_is_within_budget            ... ok (4 996 rammer brukt av hjelperen; kontrollkjøring med 50 igjen feller)
+backend_stack_need_is_measured                ... ok (kompilatoren trenger 2 982 av 5 000 rammer)
+```
+
+**Funn.**
+- Kompilatoren kompilerer seg selv uten å nå minnegrensen, og modulen er lik Rusts. Det er stage1 mot stage2 for V10.7.
+- Minnegrensen (D130) kom tilbake i fuzzen: 3 500 mutanter i ett program fylte 4 GiB. Generatoren tar 400 frø om gangen (D133).
+- 11 tester samtidig ble drept for minnet i skyen; `just backend-slow` går med `--test-threads 1`.
+- 5 programmer, 10 sjekkfiler, 6 parsefiler og 3 spesifikasjonsblokker bruker V10.6 og er ført som «venter» (D133).
+
+**Bevisst feil.** 11 plantede feil i `compiler/`, én og én, alle fanget til slutt: kolonne +1, ingen optimalisering, grensen på 50 feil satt til 51, kolonne telt i byte, avmaskert LEB128, `UInt16` ikke avkortet, feil spenn for lavereringsfeil, feil skille mellom feillinjer, `Int16` utvidet fra 8 bit, kant i `wrap32` og feil maske for usignerte tall. To slapp først gjennom alle nivåer og ga nye kilder: grensen på 50 feil (bomben med 10 000 feil viser bare de 50 første, så nå finnes kilder med 49, 50, 51 og 52 feil) og `UInt16` (`every_width` har nå `~`, `<<` og `>>`). Fire feil fanges bare av de store testene (blant dem LEB128 og modulen for hele kompilatoren), så de store testene gjør nytte. Alle filer er tilbakestilt.
+
+**Hele testsuiten** (fmt, clippy uten advarsler) kjøres i 5.9. Ingen test er fjernet eller svekket. **V10.5.8 er ferdig.** Neste er V10.5.9.
+
