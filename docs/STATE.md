@@ -78,7 +78,7 @@ STATUS: CONTINUE
   - **Neste konkrete oppgave:** V10.6 (hele språket: `app`, `tjeneste`, async, meldingsformatet og verts-innebygde; `lower_compiler.rs` (D136); fjern `PENDING_V10_6` i `backend_full_varde.rs`), deretter V10.7 (stage1 → stage2 → stage3, stage2 = stage3) og V10.8 (herding og `v10`-tagg). Start med å skrive `docs/milestones/v10.6.md`. Kjør hele CI med `VARDE_TIME_SCALE=4 just ci` i skyen (ca. 3 timer).
   - Skyen er x86-64, utviklingsmaskinen ARM. Tester som sammenligner bytene med Rust må ikke avhenge av maskinen (D132).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
-- **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
+- **Blokkert:** Ingenting. V10.1b (hello-porten) er delvis oppfylt (`varde_compiler_builds_hello`) og avsluttes i V10.6 når `compiler_entry`/`compiler_abi` er portert (D136). Den gamle signaturen `-> [UInt8]` tas opp igjen i V10.7 (D131). Kjente hull står i `docs/STUBS.md`.
 
 ## Husk
 - Repoet ligger i `~/Documents/Prosjekter/varde` (tidligere `~/Developer/varde` og `~/Desktop/varde`, se D18). Skrivebordet synkes med iCloud og skal ikke brukes.
