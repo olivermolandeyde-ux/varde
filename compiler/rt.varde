@@ -26,7 +26,8 @@ const RT_LOG_WRITE = "log_write"
 const RT_MEMORY = "memory"
 const RT_LIVE_EXPORT = "varde_live"
 
-// Largest payload served from the free lists; larger blocks are not reused.
+// Largest payload served from the exact-size free lists; a larger block is
+// rounded up to a power of two and has a list per class (D139).
 const SMALL = 512
 // Where the lists of the large classes start, in bytes from `freelists`:
 // `(SMALL / 8 + 1) * 4`. The list of class `c` (1024 bytes is 10, 2 GiB is

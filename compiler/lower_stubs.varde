@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-// V10.5.3: the operations of the lowering that later steps port (V10.5.4,
-// V10.5.5) or that belong to V10.6 (D125). Each one records that it was
-// reached (`unported`) and gives a value of the right type, so the rest of
-// the lowering type-checks. A test treats a lowering that reached one as
-// "not ported yet", never as a difference from Rust.
+// What is left of the stubs of V10.5.3 (D125): V10.6 ported every operation
+// that was a stub (async, host, wire format, services, apps, compiler unit),
+// so only the two small helpers that other files still call remain here.
 
 extend Lowerer {
     // `async` functions and messages are V10.6.
