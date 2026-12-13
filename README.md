@@ -81,16 +81,27 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | Milestone | Content | State |
 |---|---|---|
 | V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done and tagged `v0`…`v9` (plus `v8.1`–`v8.5`) |
-| V10 | the compiler itself written in Varde (full self-hosting) | **in progress** on branch `v10` |
+| V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10.1–V10.7 done, V10.8 hardening and the tag remain) |
 | V11–V15 | mature language, developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); not started before V10 is done |
 
-V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): analysis
-(V10.0), foundation (V10.1a: byte I/O, compiler ABI, multi-file packages) and
-the lexer in Varde (V10.2) are delivered. The parser (V10.3) is in progress:
-the AST schema, dumpers and invariant checker (V10.3.1) are done and proven
-against the Rust parser; the parser itself is not written yet.
-The V10.1b gate ("a Varde-written compiler builds hello") is **not** met yet.
-Known gaps are listed in `docs/STATE.md` under *Blokkert*.
+V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): the
+compiler is written in Varde (`compiler/*.varde`, 51 files, about 33 500 lines):
+lexer (V10.2), parser and AST (V10.3), type checker (V10.4), IR, optimiser and
+WebAssembly encoder for the core language (V10.5), and the rest of the
+language: async, apps, services, the message format and the `kompilator`
+unit (V10.6). For every source it gives the same WebAssembly module as the Rust
+compiler, byte for byte, or the same diagnostic (checked against a corpus of
+several hundred sources, differential fuzzing and the compiler's own source).
+The bootstrap works (V10.7): `just bootstrap` (or `varde bootstrap`) builds the
+compiler unit with the Rust compiler (stage1), then stage1 builds it again while
+running on Varde's own engine (stage2), and stage2 builds it once more
+(stage3). All three are the same 964 170 bytes, and stage3 compiles the test
+corpus like Rust does. `varde build` itself is still the Rust compiler; the
+Varde compiler is a `kompilator` unit that runs on `varde-wasm`. One
+compilation of the compiler's own source takes about 7 minutes on that engine
+(speed is not a goal of V10, see D102). The verification on ARM64 is not done
+in the cloud environment where V10.6–V10.7 were built; see
+`docs/STATE.md`. Known gaps are listed in `docs/STUBS.md`.
 
 Work on `v10` has also included x86-64 AOT work: a register-argument calling
 convention behind an unchanged external stack entry (D82), an ABI audit (D83),
@@ -131,7 +142,7 @@ All decisions are in [docs/decisions.md](docs/decisions.md).
 | Host contract and mock | `api/*.vapi`, `docs/tindr-api.md`, `varde-host-mock` | The host functions an app may call. The mock host draws UI as a text tree and keeps files in a temporary directory; all tests use it. |
 | Driver | `varde-cli` | The `varde` command: `build`, `run`, `check`, `fmt`, `pkg`, `lsp`. Also the language server, packages (`.tindrapp`) and the hot-reload protocol. |
 | Self-hosting (V9) | `varde-selfhost` | The Rust compiler built for `wasm32-wasip1` and run on Varde's own engine (`just selfhost`). |
-| Self-hosting (V10, **incomplete**) | `compiler/*.varde` | A compiler written in Varde. Only the lexer, source map, diagnostics catalogue and fuzz driver exist. No parser, type checker or code generator yet. |
+| Self-hosting (V10) | `compiler/*.varde`, `selfhost/unit.varde` | The compiler written in Varde: lexer, parser, type checker, lowering, optimiser and WebAssembly encoder, plus the `VardeKompilator` unit. Module-for-module equal to the Rust compiler; builds itself in `just bootstrap` (stage1 = stage2 = stage3). |
 
 `varde-rt`, `varde-wasm` and `varde-aot` are `no_std` + `alloc` because they are
 meant to be embedded in Tindr. `just nostd` builds them for
@@ -139,8 +150,9 @@ meant to be embedded in Tindr. `just nostd` builds them for
 
 Note on self-hosting: in V9 "self-hosting" means the Rust-written compiler,
 compiled to WebAssembly, compiles programs while running on Varde's own engine.
-It does **not** mean the compiler is written in Varde. That is the V10 goal and
-is not reached.
+It does **not** mean the compiler is written in Varde. That is V10: the Varde
+compiler in `compiler/` builds itself (`just bootstrap`), but `varde build`
+still runs the Rust compiler.
 
 ## 4. Platforms, backends and what is verified
 
