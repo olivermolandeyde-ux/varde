@@ -2328,3 +2328,23 @@ varde_lowering_matches_rust_generated ... ok (156 sammenlignet)
 **Funn: minnet.** `just types-slow` feilet i `varde_checker_checks_the_compiler_itself` med «trap: unreachable» da `compiler/` ble 27 503 linjer (25 347 ved 5.4). Kallstakken ved fellen (hentet fra `call_stack` i motoren, midlertidig utskrift som er fjernet) viste `rt_alloc` ← `rt_arr_reserve` ← `SpanTable.flush`, og minnet sto på 65 536 sider (4 GiB). Runtimen har frilister bare opp til 512 byte (`SMALL`), så store blokker som bygges på nytt, blir døde. `flush` slår nå sammen på stedet fra baksiden (D130). Selvsjekken tar 116 s alene; alle 12 `types-slow`-tester er grønne (343 s). Samme feil kan komme tilbake når kompilatoren kjører som WASM i V10.7; da får runtimen størrelsesklasser (se `docs/STUBS.md`).
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 608; failed 0; ignored 96`. Ingen test er fjernet eller svekket. **V10.5.5 er ferdig.** Neste er V10.5.6.
+
+
+
+## V10.5.6 – optimalisering (13. desember 2026)
+Arbeidet følger `docs/milestones/v10.5.md` §7, 5.6 og D122.
+
+**Bygget.** `compiler/opt.varde`: en port av `crates/varde-ir/src/opt.rs` (688 linjer Rust). Folding i `fold`/`push`/`reduce`/`binary`, inlining i `inline_calls`, `remove_unreachable` og `coalesce_locals` med samme rekkefølge på passene som Rust. Heltall regnes med `omsluttPluss`/`omsluttGange` og `UInt64` for usignert regning; `i32` holdes som fortegnsutvidet `Int` og bringes tilbake med `wrap32`. Flyttall går gjennom `float_to_bits`/`float_from_bits`. `lower_unit` kaller `optimize_module` før `seal_table`.
+
+**Resultat:**
+```text
+varde_optimizer_matches_rust ... ok (147 av 147 sammenlignet: IR-dump og WASM-byte)
+varde_optimizer_matches_rust_on_modules ... ok (1 203 moduler)
+varde_optimizer_matches_rust_on_modules_sample ... ok
+optimizer_modules_exercise_the_rewrites ... ok
+```
+Første kjøring var lik Rust på alt, også flyttall.
+
+**Bevisst feil.** 34 plantede feil, én og én. 21 ble fanget av korpustesten. 13 slapp gjennom: korpuset når ikke de omskrivingene (skift og usignerte sammenligninger av to konstanter står bak en sjekk i den lavererte koden, og overflyt i konstant `+` og `-` kommer ikke fra programmene). Derfor ble modultesten (`opt_varde.rs`) laget, og den fanget alle 13. En av dem (`<` i stedet for `<=` ved deling av plass) slapp først gjennom også der, fordi `LocalGet`+`Drop` foldes bort før deling av plass regnes; en egen modul (`loop_end_touch`) fanget den. Alle filer er tilbakestilt.
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 612; failed 0; ignored 96`. `just types-slow`: `12 passed; 0 failed` på 353 s. Ingen test er fjernet eller svekket. **V10.5.6 er ferdig.** Neste er V10.5.7.

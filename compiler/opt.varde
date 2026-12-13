@@ -1,0 +1,1020 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.5.6: the optimiser, ported from `crates/varde-ir/src/opt.rs`: constant
+// folding with dead code after a branch, inlining of small functions,
+// removal of functions nothing reaches and sharing of local slots. The
+// order of the passes and every rewrite are Rust's, so the optimised IR is
+// equal instruction by instruction (`varde_optimizer_matches_rust`).
+//
+// Integers are `Int`; an `i32` constant is kept sign-extended, so
+// `wrap32` brings a result back into range. A float constant holds its
+// bits (D122); folding goes through `float_from_bits` and `float_to_bits`.
+
+// The runtime's checked arithmetic (function numbers), which folding may
+// evaluate when it cannot overflow.
+struct FoldChecked {
+    var add: Int
+    var sub: Int
+    var mul: Int
+}
+
+const INT_MIN = -9223372036854775807 - 1
+const INT_MAX = 9223372036854775807
+
+// ----- number helpers -----
+
+// An `i32` result in range (sign-extended from the low 32 bits).
+fn wrap32(v: Int) -> Int {
+    let t = v & 4294967295
+    if t >= 2147483648 {
+        return t - 4294967296
+    }
+    t
+}
+
+// The low 32 bits as an unsigned number.
+fn u32_of(v: Int) -> Int {
+    v & 4294967295
+}
+
+fn sign_bit() -> UInt64 {
+    let top: UInt64 = 9223372036854775808
+    top
+}
+
+fn bool_const(v: Bool) -> Instr {
+    if v {
+        return Instr.i32Const(1)
+    }
+    Instr.i32Const(0)
+}
+
+// `x - y` and `-x` with wrap-around.
+fn wrap_sub64(x: Int, y: Int) -> Int {
+    x.omsluttPluss(y.omsluttGange(-1))
+}
+
+// `x.checked_add(y)` and the like: nil on overflow.
+fn checked_add64(x: Int, y: Int) -> Int? {
+    let r = x.omsluttPluss(y)
+    if (x >= 0) == (y >= 0) && (r >= 0) != (x >= 0) {
+        return nil
+    }
+    r
+}
+
+fn checked_sub64(x: Int, y: Int) -> Int? {
+    let r = wrap_sub64(x, y)
+    if (x >= 0) != (y >= 0) && (r >= 0) != (x >= 0) {
+        return nil
+    }
+    r
+}
+
+fn checked_mul64(x: Int, y: Int) -> Int? {
+    if x == 0 || y == 0 {
+        return 0
+    }
+    if y == -1 {
+        if x == INT_MIN {
+            return nil
+        }
+        return -x
+    }
+    if x == -1 {
+        if y == INT_MIN {
+            return nil
+        }
+        return -y
+    }
+    let r = x.omsluttGange(y)
+    if r / y != x {
+        return nil
+    }
+    r
+}
+
+// ----- sharing locals -----
+
+fn val_num(t: ValType) -> Int {
+    match t {
+        .i32 => 0,
+        .i64 => 1,
+        .f64 => 2,
+    }
+}
+
+// What `collect_uses` finds, by local number: the first and last position
+// of a use (0: none), whether the first use reads, and the loops (by
+// ordinal) around any use of the local.
+class LocalUses {
+    var first_at: [Int] = []
+    var last_at: [Int] = []
+    var first_read: [Bool] = []
+    var loops: [[Int]] = []
+    // The pre-order position of each loop and where it ends.
+    var loop_pos: [Int] = []
+    var loop_end: [Int] = []
+    var open: [Int] = []
+    var pos: Int = 0
+
+    mut fn note(l: Int, read: Bool) {
+        if self.first_at[l] == 0 {
+            self.first_at[l] = self.pos
+            self.first_read[l] = read
+        }
+        self.last_at[l] = self.pos
+        for k in self.open {
+            var seen = false
+            for j in self.loops[l] {
+                if j == k {
+                    seen = true
+                }
+            }
+            if !seen {
+                self.loops[l].leggTil(k)
+            }
+        }
+    }
+
+    mut fn walk(body: [Instr]) {
+        for i in body {
+            self.pos += 1
+            let here = self.pos
+            match i {
+                .localGet(l) => self.note(l, true),
+                .localSet(l) => self.note(l, false),
+                .localTee(l) => self.note(l, false),
+                .block(_, b) => self.walk(b),
+                .loop_(_, b) => {
+                    let k = self.loop_pos.antall
+                    self.loop_pos.leggTil(here)
+                    self.loop_end.leggTil(0)
+                    self.open.leggTil(k)
+                    self.walk(b)
+                    let _ = self.open.fjernSiste()
+                    self.loop_end[k] = self.pos
+                }
+                .if_(_, t, e) => {
+                    self.walk(t)
+                    self.walk(e)
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+struct LocalInterval {
+    var start: Int
+    var end: Int
+    var local: Int
+    var exclusive: Bool
+}
+
+fn local_interval_less(a: LocalInterval, b: LocalInterval) -> Bool {
+    if a.start != b.start {
+        return a.start < b.start
+    }
+    if a.end != b.end {
+        return a.end < b.end
+    }
+    if a.local != b.local {
+        return a.local < b.local
+    }
+    !a.exclusive && b.exclusive
+}
+
+// Merge sort by `local_interval_less`.
+fn sort_local_intervals(xs: [LocalInterval]) -> [LocalInterval] {
+    if xs.antall <= 1 {
+        return xs
+    }
+    let mid = xs.antall / 2
+    var left: [LocalInterval] = []
+    var right: [LocalInterval] = []
+    var i = 0
+    while i < xs.antall {
+        if i < mid {
+            left.leggTil(xs[i])
+        } else {
+            right.leggTil(xs[i])
+        }
+        i += 1
+    }
+    let a = sort_local_intervals(left)
+    let b = sort_local_intervals(right)
+    var out: [LocalInterval] = []
+    var x = 0
+    var y = 0
+    while x < a.antall || y < b.antall {
+        if y == b.antall {
+            out.leggTil(a[x])
+            x += 1
+        } else if x == a.antall {
+            out.leggTil(b[y])
+            y += 1
+        } else if local_interval_less(b[y], a[x]) {
+            out.leggTil(b[y])
+            y += 1
+        } else {
+            out.leggTil(a[x])
+            x += 1
+        }
+    }
+    out
+}
+
+fn rename_locals(body: [Instr], map: [Int]) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .localGet(l) => out.leggTil(Instr.localGet(map[l])),
+            .localSet(l) => out.leggTil(Instr.localSet(map[l])),
+            .localTee(l) => out.leggTil(Instr.localTee(map[l])),
+            .block(bt, b) => out.leggTil(Instr.block(bt, rename_locals(b, map))),
+            .loop_(bt, b) => out.leggTil(Instr.loop_(bt, rename_locals(b, map))),
+            .if_(bt, t, e) => out.leggTil(Instr.if_(bt, rename_locals(t, map), rename_locals(e, map))),
+            _ => out.leggTil(i),
+        }
+    }
+    out
+}
+
+// Gives locals whose lifetimes do not overlap the same slot. A local read
+// before it is written relies on starting at zero and keeps a slot of its
+// own; one used in a loop it was set before lives to the loop's end, since
+// the next round may read it.
+fn coalesce_locals(f: IrFunc) -> IrFunc {
+    let first_local = f.params.antall
+    let total = first_local + f.locals.antall
+    let info = LocalUses()
+    var k = 0
+    while k < total {
+        info.first_at.leggTil(0)
+        info.last_at.leggTil(0)
+        info.first_read.leggTil(false)
+        info.loops.leggTil([])
+        k += 1
+    }
+    info.walk(f.body)
+    var intervals: [LocalInterval] = []
+    var l = first_local
+    while l < total {
+        if info.first_at[l] != 0 {
+            let start = info.first_at[l]
+            var end = info.last_at[l]
+            for lp in info.loops[l] {
+                // Set before the loop, used in it: live to its end.
+                if start < info.loop_pos[lp] {
+                    if info.loop_end[lp] > end {
+                        end = info.loop_end[lp]
+                    }
+                }
+            }
+            intervals.leggTil(LocalInterval(start: start, end: end, local: l, exclusive: info.first_read[l]))
+        }
+        l += 1
+    }
+    let sorted = sort_local_intervals(intervals)
+    // Slots per type: the type and what position it is busy until.
+    var slot_types: [ValType] = []
+    var slot_busy: [Int] = []
+    var map: [Int] = []
+    var m = 0
+    while m < total {
+        map.leggTil(m)
+        m += 1
+    }
+    for iv in sorted {
+        let t = f.locals[iv.local - first_local]
+        var slot = -1
+        if !iv.exclusive {
+            var s = 0
+            while s < slot_types.antall && slot < 0 {
+                if val_num(slot_types[s]) == val_num(t) && slot_busy[s] < iv.start {
+                    slot = s
+                }
+                s += 1
+            }
+        }
+        if slot < 0 {
+            slot_types.leggTil(t)
+            slot_busy.leggTil(0)
+            slot = slot_types.antall - 1
+        }
+        if iv.exclusive {
+            slot_busy[slot] = INT_MAX
+        } else {
+            slot_busy[slot] = iv.end
+        }
+        map[iv.local] = first_local + slot
+    }
+    IrFunc(name: f.name, params: f.params, results: f.results, locals: slot_types, body: rename_locals(f.body, map), export: f.export)
+}
+
+// ----- folding and dead code -----
+
+// The list being built while folding; `push` and the flattening of blocks
+// add to the same list.
+class FoldOut {
+    var items: [Instr] = []
+}
+
+fn is_br_zero(i: Instr) -> Bool {
+    match i {
+        .br(d) => d == 0,
+        _ => false,
+    }
+}
+
+fn ends_flow(i: Instr) -> Bool {
+    match i {
+        .br(_) => true,
+        .return_ => true,
+        .unreachable => true,
+        _ => false,
+    }
+}
+
+// Folds constants and drops code after an unconditional branch, in this
+// list and every nested one.
+fn fold(body: [Instr], ck: FoldChecked) -> [Instr] {
+    let out = FoldOut()
+    for i in body {
+        if push(out, i, ck) {
+            // Nothing after an unconditional branch can run.
+            break
+        }
+    }
+    out.items
+}
+
+// Adds one instruction to `out`, simplified; true if it ends the list.
+fn push(out: FoldOut, i: Instr, ck: FoldChecked) -> Bool {
+    var cur = i
+    match i {
+        .block(bt, b0) => {
+            var b = fold(b0, ck)
+            // A branch to the block's own end, last in it, is falling out.
+            while !b.erTom && is_br_zero(b[b.antall - 1]) {
+                let _ = b.fjernSiste()
+            }
+            if !targets(b, 0) {
+                // Nobody branches to it: its body can stand in its place.
+                for x in outer(b, 0) {
+                    if push(out, x, ck) {
+                        return true
+                    }
+                }
+                return false
+            }
+            cur = Instr.block(bt, b)
+        }
+        .loop_(bt, b) => {
+            cur = Instr.loop_(bt, fold(b, ck))
+        }
+        .if_(bt, t, e) => {
+            cur = Instr.if_(bt, fold(t, ck), fold(e, ck))
+        }
+        _ => {}
+    }
+    let ends = ends_flow(cur)
+    out.items.leggTil(cur)
+    while reduce(out, ck) {}
+    // A rewrite (`if` on a constant) may have produced a block to flatten.
+    if !out.items.erTom {
+        match out.items[out.items.antall - 1] {
+            .block(bt, b) => {
+                let _ = out.items.fjernSiste()
+                if !targets(b, 0) || (!b.erTom && is_br_zero(b[b.antall - 1])) {
+                    return push(out, Instr.block(bt, b), ck) || ends
+                }
+                out.items.leggTil(Instr.block(bt, b))
+            }
+            _ => {}
+        }
+    }
+    if ends {
+        return true
+    }
+    if out.items.erTom {
+        return false
+    }
+    ends_flow(out.items[out.items.antall - 1])
+}
+
+// Whether something at nesting `level` in `body` branches to the label
+// `level` levels out (0: the list's own block).
+fn targets(body: [Instr], level: Int) -> Bool {
+    for i in body {
+        match i {
+            .br(d) => {
+                if d == level {
+                    return true
+                }
+            }
+            .brIf(d) => {
+                if d == level {
+                    return true
+                }
+            }
+            .block(_, b) => {
+                if targets(b, level + 1) {
+                    return true
+                }
+            }
+            .loop_(_, b) => {
+                if targets(b, level + 1) {
+                    return true
+                }
+            }
+            .if_(_, t, e) => {
+                if targets(t, level + 1) || targets(e, level + 1) {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+// The body of a removed block: branches out of it now cross one label
+// fewer.
+fn outer(body: [Instr], level: Int) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .br(d) => {
+                if d > level {
+                    out.leggTil(Instr.br(d - 1))
+                } else {
+                    out.leggTil(i)
+                }
+            }
+            .brIf(d) => {
+                if d > level {
+                    out.leggTil(Instr.brIf(d - 1))
+                } else {
+                    out.leggTil(i)
+                }
+            }
+            .block(bt, b) => out.leggTil(Instr.block(bt, outer(b, level + 1))),
+            .loop_(bt, b) => out.leggTil(Instr.loop_(bt, outer(b, level + 1))),
+            .if_(bt, t, e) => out.leggTil(Instr.if_(bt, outer(t, level + 1), outer(e, level + 1))),
+            _ => out.leggTil(i),
+        }
+    }
+    out
+}
+
+// The rewrite of the last two instructions, if one applies.
+fn reduce_pair(a: Instr, b: Instr) -> [Instr]? {
+    match b {
+        .op(o) => {
+            match a {
+                .i32Const(x) => {
+                    match o {
+                        .i32Eqz => { return [bool_const(x == 0)] }
+                        .i64ExtendI32U => { return [Instr.i64Const(u32_of(x))] }
+                        .i64ExtendI32S => { return [Instr.i64Const(x)] }
+                        _ => {}
+                    }
+                }
+                .i64Const(x) => {
+                    match o {
+                        .i64Eqz => { return [bool_const(x == 0)] }
+                        .f64ConvertI64S => { return [Instr.f64Const(float_to_bits(x.somFloat()))] }
+                        .i32WrapI64 => { return [Instr.i32Const(wrap32(x))] }
+                        _ => {}
+                    }
+                }
+                .f64Const(x) => {
+                    match o {
+                        .f64Neg => { return [Instr.f64Const(x ^ sign_bit())] }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    // A value computed for nothing.
+    match b {
+        .drop => {
+            match a {
+                .i32Const(_) => { return [] }
+                .i64Const(_) => { return [] }
+                .f64Const(_) => { return [] }
+                .localGet(_) => { return [] }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    match a {
+        .i32Const(c) => {
+            match b {
+                .if_(bt, t, e) => {
+                    if c != 0 {
+                        return [Instr.block(bt, t)]
+                    }
+                    return [Instr.block(bt, e)]
+                }
+                .brIf(d) => {
+                    if c != 0 {
+                        return [Instr.br(d)]
+                    }
+                    return []
+                }
+                _ => {}
+            }
+        }
+        .localSet(x) => {
+            match b {
+                .localGet(y) => {
+                    if x == y {
+                        return [Instr.localTee(x)]
+                    }
+                }
+                _ => {}
+            }
+        }
+        _ => {}
+    }
+    nil
+}
+
+// One rewrite at the end of `out`, if any applies.
+fn reduce(out: FoldOut, ck: FoldChecked) -> Bool {
+    let n = out.items.antall
+    if n >= 3 {
+        if let c = binary(out.items[n - 3], out.items[n - 2], out.items[n - 1], ck) {
+            let _ = out.items.fjernSiste()
+            let _ = out.items.fjernSiste()
+            let _ = out.items.fjernSiste()
+            out.items.leggTil(c)
+            return true
+        }
+    }
+    if n >= 2 {
+        if let r = reduce_pair(out.items[n - 2], out.items[n - 1]) {
+            let _ = out.items.fjernSiste()
+            let _ = out.items.fjernSiste()
+            for x in r {
+                out.items.leggTil(x)
+            }
+            return true
+        }
+    }
+    false
+}
+
+// `a b op` with constant `a` and `b`, when the result is certain.
+fn binary(a: Instr, b: Instr, op: Instr, ck: FoldChecked) -> Instr? {
+    match a {
+        .i64Const(x) => {
+            match b {
+                .i64Const(y) => {
+                    match op {
+                        .call(f) => {
+                            // Checked arithmetic folds only when it does not
+                            // overflow; an overflow must still trap when the
+                            // program runs.
+                            var r: Int? = nil
+                            if f == ck.add {
+                                r = checked_add64(x, y)
+                            } else if f == ck.sub {
+                                r = checked_sub64(x, y)
+                            } else if f == ck.mul {
+                                r = checked_mul64(x, y)
+                            }
+                            if let v = r {
+                                return Instr.i64Const(v)
+                            }
+                            return nil
+                        }
+                        .op(o) => { return fold_i64(x, y, o) }
+                        _ => { return nil }
+                    }
+                }
+                _ => { return nil }
+            }
+        }
+        .i32Const(x) => {
+            match b {
+                .i32Const(y) => {
+                    match op {
+                        .op(o) => { return fold_i32(x, y, o) }
+                        _ => { return nil }
+                    }
+                }
+                _ => { return nil }
+            }
+        }
+        .f64Const(x) => {
+            match b {
+                .f64Const(y) => {
+                    match op {
+                        .op(o) => { return fold_f64(x, y, o) }
+                        _ => { return nil }
+                    }
+                }
+                _ => { return nil }
+            }
+        }
+        _ => { return nil }
+    }
+}
+
+fn fold_i64(x: Int, y: Int, o: Op) -> Instr? {
+    let sh = y & 63
+    match o {
+        .i64Add => Instr.i64Const(x.omsluttPluss(y)),
+        .i64Sub => Instr.i64Const(wrap_sub64(x, y)),
+        .i64Mul => Instr.i64Const(x.omsluttGange(y)),
+        .i64And => Instr.i64Const(x & y),
+        .i64Or => Instr.i64Const(x | y),
+        .i64Xor => Instr.i64Const(x ^ y),
+        .i64Shl => Instr.i64Const(u64_bits(bits_u64(x) << UInt64(sh))),
+        .i64ShrS => Instr.i64Const(x >> sh),
+        .i64ShrU => Instr.i64Const(u64_bits(bits_u64(x) >> UInt64(sh))),
+        // Division by zero and MIN / -1 trap: leave them.
+        .i64DivS => {
+            if y == 0 || (x == INT_MIN && y == -1) {
+                return nil
+            }
+            Instr.i64Const(x / y)
+        }
+        .i64RemS => {
+            if y == 0 || (x == INT_MIN && y == -1) {
+                return nil
+            }
+            Instr.i64Const(x % y)
+        }
+        .i64DivU => {
+            if y == 0 {
+                return nil
+            }
+            Instr.i64Const(u64_bits(bits_u64(x) / bits_u64(y)))
+        }
+        .i64RemU => {
+            if y == 0 {
+                return nil
+            }
+            Instr.i64Const(u64_bits(bits_u64(x) % bits_u64(y)))
+        }
+        .i64Eq => bool_const(x == y),
+        .i64Ne => bool_const(x != y),
+        .i64LtS => bool_const(x < y),
+        .i64LeS => bool_const(x <= y),
+        .i64GtS => bool_const(x > y),
+        .i64GeS => bool_const(x >= y),
+        .i64LtU => bool_const(bits_u64(x) < bits_u64(y)),
+        .i64LeU => bool_const(bits_u64(x) <= bits_u64(y)),
+        .i64GtU => bool_const(bits_u64(x) > bits_u64(y)),
+        .i64GeU => bool_const(bits_u64(x) >= bits_u64(y)),
+        _ => nil,
+    }
+}
+
+fn fold_i32(x: Int, y: Int, o: Op) -> Instr? {
+    match o {
+        .i32Add => Instr.i32Const(wrap32(x + y)),
+        .i32Sub => Instr.i32Const(wrap32(x - y)),
+        .i32Mul => Instr.i32Const(wrap32(x * y)),
+        .i32And => Instr.i32Const(x & y),
+        .i32Or => Instr.i32Const(x | y),
+        .i32Xor => Instr.i32Const(x ^ y),
+        .i32Eq => bool_const(x == y),
+        .i32Ne => bool_const(x != y),
+        .i32LtS => bool_const(x < y),
+        .i32LeS => bool_const(x <= y),
+        .i32GtS => bool_const(x > y),
+        .i32GeS => bool_const(x >= y),
+        .i32LtU => bool_const(u32_of(x) < u32_of(y)),
+        .i32LeU => bool_const(u32_of(x) <= u32_of(y)),
+        .i32GtU => bool_const(u32_of(x) > u32_of(y)),
+        .i32GeU => bool_const(u32_of(x) >= u32_of(y)),
+        _ => nil,
+    }
+}
+
+// A float result as bits; any NaN is the canonical quiet NaN.
+fn float_result(v: Float) -> Instr {
+    Instr.f64Const(float_to_bits(v))
+}
+
+fn fold_f64(xb: UInt64, yb: UInt64, o: Op) -> Instr? {
+    let x = float_from_bits(xb)
+    let y = float_from_bits(yb)
+    match o {
+        .f64Add => float_result(x + y),
+        .f64Sub => float_result(x - y),
+        .f64Mul => float_result(x * y),
+        .f64Div => float_result(x / y),
+        .f64Eq => bool_const(x == y),
+        .f64Ne => bool_const(x != y),
+        .f64Lt => bool_const(x < y),
+        .f64Le => bool_const(x <= y),
+        .f64Gt => bool_const(x > y),
+        .f64Ge => bool_const(x >= y),
+        _ => nil,
+    }
+}
+
+// ----- inlining -----
+
+// Largest body (counted in instructions, nested ones included) copied into
+// a function's only caller, and into every caller.
+const INLINE_ONCE = 64
+const INLINE_ALWAYS = 6
+
+fn body_size(body: [Instr]) -> Int {
+    var n = 0
+    for i in body {
+        match i {
+            .block(_, b) => { n += 1 + body_size(b) }
+            .loop_(_, b) => { n += 1 + body_size(b) }
+            .if_(_, t, e) => { n += 1 + body_size(t) + body_size(e) }
+            _ => { n += 1 }
+        }
+    }
+    n
+}
+
+fn has_return_or_call_to(body: [Instr], me: Int) -> Bool {
+    for i in body {
+        match i {
+            .return_ => { return true }
+            .call(f) => {
+                if f == me {
+                    return true
+                }
+            }
+            .block(_, b) => {
+                if has_return_or_call_to(b, me) {
+                    return true
+                }
+            }
+            .loop_(_, b) => {
+                if has_return_or_call_to(b, me) {
+                    return true
+                }
+            }
+            .if_(_, t, e) => {
+                if has_return_or_call_to(t, me) || has_return_or_call_to(e, me) {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+fn shift_locals(body: [Instr], by: Int) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .localGet(l) => out.leggTil(Instr.localGet(l + by)),
+            .localSet(l) => out.leggTil(Instr.localSet(l + by)),
+            .localTee(l) => out.leggTil(Instr.localTee(l + by)),
+            .block(bt, b) => out.leggTil(Instr.block(bt, shift_locals(b, by))),
+            .loop_(bt, b) => out.leggTil(Instr.loop_(bt, shift_locals(b, by))),
+            .if_(bt, t, e) => out.leggTil(Instr.if_(bt, shift_locals(t, by), shift_locals(e, by))),
+            _ => out.leggTil(i),
+        }
+    }
+    out
+}
+
+// The locals of the function being inlined into, which grow with every
+// inlined body.
+class InlineLocals {
+    var items: [ValType] = []
+}
+
+// What `inline_in` needs to know about the module as it was before the
+// round: which functions are small, and their code.
+struct InlineCx {
+    var small: [Bool]
+    var funcs: [IrFunc]
+    var base: Int
+}
+
+fn inline_in(body: [Instr], me: Int, cx: InlineCx, locals: InlineLocals) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .block(bt, b) => out.leggTil(Instr.block(bt, inline_in(b, me, cx, locals))),
+            .loop_(bt, b) => out.leggTil(Instr.loop_(bt, inline_in(b, me, cx, locals))),
+            .if_(bt, t, e) => {
+                let nt = inline_in(t, me, cx, locals)
+                let ne = inline_in(e, me, cx, locals)
+                out.leggTil(Instr.if_(bt, nt, ne))
+            }
+            .call(callee) => {
+                if callee != me && cx.small[callee] {
+                    let g = cx.funcs[callee]
+                    // The callee's parameters and locals become new locals here.
+                    let first = cx.base + locals.items.antall
+                    for t in g.params {
+                        locals.items.leggTil(t)
+                    }
+                    for t in g.locals {
+                        locals.items.leggTil(t)
+                    }
+                    var p = g.params.antall - 1
+                    while p >= 0 {
+                        out.leggTil(Instr.localSet(first + p))
+                        p -= 1
+                    }
+                    // A function's locals start at zero; these must too.
+                    var k = 0
+                    while k < g.locals.antall {
+                        match g.locals[k] {
+                            .i32 => out.leggTil(Instr.i32Const(0)),
+                            .i64 => out.leggTil(Instr.i64Const(0)),
+                            .f64 => out.leggTil(Instr.f64Const(UInt64(0))),
+                        }
+                        out.leggTil(Instr.localSet(first + g.params.antall + k))
+                        k += 1
+                    }
+                    var bt = BlockType.empty
+                    if !g.results.erTom {
+                        bt = BlockType.value(g.results[0])
+                    }
+                    out.leggTil(Instr.block(bt, shift_locals(g.body, first)))
+                } else {
+                    out.leggTil(i)
+                }
+            }
+            _ => out.leggTil(i),
+        }
+    }
+    out
+}
+
+// Replaces calls of small functions by their bodies. The body goes in a
+// block, so its branches to the function's end land after the call.
+fn inline_calls(m: IrModule, ck: FoldChecked) {
+    var uses: [Int] = []
+    var i = 0
+    while i < m.funcs.antall {
+        uses.leggTil(0)
+        i += 1
+    }
+    for f in m.funcs {
+        for g in collect_calls(f.body) {
+            uses[g] += 1
+        }
+    }
+    var small: [Bool] = []
+    i = 0
+    while i < m.funcs.antall {
+        let f = m.funcs[i]
+        var once = false
+        if uses[i] == 1 {
+            var in_table = false
+            for t in m.table {
+                if t == i {
+                    in_table = true
+                }
+            }
+            once = !in_table
+        }
+        var limit = INLINE_ALWAYS
+        if once {
+            limit = INLINE_ONCE
+        }
+        var ok = false
+        if f.export == nil && f.results.antall <= 1 && body_size(f.body) <= limit {
+            ok = !has_return_or_call_to(f.body, i)
+        }
+        small.leggTil(ok)
+        i += 1
+    }
+    let before = m.funcs
+    i = 0
+    while i < before.antall {
+        let f = before[i]
+        let locals = InlineLocals()
+        locals.items = f.locals
+        let cx = InlineCx(small: small, funcs: before, base: f.params.antall)
+        let body = inline_in(f.body, i, cx, locals)
+        m.funcs[i] = IrFunc(name: f.name, params: f.params, results: f.results, locals: locals.items, body: body, export: f.export)
+        i += 1
+    }
+}
+
+// ----- unreachable functions -----
+
+fn renumber(body: [Instr], new_id: [Int]) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .call(f) => out.leggTil(Instr.call(new_id[f])),
+            .block(bt, b) => out.leggTil(Instr.block(bt, renumber(b, new_id))),
+            .loop_(bt, b) => out.leggTil(Instr.loop_(bt, renumber(b, new_id))),
+            .if_(bt, t, e) => out.leggTil(Instr.if_(bt, renumber(t, new_id), renumber(e, new_id))),
+            _ => out.leggTil(i),
+        }
+    }
+    out
+}
+
+// Drops functions that no export, table entry or kept function calls, and
+// renumbers the rest.
+fn remove_unreachable(m: IrModule) {
+    var keep: [Bool] = []
+    var i = 0
+    while i < m.funcs.antall {
+        keep.leggTil(false)
+        i += 1
+    }
+    var todo: [Int] = m.table
+    i = 0
+    while i < m.funcs.antall {
+        if m.funcs[i].export != nil {
+            todo.leggTil(i)
+        }
+        i += 1
+    }
+    while !todo.erTom {
+        let f = todo.fjernSiste() ?? 0
+        if keep[f] {
+            continue
+        }
+        keep[f] = true
+        for c in collect_calls(m.funcs[f].body) {
+            todo.leggTil(c)
+        }
+    }
+    var new_id: [Int] = []
+    var funcs: [IrFunc] = []
+    i = 0
+    while i < m.funcs.antall {
+        if keep[i] {
+            new_id.leggTil(funcs.antall)
+            funcs.leggTil(m.funcs[i])
+        } else {
+            new_id.leggTil(-1)
+        }
+        i += 1
+    }
+    var out: [IrFunc] = []
+    for f in funcs {
+        out.leggTil(IrFunc(name: f.name, params: f.params, results: f.results, locals: f.locals, body: renumber(f.body, new_id), export: f.export))
+    }
+    var table: [Int] = []
+    for t in m.table {
+        table.leggTil(new_id[t])
+    }
+    m.table = table
+    m.funcs = out
+}
+
+// ----- all passes -----
+
+fn fold_function(f: IrFunc, ck: FoldChecked) -> IrFunc {
+    IrFunc(name: f.name, params: f.params, results: f.results, locals: f.locals, body: fold(f.body, ck), export: f.export)
+}
+
+// Runs every pass over the module, in Rust's order.
+fn optimize_module(m: IrModule, ck: FoldChecked) {
+    var i = 0
+    while i < m.funcs.antall {
+        var f = fold_function(m.funcs[i], ck)
+        // A `return` as the very last instruction is falling off the end.
+        if !f.body.erTom {
+            match f.body[f.body.antall - 1] {
+                .return_ => {
+                    var b = f.body
+                    let _ = b.fjernSiste()
+                    f.body = b
+                }
+                _ => {}
+            }
+        }
+        m.funcs[i] = f
+        i += 1
+    }
+    var round = 0
+    while round < 2 {
+        inline_calls(m, ck)
+        i = 0
+        while i < m.funcs.antall {
+            m.funcs[i] = fold_function(m.funcs[i], ck)
+            i += 1
+        }
+        round += 1
+    }
+    remove_unreachable(m)
+    i = 0
+    while i < m.funcs.antall {
+        m.funcs[i] = coalesce_locals(m.funcs[i])
+        i += 1
+    }
+}

@@ -3,8 +3,8 @@
 // function that is asked for and seals the module. Ported from `lower_unit`
 // in `crates/varde-ir/src/lower.rs` and `pick_target` in `lower_ui.rs`.
 //
-// The optimiser (V10.5.6) is not ported yet: `optimize` is accepted and has
-// no effect, so the result is the module Rust gives with `optimize == false`.
+// With `optimize`, the passes of `opt.varde` run before the module is
+// sealed (V10.5.6), as in Rust.
 
 // The name the module's entry is exported as (Rust's `varde_rt::ENTRY`).
 const ENTRY_NAME = "main"
@@ -62,6 +62,9 @@ fn lower_unit(env: Env, table: SpanInts, optimize: Bool, unit: String?) -> Lower
         m.funcs[main_fn].export = ENTRY_NAME
     }
     l.rt.finish(m)
+    if optimize {
+        optimize_module(m, FoldChecked(add: l.rt.add_ovf, sub: l.rt.sub_ovf, mul: l.rt.mul_ovf))
+    }
     // After optimisation, so the fingerprints describe the code that is
     // emitted, and every table slot is covered (D68).
     m.seal_table()

@@ -42,9 +42,35 @@ const PARTS: usize = 4;
 /// What Rust prints for a source: its IR dump without optimisation, or the
 /// first diagnostic.
 fn rust_text(src: &str) -> String {
+    rust_text_with(src, false)
+}
+
+/// The bytes, 32 to a line with the offset in front, so a difference shows
+/// where it is.
+fn wasm_lines(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    for (i, chunk) in bytes.chunks(32).enumerate() {
+        out.push_str(&format!("W {:06x} ", i * 32));
+        for b in chunk {
+            out.push_str(&format!("{b:02x}"));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// `rust_text`, with or without the optimiser. The optimised text also has
+/// the WASM bytes of the module, so the encoder is part of the comparison.
+fn rust_text_with(src: &str, optimize: bool) -> String {
     let src = src.to_string();
-    corpus::big_stack(move || match varde_cli::compile_module(&src, false) {
-        Ok(m) => ir_dump::dump(&m),
+    corpus::big_stack(move || match varde_cli::compile_module(&src, optimize) {
+        Ok(m) => {
+            let mut text = ir_dump::dump(&m);
+            if optimize {
+                text.push_str(&wasm_lines(&varde_wasmgen::emit(&m)));
+            }
+            text
+        }
         Err(errors) => {
             let d = &errors[0];
             format!("ERROR {} {} {}\n", d.span.start, d.span.end, d.message)
@@ -67,21 +93,30 @@ fn checks(src: &str) -> Result<(), String> {
 }
 
 /// The driver: one function per source.
-fn driver(cases: &[(String, String)]) -> (String, String) {
+fn driver(cases: &[(String, String)], optimize: bool) -> (String, String) {
     let std = type_dump::std_source();
     let mut main = format!(
         "// SPDX-License-Identifier: LicenseRef-VTL-1.0\nfn std_text() -> String {{\n    {}\n}}\n\n",
         source_literal(&std)
     );
+    if optimize {
+        main.push_str("fn print_wasm(bytes: [UInt8]) {\n    var at = 0\n    while at < bytes.antall {\n        var chunk: [UInt8] = []\n        var i = at\n        while i < at + 32 && i < bytes.antall {\n            chunk.leggTil(bytes[i])\n            i += 1\n        }\n        let off = [UInt8(at / 65536), UInt8((at / 256) % 256), UInt8(at % 256)]\n        print(\"W \\(hex_text(off)) \\(hex_text(chunk))\")\n        at += 32\n    }\n}\n\n");
+    }
+    let flag = if optimize { "true" } else { "false" };
+    let wasm = if optimize {
+        "        print_wasm(encode_module(out.module))\n"
+    } else {
+        ""
+    };
     let mut calls = String::new();
     let mut expected = String::new();
     for (i, (name, src)) in cases.iter().enumerate() {
         main.push_str(&format!(
-            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let parsed = parse_source({})\n    let checked = check_program(std_ast, parsed.ast)\n    let out = lower_unit(checked.env, checked.table, false, nil)\n    if let e = out.error {{\n        if e.message.starterMed(NOT_PORTED) {{\n            print(\"UNPORTED \\(e.message)\")\n        }} else {{\n            print(\"ERROR \\(e.span.start) \\(e.span.end) \\(e.message)\")\n        }}\n    }} else {{\n        for l in dump_module(out.module) {{\n            print(l)\n        }}\n    }}\n}}\n\n",
+            "fn case{i}(std_ast: Ast) {{\n    print(\"FILE {name}\")\n    let parsed = parse_source({})\n    let checked = check_program(std_ast, parsed.ast)\n    let out = lower_unit(checked.env, checked.table, {flag}, nil)\n    if let e = out.error {{\n        if e.message.starterMed(NOT_PORTED) {{\n            print(\"UNPORTED \\(e.message)\")\n        }} else {{\n            print(\"ERROR \\(e.span.start) \\(e.span.end) \\(e.message)\")\n        }}\n    }} else {{\n        for l in dump_module(out.module) {{\n            print(l)\n        }}\n{wasm}    }}\n}}\n\n",
             source_literal(src)
         ));
         calls.push_str(&format!("    case{i}(std.ast)\n"));
-        expected.push_str(&format!("FILE {name}\n{}", rust_text(src)));
+        expected.push_str(&format!("FILE {name}\n{}", rust_text_with(src, optimize)));
     }
     main.push_str("fn main() {\n    let std = parse_source(std_text())\n");
     main.push_str(&calls);
@@ -153,6 +188,15 @@ fn compare(actual: &str, expected: &str) -> Outcome {
 /// Runs the sources in `PARTS` parallel programs. Returns how many were
 /// compared and the names of the skipped ones; fails on a difference.
 fn run_in_parts(tag: &str, cases: Vec<(String, String)>) -> (usize, Vec<String>) {
+    run_in_parts_with(tag, cases, false)
+}
+
+/// `run_in_parts`, with or without the optimiser on both sides.
+fn run_in_parts_with(
+    tag: &str,
+    cases: Vec<(String, String)>,
+    optimize: bool,
+) -> (usize, Vec<String>) {
     let chunk = cases.len().div_ceil(PARTS).max(1);
     let handles: Vec<_> = cases
         .chunks(chunk)
@@ -161,7 +205,7 @@ fn run_in_parts(tag: &str, cases: Vec<(String, String)>) -> (usize, Vec<String>)
             let part = part.to_vec();
             let tag = format!("{tag}{p}");
             std::thread::spawn(move || {
-                let (main, expected) = driver(&part);
+                let (main, expected) = driver(&part, optimize);
                 let actual = varde_driver::run(&tag, &main, FUEL);
                 compare(&actual, &expected)
             })
@@ -499,6 +543,90 @@ fn varde_lowering_matches_rust_not_yet() {
     let total = cases.len();
     let (compared, skipped) = run_in_parts("lownotyet", cases);
     assert_eq!(compared, total, "skipped: {skipped:#?}");
+}
+
+/// Programs made to exercise each rewrite of the optimiser: constants of
+/// every kind, shifts, unsigned operations, floats, checked arithmetic that
+/// must keep its trap, branches on constants, blocks that disappear, small
+/// functions that are inlined and locals that share slots.
+const OPTIMIZER: [(&str, &str); 10] = [
+    (
+        "fold_ints",
+        "fn main() {\n    print(\"\\(2 + 3 * 4) \\(100 / 7) \\(100 % 7) \\(-5 / 2) \\(-5 % 3) \\(1 << 10) \\(-8 >> 1) \\(6 & 3) \\(6 | 3) \\(6 ^ 3)\")\n    print(\"\\(3 < 4) \\(3 <= 3) \\(3 > 4) \\(3 >= 4) \\(3 == 3) \\(3 != 3) \\(!(1 < 2))\")\n}\n",
+    ),
+    (
+        "fold_overflow_keeps_trap",
+        "fn main() {\n    let a = 9223372036854775807\n    print(\"\\(a - 1)\")\n    print(\"\\(a + 1)\")\n}\n",
+    ),
+    (
+        "fold_division_by_zero",
+        "fn main() {\n    let z = 0\n    print(\"\\(4 / (z + 0))\")\n    print(\"\\(7 / 0)\")\n}\n",
+    ),
+    (
+        "fold_floats",
+        "fn main() {\n    let a = 2.5 * 4.0\n    let b = 1.0 / 3.0\n    let c = -(0.1 + 0.2)\n    let d = 7 as? Float ?? 0.0\n    print(\"\\(a) \\(b) \\(c) \\(d) \\(1.5 < 2.5) \\(1.5 >= 2.5) \\(0.0 / 1.0) \\(1.0 - 1.0)\")\n}\n",
+    ),
+    (
+        "fold_widths",
+        "fn main() {\n    let a: UInt8 = 200\n    let b: Int32 = -7\n    let c: UInt32 = 4000000000\n    let d: UInt64 = 18446744073709551615\n    print(\"\\(a + 55) \\(b * 3) \\(c / 3) \\(d / 5) \\(d % 7) \\(d > 5) \\(c >> 4) \\(b >> 1)\")\n}\n",
+    ),
+    (
+        "branch_on_constant",
+        "fn f(n: Int) -> Int {\n    if true {\n        return n + 1\n    }\n    return n - 1\n}\n\nfn main() {\n    if 1 < 2 {\n        print(\"ja\")\n    } else {\n        print(\"nei\")\n    }\n    while false {\n        print(\"aldri\")\n    }\n    print(\"\\(f(3))\")\n}\n",
+    ),
+    (
+        "dead_code_after_branch",
+        "fn f(n: Int) -> Int {\n    var i = 0\n    while true {\n        i += 1\n        if i > n {\n            break\n        }\n        if i == 3 {\n            continue\n        }\n    }\n    return i\n}\n\nfn main() {\n    print(\"\\(f(5))\")\n}\n",
+    ),
+    (
+        "inline_small_functions",
+        "fn dobbel(x: Int) -> Int {\n    x * 2\n}\n\nfn pluss(a: Int, b: Int) -> Int {\n    a + b\n}\n\nfn en_gang(x: Int) -> Int {\n    var s = 0\n    var i = 0\n    while i < x {\n        s += dobbel(i)\n        i += 1\n    }\n    return s\n}\n\nfn main() {\n    print(\"\\(pluss(dobbel(4), 1)) \\(en_gang(5))\")\n}\n",
+    ),
+    (
+        "locals_share_slots",
+        "fn main() {\n    let a = 1\n    print(\"\\(a)\")\n    let b = 2.5\n    print(\"\\(b)\")\n    let c = 3\n    print(\"\\(c)\")\n    var t = 0\n    var i = 0\n    while i < 3 {\n        let k = i * 2\n        t += k\n        i += 1\n    }\n    print(\"\\(t)\")\n}\n",
+    ),
+    (
+        "unused_functions_removed",
+        "fn aldri(x: Int) -> Int {\n    x + 100\n}\n\nfn brukt(x: Int) -> Int {\n    var s = 0\n    for i in 0..<x {\n        s += i\n    }\n    return s\n}\n\nfn main() {\n    print(\"\\(brukt(4))\")\n}\n",
+    ),
+];
+
+/// Plan V10.5.6: the optimiser in Varde gives the same IR dump and the
+/// same WASM bytes as Rust, on every program of the corpus the lowering
+/// handles, the programs made for the optimiser and generated programs.
+#[test]
+fn varde_optimizer_matches_rust() {
+    let mut cases: Vec<(String, String)> = run_corpus()
+        .into_iter()
+        .map(|(n, s)| (format!("opt/run/{n}"), s))
+        .collect();
+    for (n, s) in CORE
+        .iter()
+        .chain(&DATA)
+        .chain(&COLLECTIONS)
+        .chain(&OPTIMIZER)
+    {
+        cases.push((format!("opt/{n}"), s.to_string()));
+    }
+    for (n, s) in OPTIMIZER.iter() {
+        if let Err(e) = checks(s) {
+            panic!("{n} must pass the checker: {e}");
+        }
+    }
+    for seed in 0..60u64 {
+        let src = lower_gen::Gen::new(seed).program();
+        if checks(&src).is_ok() {
+            cases.push((format!("opt/gen/{seed}"), src));
+        }
+    }
+    let total = cases.len();
+    let (compared, skipped) = run_in_parts_with("lowopt", cases, true);
+    println!("compared {compared} of {total}");
+    assert_eq!(
+        compared, total,
+        "every program must be optimised by the Varde optimiser, skipped: {skipped:#?}"
+    );
 }
 
 /// Plan V10.5.5: every program of `tests/run` gives the same IR dump

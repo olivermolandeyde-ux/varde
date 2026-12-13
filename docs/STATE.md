@@ -66,9 +66,13 @@ STATUS: CONTINUE
     - 25 av 25 bevisst plantede feil blir fanget, også de to fra 5.3 som slapp gjennom da.
     - Selvsjekken falt fordi runtimen aldri gjenbruker store frigitte blokker og minnet nådde 4 GiB. Rettet i `SpanTable.flush` (D130); risikoen for V10.7 står i `docs/STUBS.md`.
     - Hele testsuiten: 608 grønne, 0 feil; `just types-slow` 12 av 12.
+  - **V10.5.6 (optimalisering) er levert.** Optimalisereren (`compiler/opt.varde`) finnes i Varde: konstantfolding av heltall og flyttall, grener på konstanter, død kode, inlining, fjerning av ubrukte funksjoner og deling av lokale. `lower_unit` kaller den når `optimize` er sann.
+    - 147 programmer gir samme optimaliserte IR og samme WASM-byte som Rust (`varde_optimizer_matches_rust`), og 1 200 genererte IR-moduler er like som tekst (`opt_varde.rs`).
+    - 34 av 34 bevisst plantede feil blir fanget; 13 av dem trengte modultesten.
+    - Hele testsuiten: 612 grønne, 0 feil; `just types-slow` 12 av 12.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** V10.5.6, optimalisering. Port `crates/varde-ir/src/opt.rs` (688 linjer: `optimize`, `fold`/`push`/`reduce`/`binary` for konstantfolding også av flyttall, `inline`, `remove_unreachable`, `coalesce_locals`) til `compiler/opt.varde`, og skriv testen `varde_optimizer_matches_rust` i `crates/varde-cli/tests/lower_varde.rs`: for hver kilde i `tests/run` og samlingsprogrammene skal Varde-IR-en etter optimalisering ha samme dump og samme WASM-byte som Rust (`compile_module(src, true)`). Begynn med `fold`, så `inline` og `remove_unreachable`, og til slutt `coalesce_locals`. Plant feil én og én, og skriv journal og milepælsplan når steget er grønt.
+  - **Neste konkrete oppgave:** V10.5.7, hele kjeden og `kompilator`-ABI-en. Lag `compiler/backend.varde` som kobler `parse_source`, `check_program`, `lower_unit` (med `optimize: true`) og `encode_module` til én funksjon `compile_source(kilde) -> Kompileringsresultat`, med standardbiblioteket innebygd (en generert `compiler/std_source.varde` med en test som sier fra når `std/*.varde` har endret seg), og en `kompilator`-enhet rundt den. Skriv de tre testene i planen: `varde_compiler_runs_the_run_corpus` (alle 49 `tests/run` kompilert av Varde-kompilatoren, kjørt på `varde-wasm`, samme utdata som Rust og `varde_live == 0`), `varde_compiler_builds_hello` (V10.1b-gaten gjennom V9-ABI-en med status 0/1/2) og `varde_compiler_reports_not_yet` (E0294 likt med Rust). Skriv beslutningene i `docs/decisions.md` (D131).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
