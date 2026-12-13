@@ -63,6 +63,7 @@ backend-slow:
     {{t}} $(({{scale}} * 3600)) cargo test -q -p varde-cli --test backend_full_varde -- --ignored --nocapture --test-threads 1
     {{t}} $(({{scale}} * 3600)) cargo test -q -p varde-cli --test units_varde -- --ignored --nocapture --test-threads 1
     {{t}} $(({{scale}} * 600)) cargo test -q -p varde-cli --test varde_modules_run -- --ignored --nocapture --test-threads 1
+    {{t}} $(({{scale}} * 1800)) cargo test -q -p varde-cli --test backend_varde -- --ignored --nocapture --test-threads 1
 
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
