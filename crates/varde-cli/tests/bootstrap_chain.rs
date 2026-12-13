@@ -124,20 +124,20 @@ fn stage3_compiles_the_corpus(stage3: &[u8]) {
         positives.len(),
         negatives.len()
     );
-    // Heap blocks alive after a compilation: the result and the diagnostics
-    // are the only ones, so the number is the same after every compilation
-    // with the same status. One that grows is a leak.
+    // Heap blocks alive after a compilation: the input buffer (allocated
+    // once and kept) and the result or the diagnostics. The unit frees the
+    // earlier result at the next call, so the number is exactly 2 after
+    // every compilation, ok or rejected (D141). One that grows is a leak.
     let mut live_after: [Option<i32>; 2] = [None, None];
     for (name, src) in positives.iter().chain(&negatives) {
         let run = unit.compile(src.as_bytes()).expect("stage3 runs");
         if let Some(slot) = live_after.get_mut(run.status as usize) {
-            match *slot {
-                None => *slot = Some(run.live),
-                Some(live) if live == run.live => {}
-                Some(live) => failures.push(format!(
-                    "{name}: {} blocks alive after status {}, {live} after the first",
+            slot.get_or_insert(run.live);
+            if run.live != 2 {
+                failures.push(format!(
+                    "{name}: {} blocks alive after status {}, not 2",
                     run.live, run.status
-                )),
+                ));
             }
         }
         match varde_cli::compile(src) {

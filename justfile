@@ -65,11 +65,11 @@ backend-slow:
     {{t}} $(({{scale}} * 600)) cargo test -q -p varde-cli --test varde_modules_run -- --ignored --nocapture --test-threads 1
     {{t}} $(({{scale}} * 1800)) cargo test -q -p varde-cli --test backend_varde -- --ignored --nocapture --test-threads 1
 
-# V10.7: stage1 (built by Rust) builds stage2, stage2 builds stage3, and stage2
-# and stage3 are the same bytes. Nothing after stage1 calls the Rust compiler.
+# V10.7: stage1 (built by Rust) builds stage2, stage2 builds stage3, and all three
+# are the same bytes (D140), then stage3 compiles the corpus like Rust. Nothing after stage1 calls the Rust compiler.
 # By hand: `cargo run -q -p varde-cli --bin varde -- bootstrap -o target/bootstrap`.
 bootstrap:
-    {{t}} $(({{scale}} * 3600)) cargo test -q -p varde-cli --test bootstrap_chain -- --ignored --nocapture
+    {{t}} $(({{scale}} * 3600)) cargo test -q -p varde-cli --test bootstrap_chain -- --ignored --exact the_bootstrap_chain --nocapture
 
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:

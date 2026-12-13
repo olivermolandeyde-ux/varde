@@ -75,6 +75,8 @@ pub struct Report {
     /// Memory pages the compiler had when it made stage2 and stage3.
     pub pages: Vec<u32>,
     /// Stage1 (made by Rust) is the same module as stage2 (made by Varde).
+    /// Always true in a report [`Report::judge`] returns; it is kept so a
+    /// reader of the report sees the check was made.
     pub stage1_equals_stage2: bool,
 }
 
