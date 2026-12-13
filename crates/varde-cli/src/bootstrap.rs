@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-//! V10.1: scaffold for the stage0 → stage1 → stage2 → stage3 bootstrap.
+//! The stage0 → stage1 → stage2 → stage3 bootstrap (V10.1 scaffold, real
+//! stages from V10.7).
 //!
-//! Stage0 is the Rust compiler in this repository. It can compile a Varde
-//! `kompilator` unit into `stage1.wasm`. The later stages are intentionally
-//! not claimed: there is no Varde lexer, parser, type checker or backend
-//! yet, so [`Harness::run`] refuses them with an explicit error. The final
-//! byte-identical check lives here as a small, testable primitive, but no
-//! test pretends that a complete chain has produced the bytes.
+//! Stage0 is the Rust compiler in this repository. It builds the Varde
+//! compiler, a `kompilator` unit, into `stage1.wasm`. Stage2 is what stage1
+//! makes of the same source when it runs on `varde-wasm` through the V9
+//! memory ABI ([`run_compiler`]), and stage3 is what stage2 makes of it.
+//! Nothing after stage1 calls the Rust compiler. The criterion is byte
+//! identity of stage2 and stage3 ([`verify_identical`]); a stage that was
+//! not run is an error, never a file that looks like one.
 
 use std::path::{Path, PathBuf};
 
@@ -34,8 +36,10 @@ impl Stage {
         }
     }
 
+    /// Whether [`Harness::run`] can produce this stage (all of them from
+    /// V10.7; stage0 is the Rust compiler itself and is not produced).
     pub fn is_implemented(self) -> bool {
-        self == Stage::Stage0
+        true
     }
 
     pub fn name(self) -> &'static str {
@@ -57,9 +61,24 @@ pub struct Artifact {
 }
 
 /// Drives the bootstrap from a compiler source and an output directory.
+/// `source` is a file (one unit) or a directory (a package of `.varde`
+/// files, loaded as one source).
 pub struct Harness {
     source: PathBuf,
     work: PathBuf,
+    fuel: u64,
+}
+
+/// What a whole bootstrap gave.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Report {
+    pub stages: Vec<Artifact>,
+    /// Seconds each of stage1, stage2 and stage3 took to produce.
+    pub seconds: Vec<f64>,
+    /// Memory pages the compiler had when it made stage2 and stage3.
+    pub pages: Vec<u32>,
+    /// Stage1 (made by Rust) is the same module as stage2 (made by Varde).
+    pub stage1_equals_stage2: bool,
 }
 
 impl Harness {
@@ -67,6 +86,7 @@ impl Harness {
         Self {
             source: source.into(),
             work: work.into(),
+            fuel: u64::MAX,
         }
     }
 
@@ -74,12 +94,50 @@ impl Harness {
         Self::new(COMPILER_SOURCE, work)
     }
 
+    /// The compiler of this repository: `compiler/*.varde` and
+    /// `selfhost/unit.varde` copied into `<work>/package`, which is the
+    /// source of every stage.
+    pub fn for_repo(repo: &Path, work: impl Into<PathBuf>) -> Result<Self, String> {
+        let work = work.into();
+        let package = work.join("package");
+        if package.exists() {
+            std::fs::remove_dir_all(&package).map_err(|e| format!("{}: {e}", package.display()))?;
+        }
+        std::fs::create_dir_all(&package).map_err(|e| format!("{}: {e}", package.display()))?;
+        for from in [repo.join("compiler"), repo.join("selfhost")] {
+            let entries =
+                std::fs::read_dir(&from).map_err(|e| format!("{}: {e}", from.display()))?;
+            for entry in entries {
+                let path = entry.map_err(|e| e.to_string())?.path();
+                if path.extension().is_some_and(|e| e == "varde") {
+                    let to = package.join(path.file_name().expect("a file name"));
+                    std::fs::copy(&path, &to).map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+            }
+        }
+        Ok(Self::new(package, work))
+    }
+
+    /// An instruction budget for each run of stage1 and stage2.
+    pub fn with_fuel(mut self, fuel: u64) -> Self {
+        self.fuel = fuel;
+        self
+    }
+
+    fn source_text(&self) -> Result<String, String> {
+        if self.source.is_dir() {
+            crate::package::load(&self.source).map(|p| p.source)
+        } else {
+            std::fs::read_to_string(&self.source)
+                .map_err(|e| format!("{}: {e}", self.source.display()))
+        }
+    }
+
     /// Stage0 compiles the Varde `kompilator` unit. This is ordinary Rust
-    /// compilation, not self-hosting; it only proves that the first artifact
-    /// can be produced and stored deterministically.
+    /// compilation, not self-hosting: it makes the first compiler that does
+    /// not need Rust.
     pub fn build_stage1(&self) -> Result<Artifact, String> {
-        let src = std::fs::read_to_string(&self.source)
-            .map_err(|e| format!("{}: {e}", self.source.display()))?;
+        let src = self.source_text()?;
         let wasm = crate::compile_unit(&src, None).map_err(|errors| {
             errors
                 .iter()
@@ -87,35 +145,104 @@ impl Harness {
                 .collect::<Vec<_>>()
                 .join("\n")
         })?;
+        self.store(Stage::Stage1, &wasm)
+    }
+
+    /// Writes a stage, which must be a module, and describes it.
+    fn store(&self, stage: Stage, wasm: &[u8]) -> Result<Artifact, String> {
         if !wasm.starts_with(b"\0asm") {
             return Err(format!(
-                "{}: stage0 produced a module without the WebAssembly magic",
-                self.source.display()
+                "{}: {} produced something that is not a WebAssembly module",
+                self.source.display(),
+                stage.name()
             ));
         }
         std::fs::create_dir_all(&self.work).map_err(|e| format!("{}: {e}", self.work.display()))?;
-        let path = self.work.join(Stage::Stage1.artifact());
-        write_atomically(&path, &wasm)?;
+        let path = self.work.join(stage.artifact());
+        write_atomically(&path, wasm)?;
         Ok(Artifact {
-            stage: Stage::Stage1,
+            stage,
             path,
             bytes: wasm.len(),
         })
     }
 
+    /// The stage that builds `stage`, as a file in the work directory.
+    fn builder(&self, stage: Stage) -> Result<Vec<u8>, String> {
+        let from = match stage {
+            Stage::Stage2 => Stage::Stage1,
+            Stage::Stage3 => Stage::Stage2,
+            _ => unreachable!("only stage2 and stage3 are built by a stage"),
+        };
+        let path = self.work.join(from.artifact());
+        std::fs::read(&path).map_err(|e| {
+            format!(
+                "{} needs {}, which is not there ({}: {e}); run the earlier stage first",
+                stage.name(),
+                from.name(),
+                path.display()
+            )
+        })
+    }
+
     /// Runs a bootstrap stage. Stage0 is the Rust compiler and is not
-    /// executed through this method; stage1–stage3 need compiler logic that
-    /// V10.1 deliberately does not contain yet.
+    /// produced by this method. Stage1 is built by stage0; stage2 and
+    /// stage3 are made by running the stage before them on the source.
     pub fn run(&self, stage: Stage) -> Result<Artifact, String> {
+        Ok(self.run_stage(stage)?.0)
+    }
+
+    fn run_stage(&self, stage: Stage) -> Result<(Artifact, u32), String> {
         match stage {
             Stage::Stage0 => {
                 Err("stage0 is the Rust compiler in this workspace; use build_stage1()".to_string())
             }
-            _ => Err(format!(
-                "{} is not implemented in V10.1; no bootstrap stage was executed",
-                stage.name()
-            )),
+            Stage::Stage1 => Ok((self.build_stage1()?, 0)),
+            Stage::Stage2 | Stage::Stage3 => {
+                let unit = self.builder(stage)?;
+                let source = self.source_text()?;
+                let run = run_compiler(&unit, source.as_bytes(), self.fuel)
+                    .map_err(|e| format!("{}: {e}", stage.name()))?;
+                match run.status {
+                    0 => Ok((self.store(stage, &run.result)?, run.pages)),
+                    1 => Err(format!(
+                        "{} rejected the compiler source:\n{}",
+                        stage.name(),
+                        String::from_utf8_lossy(&run.error)
+                    )),
+                    n => Err(format!(
+                        "{} refused the input (status {n}): {}",
+                        stage.name(),
+                        String::from_utf8_lossy(&run.error)
+                    )),
+                }
+            }
         }
+    }
+
+    /// The whole chain: stage1, stage2, stage3, and the check that stage2
+    /// and stage3 are the same bytes.
+    pub fn bootstrap(&self) -> Result<Report, String> {
+        let mut stages = Vec::new();
+        let mut seconds = Vec::new();
+        let mut pages = Vec::new();
+        for stage in [Stage::Stage1, Stage::Stage2, Stage::Stage3] {
+            let started = std::time::Instant::now();
+            let (artifact, p) = self.run_stage(stage)?;
+            seconds.push(started.elapsed().as_secs_f64());
+            if stage != Stage::Stage1 {
+                pages.push(p);
+            }
+            stages.push(artifact);
+        }
+        verify_identical(&stages[1].path, &stages[2].path)?;
+        let stage1_equals_stage2 = verify_identical(&stages[0].path, &stages[1].path).is_ok();
+        Ok(Report {
+            stages,
+            seconds,
+            pages,
+            stage1_equals_stage2,
+        })
     }
 }
 

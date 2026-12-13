@@ -11,6 +11,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [-o <out.wasm>]
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] lsp
+       varde bootstrap [-o <dir>]   (from the repository root: stage1, stage2 and stage3 of the compiler)
 
 VARDE_LANG=no gives Norwegian messages.";
 
@@ -65,6 +66,8 @@ fn main() -> ExitCode {
         ),
         ["pkg", file, "-o", out] => pkg(file, Path::new(out), lang, unit),
         ["lsp"] => varde_cli::lsp::serve_stdio(lang),
+        ["bootstrap"] => bootstrap(Path::new("target/bootstrap")),
+        ["bootstrap", "-o", out] => bootstrap(Path::new(out)),
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -77,6 +80,35 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// V10.7: stage1 (built by Rust), stage2 (built by stage1 running on
+/// `varde-wasm`) and stage3 (built by stage2); stage2 and stage3 must be the
+/// same bytes. Run from the root of the repository.
+fn bootstrap(work: &Path) -> Result<(), String> {
+    let harness = varde_cli::bootstrap::Harness::for_repo(Path::new("."), work)?;
+    let report = harness.bootstrap()?;
+    for (artifact, seconds) in report.stages.iter().zip(&report.seconds) {
+        println!(
+            "{}: {} bytes, {seconds:.0} s ({})",
+            artifact.stage.name(),
+            artifact.bytes,
+            artifact.path.display()
+        );
+    }
+    println!(
+        "memory of the compiler when it made stage2 and stage3: {:?} pages of 64 KiB",
+        report.pages
+    );
+    println!(
+        "stage2 and stage3 are identical; stage1 {} stage2",
+        if report.stage1_equals_stage2 {
+            "equals"
+        } else {
+            "differs from"
+        }
+    );
+    Ok(())
 }
 
 fn compile_file(file: &str, lang: Lang, unit: Option<&str>) -> Result<Vec<u8>, String> {

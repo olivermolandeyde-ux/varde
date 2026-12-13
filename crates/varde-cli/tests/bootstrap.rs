@@ -42,18 +42,45 @@ fn stage_zero_builds_a_stage_one_artifact() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// V10.1 refused stage1-3 outright. From V10.7 they are real, so what
+/// stays true is that a stage is never faked: it is made from the stage
+/// before it, or it is an error that says what is missing.
 #[test]
-fn stage_one_through_three_are_explicitly_not_ready() {
+fn a_stage_needs_the_stage_before_it() {
     let root = workspace();
     let harness = Harness::new(root.join("missing.varde"), root.join("out"));
-    for stage in [Stage::Stage1, Stage::Stage2, Stage::Stage3] {
-        let error = harness
-            .run(stage)
-            .expect_err("the stage is not implemented");
-        assert!(error.contains("not implemented"), "{error}");
-        assert!(!stage.is_implemented());
+    for stage in [Stage::Stage2, Stage::Stage3] {
+        let error = harness.run(stage).expect_err("there is no earlier stage");
+        assert!(error.contains("run the earlier stage first"), "{error}");
+        assert!(stage.is_implemented());
     }
-    assert!(Stage::Stage0.is_implemented());
+    let error = harness.run(Stage::Stage1).expect_err("there is no source");
+    assert!(error.contains("missing.varde"), "{error}");
+    let error = harness.run(Stage::Stage0).expect_err("stage0 is Rust");
+    assert!(error.contains("Rust compiler"), "{error}");
+    assert!(!root.join("out").join("stage2.wasm").exists());
+    assert!(!root.join("out").join("stage3.wasm").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The fixture compiler hands the source back as its "module". Stage2 is
+/// then not a WebAssembly module, and the harness says so instead of
+/// storing it as a stage.
+#[test]
+fn a_stage_that_is_not_a_module_is_not_stored() {
+    let root = workspace();
+    let source = root.join("main.varde");
+    std::fs::write(&source, FIXTURE).unwrap();
+    let work = root.join("out");
+    let harness = Harness::new(&source, &work);
+    harness
+        .run(Stage::Stage1)
+        .expect("stage0 builds the fixture");
+    let error = harness
+        .run(Stage::Stage2)
+        .expect_err("the output is not a module");
+    assert!(error.contains("not a WebAssembly module"), "{error}");
+    assert!(!work.join("stage2.wasm").exists());
     std::fs::remove_dir_all(root).unwrap();
 }
 
