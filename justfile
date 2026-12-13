@@ -52,6 +52,12 @@ types-slow:
 ir-slow:
     {{t}} 900 cargo test -q -p varde-cli --test ir_varde -- --ignored --nocapture
 
+# V10.5.8 backend tests too large for `just check` (plan v10.5 §9): the whole
+# corpus, the compiler compiling itself, differential fuzz, bombs and the
+# stack budget, all against Rust.
+backend-slow:
+    {{t}} 3600 cargo test -q -p varde-cli --test backend_full_varde -- --ignored --nocapture --test-threads 1
+
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
     cargo build -q -p varde-selfhost --release --target wasm32-wasip1
@@ -69,4 +75,4 @@ x86-native:
     {{t}} 300 cargo test -p varde-aot --test native_x86 -- --nocapture
 
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
-ci: test fuzz bench slow parser-slow types-slow ir-slow selfhost x86-static
+ci: test fuzz bench slow parser-slow types-slow ir-slow backend-slow selfhost x86-static

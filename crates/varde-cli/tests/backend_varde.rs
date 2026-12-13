@@ -7,6 +7,8 @@
 //! the same diagnostics as lines of text (D131). The test driver runs it
 //! on many sources inside one Varde program and prints what comes out.
 
+#[path = "support/backend_driver.rs"]
+mod backend_driver;
 #[allow(dead_code)] // the tests use a subset of the corpus helpers.
 #[path = "support/corpus.rs"]
 mod corpus;
@@ -19,11 +21,7 @@ use lex_dump::source_literal;
 use std::path::{Path, PathBuf};
 use varde_wasm::{Host, Instance, Memory, Trap, Value};
 
-/// Fuel for one driver run: a test budget, not a limit of the code tested.
-const FUEL: u64 = 100_000_000_000;
-
-/// Number of parallel parts per test.
-const PARTS: usize = 4;
+use backend_driver::{diagnostic_lines, module_bytes, run_in_parts, rust_text};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -68,146 +66,6 @@ fn std_source_is_in_sync() {
         "compiler/std_source.varde is not the text of std/*.varde; run:\n  \
          VARDE_REGENERATE_STD_SOURCE=1 cargo test -p varde-cli --test backend_varde std_source_is_in_sync"
     );
-}
-
-/// The bytes, 32 to a line with the offset in front, as the driver prints
-/// them.
-fn wasm_lines(bytes: &[u8]) -> String {
-    let mut out = String::new();
-    for (i, chunk) in bytes.chunks(32).enumerate() {
-        out.push_str(&format!("W {:06x} ", i * 32));
-        for b in chunk {
-            out.push_str(&format!("{b:02x}"));
-        }
-        out.push('\n');
-    }
-    out
-}
-
-/// The diagnostics as the compiler writes them: `line:col: error[code]:
-/// message`, one per line.
-fn diagnostic_lines(src: &str, errors: &[varde_syntax::Diagnostic]) -> String {
-    errors
-        .iter()
-        .map(|d| {
-            let (line, col) = varde_syntax::line_col(src, d.span.start);
-            format!("{line}:{col}: error[{}]: {}", d.code(), d.message)
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
-
-/// What Rust makes of a source: the bytes of `compile`, or the text of its
-/// diagnostics.
-fn rust_text(src: &str) -> String {
-    let src = src.to_string();
-    corpus::big_stack(move || match varde_cli::compile(&src) {
-        Ok(wasm) => wasm_lines(&wasm),
-        Err(errors) => format!("ERROR {}\n", diagnostic_lines(&src, &errors)),
-    })
-}
-
-const PRINT_WASM: &str = "fn print_wasm(bytes: [UInt8]) {\n    var at = 0\n    while at < bytes.antall {\n        var chunk: [UInt8] = []\n        var i = at\n        while i < at + 32 && i < bytes.antall {\n            chunk.leggTil(bytes[i])\n            i += 1\n        }\n        let off = [UInt8(at / 65536), UInt8((at / 256) % 256), UInt8(at % 256)]\n        print(\"W \\(hex_text(off)) \\(hex_text(chunk))\")\n        at += 32\n    }\n}\n\n";
-
-/// The driver: one function per source.
-fn driver(cases: &[(String, String)]) -> (String, String) {
-    let mut main = format!("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n{PRINT_WASM}");
-    let mut calls = String::new();
-    let mut expected = String::new();
-    for (i, (name, src)) in cases.iter().enumerate() {
-        main.push_str(&format!(
-            "fn case{i}() {{\n    print(\"FILE {name}\")\n    match compile_source({}) {{\n        .ok(bytes) => print_wasm(bytes)\n        .feil(text) => print(\"ERROR \\(text)\")\n    }}\n}}\n\n",
-            source_literal(src)
-        ));
-        calls.push_str(&format!("    case{i}()\n"));
-        expected.push_str(&format!("FILE {name}\n{}", rust_text(src)));
-    }
-    main.push_str("fn main() {\n");
-    main.push_str(&calls);
-    main.push_str("}\n");
-    (main, expected)
-}
-
-/// The cases of a text: the name after `FILE ` and the lines below it.
-fn split_cases(text: &str) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for line in text.lines() {
-        if let Some(name) = line.strip_prefix("FILE ") {
-            out.push((name.to_string(), String::new()));
-        } else if let Some(last) = out.last_mut() {
-            last.1.push_str(line);
-            last.1.push('\n');
-        }
-    }
-    out
-}
-
-/// The module a case printed, from its `W` lines.
-fn module_bytes(text: &str) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for line in text.lines() {
-        let Some(rest) = line.strip_prefix("W ") else {
-            return Vec::new();
-        };
-        let hex = rest.split(' ').nth(1).unwrap_or("");
-        for i in (0..hex.len()).step_by(2) {
-            bytes.push(u8::from_str_radix(&hex[i..i + 2], 16).expect("hex"));
-        }
-    }
-    bytes
-}
-
-/// Runs the sources in `PARTS` parallel programs and returns what each
-/// printed, by name; fails on a difference from Rust.
-fn run_in_parts(tag: &str, cases: Vec<(String, String)>) -> Vec<(String, String)> {
-    let chunk = cases.len().div_ceil(PARTS).max(1);
-    let handles: Vec<_> = cases
-        .chunks(chunk)
-        .enumerate()
-        .map(|(p, part)| {
-            let part = part.to_vec();
-            let tag = format!("{tag}{p}");
-            std::thread::spawn(move || {
-                let (main, expected) = driver(&part);
-                let actual = varde_driver::run(&tag, &main, FUEL);
-                let a = split_cases(&actual);
-                let e = split_cases(&expected);
-                assert_eq!(
-                    a.len(),
-                    e.len(),
-                    "{tag}: the driver printed {} cases, Rust {}",
-                    a.len(),
-                    e.len()
-                );
-                let mut failure = None;
-                for ((name, got), (_, want)) in a.iter().zip(&e) {
-                    if got != want && failure.is_none() {
-                        let g: Vec<&str> = got.lines().collect();
-                        let w: Vec<&str> = want.lines().collect();
-                        let i = (0..g.len().max(w.len()))
-                            .find(|&i| g.get(i) != w.get(i))
-                            .unwrap_or(0);
-                        failure = Some(format!(
-                            "{name}: first difference at line {}\n  Varde: {}\n  Rust:  {}",
-                            i + 1,
-                            g.get(i).unwrap_or(&"<missing>"),
-                            w.get(i).unwrap_or(&"<missing>")
-                        ));
-                    }
-                }
-                (a, failure)
-            })
-        })
-        .collect();
-    let mut all = Vec::new();
-    let mut failures = Vec::new();
-    for h in handles {
-        let (a, failure) = h.join().unwrap();
-        all.extend(a);
-        failures.extend(failure);
-    }
-    assert!(failures.is_empty(), "{}", failures.join("\n"));
-    all
 }
 
 fn run_corpus() -> Vec<(String, String, String)> {
