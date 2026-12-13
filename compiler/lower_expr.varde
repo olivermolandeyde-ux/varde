@@ -124,6 +124,10 @@ extend Lowerer {
     mut fn expr(f: Fx, e: ExprId) -> Int {
         let span = expr_span(self.env, f.file, e)
         var ty = self.type_at(f, span)
+        // What an `await` was hoisted out of is now a name (D31).
+        if e.node == self.hoist_node {
+            return self.ident(f, self.hoist_name, span, ty)
+        }
         match expr_kind(self.env, f.file, e) {
             .intLit(v) => self.literal_int(f, v, ty),
             .floatLit(bits) => self.literal_float(f, bits, ty),
@@ -475,9 +479,13 @@ extend Lowerer {
                 self.wrap_range(f, ty)
                 ty
             }
-            // Async code runs to completion until V5 connects the host, and
-            // comptime values are computed when used (docs/STUBS.md).
-            .awaitOp => self.expr(f, inner),
+            // Comptime values are computed when used (docs/STUBS.md).
+            .awaitOp => {
+                if f.async_ctx != nil {
+                    return self.await_expr(f, span, inner, ty)
+                }
+                self.expr(f, inner)
+            }
             .comptimeOp => self.expr(f, inner),
             // The calls inside check the register themselves.
             .tryOp => self.expr(f, inner),

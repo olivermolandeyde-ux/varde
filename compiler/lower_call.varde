@@ -599,7 +599,7 @@ extend Lowerer {
         let fail = f.b.open()
         // The variables of `if let` live in the `then` branch.
         f.scopes.leggTil(Scope())
-        self.cond_tests(f, conds, fail)
+        self.cond_tests_rewind(f, conds, fail, then, els)
         let then_never = self.block_value(f, then, want) == TY_NEVER
         if then_never {
             let _ = f.scopes.fjernSiste()
@@ -700,6 +700,17 @@ extend Lowerer {
     // Sends the error in the register on: to a `do`/`try?`, a trap for
     // `try!`, or out of the function (with a zero result).
     mut fn propagate(f: Fx) {
+        if f.handlers.erTom && f.async_ctx != nil {
+            // The error ends the task.
+            self.release_temps(f, 0)
+            var depth = f.scopes.antall - 1
+            while depth >= 0 {
+                self.cleanup_scope(f, depth)
+                depth -= 1
+            }
+            self.async_exit(f, Repr.void, true, nil)
+            return
+        }
         if f.handlers.erTom {
             self.release_temps(f, 0)
             let ret = f.ret

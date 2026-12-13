@@ -682,8 +682,7 @@ extend Lowerer {
         // An async function only makes its task here; its error comes out of
         // the `await`.
         if self.is_async_fn(info) || (info.builtin && info.is_async) {
-            self.unported(f, "async call", span)
-            return ret
+            return self.task_ty(ret)
         }
         if info.throwing {
             self.check_error(f)

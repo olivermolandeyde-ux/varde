@@ -223,6 +223,14 @@ extend Lowerer {
             self.cleanup_scope(f, depth)
             depth -= 1
         }
+        if f.async_ctx != nil {
+            var value: Int? = nil
+            if tmp >= 0 {
+                value = tmp
+            }
+            self.async_exit(f, repr, false, value)
+            return
+        }
         if tmp >= 0 {
             f.b.get(tmp)
         }
@@ -307,19 +315,101 @@ extend Lowerer {
             }
         }
         var produced = false
-        let stmts = block_of(self.env, f.file, b).stmts
+        // An `await` in a condition becomes a `let` of its own (D31): the
+        // list holds each statement with how it is lowered (0 as written, 1
+        // the hoisted `let`, 2 the statement that uses its name) and the
+        // expression that was hoisted.
+        var stmts: [Stmt] = []
+        var modes: [Int] = []
+        var targets: [ExprId?] = []
+        for s in block_of(self.env, f.file, b).stmts {
+            var target: ExprId? = nil
+            if f.async_ctx != nil {
+                target = self.hoist_target(f, s)
+            }
+            if let e = target {
+                stmts.leggTil(s)
+                modes.leggTil(1)
+                targets.leggTil(e)
+                stmts.leggTil(s)
+                modes.leggTil(2)
+                targets.leggTil(e)
+            } else {
+                stmts.leggTil(s)
+                modes.leggTil(0)
+                targets.leggTil(nil)
+            }
+        }
         let n = stmts.antall
         var i = 0
         while i < n {
             let s = stmts[i]
+            let mode = modes[i]
             var diverged = false
             var tail = false
-            if want != nil && i + 1 == n {
+            if want != nil && i + 1 == n && mode != 1 {
                 match s {
                     .exprStmt(_) => {
                         tail = true
                     }
                     _ => {}
+                }
+            }
+            let saved_skip = self.skip_node
+            let saved_hoist = self.hoist_node
+            let saved_name = self.hoist_name
+            if mode == 2 {
+                let e = targets[i]!
+                self.skip_node = e.node
+                self.hoist_node = e.node
+                self.hoist_name = "$h\(expr_span(self.env, f.file, e).start)"
+            }
+            if let ctx = f.async_ctx {
+                if !tail {
+                    // In an async function every statement runs only if the
+                    // function is running normally or resuming inside that
+                    // statement (D31).
+                    let scan = self.scan_for(f)
+                    var range: (Int, Int)? = nil
+                    var ok = true
+                    if mode == 1 {
+                        let e = targets[i]!
+                        range = scan.range_expr(ctx, e)
+                        ok = scan.await_form_ok(e)
+                    } else {
+                        range = scan.range_stmt(ctx, s)
+                        ok = scan.stmt_await_ok(s)
+                    }
+                    if range != nil && !ok {
+                        // An `await` where resuming would repeat work: the
+                        // user can put it in a `let` of its own.
+                        self.not_yet(f, stmt_span(self.env, f.file, s))
+                    }
+                    f.b.get(ctx.state)
+                    f.b.op(Op.i32Eqz)
+                    if let r = range {
+                        f.b.get(ctx.state)
+                        f.b.i32(r.0)
+                        f.b.op(Op.i32GeU)
+                        f.b.get(ctx.state)
+                        f.b.i32(r.1)
+                        f.b.op(Op.i32LeU)
+                        f.b.op(Op.i32And)
+                        f.b.op(Op.i32Or)
+                    }
+                    f.b.open()
+                    if mode == 1 {
+                        let _ = self.hoist_let(f, targets[i]!)
+                    } else {
+                        let _ = self.stmt(f, s)
+                    }
+                    let body = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, body, []))
+                    self.skip_node = saved_skip
+                    self.hoist_node = saved_hoist
+                    self.hoist_name = saved_name
+                    i += 1
+                    continue
                 }
             }
             if tail {
@@ -332,9 +422,14 @@ extend Lowerer {
                     }
                     _ => {}
                 }
+            } else if mode == 1 {
+                diverged = self.hoist_let(f, targets[i]!)
             } else {
                 diverged = self.stmt(f, s)
             }
+            self.skip_node = saved_skip
+            self.hoist_node = saved_hoist
+            self.hoist_name = saved_name
             if diverged {
                 // Every exit path already cleaned up; the rest is dead.
                 let _ = f.scopes.fjernSiste()

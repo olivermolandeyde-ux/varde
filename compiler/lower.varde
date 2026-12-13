@@ -205,6 +205,8 @@ class Fx {
     // Locals holding owned values half way through an expression that may
     // still throw (see `hold`).
     var temps: [Int] = []
+    // Set in an `async fn`: where its task and state live (V10.6).
+    var async_ctx: AsyncCtx? = nil
 
     fn lookup(name: String) -> Var? {
         var s = self.scopes.antall - 1
@@ -343,6 +345,15 @@ class Lowerer {
     var proto_text_tys: [Int] = []
     var proto_text_quoted: [Bool] = []
     var proto_text_funcs: [Int] = []
+    // The async runtime functions, made on first use (V10.6).
+    var arts: AsyncRt? = nil
+    // The statement an `await` was hoisted out of: its expression is
+    // replaced by the name the hoisted value was given (D31).
+    var skip_node: Int = -1
+    var hoist_node: Int = -1
+    var hoist_name: String = ""
+    // Event handlers made so far in the view being lowered (V10.6).
+    var handler_count: Int = 0
 }
 
 fn pre_key(file: Int, node: Int) -> Int {

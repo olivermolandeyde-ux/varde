@@ -18,26 +18,72 @@ extend Lowerer {
         if repr != Repr.void {
             want = ty
         }
+        // In an async function the body or a `catch` can be resumed into.
+        let body_range = self.awaits_in_block(f, body)
+        var catch_ranges: [(Int, Int)?] = []
+        var awaits = body_range != nil
+        for c in catches {
+            let r = self.awaits_in_block(f, c.body)
+            if r != nil {
+                awaits = true
+            }
+            catch_ranges.leggTil(r)
+        }
+        if awaits && want != nil {
+            self.not_yet(f, block_span(self.env, f.file, body))
+        }
         let end = f.b.open()
         let caught = f.b.open()
+        // The body runs when running normally or resuming inside it.
+        var body_guard = false
+        if awaits {
+            if let ctx = f.async_ctx {
+                f.b.get(ctx.state)
+                f.b.op(Op.i32Eqz)
+                self.state_in(f, body_range)
+                f.b.op(Op.i32Or)
+                f.b.open()
+                body_guard = true
+            }
+        }
         f.handlers.leggTil(Handler.jump(label: caught, depth: f.scopes.antall, temps: f.temps.antall))
         let t = self.block_value(f, body, want)
         let _ = f.handlers.fjernSiste()
         f.b.br(end)
+        if body_guard {
+            let inner = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, inner, []))
+        }
         f.close_block(BlockType.empty)
         // Take the error out of the register; it lives in a scope.
         let et = self.error_type()
         let e = f.b.local(ValType.i32)
+        let take_guard = self.rewind_guard_start(f, awaits)
         f.b.global_get(self.err)
         f.b.set(e)
         f.b.i32(0)
         f.b.global_set(self.err)
+        self.rewind_guard_end(f, take_guard)
         f.scopes.leggTil(Scope())
         f.bind("", Var(local: e, ty: et, repr: Repr.ptr))
         var all_never = t == TY_NEVER
+        var k = 0
         for c in catches {
             let next = f.b.open()
             f.scopes.leggTil(Scope())
+            // Resuming inside a `catch`: only that one runs, without testing.
+            if awaits {
+                if let ctx = f.async_ctx {
+                    f.b.get(ctx.state)
+                    f.b.open()
+                    self.state_in(f, catch_ranges[k])
+                    f.b.op(Op.i32Eqz)
+                    f.b.br_if(next)
+                    let resuming = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, resuming, []))
+                }
+            }
+            let pattern_guard = self.rewind_guard_start(f, awaits)
             if let p = c.pattern {
                 self.declare_binds(f, p)
                 self.test(f, p, e, et, next)
@@ -48,6 +94,7 @@ extend Lowerer {
                 f.b.set(v)
                 f.bind("feil", Var(local: v, ty: et, repr: Repr.ptr))
             }
+            self.rewind_guard_end(f, pattern_guard)
             let ct = self.block_value(f, c.body, want)
             if ct == TY_NEVER {
                 let _ = f.scopes.fjernSiste()
@@ -59,6 +106,7 @@ extend Lowerer {
                 f.b.br(end)
             }
             f.close_block(BlockType.empty)
+            k += 1
         }
         // No catch matched: throw it on.
         f.b.get(e)

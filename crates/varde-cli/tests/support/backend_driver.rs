@@ -178,6 +178,9 @@ pub fn run_parts_with(
                         && (is_pending(got, want)
                             || (any_pending && got.contains("not ported yet")))
                     {
+                        if std::env::var_os("VARDE_SHOW_PENDING").is_some() {
+                            println!("pending {name}: {}", got.lines().next().unwrap_or(""));
+                        }
                         pending.push(name.clone());
                     } else if got != want && failure.is_none() {
                         let g: Vec<&str> = got.lines().collect();

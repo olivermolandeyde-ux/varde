@@ -51,12 +51,6 @@ extend Lowerer {
             f.b.i32(0)
             return
         }
-        if sig.is_async {
-            // An async closure is a task body: V10.6.
-            self.unported(f, "async closure", bspan)
-            f.b.i32(0)
-            return
-        }
         let names = closure_names(self.env, f.file, c)
         // What to capture: outer variables the body names, and `self`.
         var cap_names: [String] = []
@@ -140,9 +134,24 @@ extend Lowerer {
         if let v = repr_val(self.repr(sig.ret)) {
             results.leggTil(v)
         }
-        let g = Fx(b: new_builder(params, results), subst: f.subst, ret: sig.ret, file: f.file, mut_self: false, owner: f.owner)
+        let is_async = sig.is_async
+        var step_builder = new_builder(params, results)
+        if is_async {
+            // The step function takes the task; the arguments are locals.
+            step_builder = new_builder([ValType.i32], [])
+        }
+        let g = Fx(b: step_builder, subst: f.subst, ret: sig.ret, file: f.file, mut_self: false, owner: f.owner)
         g.captured = captured_names(self.env, f.file, c.body)
-        let env_param = params.antall - 1
+        var env_param = params.antall - 1
+        var arg_locals: [Int] = []
+        if is_async {
+            for pt in sig.params {
+                if let vt = repr_val(self.repr(pt)) {
+                    arg_locals.leggTil(g.b.local(vt))
+                }
+            }
+            env_param = g.b.local(ValType.i32)
+        }
         var k = 0
         while k < st_off.antall {
             let off = st_off[k]
@@ -188,23 +197,60 @@ extend Lowerer {
             let pt = sig.params[pi]
             let repr = self.repr(pt)
             if repr != Repr.void {
-                g.bind(c.params[pi].name.name, Var(local: index, ty: pt, repr: repr))
+                var local = index
+                if is_async {
+                    local = arg_locals[index]
+                }
+                g.bind(c.params[pi].name.name, Var(local: local, ty: pt, repr: repr))
                 index += 1
             }
             pi += 1
         }
+        if is_async {
+            let state = g.b.local(ValType.i32)
+            let actx = AsyncCtx()
+            actx.task = 0
+            actx.state = state
+            number_awaits(self.env, f.file, c.body, actx)
+            // The call borrows the closure's block; the frame keeps it.
+            actx.release_on_exit = [env_param]
+            g.async_ctx = actx
+        }
+        // A closure inside a handler body is a state closure (D68): the
+        // handler may store it, and then it outlives the picture.
+        let outer_handlers = self.handler_count
+        self.handler_count = 0
         let value = self.block_value(g, c.body, sig.ret)
+        self.handler_count = outer_handlers
         if value != TY_NEVER {
             self.return_from(g, self.repr(sig.ret))
         }
         // What a preserved closure needs to be safe across a reload: the
-        // environment it reads and the code it runs.
-        let layout = closure_layout(params, results, n, ptr_slots, false)
-        let func = g.b.finish("closure", nil)
-        let code = func_fingerprint(func)
-        let id = self.m.add_func(func)
+        // environment it reads and the code it runs. Only a closure that is
+        // an event handler is transient: `render` rebuilds the handler
+        // table, so no old handler can survive.
+        let layout = closure_layout(params, results, n, ptr_slots, is_async)
+        let transient = self.handler_count > 0
+        var id = 0
+        var code = UInt64(0)
+        if is_async {
+            let framed = to_frame(g.b.finish("closure_step", nil))
+            code = func_fingerprint(framed.func)
+            let step_id = self.m.add_func(framed.func)
+            let body_index = self.m.table_index(step_id)
+            // A task body is only reachable from tasks made by this slot,
+            // so it follows the closure's transient flag (D68).
+            self.m.mark_closure(body_index, ClosureEntry(layout: UInt64(1), code: UInt64(1), transient: transient))
+            // What callers call: the arguments and the block, giving the task.
+            let start = self.async_start("closure", params, framed.slots, body_index, [params.antall - 1])
+            id = self.m.add_func(start)
+        } else {
+            let func = g.b.finish("closure", nil)
+            code = func_fingerprint(func)
+            id = self.m.add_func(func)
+        }
         let slot = self.m.table_index(id)
-        self.m.mark_closure(slot, ClosureEntry(layout: layout, code: code, transient: false))
+        self.m.mark_closure(slot, ClosureEntry(layout: layout, code: code, transient: transient))
         // Build the value.
         f.b.i32(SLOT * (n + 1))
         f.b.i32(drop)
@@ -339,7 +385,7 @@ extend Lowerer {
         f.b.call(self.rt.release)
         if let sig = found {
             if sig.is_async {
-                self.unported(f, "async call", Span(start: 0, end: 0))
+                return self.task_ty(sig.ret)
             }
             return sig.ret
         }

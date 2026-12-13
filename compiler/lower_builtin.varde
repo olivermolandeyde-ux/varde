@@ -172,11 +172,9 @@ extend Lowerer {
         } else if owner == "Range" && name == "map" {
             self.range_map(f, ret)
         } else if name == "spawn" && owner == "" {
-            self.unported(f, "spawn", span)
-        } else if is_host_builtin(owner, name) {
+            self.spawn_builtin(f)
+        } else if self.host_builtin(f, owner, name, ret) {
             // Files, network, clock and log go through the host (V10.6).
-            self.unported(f, "host built-in " + owner + "." + name, span)
-            self.discard_args(f, params, subst, self_ty)
         } else {
             self.not_yet(f, span)
             self.discard_args(f, params, subst, self_ty)
@@ -493,15 +491,4 @@ extend Lowerer {
             _ => false,
         }
     }
-}
-
-// The library methods on handles that map onto host calls (V10.6, D125).
-fn is_host_builtin(owner: String, name: String) -> Bool {
-    let pairs = ["Clock.nå", "Clock.sov", "Clock.vent", "Dir.åpne", "Dir.opprett", "Dir.fjern", "File.lesAltNå", "File.lesBytes", "File.lesDel", "Response.lesDel", "File.skriv", "File.skrivBytes", "File.størrelse", "Files.mappe", "Dir.mappe", "Log.skriv", "Net.hent", "Response.status", "Task.verdi", "Tidspunkt.dato", "Tidspunkt.timer"]
-    for p in pairs {
-        if p == owner + "." + name {
-            return true
-        }
-    }
-    false
 }

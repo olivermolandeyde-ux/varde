@@ -1,0 +1,726 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V10.6: units that talk to the host (docs/milestones/v5.md): host imports
+// and handles, ported from `crates/varde-ir/src/lower_ui.rs` (D29, D30).
+
+// A host function code generation can call: name, parameters, results
+// (docs/tindr-api.md, api/*.vapi; a test keeps them in step).
+struct HostFn {
+    var name: String
+    var params: [ValType]
+    var results: [ValType]
+}
+
+fn host_table() -> [HostFn] {
+    let i = ValType.i32
+    let l = ValType.i64
+    [
+        HostFn(name: "ui_begin", params: [i, i], results: []),
+        HostFn(name: "ui_node", params: [i, i, i, i], results: []),
+        HostFn(name: "ui_text", params: [i, i, i, i], results: []),
+        HostFn(name: "ui_hint", params: [i, i, i, i], results: []),
+        HostFn(name: "ui_prop", params: [i, i, i, i], results: []),
+        HostFn(name: "ui_on", params: [i, i, i, i], results: []),
+        HostFn(name: "ui_commit", params: [i], results: []),
+        HostFn(name: "clock_now", params: [i], results: [l]),
+        HostFn(name: "clock_monotonic", params: [i], results: [l]),
+        HostFn(name: "clock_sleep", params: [i, l], results: [i]),
+        HostFn(name: "clock_sleep_blocking", params: [i, l], results: []),
+        HostFn(name: "dir_close", params: [i], results: []),
+        HostFn(name: "file_close", params: [i], results: []),
+        HostFn(name: "response_close", params: [i], results: []),
+        HostFn(name: "gate_close", params: [i], results: []),
+        HostFn(name: "files_dir", params: [i, i, i], results: [i]),
+        HostFn(name: "dir_subdir", params: [i, i, i], results: [i]),
+        HostFn(name: "response_status", params: [i], results: [i]),
+        HostFn(name: "dir_open", params: [i, i, i], results: [i]),
+        HostFn(name: "dir_create", params: [i, i, i], results: [i]),
+        HostFn(name: "dir_remove", params: [i, i, i], results: [i]),
+        HostFn(name: "file_read", params: [i, i, i, l], results: [i]),
+        HostFn(name: "file_read_now", params: [i, i, i, l], results: [i]),
+        HostFn(name: "file_size_now", params: [i], results: [l]),
+        HostFn(name: "file_write", params: [i, i, i, l], results: [i]),
+        HostFn(name: "file_size", params: [i], results: [i]),
+        HostFn(name: "net_get", params: [i, i, i], results: [i]),
+        HostFn(name: "response_read", params: [i, i, i], results: [i]),
+        HostFn(name: "gate_call", params: [i, i, i, i, i], results: [i]),
+        HostFn(name: "gate_reply", params: [i, i, i, i, i], results: []),
+    ]
+}
+
+// The window of an app is handle 2 (D29).
+const UI_HANDLE = 2
+
+extend Lowerer {
+    // Index of the import for host function `name`, added on first use.
+    mut fn host(name: String) -> Int {
+        var i = 0
+        while i < self.m.imports.antall {
+            if self.m.imports[i].name == name {
+                return i
+            }
+            i += 1
+        }
+        for h in host_table() {
+            if h.name == name {
+                self.m.imports.leggTil(IrImport(module: RT_HOST_MODULE, name: h.name, params: h.params, results: h.results))
+                return self.m.imports.antall - 1
+            }
+        }
+        // A name that is not in the table is a bug in the compiler.
+        self.m.imports.antall - 1
+    }
+
+    mut fn call_host(f: Fx, name: String) {
+        let i = self.host(name)
+        f.b.emit(Instr.callImport(i))
+    }
+
+    // ----- handles -----
+
+    // Table index of the function that closes a host handle when its box
+    // is freed, or -1 for handle types with nothing to close.
+    mut fn handle_drop(ty: Int) -> Int {
+        var d = -1
+        match self.env.types.get(ty) {
+            .named(id, _) => {
+                d = id
+            }
+            _ => {
+                return -1
+            }
+        }
+        let name = self.env.name_of(d)
+        // A service is reached through a gate.
+        var service = false
+        if let info = self.env.ty_info(d) {
+            service = info.kind == KIND_SERVICE
+        }
+        var close = ""
+        if name == "Dir" {
+            close = "dir_close"
+        } else if name == "File" {
+            close = "file_close"
+        } else if name == "Response" {
+            close = "response_close"
+        } else if name == "Gate" || service {
+            close = "gate_close"
+        } else {
+            return -1
+        }
+        if let i = self.handle_drops.get(close) {
+            return i
+        }
+        let imp = self.host(close)
+        let b = new_builder([ValType.i32], [])
+        b.get(0)
+        b.load(Mem.i32, HEADER)
+        b.emit(Instr.callImport(imp))
+        let id = self.m.add_func(b.finish("close_handle", nil))
+        let i = self.m.table_index(id)
+        self.handle_drops.insert(close, i)
+        i
+    }
+
+    // Turns the handle number on the stack into an owned handle value: a
+    // box that closes the host's end when the last reference goes.
+    mut fn new_handle(f: Fx, ty: Int) {
+        let n = f.b.local(ValType.i32)
+        f.b.set(n)
+        let drop = self.handle_drop(ty)
+        let p = f.b.local(ValType.i32)
+        f.b.i32(SLOT)
+        f.b.i32(drop)
+        f.b.call(self.rt.alloc)
+        f.b.tee(p)
+        f.b.get(n)
+        f.b.store(Mem.i32, HEADER)
+        f.b.get(p)
+    }
+}
+
+// ----- library methods on handles -----
+
+extend Lowerer {
+    // Takes the handle box off the stack: its number, then the box is
+    // released (the callee does not keep it).
+    mut fn text_call(f: Fx, imp: String, result: ValType) -> Int {
+        let s = f.b.local(ValType.i32)
+        f.b.set(s)
+        let h = f.b.local(ValType.i32)
+        f.b.set(h)
+        f.b.get(h)
+        f.b.load(Mem.i32, HEADER)
+        f.b.get(s)
+        f.b.i32(STR_BYTES)
+        f.b.op(Op.i32Add)
+        f.b.get(s)
+        f.b.load(Mem.i32, STR_LEN)
+        self.call_host(f, imp)
+        let r = f.b.local(result)
+        f.b.set(r)
+        f.b.get(s)
+        f.b.call(self.rt.release)
+        f.b.get(h)
+        f.b.call(self.rt.release)
+        r
+    }
+
+    // A handle method whose operation the host answers later: the handle
+    // number, the string (kept by the task) and then the call.
+    mut fn string_op(f: Fx, imp: String) {
+        let s = f.b.local(ValType.i32)
+        f.b.set(s)
+        let h = f.b.local(ValType.i32)
+        f.b.set(h)
+        f.b.get(h)
+        f.b.load(Mem.i32, HEADER)
+        f.b.get(s)
+        f.b.i32(STR_BYTES)
+        f.b.op(Op.i32Add)
+        f.b.get(s)
+        f.b.load(Mem.i32, STR_LEN)
+        self.call_host(f, imp)
+        self.host_task_with(f, s)
+        f.b.get(h)
+        f.b.call(self.rt.release)
+    }
+
+    // Traps when `n` (an `Int` local) is negative or too big for a buffer.
+    mut fn check_read_size(f: Fx, n: Int) {
+        f.b.get(n)
+        f.b.i64(0)
+        f.b.op(Op.i64LtS)
+        f.b.get(n)
+        f.b.i64(2147483647)
+        f.b.op(Op.i64GtS)
+        f.b.op(Op.i32Or)
+        f.b.if_({
+            f.b.trap()
+        })
+    }
+
+    // Library methods on handles that map straight onto host calls.
+    // `self` (an owned handle box) and the arguments are on the stack.
+    // Returns false for methods this does not know.
+    mut fn host_builtin(f: Fx, owner: String, name: String, ret: Int) -> Bool {
+        let key = owner + "." + name
+        if key == "Log.skriv" {
+            let s = f.b.local(ValType.i32)
+            f.b.set(s)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(s)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(s)
+            f.b.load(Mem.i32, STR_LEN)
+            f.b.emit(Instr.callImport(self.rt.log_write))
+            f.b.get(s)
+            f.b.call(self.rt.release)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "Clock.nå" {
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            self.call_host(f, "clock_now")
+            let ms = f.b.local(ValType.i64)
+            f.b.set(ms)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+            var slots: [Slot] = []
+            if let sl = self.slots(ret) {
+                slots = sl
+            }
+            self.alloc_instance(f, ret, slots, [ms])
+        } else if key == "Files.mappe" || key == "Dir.mappe" {
+            var imp = "dir_subdir"
+            if owner == "Files" {
+                imp = "files_dir"
+            }
+            let r = self.text_call(f, imp, ValType.i32)
+            f.b.get(r)
+            self.new_handle(f, ret)
+        } else if key == "Response.status" {
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            self.call_host(f, "response_status")
+            f.b.op(Op.i64ExtendI32S)
+            let r = f.b.local(ValType.i64)
+            f.b.set(r)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+            f.b.get(r)
+        } else if key == "Clock.vent" {
+            // `await klokke.vent(ms)`: an operation the host answers later.
+            let ms = f.b.local(ValType.i64)
+            f.b.set(ms)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(ms)
+            self.call_host(f, "clock_sleep")
+            self.host_task(f)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "Clock.sov" {
+            // `klokke.sov(ms)` in a service: the host returns when the time is up.
+            let ms = f.b.local(ValType.i64)
+            f.b.set(ms)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(ms)
+            self.call_host(f, "clock_sleep_blocking")
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "Dir.åpne" || key == "Dir.opprett" || key == "Dir.fjern" {
+            // Files and the network: each starts an operation the host
+            // answers later. A string or buffer the host uses stays alive
+            // in the task until it is done.
+            var imp = "dir_remove"
+            if name == "åpne" {
+                imp = "dir_open"
+            } else if name == "opprett" {
+                imp = "dir_create"
+            }
+            self.string_op(f, imp)
+        } else if key == "Net.hent" {
+            self.string_op(f, "net_get")
+        } else if key == "File.størrelse" {
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            self.call_host(f, "file_size")
+            self.host_task_with(f, -1)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "File.skriv" {
+            let s = f.b.local(ValType.i32)
+            f.b.set(s)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(s)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(s)
+            f.b.load(Mem.i32, STR_LEN)
+            f.b.i64(0)
+            self.call_host(f, "file_write")
+            self.host_task_with(f, s)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "File.skrivBytes" {
+            // Pack the list into a contiguous buffer the host can write.
+            let a = f.b.local(ValType.i32)
+            f.b.set(a)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(a)
+            f.b.call(self.rt.bytes_pack)
+            let buf = f.b.local(ValType.i32)
+            f.b.set(buf)
+            f.b.get(buf)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(a)
+            f.b.load(Mem.i32, ARR_LEN)
+            f.b.i64(0)
+            self.call_host(f, "file_write")
+            self.host_task_with(f, buf)
+            f.b.get(a)
+            f.b.call(self.rt.release)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "File.lesBytes" {
+            // Read into a temporary string block; await turns it into an
+            // array once the host has said how many bytes it wrote.
+            let n = f.b.local(ValType.i64)
+            f.b.set(n)
+            let off = f.b.local(ValType.i64)
+            f.b.set(off)
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            let n32 = f.b.local(ValType.i32)
+            self.check_read_size(f, n)
+            f.b.get(n)
+            f.b.op(Op.i32WrapI64)
+            f.b.set(n32)
+            let buf = f.b.local(ValType.i32)
+            f.b.get(n32)
+            f.b.call(self.rt.str_new)
+            f.b.set(buf)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(buf)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(n32)
+            f.b.get(off)
+            self.call_host(f, "file_read")
+            self.host_task_with(f, buf)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "File.lesDel" || key == "Response.lesDel" {
+            // Reads up to `antall` bytes into a new string.
+            let file = owner == "File"
+            let n = f.b.local(ValType.i64)
+            let off = f.b.local(ValType.i64)
+            let h = f.b.local(ValType.i32)
+            f.b.set(n)
+            if file {
+                f.b.set(off)
+            }
+            f.b.set(h)
+            let n32 = f.b.local(ValType.i32)
+            self.check_read_size(f, n)
+            f.b.get(n)
+            f.b.op(Op.i32WrapI64)
+            f.b.set(n32)
+            let buf = f.b.local(ValType.i32)
+            f.b.get(n32)
+            f.b.call(self.rt.str_new)
+            f.b.set(buf)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.get(buf)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(n32)
+            if file {
+                f.b.get(off)
+                self.call_host(f, "file_read")
+            } else {
+                self.call_host(f, "response_read")
+            }
+            self.host_task_with(f, buf)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+        } else if key == "File.lesAltNå" {
+            // `fil.lesAltNå()` in a service: the blocking form (D34).
+            let h = f.b.local(ValType.i32)
+            f.b.set(h)
+            let hn = f.b.local(ValType.i32)
+            f.b.get(h)
+            f.b.load(Mem.i32, HEADER)
+            f.b.set(hn)
+            f.b.get(h)
+            f.b.call(self.rt.release)
+            let n = f.b.local(ValType.i64)
+            f.b.get(hn)
+            self.call_host(f, "file_size_now")
+            f.b.set(n)
+            self.blocking_error_wide(f, n)
+            let buf = f.b.local(ValType.i32)
+            f.b.get(n)
+            f.b.op(Op.i32WrapI64)
+            f.b.call(self.rt.str_new)
+            f.b.set(buf)
+            let r = f.b.local(ValType.i32)
+            f.b.get(hn)
+            f.b.get(buf)
+            f.b.i32(STR_BYTES)
+            f.b.op(Op.i32Add)
+            f.b.get(n)
+            f.b.op(Op.i32WrapI64)
+            f.b.i64(0)
+            self.call_host(f, "file_read_now")
+            f.b.set(r)
+            self.blocking_error(f, r, buf)
+            // Fewer bytes than the file size is possible; the text is
+            // as long as what the host actually wrote.
+            f.b.get(buf)
+            f.b.get(r)
+            f.b.store(Mem.i32, STR_LEN)
+            f.b.get(buf)
+        } else if key == "Task.verdi" {
+            // The task itself is what `await` waits for.
+        } else if key == "Tidspunkt.timer" {
+            // Hours of the day, UTC.
+            let ms = f.b.local(ValType.i64)
+            self.time_field(f, ms)
+            f.b.get(ms)
+            f.b.i64(3600000)
+            f.b.op(Op.i64DivS)
+            f.b.i64(24)
+            f.b.op(Op.i64RemS)
+        } else if key == "Tidspunkt.dato" {
+            self.date_text(f)
+        } else {
+            return false
+        }
+        true
+    }
+
+    // Turns the operation id on the stack into a task the host will
+    // complete (through `resume`); leaves the task.
+    mut fn host_task(f: Fx) {
+        self.host_task_with(f, -1)
+    }
+
+    // `host_task`, with a string or buffer (owned, in local `keep`, or -1)
+    // the host works on: the task takes it over and frees it when it is freed.
+    mut fn host_task_with(f: Fx, keep: Int) {
+        let rt = self.async_rt()
+        let op = f.b.local(ValType.i32)
+        f.b.set(op)
+        let t = f.b.local(ValType.i32)
+        f.b.i32(-1)
+        if keep >= 0 {
+            f.b.get(keep)
+        } else {
+            f.b.i32(0)
+        }
+        f.b.call(rt.task_new)
+        f.b.set(t)
+        f.b.get(t)
+        f.b.get(op)
+        f.b.call(rt.op_register)
+        f.b.get(t)
+    }
+
+    // The error path of a blocking host call that gave `r` (an `i32`): a
+    // negative result is a status code (`-status`), and throws the same
+    // `VertsFeil` the async form would. `drop` (a local, or -1) is freed first.
+    mut fn blocking_error(f: Fx, r: Int, drop: Int) {
+        let host_error = self.host_error_fn()
+        f.b.get(r)
+        f.b.i32(0)
+        f.b.op(Op.i32LtS)
+        f.b.open()
+        if drop >= 0 {
+            f.b.get(drop)
+            f.b.call(self.rt.release)
+        }
+        f.b.i32(0)
+        f.b.get(r)
+        f.b.op(Op.i32Sub)
+        f.b.call(host_error)
+        f.b.global_set(self.err)
+        self.propagate(f)
+        f.b.emit(Instr.unreachable)
+        let then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, then, []))
+    }
+
+    // `blocking_error` for a result that came as an `i64`.
+    mut fn blocking_error_wide(f: Fx, n: Int) {
+        let host_error = self.host_error_fn()
+        f.b.get(n)
+        f.b.i64(0)
+        f.b.op(Op.i64LtS)
+        f.b.open()
+        f.b.i32(0)
+        f.b.get(n)
+        f.b.op(Op.i32WrapI64)
+        f.b.op(Op.i32Sub)
+        f.b.call(host_error)
+        f.b.global_set(self.err)
+        self.propagate(f)
+        f.b.emit(Instr.unreachable)
+        let then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, then, []))
+    }
+
+    // The milliseconds in the `Tidspunkt` on the stack (consumed), floored
+    // to a whole number of hours since the epoch, into local `ms`.
+    mut fn time_field(f: Fx, ms: Int) {
+        let t = f.b.local(ValType.i32)
+        f.b.set(t)
+        f.b.get(t)
+        f.b.load(Mem.i64, HEADER)
+        f.b.set(ms)
+        f.b.get(t)
+        f.b.call(self.rt.release)
+        // Euclidean: a time before 1970 still has a positive hour of day.
+        f.b.get(ms)
+        f.b.i64(86400000)
+        f.b.op(Op.i64RemS)
+        f.b.i64(86400000)
+        f.b.op(Op.i64Add)
+        f.b.i64(86400000)
+        f.b.op(Op.i64RemS)
+        f.b.get(ms)
+        f.b.i64(86400000)
+        f.b.op(Op.i64DivS)
+        f.b.i64(86400000)
+        f.b.op(Op.i64Mul)
+        f.b.op(Op.i64Add)
+        f.b.set(ms)
+    }
+
+    // floor(a / by) for any sign.
+    mut fn floor_div(f: Fx, a: Int, by: Int) {
+        f.b.get(a)
+        f.b.get(a)
+        f.b.i64(0)
+        f.b.op(Op.i64LtS)
+        f.b.op(Op.i64ExtendI32U)
+        f.b.i64(by - 1)
+        f.b.op(Op.i64Mul)
+        f.b.op(Op.i64Sub)
+        f.b.i64(by)
+        f.b.op(Op.i64DivS)
+    }
+
+    // `Tidspunkt.dato`: "YYYY-MM-DD" (UTC, years 1000 and later), from
+    // the day count by the proleptic Gregorian calendar.
+    mut fn date_text(f: Fx) {
+        let t = f.b.local(ValType.i32)
+        f.b.set(t)
+        f.b.get(t)
+        f.b.load(Mem.i64, HEADER)
+        let ms = f.b.local(ValType.i64)
+        f.b.set(ms)
+        f.b.get(t)
+        f.b.call(self.rt.release)
+        let z = f.b.local(ValType.i64)
+        let era = f.b.local(ValType.i64)
+        let doe = f.b.local(ValType.i64)
+        let yoe = f.b.local(ValType.i64)
+        let doy = f.b.local(ValType.i64)
+        let mp = f.b.local(ValType.i64)
+        let d = f.b.local(ValType.i64)
+        let m = f.b.local(ValType.i64)
+        let y = f.b.local(ValType.i64)
+        // z = days since 1970 + 719468
+        let days = f.b.local(ValType.i64)
+        self.floor_div(f, ms, 86400000)
+        f.b.set(days)
+        f.b.get(days)
+        f.b.i64(719468)
+        f.b.op(Op.i64Add)
+        f.b.set(z)
+        self.floor_div(f, z, 146097)
+        f.b.set(era)
+        // doe = z - era * 146097
+        f.b.get(z)
+        f.b.get(era)
+        f.b.i64(146097)
+        f.b.op(Op.i64Mul)
+        f.b.op(Op.i64Sub)
+        f.b.set(doe)
+        // yoe = (doe - doe/1460 + doe/36524 - doe/146096) / 365
+        f.b.get(doe)
+        f.b.get(doe)
+        f.b.i64(1460)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Sub)
+        f.b.get(doe)
+        f.b.i64(36524)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Add)
+        f.b.get(doe)
+        f.b.i64(146096)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Sub)
+        f.b.i64(365)
+        f.b.op(Op.i64DivS)
+        f.b.set(yoe)
+        // doy = doe - (365*yoe + yoe/4 - yoe/100)
+        f.b.get(doe)
+        f.b.get(yoe)
+        f.b.i64(365)
+        f.b.op(Op.i64Mul)
+        f.b.get(yoe)
+        f.b.i64(4)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Add)
+        f.b.get(yoe)
+        f.b.i64(100)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Sub)
+        f.b.op(Op.i64Sub)
+        f.b.set(doy)
+        // mp = (5*doy + 2) / 153
+        f.b.get(doy)
+        f.b.i64(5)
+        f.b.op(Op.i64Mul)
+        f.b.i64(2)
+        f.b.op(Op.i64Add)
+        f.b.i64(153)
+        f.b.op(Op.i64DivS)
+        f.b.set(mp)
+        // d = doy - (153*mp + 2)/5 + 1
+        f.b.get(doy)
+        f.b.get(mp)
+        f.b.i64(153)
+        f.b.op(Op.i64Mul)
+        f.b.i64(2)
+        f.b.op(Op.i64Add)
+        f.b.i64(5)
+        f.b.op(Op.i64DivS)
+        f.b.op(Op.i64Sub)
+        f.b.i64(1)
+        f.b.op(Op.i64Add)
+        f.b.set(d)
+        // m = mp < 10 ? mp + 3 : mp - 9
+        f.b.get(mp)
+        f.b.i64(3)
+        f.b.op(Op.i64Add)
+        f.b.get(mp)
+        f.b.i64(9)
+        f.b.op(Op.i64Sub)
+        f.b.get(mp)
+        f.b.i64(10)
+        f.b.op(Op.i64LtS)
+        f.b.emit(Instr.select)
+        f.b.set(m)
+        // y = yoe + era * 400 + (m <= 2)
+        f.b.get(yoe)
+        f.b.get(era)
+        f.b.i64(400)
+        f.b.op(Op.i64Mul)
+        f.b.op(Op.i64Add)
+        f.b.get(m)
+        f.b.i64(2)
+        f.b.op(Op.i64LeS)
+        f.b.op(Op.i64ExtendI32U)
+        f.b.op(Op.i64Add)
+        f.b.set(y)
+        // YYYYMMDD as a number, then cut into parts.
+        f.b.get(y)
+        f.b.i64(10000)
+        f.b.op(Op.i64Mul)
+        f.b.get(m)
+        f.b.i64(100)
+        f.b.op(Op.i64Mul)
+        f.b.op(Op.i64Add)
+        f.b.get(d)
+        f.b.op(Op.i64Add)
+        f.b.call(self.rt.int_to_str)
+        let digits = f.b.local(ValType.i32)
+        f.b.set(digits)
+        let dash = self.string_literal("-")
+        let acc = f.b.local(ValType.i32)
+        f.b.get(digits)
+        f.b.i32(0)
+        f.b.i32(4)
+        f.b.call(self.rt.str_sub)
+        f.b.set(acc)
+        for start in [4, 6] {
+            f.b.i32(dash)
+            self.concat_into(f, acc)
+            f.b.get(digits)
+            f.b.i32(start)
+            f.b.i32(2)
+            f.b.call(self.rt.str_sub)
+            self.concat_into(f, acc)
+        }
+        f.b.get(digits)
+        f.b.call(self.rt.release)
+        f.b.get(acc)
+    }
+}

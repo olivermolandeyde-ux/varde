@@ -907,6 +907,19 @@ extend Lowerer {
     // `match subject { arms }`: the first arm whose pattern (and guard)
     // holds gives the value.
     mut fn match_expr(f: Fx, subject: ExprId, arms: [Arm], ty: Int) -> Int {
+        // In an async function an `await` in an arm is resumed into (D31):
+        // the subject is not evaluated again, and the arm is chosen by where
+        // the `await` is.
+        var arm_ranges: [(Int, Int)?] = []
+        var awaits = false
+        for a in arms {
+            let r = self.awaits_in_expr(f, a.body)
+            if r != nil {
+                awaits = true
+            }
+            arm_ranges.leggTil(r)
+        }
+        let subject_guard = self.rewind_guard_start(f, awaits)
         let st = self.expr(f, subject)
         var vt = ValType.i32
         if let known = repr_val(self.repr(st)) {
@@ -917,6 +930,7 @@ extend Lowerer {
             f.b.i32(0)
         }
         f.b.set(s)
+        self.rewind_guard_end(f, subject_guard)
         // The subject lives in a scope of its own, released on every exit.
         f.scopes.leggTil(Scope())
         if self.repr(st) == Repr.ptr {
@@ -929,12 +943,15 @@ extend Lowerer {
         }
         let end = f.b.open()
         var all_never = true
+        var k = 0
         for arm in arms {
             let next = f.b.open()
             f.scopes.leggTil(Scope())
+            let declare_guard = self.rewind_guard_start(f, awaits)
             if !arm.patterns.erTom {
                 self.declare_binds(f, arm.patterns[0])
             }
+            self.rewind_guard_end(f, declare_guard)
             var declared: [Var] = []
             if !f.scopes.erTom {
                 for v in f.scopes[f.scopes.antall - 1].vars {
@@ -942,6 +959,18 @@ extend Lowerer {
                 }
             }
             let matched = f.b.open()
+            if awaits {
+                if let ctx = f.async_ctx {
+                    // Resuming: this arm if the `await` is in it, else the next.
+                    f.b.get(ctx.state)
+                    f.b.open()
+                    self.state_in(f, arm_ranges[k])
+                    f.b.br_if(matched)
+                    f.b.br(next)
+                    let resuming = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, resuming, []))
+                }
+            }
             for p in arm.patterns {
                 let attempt = f.b.open()
                 self.test(f, p, s, st, attempt)
@@ -952,12 +981,14 @@ extend Lowerer {
             f.b.br(next)
             f.close_block(BlockType.empty)
             if let g = arm.guard_expr {
+                let guard_started = self.rewind_guard_start(f, awaits)
                 let ok = f.b.open()
                 let _ = self.expr(f, g)
                 f.b.br_if(ok)
                 self.unbind(f, declared)
                 f.b.br(next)
                 f.close_block(BlockType.empty)
+                self.rewind_guard_end(f, guard_started)
             }
             let t = self.expr(f, arm.body)
             if t == TY_NEVER {
@@ -973,6 +1004,7 @@ extend Lowerer {
                 f.b.br(end)
             }
             f.close_block(BlockType.empty)
+            k += 1
         }
         // The checker proved the arms cover every value.
         f.b.trap()

@@ -10,29 +10,6 @@ extend Lowerer {
     fn is_async_fn(info: FnInfo) -> Bool {
         (info.is_async || info.message) && !info.builtin
     }
-
-    mut fn async_function(id: Int, decl: Int, subst: Subst) {
-        let info = self.env.fn_info(decl)!
-        let f = Fx(b: new_builder([], []), subst: subst, ret: TY_VOID, file: info.file, mut_self: false, owner: nil)
-        self.unported(f, "async function", info.span)
-    }
-
-    // The ranges of `await` in a block: none, the async context is V10.6.
-    fn awaits_in_block(f: Fx, b: BlockId) -> (Int, Int)? {
-        nil
-    }
-
-    fn awaits_in_expr(f: Fx, e: ExprId) -> (Int, Int)? {
-        nil
-    }
-
-    mut fn rewind_guard_start(f: Fx, awaits: Bool) -> Bool {
-        false
-    }
-
-    mut fn rewind_guard_end(f: Fx, started: Bool) {
-    }
-
 }
 
 // A placeholder for stubs that have no function context to report from.
