@@ -767,3 +767,589 @@ extend Lowerer {
         inst
     }
 }
+
+// Where the next UI node goes: the parent's id (a local) and how many
+// children it has so far (a local), which together make the id.
+struct ViewState {
+    var parent: Int
+    var count: Int
+}
+
+// An argument of a host call: a constant or a local.
+struct Arg4 {
+    var is_local: Bool
+    var v: Int
+}
+
+fn const4(c: Int) -> Arg4 {
+    Arg4(is_local: false, v: c)
+}
+
+fn local4(l: Int) -> Arg4 {
+    Arg4(is_local: true, v: l)
+}
+
+fn view_type_names() -> [String] {
+    ["Kolonne", "Rekke", "Tekst", "Knapp", "Tekstfelt", "Avkrysning", "Pyntet", "Innhold"]
+}
+
+extend Lowerer {
+    // Builds the exports of an app module: `start`, `ui_event`, `alloc`.
+    mut fn app_entry(decl: Int) {
+        let ty = self.env.types.intern(Ty.named(decl, []))
+        let app = self.m.add_global(int_global("app"))
+        let dirty = self.m.add_global(int_global("dirty"))
+        let cbs = self.m.add_global(int_global("callbacks"))
+        let generation = self.m.add_global(int_global("generation"))
+        self.dirty = dirty
+        self.cbs = cbs
+        self.generation = generation
+        var views: [BlockRef] = []
+        if let info = self.env.ty_info(decl) {
+            views = info.views
+        }
+        let art = self.async_rt()
+
+        // render(): the whole tree, from the app's state.
+        let render = self.m.add_func(IrFunc(name: "render", params: [], results: [], locals: [], body: [], export: nil))
+        let f = scratch([], [])
+        f.owner = decl
+        let inst = f.b.local(ValType.i32)
+        f.b.global_get(app)
+        f.b.set(inst)
+        f.self_var = Var(local: inst, ty: ty, repr: Repr.ptr)
+        f.b.i32(0)
+        f.b.global_set(dirty)
+        // A new picture. The number is 32-bit, so it only wraps after more
+        // than two billion renders; a stale number never becomes valid by
+        // wrapping in practice (V8.5).
+        f.b.global_get(generation)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.global_set(generation)
+        f.b.i32(UI_HANDLE)
+        f.b.global_get(generation)
+        self.call_host(f, "ui_begin")
+        // A new table of event handlers for this picture.
+        f.b.global_get(cbs)
+        f.b.call(self.rt.release)
+        f.b.i32(4)
+        let drop = self.m.table_index(self.rt.arr_ptr_drop)
+        f.b.i32(drop)
+        f.b.call(self.rt.arr_alloc)
+        f.b.global_set(cbs)
+        let parent = f.b.local(ValType.i32)
+        let count = f.b.local(ValType.i32)
+        f.b.i32(0)
+        f.b.set(parent)
+        f.b.i32(0)
+        f.b.set(count)
+        f.view = ViewState(parent: parent, count: count)
+        for block in views {
+            let _ = self.block_stmts(f, block.block)
+            if self.failed != nil {
+                break
+            }
+        }
+        f.view = nil
+        f.b.i32(UI_HANDLE)
+        self.call_host(f, "ui_commit")
+        // The host calls `render` after a hot reload: it draws again from the
+        // state that survived, without running the app's initialisation.
+        var built = f.b.finish("render", nil)
+        built.export = "render"
+        self.m.funcs[render] = built
+
+        // start(): make the app, draw the first picture.
+        let g = scratch([], [])
+        g.owner = decl
+        let ginst = self.unit_instance(g, ty, UI_HANDLE + 1)
+        g.b.get(ginst)
+        g.b.global_set(app)
+        g.b.call(render)
+        g.b.call(art.run)
+        g.b.global_get(dirty)
+        g.b.if_({
+            g.b.call(render)
+        })
+        let _ = self.m.add_func(g.b.finish("start", "start"))
+
+        // resume(op, status, value): the host answers an operation.
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i64], [])
+        b.get(0)
+        b.get(1)
+        b.get(2)
+        b.call(art.complete_op)
+        b.call(art.run)
+        b.global_get(dirty)
+        b.if_({
+            b.call(render)
+        })
+        let _ = self.m.add_func(b.finish("resume", "resume"))
+
+        // alloc(len): room for event data; the host writes it at the address.
+        let a = new_builder([ValType.i32], [ValType.i32])
+        a.get(0)
+        a.i32(-1)
+        a.call(self.rt.alloc)
+        a.i32(HEADER)
+        a.op(Op.i32Add)
+        let _ = self.m.add_func(a.finish("alloc", "alloc"))
+
+        // ui_event(callback, ptr, len): run the handler, redraw if state changed.
+        let e = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [])
+        let idx = e.local(ValType.i32)
+        let kind = e.local(ValType.i32)
+        let c = e.local(ValType.i32)
+        let s = e.local(ValType.i32)
+        let task = e.local(ValType.i32)
+        e.get(0)
+        e.i32(2)
+        e.op(Op.i32ShrU)
+        e.set(idx)
+        e.get(0)
+        e.i32(3)
+        e.op(Op.i32And)
+        e.set(kind)
+        // A stale event (older picture, or an index that is not there):
+        // ignore, never run a handler the host did not mean.
+        e.get(idx)
+        e.global_get(cbs)
+        e.load(Mem.i32, ARR_LEN)
+        e.op(Op.i32LtU)
+        e.get(1)
+        e.global_get(generation)
+        e.op(Op.i32Eq)
+        e.op(Op.i32And)
+        e.if_({
+            e.global_get(cbs)
+            e.get(idx)
+            e.i32(8)
+            e.op(Op.i32Mul)
+            e.op(Op.i32Add)
+            e.load(Mem.i32, ARR_ELEMS)
+            e.set(c)
+            // The closure must outlive a redraw it causes.
+            e.get(c)
+            e.call(self.rt.retain)
+            e.get(kind)
+            e.i32(1)
+            e.op(Op.i32Eq)
+            e.if_({
+                // The handler is an async closure: it gives a task to run.
+                e.get(c)
+                e.get(c)
+                e.load(Mem.i32, HEADER)
+                e.emit(Instr.callIndirect([ValType.i32], [ValType.i32]))
+                e.tee(task)
+                e.call(art.enqueue)
+                e.get(task)
+                e.call(self.rt.release)
+            })
+            e.get(kind)
+            e.i32(2)
+            e.op(Op.i32Eq)
+            e.if_({
+                // The new text of a field, copied out of the host's buffer.
+                e.get(3)
+                e.call(self.rt.str_new)
+                e.tee(s)
+                e.i32(STR_BYTES)
+                e.op(Op.i32Add)
+                e.get(2)
+                e.get(3)
+                e.emit(Instr.memoryCopy)
+                e.get(s)
+                e.get(c)
+                e.get(c)
+                e.load(Mem.i32, HEADER)
+                e.emit(Instr.callIndirect([ValType.i32, ValType.i32], [ValType.i32]))
+                e.tee(task)
+                e.call(art.enqueue)
+                e.get(task)
+                e.call(self.rt.release)
+            })
+            e.get(c)
+            e.call(self.rt.release)
+        })
+        // Event data came from `alloc`: give it back.
+        e.get(2)
+        e.if_({
+            e.get(2)
+            e.i32(HEADER)
+            e.op(Op.i32Sub)
+            e.call(self.rt.release)
+        })
+        e.call(art.run)
+        e.global_get(dirty)
+        e.if_({
+            e.call(render)
+        })
+        let _ = self.m.add_func(e.finish("ui_event", "ui_event"))
+    }
+
+    // ----- views -----
+
+    // Whether a type is something a `vis` block builds.
+    fn is_view_ty(ty: Int) -> Bool {
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                if let i = self.env.ty_info(d) {
+                    return i.kind == KIND_COMPONENT || contains_name(view_type_names(), i.name)
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
+    // A view expression in a `vis` block: emits its nodes and returns the
+    // type `Void`, or nil if `e` is not one.
+    mut fn view_expr(f: Fx, e: ExprId) -> Int? {
+        if self.emit_view(f, e) != nil {
+            return TY_VOID
+        }
+        nil
+    }
+
+    // Emits the nodes of view expression `e`; returns the local holding
+    // the id of its root node.
+    mut fn emit_view(f: Fx, e: ExprId) -> Int? {
+        let span = expr_span(self.env, f.file, e)
+        match expr_kind(self.env, f.file, e) {
+            .paren(inner) => self.emit_view(f, inner),
+            .call(callee, args, trailing) => {
+                guard let slot = self.env.resolved_index.get(f.file, span.start, span.end) else {
+                    return nil
+                }
+                match self.env.resolved[slot] {
+                    .constructRes(t) => {
+                        let ct = self.concrete(t, f.subst)
+                        self.emit_construct(f, e, ct, args, trailing)
+                    }
+                    .fnRes(id, _, _) => {
+                        // `.stil(.dempet)` and `.utfylling(.l)` on a view.
+                        guard let info = self.env.fn_info(id) else {
+                            return nil
+                        }
+                        var base: ExprId? = nil
+                        match expr_kind(self.env, f.file, callee) {
+                            .member(b, _) => {
+                                base = b
+                            }
+                            _ => {}
+                        }
+                        guard let target = base else {
+                            return nil
+                        }
+                        var prop = 0
+                        if info.name == "stil" {
+                            prop = 2
+                        } else if info.name == "utfylling" {
+                            prop = 3
+                        } else {
+                            return nil
+                        }
+                        var owner = ""
+                        if let o = info.owner {
+                            owner = self.env.name_of(o)
+                        }
+                        if owner != "Visning" && owner != "Pyntet" {
+                            return nil
+                        }
+                        guard let id_local = self.emit_view(f, target) else {
+                            return nil
+                        }
+                        if args.erTom {
+                            return nil
+                        }
+                        let _ = self.expr(f, args[0].value)
+                        let v = f.b.local(ValType.i32)
+                        f.b.set(v)
+                        self.ui_call(f, "ui_prop", [id_local], [const4(prop), local4(v)])
+                        id_local
+                    }
+                    _ => nil,
+                }
+            }
+            _ => nil,
+        }
+    }
+
+    // `ui_xxx(ui, locals..., args...)` with the window handle first.
+    mut fn ui_call(f: Fx, name: String, ids: [Int], rest: [Arg4]) {
+        f.b.i32(UI_HANDLE)
+        for l in ids {
+            f.b.get(l)
+        }
+        for a in rest {
+            if a.is_local {
+                f.b.get(a.v)
+            } else {
+                f.b.i32(a.v)
+            }
+        }
+        self.call_host(f, name)
+    }
+
+    // A new node of `kind` under the current parent; returns the local
+    // holding its id.
+    mut fn new_node(f: Fx, kind: Int) -> Int {
+        let vs = f.view!
+        let id = f.b.local(ValType.i32)
+        // id = parent * 31 + position + 1: the same place gives the same id.
+        f.b.get(vs.parent)
+        f.b.i32(31)
+        f.b.op(Op.i32Mul)
+        f.b.get(vs.count)
+        f.b.op(Op.i32Add)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.set(id)
+        f.b.get(vs.count)
+        f.b.i32(1)
+        f.b.op(Op.i32Add)
+        f.b.set(vs.count)
+        self.ui_call(f, "ui_node", [id, vs.parent], [const4(kind)])
+        id
+    }
+
+    // Text for the node: `ui_text` or `ui_hint` from the owned string on
+    // the stack.
+    mut fn node_text(f: Fx, call: String, id: Int) {
+        let s = f.b.local(ValType.i32)
+        f.b.set(s)
+        f.b.i32(UI_HANDLE)
+        f.b.get(id)
+        f.b.get(s)
+        f.b.i32(STR_BYTES)
+        f.b.op(Op.i32Add)
+        f.b.get(s)
+        f.b.load(Mem.i32, STR_LEN)
+        self.call_host(f, call)
+        f.b.get(s)
+        f.b.call(self.rt.release)
+    }
+
+    // Registers the closure on the stack as the handler of `event` on
+    // node `id`.
+    mut fn node_handler(f: Fx, id: Int, event: Int) {
+        let c = f.b.local(ValType.i32)
+        f.b.set(c)
+        let a = f.b.local(ValType.i32)
+        f.b.global_get(self.cbs)
+        f.b.set(a)
+        // Any pointer type will do for the element.
+        let ptr_ty = prim_ty(PRIM_STRING)
+        self.arr_push(f, a, c, ptr_ty)
+        f.b.get(a)
+        f.b.global_set(self.cbs)
+        let number = f.b.local(ValType.i32)
+        // callback = index * 4 + event. The picture is a separate argument
+        // to the host (V8.5), so the index does not compete with it for
+        // bits: the generation is a full i32.
+        f.b.get(a)
+        f.b.load(Mem.i32, ARR_LEN)
+        f.b.i32(1)
+        f.b.op(Op.i32Sub)
+        f.b.i32(4)
+        f.b.op(Op.i32Mul)
+        f.b.i32(event)
+        f.b.op(Op.i32Add)
+        f.b.set(number)
+        self.ui_call(f, "ui_on", [id], [const4(event), local4(number)])
+    }
+
+    // The closure for an event: a trailing closure, or the argument named
+    // `label`.
+    mut fn event_closure(f: Fx, trailing: Closure?, given: Arg?, params: [Int]) -> Bool {
+        let fn_ty = self.env.types.func(FnTy(params: params, ret: TY_VOID, is_async: true, blocks: false, throwing: false))
+        // Mark exactly the closures evaluated for this handler (D68).
+        self.handler_count += 1
+        var done = false
+        if let a = given {
+            let t = self.expr(f, a.value)
+            self.coerce(f, t, fn_ty, expr_span(self.env, f.file, a.value))
+            done = true
+        } else if let c = trailing {
+            self.closure(f, c, fn_ty)
+            done = true
+        }
+        self.handler_count -= 1
+        done
+    }
+
+    // Children in a trailing view block, under node `id`.
+    mut fn emit_children(f: Fx, id: Int, body: BlockId) {
+        let saved = f.view
+        let count = f.b.local(ValType.i32)
+        f.b.i32(0)
+        f.b.set(count)
+        f.view = ViewState(parent: id, count: count)
+        let _ = self.block_stmts(f, body)
+        f.view = saved
+    }
+
+    mut fn emit_construct(f: Fx, e: ExprId, ty: Int, args: [Arg], trailing: Closure?) -> Int? {
+        var decl = 0
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                decl = d
+            }
+            _ => {
+                return nil
+            }
+        }
+        guard let info = self.env.ty_info(decl) else {
+            return nil
+        }
+        if info.kind == KIND_COMPONENT {
+            return self.emit_component(f, e, ty, args, trailing)
+        }
+        var names: [String] = []
+        for fi in info.fields {
+            names.leggTil(fi.name)
+        }
+        let given = match_args(names, args)
+        let string = prim_ty(PRIM_STRING)
+        let name = info.name
+        if name == "Kolonne" || name == "Rekke" {
+            var kind = 2
+            if name == "Kolonne" {
+                kind = 1
+            }
+            let id = self.new_node(f, kind)
+            if let a = self.view_arg(names, given, "avstand") {
+                let _ = self.expr(f, a.value)
+                let v = f.b.local(ValType.i32)
+                f.b.set(v)
+                self.ui_call(f, "ui_prop", [id], [const4(1), local4(v)])
+            }
+            if let c = trailing {
+                self.emit_children(f, id, c.body)
+            }
+            return id
+        }
+        if name == "Tekst" {
+            let id = self.new_node(f, 3)
+            guard let a = self.view_arg(names, given, "tekst") else {
+                return nil
+            }
+            let t = self.expr(f, a.value)
+            self.coerce(f, t, string, expr_span(self.env, f.file, a.value))
+            self.node_text(f, "ui_text", id)
+            return id
+        }
+        if name == "Knapp" {
+            let id = self.new_node(f, 4)
+            guard let a = self.view_arg(names, given, "tittel") else {
+                return nil
+            }
+            let t = self.expr(f, a.value)
+            self.coerce(f, t, string, expr_span(self.env, f.file, a.value))
+            self.node_text(f, "ui_text", id)
+            if self.event_closure(f, trailing, self.view_arg(names, given, "handling"), []) {
+                self.node_handler(f, id, 1)
+            }
+            return id
+        }
+        if name == "Tekstfelt" {
+            let id = self.new_node(f, 5)
+            guard let a = self.view_arg(names, given, "verdi") else {
+                return nil
+            }
+            let t = self.expr(f, a.value)
+            self.coerce(f, t, string, expr_span(self.env, f.file, a.value))
+            self.node_text(f, "ui_text", id)
+            if let h = self.view_arg(names, given, "hint") {
+                let ht = self.expr(f, h.value)
+                self.coerce(f, ht, string, expr_span(self.env, f.file, h.value))
+                self.node_text(f, "ui_hint", id)
+            }
+            if self.event_closure(f, trailing, self.view_arg(names, given, "vedEndring"), [string]) {
+                self.node_handler(f, id, 2)
+            }
+            return id
+        }
+        if name == "Avkrysning" {
+            let id = self.new_node(f, 6)
+            guard let a = self.view_arg(names, given, "på") else {
+                return nil
+            }
+            let _ = self.expr(f, a.value)
+            let v = f.b.local(ValType.i32)
+            f.b.set(v)
+            self.ui_call(f, "ui_prop", [id], [const4(4), local4(v)])
+            if self.event_closure(f, trailing, self.view_arg(names, given, "vedTrykk"), []) {
+                self.node_handler(f, id, 1)
+            }
+            return id
+        }
+        nil
+    }
+
+    fn view_arg(names: [String], given: [Arg?], name: String) -> Arg? {
+        var i = 0
+        while i < names.antall {
+            if names[i] == name {
+                return given[i]
+            }
+            i += 1
+        }
+        nil
+    }
+
+    // A component in a `vis` block: make its instance from the arguments,
+    // then draw its own `vis` blocks under the current parent.
+    mut fn emit_component(f: Fx, e: ExprId, ty: Int, args: [Arg], trailing: Closure?) -> Int {
+        f.trailing = trailing
+        let _ = self.construct(f, ty, args, expr_span(self.env, f.file, e))
+        let inst = f.b.local(ValType.i32)
+        f.b.set(inst)
+        var decl = 0
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                decl = d
+            }
+            _ => {
+                return inst
+            }
+        }
+        let info = self.env.ty_info(decl)!
+        let file = info.file
+        let views = info.views
+        // The component sees its own parameters and fields, not the
+        // caller's locals.
+        let scopes = f.scopes
+        f.scopes = [Scope()]
+        let loops = f.loops
+        f.loops = []
+        let subst = f.subst
+        f.subst = empty_subst()
+        let old_file = f.file
+        f.file = file
+        let old_self = f.self_var
+        f.self_var = Var(local: inst, ty: ty, repr: Repr.ptr)
+        let old_owner = f.owner
+        f.owner = decl
+        let first = f.b.local(ValType.i32)
+        if let vs = f.view {
+            f.b.get(vs.count)
+        } else {
+            f.b.get(first)
+        }
+        f.b.set(first)
+        for block in views {
+            let _ = self.block_stmts(f, block.block)
+        }
+        f.owner = old_owner
+        f.self_var = old_self
+        f.file = old_file
+        f.subst = subst
+        f.loops = loops
+        f.scopes = scopes
+        f.b.get(inst)
+        f.b.call(self.rt.release)
+        first
+    }
+}

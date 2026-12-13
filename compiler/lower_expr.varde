@@ -122,8 +122,17 @@ extend Lowerer {
 
     // Lowers `e`, leaving an owned value. Returns its (concrete) type.
     mut fn expr(f: Fx, e: ExprId) -> Int {
+        if f.view != nil {
+            if let t = self.view_expr(f, e) {
+                return t
+            }
+        }
         let span = expr_span(self.env, f.file, e)
         var ty = self.type_at(f, span)
+        // In a `vis` block `if` and `match` build children: they give no value.
+        if f.view != nil && self.is_view_ty(ty) {
+            ty = TY_VOID
+        }
         // What an `await` was hoisted out of is now a name (D31).
         if e.node == self.hoist_node {
             return self.ident(f, self.hoist_name, span, ty)

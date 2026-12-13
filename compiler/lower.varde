@@ -207,6 +207,8 @@ class Fx {
     var temps: [Int] = []
     // Set in an `async fn`: where its task and state live (V10.6).
     var async_ctx: AsyncCtx? = nil
+    // While a `vis` block is lowered: where the next node goes (D30).
+    var view: ViewState? = nil
 
     fn lookup(name: String) -> Var? {
         var s = self.scopes.antall - 1
@@ -317,6 +319,9 @@ class Lowerer {
     var type_fn_list: [TypeFns] = []
     // Set when `@tilstand` is written (apps, V10.6): a global, or -1.
     var dirty: Int = -1
+    // The globals of an app: the table of event handlers and the picture number.
+    var cbs: Int = -1
+    var generation: Int = -1
     // Table index of the drop function of a box around a pointer, or -1.
     var box_drop: Int = -1
     // `text(value) -> String` per type; the key is the type and whether

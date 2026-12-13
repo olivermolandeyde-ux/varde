@@ -31,6 +31,8 @@ fn lower_unit(env: Env, table: SpanInts, optimize: Bool, unit: String?) -> Lower
         .unit(d, kind) => {
             if kind == KIND_SERVICE {
                 l.service_entry(d)
+            } else if kind == KIND_APP {
+                l.app_entry(d)
             } else {
                 // `app` and the compiler unit are not ported yet.
                 l.failed = LowerError(span: Span(start: 0, end: 0), message: NOT_PORTED + "unit")
