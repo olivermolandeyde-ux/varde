@@ -2348,3 +2348,23 @@ Første kjøring var lik Rust på alt, også flyttall.
 **Bevisst feil.** 34 plantede feil, én og én. 21 ble fanget av korpustesten. 13 slapp gjennom: korpuset når ikke de omskrivingene (skift og usignerte sammenligninger av to konstanter står bak en sjekk i den lavererte koden, og overflyt i konstant `+` og `-` kommer ikke fra programmene). Derfor ble modultesten (`opt_varde.rs`) laget, og den fanget alle 13. En av dem (`<` i stedet for `<=` ved deling av plass) slapp først gjennom også der, fordi `LocalGet`+`Drop` foldes bort før deling av plass regnes; en egen modul (`loop_end_touch`) fanget den. Alle filer er tilbakestilt.
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 612; failed 0; ignored 96`. `just types-slow`: `12 passed; 0 failed` på 353 s. Ingen test er fjernet eller svekket. **V10.5.6 er ferdig.** Neste er V10.5.7.
+
+
+## V10.5.7 – hele kjeden og kompilator-ABI-en (13. desember 2026)
+Arbeidet følger `docs/milestones/v10.5.md` §7, 5.7, D131 og D132.
+
+**Bygget.** `compiler/backend.varde`, `compiler/std_source.varde`, `selfhost/unit.varde` og `crates/varde-cli/tests/backend_varde.rs` (se commit f44bc58).
+
+**Funn: NaN-fortegn (D132).** `varde_optimizer_matches_rust_on_modules` feilet på x86-64: Rust foldet `0.0/0.0`-lignende konstanter til `0xfff8000000000000`, Varde til `0x7ff8000000000000`. Testen hadde vært grønn på ARM. Rettet i `crates/varde-ir/src/opt.rs` ved å kanonisere NaN fra `+ - * /`; testen er uendret.
+
+**Resultat:**
+```text
+cargo fmt --all --check ............ ren
+cargo clippy ... -D warnings ....... ren
+cargo test --workspace --no-fail-fast: EXIT=0, 0 feil (596 bestått, 88 ignorert i denne sandkassen)
+backend_varde: 4 passed; 0 failed (58 s)
+just types-slow: 12 passed; 0 failed på 548 s, topp-RSS for hele testprosessen 4 687 MiB
+```
+Tallet 596 mot 612 tidligere skyldes at sandkassen mangler de lokale filene `examples/varde.lock` og `varde/`, som er utelatt med vilje; ingen test er fjernet eller svekket. Jeg har ikke gjort en ny runde med plantede feil i 5.7 i denne økta.
+
+**V10.5.7 er ferdig.** Neste er V10.5.8.
