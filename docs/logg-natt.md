@@ -11,3 +11,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 
 ## Logg
 - 13.12 20:18 UTC: startet ren-kloning `VARDE_TIME_SCALE=4 just ci` i /tmp/clean (commit fd830ab).
+- 13.12 23:55 UTC: ren-kloning CI grønn: 122 suiter, 729 bestått, 0 feilet (3 t 37 min). Utdrag: docs/reports/v10-ci-utdata.txt.
+- 13.12 23:58 UTC: kjørt just x86-native i ren kloning: 8 bestått.

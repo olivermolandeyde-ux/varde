@@ -1,0 +1,268 @@
+# VARDE_TIME_SCALE=4 just ci i en ren kloning (commit fd830ab), x86-64 Linux (sky, 4 kjerner), 13 Dec 2026 20:18–23:55 UTC (3 t 37 min). Filtrert: kommandoer, testresultater og målinger.
+cargo fmt --all --check
+cargo clippy --workspace --all-targets -- -D warnings
+cargo run -q -p varde-cli -- fmt --check examples/*.varde tests/run/*.varde
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test --workspace -q
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.41s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.39s
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.81s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.77s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 331.55s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 3 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 81.20s
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 19.24s
+test result: ok. 4 passed; 0 failed; 13 ignored; 0 measured; 0 filtered out; finished in 21.68s
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 70.63s
+test result: ok. 0 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.37s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.20s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.37s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 0.31s
+test result: ok. 22 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 5 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 4.48s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.08s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.10s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.66s
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 69.46s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.79s
+test result: ok. 26 passed; 0 failed; 16 ignored; 0 measured; 0 filtered out; finished in 12.72s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 10.57s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.34s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 28 passed; 0 failed; 28 ignored; 0 measured; 0 filtered out; finished in 167.01s
+test result: ok. 17 passed; 0 failed; 8 ignored; 0 measured; 0 filtered out; finished in 18.44s
+test result: ok. 6 passed; 0 failed; 7 ignored; 0 measured; 0 filtered out; finished in 1.79s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.32s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.21s
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.44s
+test result: ok. 0 passed; 0 failed; 4 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.04s
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.33s
+test result: ok. 14 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.63s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.19s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.06s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.23s
+test result: ok. 24 passed; 0 failed; 12 ignored; 0 measured; 0 filtered out; finished in 191.84s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.22s
+test result: ok. 4 passed; 0 failed; 5 ignored; 0 measured; 0 filtered out; finished in 29.68s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 2 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 30 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.73s
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.17s
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.22s
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.11s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.28s
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+cargo build -q -p varde-rt --target x86_64-unknown-none
+cargo build -q -p varde-rt --target aarch64-unknown-none
+cargo build -q -p varde-wasm --target x86_64-unknown-none
+cargo build -q -p varde-wasm --target aarch64-unknown-none
+cargo build -q -p varde-aot --target x86_64-unknown-none
+cargo build -q -p varde-aot --target aarch64-unknown-none
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 177.27s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.69s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture
+kernel      words  saves  frames  spills
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 600)) cargo test --release -q -p varde-cli --test host_examples -- --ignored
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 30.22s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 1200)) cargo test -q -p varde-cli --test numbers_varde -- --ignored
+test result: ok. 16 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 35.06s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 600)) cargo test -q -p varde-cli --test parser_expr_varde -- --ignored
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 11.29s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 900)) cargo test -q -p varde-cli --test parser_core_varde -- --ignored
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 266.35s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 1800)) cargo test -q -p varde-cli --test parse_source_varde -- --ignored
+...................test parser_survives_bombs has been running for over 60 seconds
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 28 filtered out; finished in 2001.39s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 900)) cargo test -q -p varde-cli --test types_varde -- --ignored --nocapture
+type_fuzz0: 500 mutants of 622 sources: 324 checked and equal to Rust (313 changed, 291 with type errors), 176 skipped for parse errors
+.test checker_differential_fuzz_matches_rust_1 has been running for over 60 seconds
+test checker_differential_fuzz_matches_rust_2 has been running for over 60 seconds
+test checker_differential_fuzz_matches_rust_3 has been running for over 60 seconds
+type_fuzz1: 500 mutants of 622 sources: 342 checked and equal to Rust (332 changed, 304 with type errors), 158 skipped for parse errors
+type_fuzz2: 500 mutants of 622 sources: 332 checked and equal to Rust (307 changed, 283 with type errors), 168 skipped for parse errors
+type_fuzz3: 500 mutants of 622 sources: 335 checked and equal to Rust (311 changed, 275 with type errors), 165 skipped for parse errors
+.test checker_differential_fuzz_matches_rust_4 has been running for over 60 seconds
+type_fuzz5: 500 mutants of 622 sources: 312 checked and equal to Rust (297 changed, 273 with type errors), 188 skipped for parse errors
+type_fuzz4: 500 mutants of 622 sources: 330 checked and equal to Rust (313 changed, 278 with type errors), 170 skipped for parse errors
+.test checker_differential_fuzz_matches_rust_6 has been running for over 60 seconds
+test checker_differential_fuzz_matches_rust_7 has been running for over 60 seconds
+type_fuzz6: 500 mutants of 622 sources: 337 checked and equal to Rust (316 changed, 299 with type errors), 163 skipped for parse errors
+type_fuzz7: 500 mutants of 622 sources: 321 checked and equal to Rust (297 changed, 273 with type errors), 179 skipped for parse errors
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+test checker_stack_need_is_measured has been running for over 60 seconds
+test checker_survives_bombs has been running for over 60 seconds
+157 sources checked twice (forward, then in reverse) in one program: every dump equal to Rust's
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+check_stack_probe: 20 bombs equal under 5616 frames
+check_stack_probe: 20 bombs equal under 5926 frames
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+4 large bombs: whole check equal to Rust, no trap
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+check_stack_probe: 20 bombs equal under 5965 frames
+check_stack_probe: 20 bombs equal under 5985 frames
+51 compiler files, 33538 lines: checked by the Varde checker with 0 errors, equal to Rust; 91656 expression and pattern types (351.9 s)
+check_stack_probe: 20 bombs equal under 5995 frames
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'checker_stack_need_is_measured' (26072) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+the bombs need 4002 frames of the 5000 allowed
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 24 filtered out; finished in 648.79s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 900)) cargo test -q -p varde-cli --test ir_varde -- --ignored --nocapture
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 5 filtered out; finished in 40.43s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 3600)) cargo test -q -p varde-cli --test backend_full_varde -- --ignored --nocapture --test-threads 1
+full_fuzz0_0_: 240 sources: 23 modules and 217 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_1_: 240 sources: 22 modules and 218 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_2_: 240 sources: 22 modules and 218 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_3_: 240 sources: 24 modules and 216 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_4_: 240 sources: 18 modules and 222 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_5_: 240 sources: 27 modules and 213 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_6_: 240 sources: 29 modules and 211 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_7_: 240 sources: 32 modules and 208 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_8_: 240 sources: 32 modules and 208 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_9_: 240 sources: 26 modules and 214 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_10_: 240 sources: 31 modules and 209 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_11_: 240 sources: 26 modules and 214 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz0_12_: 40 sources: 5 modules and 35 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_0_: 240 sources: 25 modules and 215 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_1_: 240 sources: 35 modules and 205 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_2_: 240 sources: 40 modules and 200 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_3_: 240 sources: 22 modules and 218 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_4_: 240 sources: 31 modules and 209 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_5_: 240 sources: 27 modules and 213 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_6_: 240 sources: 28 modules and 212 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_7_: 240 sources: 27 modules and 213 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_8_: 240 sources: 26 modules and 214 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_9_: 240 sources: 33 modules and 207 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_10_: 240 sources: 16 modules and 224 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_11_: 240 sources: 37 modules and 203 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz1_12_: 13 sources: 1 modules and 12 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_0_: 240 sources: 16 modules and 224 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_1_: 240 sources: 39 modules and 201 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_2_: 240 sources: 26 modules and 214 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_3_: 240 sources: 34 modules and 206 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_4_: 240 sources: 24 modules and 216 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_5_: 240 sources: 31 modules and 209 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_6_: 240 sources: 36 modules and 204 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_7_: 240 sources: 33 modules and 207 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_8_: 240 sources: 30 modules and 210 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_9_: 240 sources: 21 modules and 219 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_10_: 240 sources: 20 modules and 220 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz2_11_: 227 sources: 30 modules and 197 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_0_: 240 sources: 27 modules and 213 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_1_: 240 sources: 29 modules and 211 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_2_: 240 sources: 20 modules and 220 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_3_: 240 sources: 29 modules and 211 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_4_: 240 sources: 30 modules and 210 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_5_: 240 sources: 21 modules and 219 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_6_: 240 sources: 24 modules and 216 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_7_: 240 sources: 36 modules and 204 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_8_: 240 sources: 31 modules and 209 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_9_: 240 sources: 36 modules and 204 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_10_: 240 sources: 31 modules and 209 rejections equal to Rust, 0 wait for V10.6: []
+full_fuzz3_11_: 219 sources: 17 modules and 202 rejections equal to Rust, 0 wait for V10.6: []
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+full_stack_probe: 5 bombs equal under 6234 frames
+full_stack_probe: 5 bombs equal under 6853 frames
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+full_stack_probe: 5 bombs equal under 7008 frames
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+full_stack_probe: 5 bombs equal under 7013 frames
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+thread 'backend_stack_need_is_measured' (8136) panicked at crates/varde-cli/tests/support/varde_driver.rs:59:62:
+full_stack_probe: 5 bombs equal under 7014 frames
+the bombs need 2982 frames of the 5000 allowed
+full_stack: 5 bombs equal under 4996 frames
+.full_bombs2: 45 lines of Varde, compiled in 1.93 s, ran in 2.92 s
+full_bombs3: 27 lines of Varde, compiled in 1.88 s, ran in 3.31 s
+full_bombs1: 45 lines of Varde, compiled in 1.93 s, ran in 182.52 s
+full_bombs0: 45 lines of Varde, compiled in 1.94 s, ran in 459.09 s
+full_bombs: 10 sources: 7 modules and 3 rejections equal to Rust, 0 wait for V10.6: []
+full_check: 418 sources: 12 modules and 406 rejections equal to Rust, 0 wait for V10.6: []
+full_parse: 409 sources: 6 modules and 403 rejections equal to Rust, 0 wait for V10.6: []
+full_programs: 72 sources: 69 modules and 3 rejections equal to Rust, 0 wait for V10.6: []
+full_rest: 260 sources: 195 modules and 65 rejections equal to Rust, 0 wait for V10.6: []
+test result: ok. 13 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 4662.96s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 3600)) cargo test -q -p varde-cli --test units_varde -- --ignored --nocapture --test-threads 1
+unit_fuzz0: 3046 cases: 188 modules, 2858 rejections, all equal to Rust
+unit_fuzz1: 3071 cases: 184 modules, 2887 rejections, all equal to Rust
+unit_fuzz2: 3078 cases: 198 modules, 2880 rejections, all equal to Rust
+unit_fuzz3: 3064 cases: 196 modules, 2868 rejections, all equal to Rust
+units: 88 cases: 49 modules and 39 rejections equal to Rust, 0 wait for V10.6
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 2445.61s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 600)) cargo test -q -p varde-cli --test varde_modules_run -- --ignored --nocapture --test-threads 1
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.66s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 1800)) cargo test -q -p varde-cli --test backend_varde -- --ignored --nocapture --test-threads 1
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 4 filtered out; finished in 463.42s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 3600)) cargo test -q -p varde-cli --test bootstrap_chain -- --ignored --exact the_bootstrap_chain --nocapture
+stage1 (Varde compiler): 964170 bytes, 2 s
+stage2 (Varde compiler built by stage1): 964170 bytes, 445 s
+stage3 (Varde compiler built by stage2): 964170 bytes, 447 s
+memory pages when making stage2 and stage3: [2859, 2859]
+stage3: 80 modules and 630 rejections compared with Rust, 0 differences; blocks alive after a compilation (ok, rejected): [Some(2), Some(2)]
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1097.06s
+cargo build -q -p varde-selfhost --release --target wasm32-wasip1
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.32s
+perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.62s
