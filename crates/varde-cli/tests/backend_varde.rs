@@ -7,6 +7,7 @@
 //! the same diagnostics as lines of text (D131). The test driver runs it
 //! on many sources inside one Varde program and prints what comes out.
 
+#[allow(dead_code)] // the tests use a subset of the driver helpers.
 #[path = "support/backend_driver.rs"]
 mod backend_driver;
 #[allow(dead_code)] // the tests use a subset of the corpus helpers.

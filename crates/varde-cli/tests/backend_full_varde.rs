@@ -48,6 +48,22 @@ struct Stats {
     pending: Vec<String>,
 }
 
+/// Mutants that contain one of these are left out of the fuzz while V10.6
+/// is not ported (substring match, as the fuzz sample was measured with).
+const FUZZ_SKIPS: [&str; 11] = [
+    "app ",
+    "tjeneste",
+    "kompilator",
+    "async",
+    "await",
+    "spawn",
+    "@tilstand",
+    "service",
+    "message",
+    "compiler ",
+    "@state",
+];
+
 /// The 24 sources that wait for V10.6 (measured by V10.5.8, D133). The list
 /// is a contract: a source that is not here must compile equal to Rust or
 /// be rejected equal to Rust. V10.6 empties it.
@@ -585,7 +601,7 @@ fn fuzz_sources() -> Vec<(String, String)> {
         .chain(files("tests/check/ok"))
         .chain(generated(0..60))
     {
-        if t.len() <= 4096 && !V10_6_WORDS.iter().any(|w| t.contains(w)) && compiles(&t) {
+        if t.len() <= 4096 && !FUZZ_SKIPS.iter().any(|w| t.contains(w)) && compiles(&t) {
             found.push((n, t));
         }
     }
