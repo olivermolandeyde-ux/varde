@@ -11,3 +11,8 @@ GitLab mirror, never paste its contents into logs or reports.
   are for Oliver's Mac; on another machine put the key where you like and use `-i`.
 
 The VM is not used by Varde. Use it only when Oliver asks for it.
+
+**A mail server runs on the VM (Oliver, 13 Dec 2026). Do not stop, kill, restart,
+reconfigure or "clean up" anything on it. No `sudo`, no package changes, no firewall
+(NSG) changes, no deallocating the VM (that would stop the mail).** The README in
+`azure-vm/` suggests deallocating the VM to save cost: ignore that.
