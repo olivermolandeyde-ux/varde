@@ -200,6 +200,11 @@ fn limit_sources() -> Vec<(String, String)> {
     }
     widths.push_str("}\n");
     add("every_width", widths);
+    // An operand that always returns leaves a value beneath the `return` (D135).
+    add(
+        "return_under_operand",
+        include_str!("support/return_under_operand.varde").to_string(),
+    );
     // The limits of constants and floats.
     add(
         "constant_limits",

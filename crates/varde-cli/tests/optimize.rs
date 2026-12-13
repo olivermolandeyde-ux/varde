@@ -105,3 +105,20 @@ fn every_run_test_behaves_the_same_optimised() {
     }
     assert!(n >= 10);
 }
+
+/// Source where an operand is a `do` block that always returns: the value
+/// pushed before it stays beneath the `return`.
+pub const RETURN_UNDER_OPERAND: &str = include_str!("support/return_under_operand.varde");
+
+/// D135: a `return` left last in a function after folding may have operands
+/// beneath it; the optimiser used to drop it and produced an invalid module.
+#[test]
+fn return_with_operands_beneath_is_kept() {
+    let (plain, opt) = (
+        module(RETURN_UNDER_OPERAND, false),
+        module(RETURN_UNDER_OPERAND, true),
+    );
+    let want = "0 true 0.0\n-1 true -1.0\nvidere\n";
+    assert_eq!(run(&plain).as_deref(), Ok(want));
+    assert_eq!(run(&opt).as_deref(), Ok(want));
+}

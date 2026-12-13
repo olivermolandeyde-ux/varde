@@ -1,0 +1,44 @@
+enum E: Error {
+    a
+    b
+}
+
+fn kast(n: Int) throws -> Int {
+    if n == 1 { throw E.a }
+    if n == 2 { throw E.b }
+    n
+}
+
+fn neg(n: Int) throws -> Int {
+    -do {
+        return try kast(n: n)
+    } catch E.a {
+        return -1
+    }
+}
+
+fn flip(n: Int) throws -> Bool {
+    !do {
+        return try kast(n: n) == 0
+    } catch E.a {
+        return true
+    }
+}
+
+fn fneg(n: Int) throws -> Float {
+    -do {
+        return Float(try kast(n: n))
+    } catch E.a {
+        return -1.0
+    }
+}
+
+fn main() {
+    for n in 0...2 {
+        do {
+            print("\(try neg(n: n)) \(try flip(n: n)) \(try fneg(n: n))")
+        } catch {
+            print("videre")
+        }
+    }
+}

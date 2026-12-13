@@ -19,11 +19,16 @@ pub struct Checked {
 /// Runs every pass.
 pub fn optimize(m: &mut Module, checked: Checked) {
     for f in &mut m.funcs {
-        f.body = fold(std::mem::take(&mut f.body), checked);
-        // A `return` as the very last instruction is falling off the end.
-        if f.body.last() == Some(&Instr::Return) {
-            f.body.pop();
+        // A `return` as the very last instruction is falling off the end. It
+        // goes before folding: after folding, a last `return` may be one
+        // that folding pulled out of a block, with operands left beneath it
+        // (`-do { return 5 }`), and falling off the end with those is
+        // invalid (D135).
+        let mut body = std::mem::take(&mut f.body);
+        if body.last() == Some(&Instr::Return) {
+            body.pop();
         }
+        f.body = fold(body, checked);
     }
     for _ in 0..2 {
         inline(m);

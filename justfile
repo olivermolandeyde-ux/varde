@@ -1,6 +1,10 @@
 # SPDX-License-Identifier: LicenseRef-VTL-1.0
-# Every recipe that runs tests is wrapped in a timeout (seconds).
+# Every recipe that runs tests is wrapped in a timeout (seconds). The limits
+# were measured on an ARM laptop; a slower host (the x86-64 cloud container is
+# about 3 times slower) sets VARDE_TIME_SCALE=4. The limits are scaled, never
+# removed (D134).
 t := "perl -e 'alarm shift; exec @ARGV or die' "
+scale := env_var_or_default("VARDE_TIME_SCALE", "1")
 
 default: check
 
@@ -9,7 +13,7 @@ check:
     cargo fmt --all --check
     cargo clippy --workspace --all-targets -- -D warnings
     cargo run -q -p varde-cli -- fmt --check examples/*.varde tests/run/*.varde
-    {{t}} 300 cargo test --workspace -q
+    {{t}} $(({{scale}} * 300)) cargo test --workspace -q
 
 # everything: all tests plus the bare-metal builds
 test: check nostd
@@ -25,54 +29,54 @@ nostd:
 
 # short fuzz run in release mode
 fuzz iters="300000":
-    VARDE_FUZZ_ITERS={{iters}} {{t}} 600 cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture --test-threads 1
+    VARDE_FUZZ_ITERS={{iters}} {{t}} $(({{scale}} * 600)) cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture --test-threads 1
 
 bench:
-    {{t}} 300 cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
-    {{t}} 300 cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture
+    {{t}} $(({{scale}} * 300)) cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
+    {{t}} $(({{scale}} * 300)) cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture
 
 # tests that are too slow for every run
 slow:
-    {{t}} 600 cargo test --release -q -p varde-cli --test host_examples -- --ignored
+    {{t}} $(({{scale}} * 600)) cargo test --release -q -p varde-cli --test host_examples -- --ignored
 
 # V10.3 parser and number tests too large for `just check` (plan v10.3 §13).
 parser-slow:
-    {{t}} 1200 cargo test -q -p varde-cli --test numbers_varde -- --ignored
-    {{t}} 600 cargo test -q -p varde-cli --test parser_expr_varde -- --ignored
-    {{t}} 900 cargo test -q -p varde-cli --test parser_core_varde -- --ignored
-    {{t}} 1800 cargo test -q -p varde-cli --test parse_source_varde -- --ignored
+    {{t}} $(({{scale}} * 1200)) cargo test -q -p varde-cli --test numbers_varde -- --ignored
+    {{t}} $(({{scale}} * 600)) cargo test -q -p varde-cli --test parser_expr_varde -- --ignored
+    {{t}} $(({{scale}} * 900)) cargo test -q -p varde-cli --test parser_core_varde -- --ignored
+    {{t}} $(({{scale}} * 1800)) cargo test -q -p varde-cli --test parse_source_varde -- --ignored
 
 # V10.4 checker tests too large for `just check` (plan v10.4 §9): the
 # compiler checking itself and the whole determinism sample.
 types-slow:
-    {{t}} 900 cargo test -q -p varde-cli --test types_varde -- --ignored --nocapture
+    {{t}} $(({{scale}} * 900)) cargo test -q -p varde-cli --test types_varde -- --ignored --nocapture
 
 # V10.5.1 IR encoder tests too large for `just check` (plan v10.5 §7): 2 000
 # random modules and the whole corpus through the Varde encoder.
 ir-slow:
-    {{t}} 900 cargo test -q -p varde-cli --test ir_varde -- --ignored --nocapture
+    {{t}} $(({{scale}} * 900)) cargo test -q -p varde-cli --test ir_varde -- --ignored --nocapture
 
 # V10.5.8 backend tests too large for `just check` (plan v10.5 §9): the whole
 # corpus, the compiler compiling itself, differential fuzz, bombs and the
 # stack budget, all against Rust.
 backend-slow:
-    {{t}} 3600 cargo test -q -p varde-cli --test backend_full_varde -- --ignored --nocapture --test-threads 1
+    {{t}} $(({{scale}} * 3600)) cargo test -q -p varde-cli --test backend_full_varde -- --ignored --nocapture --test-threads 1
 
 # Build the compiler for WASI and run it on our own engine (V9).
 selfhost:
     cargo build -q -p varde-selfhost --release --target wasm32-wasip1
-    VARDE_SELFHOST_WASM=$PWD/target/wasm32-wasip1/release/varde_selfhost.wasm {{t}} 600 cargo test -q --release -p varde-cli --test selfhost -- --ignored --nocapture
+    VARDE_SELFHOST_WASM=$PWD/target/wasm32-wasip1/release/varde_selfhost.wasm {{t}} $(({{scale}} * 600)) cargo test -q --release -p varde-cli --test selfhost -- --ignored --nocapture
 
 # The generated x86-64 code decoded by LLVM (needs clang and llvm-objdump). Not
 # native execution; see x86-native for that.
 x86-static:
-    {{t}} 300 cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
+    {{t}} $(({{scale}} * 300)) cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
 
 # Runs the generated x86-64 code on the CPU. Only meaningful on an x86-64 host:
 # elsewhere the tests are reported as ignored, never as passed (D85).
 x86-native:
     @if [ "$(uname -m)" != "x86_64" ]; then echo "x86-native: this host is $(uname -m), not x86-64. The native tests are IGNORED; nothing ran natively."; fi
-    {{t}} 300 cargo test -p varde-aot --test native_x86 -- --nocapture
+    {{t}} $(({{scale}} * 300)) cargo test -p varde-aot --test native_x86 -- --nocapture
 
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
 ci: test fuzz bench slow parser-slow types-slow ir-slow backend-slow selfhost x86-static

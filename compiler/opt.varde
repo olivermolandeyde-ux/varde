@@ -986,8 +986,11 @@ fn fold_function(f: IrFunc, ck: FoldChecked) -> IrFunc {
 fn optimize_module(m: IrModule, ck: FoldChecked) {
     var i = 0
     while i < m.funcs.antall {
-        var f = fold_function(m.funcs[i], ck)
-        // A `return` as the very last instruction is falling off the end.
+        var f = m.funcs[i]
+        // A `return` as the very last instruction is falling off the end. It
+        // goes before folding: after folding, a last `return` may be one that
+        // folding pulled out of a block, with operands left beneath it, and
+        // falling off the end with those is invalid (D135).
         if !f.body.erTom {
             match f.body[f.body.antall - 1] {
                 .return_ => {
@@ -998,6 +1001,7 @@ fn optimize_module(m: IrModule, ck: FoldChecked) {
                 _ => {}
             }
         }
+        f = fold_function(f, ck)
         m.funcs[i] = f
         i += 1
     }
