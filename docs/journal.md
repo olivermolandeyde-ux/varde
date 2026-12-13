@@ -2348,3 +2348,25 @@ Første kjøring var lik Rust på alt, også flyttall.
 **Bevisst feil.** 34 plantede feil, én og én. 21 ble fanget av korpustesten. 13 slapp gjennom: korpuset når ikke de omskrivingene (skift og usignerte sammenligninger av to konstanter står bak en sjekk i den lavererte koden, og overflyt i konstant `+` og `-` kommer ikke fra programmene). Derfor ble modultesten (`opt_varde.rs`) laget, og den fanget alle 13. En av dem (`<` i stedet for `<=` ved deling av plass) slapp først gjennom også der, fordi `LocalGet`+`Drop` foldes bort før deling av plass regnes; en egen modul (`loop_end_touch`) fanget den. Alle filer er tilbakestilt.
 
 **Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace`): `passed 612; failed 0; ignored 96`. `just types-slow`: `12 passed; 0 failed` på 353 s. Ingen test er fjernet eller svekket. **V10.5.6 er ferdig.** Neste er V10.5.7.
+
+
+## V10.5.7 – hele kjeden og `kompilator`-ABI-en (13. desember 2026)
+Arbeidet følger `docs/milestones/v10.5.md` §7, 5.7 og D131.
+
+**Bygget.** `compiler/backend.varde` kobler parser, typesjekk, lavering, optimalisering og koding i `compile_source` (Rusts `varde_cli::compile`). `Kompileringsresultat` har `ok([UInt8])` og `feil(String)`; feilen er én linje per feil, `linje:kolonne: error[KODE]: melding`. Enheten `VardeKompilator` ligger i `selfhost/unit.varde` (fire linjer), og standardbiblioteket er tekst i `compiler/std_source.varde`, skrevet av testen `std_source_is_in_sync` (D131).
+
+**Resultat** (`cargo test -p varde-cli --test backend_varde`, x86-64):
+```text
+std_source_is_in_sync ... ok
+varde_compiler_runs_the_run_corpus ... ok (49 av 49: samme byte som Rust, riktig utdata, varde_live == 0)
+varde_compiler_reports_not_yet ... ok (604 avviste kilder: samme linje, kolonne, kode og melding som Rust)
+varde_compiler_builds_hello ... ok (V10.1b-gaten gjennom V9-ABI-en med varde-host-mock; negativ kilde gir status 1, ugyldig inndata status 2)
+test result: ok. 4 passed; 0 failed ... finished in 67.88s
+```
+
+**Funn: NaN er avhengig av maskinen (D132).** Første `cargo test --workspace` på x86-64 (skyen; til nå har alt kjørt på ARM-Mac) feilet i `varde_optimizer_matches_rust_on_modules`: Rust-folderen ga `0xfff8…` for `0.0 / 0.0` (x86 setter fortegnsbiten), Varde ga `0x7ff8…`. Rettet i Rust (`canonical_nan` i `opt.rs`, enhetstest `folded_nan_is_the_canonical_quiet_nan`) slik at bytene ikke avhenger av byggemaskinen. Ingen test er svekket.
+
+**Bevisst feil.** I forrige økt ble 9 feil plantet i den nye koden og 8 fanget; den siste ble vurdert som en ekvivalent endring (notatet i STATE ved `f44bc58`). Jeg har ikke plantet nye feil i denne økten. NaN-feilen over er fanget av `varde_optimizer_matches_rust_on_modules` på en annen arkitektur enn den var skrevet på.
+
+**Hele testsuiten** (fmt, clippy uten advarsler, `cargo test --workspace --no-fail-fast`, x86-64): `passed 597; failed 0; ignored 88` (ARM-Mac teller 612 / 96, fordi `varde-aot/tests/jit.rs::arm64` bare kompileres på aarch64). `types-slow`: `12 passed; 0 failed` på 645 s (x86-skyen er tregere enn Mac), selvsjekken traff ikke minnegrensen. **V10.5.7 er ferdig.** Neste er V10.5.8.
+

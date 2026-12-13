@@ -368,10 +368,10 @@ fn binary(a: &Instr, b: &Instr, op: &Instr, checked: Checked) -> Option<Instr> {
             let (x, y) = (*x, *y);
             let b = |v: bool| Some(I32Const(i32::from(v)));
             match o {
-                Op::F64Add => Some(F64Const(x + y)),
-                Op::F64Sub => Some(F64Const(x - y)),
-                Op::F64Mul => Some(F64Const(x * y)),
-                Op::F64Div => Some(F64Const(x / y)),
+                Op::F64Add => Some(F64Const(canonical_nan(x + y))),
+                Op::F64Sub => Some(F64Const(canonical_nan(x - y))),
+                Op::F64Mul => Some(F64Const(canonical_nan(x * y))),
+                Op::F64Div => Some(F64Const(canonical_nan(x / y))),
                 Op::F64Eq => b(x == y),
                 Op::F64Ne => b(x != y),
                 Op::F64Lt => b(x < y),
@@ -573,6 +573,18 @@ fn remove_unreachable(m: &mut Module) {
     m.funcs = funcs;
 }
 
+/// The payload and sign of a NaN made by arithmetic depend on the machine
+/// that folds it (x86 gives `0xfff8…` for `0.0 / 0.0`, ARM `0x7ff8…`). A
+/// module must not depend on the build host, so every folded NaN is the
+/// canonical quiet NaN (D132).
+fn canonical_nan(v: f64) -> f64 {
+    if v.is_nan() {
+        f64::from_bits(0x7ff8_0000_0000_0000)
+    } else {
+        v
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -684,5 +696,17 @@ mod tests {
         );
         coalesce_locals(&mut f);
         assert_eq!(f.locals.len(), 2);
+    }
+
+    #[test]
+    fn folded_nan_is_the_canonical_quiet_nan() {
+        let zero = Instr::F64Const(0.0);
+        let r = fold(vec![zero.clone(), zero, Instr::Op(Op::F64Div)], C);
+        match r.as_slice() {
+            [Instr::F64Const(v)] => assert_eq!(v.to_bits(), 0x7ff8_0000_0000_0000),
+            other => panic!("not folded: {other:?}"),
+        }
+        assert_eq!(canonical_nan(-f64::NAN).to_bits(), 0x7ff8_0000_0000_0000);
+        assert_eq!(canonical_nan(1.5).to_bits(), 1.5f64.to_bits());
     }
 }

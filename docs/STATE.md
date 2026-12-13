@@ -3,7 +3,7 @@ STATUS: CONTINUE
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
 - **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. I V10 er V10.0, V10.1a, V10.2 (lexer), V10.3 (parser og AST) og V10.4 (typesjekk) ferdige. V10.1b, «hello»-porten, venter på V10.4–V10.5. Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
-- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0, V10.5.1, V10.5.2, V10.5.3 og V10.5.4 er levert; beslutningene D122–D129 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
+- **Oppgave:** V10.5, IR og backend i Varde. Planen er `docs/milestones/v10.5.md` (revisjon 2, ti delsteg 5.0–5.9). V10.5.0–V10.5.7 er levert; beslutningene D122–D132 står i `docs/decisions.md`. V10.4 (typesjekken i Varde, `docs/milestones/v10.4.md`, D108–D121) er ferdig med rapport og karakterer i `docs/reports/v10.4.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).
   - **V10.4.0:** inventar av Rust-sjekken (160 funksjoner, 132 meldinger) og 14 nye stage0-prober (`tests/stage0_v10_4/`, `stage0_v10_4.rs`).
@@ -70,9 +70,11 @@ STATUS: CONTINUE
     - 147 programmer gir samme optimaliserte IR og samme WASM-byte som Rust (`varde_optimizer_matches_rust`), og 1 200 genererte IR-moduler er like som tekst (`opt_varde.rs`).
     - 34 av 34 bevisst plantede feil blir fanget; 13 av dem trengte modultesten.
     - Hele testsuiten: 612 grønne, 0 feil; `just types-slow` 12 av 12.
+  - **V10.5.7 (hele kjeden og `kompilator`-ABI-en) er levert.** `compile_source` i Varde (`compiler/backend.varde`) gir samme WASM-byte som Rust for alle 49 programmer i `tests/run`, samme feil (linje, kolonne, kode, melding) for 604 avviste kilder, og enheten `VardeKompilator` (`selfhost/unit.varde`) bygger «hello» gjennom V9-ABI-en (D131). Funnet på x86: foldet NaN var maskinavhengig i Rust og er nå kanonisk (D132). Hele testsuiten 597 grønne på x86 (612 på ARM), `types-slow` 12 av 12.
   - Hele Varde er speilet til GitLab (`gitlab.com/konfidensiell/varde`).
 - **Neste steg:**
-  - **Neste konkrete oppgave:** avslutt V10.5.7 (hele kjeden). Koden og de tre testene er skrevet og grønne hver for seg (`crates/varde-cli/tests/backend_varde.rs`: `varde_compiler_runs_the_run_corpus` 49 av 49 med samme byte som Rust, `varde_compiler_reports_not_yet` 604 avviste kilder lik Rust, `varde_compiler_builds_hello` gjennom V9-ABI-en, pluss `std_source_is_in_sync`), og 8 av 9 plantede feil er fanget (de to som slapp er ekvivalente). Gjenstår, og kjøres i skyen (ikke på PC-en): `cargo fmt --all`, clippy med `-D warnings`, `cargo test --workspace`, `just types-slow` (kompilatoren fikk to nye filer, så minnet i selvsjekken må sjekkes igjen, se D130), og så merke 5.7 i `docs/milestones/v10.5.md`, journal og ROADMAP («5.0–5.7 ferdig, neste er 5.8») og committe. Beslutning D131 er skrevet. Deretter 5.8 (full differensial, fuzz og robusthet).
+  - **Neste konkrete oppgave:** V10.5.8 (full differensial, fuzz og robusthet), se `docs/milestones/v10.5.md` §7. Testene skal ligge i en ny `crates/varde-cli/tests/backend_full_varde.rs` (hjelperne fra `backend_varde.rs` flyttes til `tests/support/backend_driver.rs`), med store tester som `#[ignore]` i en ny `just backend-slow`. Deretter 5.9 (gate, rapport, karakterer fra fersk underagent), V10.6, V10.7 og V10.8.
+  - Skyen er x86-64, utviklingsmaskinen ARM. Tester som sammenligner bytene med Rust må ikke avhenge av maskinen (D132).
   - Farten tas etter V10 (D102); trege steder føres bare opp underveis.
 - **Blokkert:** V10.1b, der en Varde-kompilator skal bygge «hello», krever V10.4–V10.5. En Rust-callback som kompilerer på vegne av enheten er forbudt (D75), og det samme er en hardkodet hello-modul. Andre kjente hull står i `docs/STUBS.md` og er ikke blokkerende for V10.4.
 
