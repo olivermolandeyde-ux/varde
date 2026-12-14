@@ -85,7 +85,8 @@ extend Lowerer {
 
     // `a[i]` on an array (traps outside it) or `d[k]` on a dictionary
     // (nil if the key is missing).
-    mut fn index(f: Fx, base: ExprId, index: ExprId, ty: Int) -> Int {
+    // With `default` (not nil): the fused `d[k] ?? default` (D148), see `index` in lower.rs.
+    mut fn index(f: Fx, base: ExprId, index: ExprId, ty: Int, default: ExprId?) -> Int {
         let bspan = expr_span(self.env, f.file, base)
         let ispan = expr_span(self.env, f.file, index)
         let bt = self.type_at(f, bspan)
@@ -150,7 +151,12 @@ extend Lowerer {
                 self.coerce(f, value, ty, ispan)
                 let then = f.b.close()
                 f.b.open()
-                self.zero(f, ty)
+                if let d = default {
+                    let td = self.expr(f, d)
+                    self.coerce(f, td, ty, expr_span(self.env, f.file, d))
+                } else {
+                    self.zero(f, ty)
+                }
                 let els = f.b.close()
                 f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
                 for pr in [(k, key), (d, bt)] {
@@ -246,12 +252,31 @@ extend Lowerer {
         }
         let pair = self.arr_elem(bt) ?? TY_ERROR
         let all = self.slots(pair) ?? []
-        // The new value first, as for every assignment.
+        // The new value first, as for every assignment. A value that cannot be
+        // nil is stored as it is, with no optional box around it (D148).
+        var direct = self.type_at(f, expr_span(self.env, f.file, value)) == vty && self.repr(vty) != Repr.void && all.antall > 1
+        match expr_kind(self.env, f.file, value) {
+            .nilLit => {
+                direct = false
+            }
+            _ => {}
+        }
         let opt = self.env.types.optional(vty)
-        let t = self.expr(f, value)
-        self.coerce(f, t, opt, expr_span(self.env, f.file, value))
         let o = f.b.local(ValType.i32)
-        f.b.set(o)
+        var xt = ValType.i32
+        if let known = repr_val(self.repr(vty)) {
+            xt = known
+        }
+        let x = f.b.local(xt)
+        if direct {
+            let t = self.expr(f, value)
+            self.coerce(f, t, vty, expr_span(self.env, f.file, value))
+            f.b.set(x)
+        } else {
+            let t = self.expr(f, value)
+            self.coerce(f, t, opt, expr_span(self.env, f.file, value))
+            f.b.set(o)
+        }
         guard let pl = self.place(f, base) else {
             self.not_yet(f, tspan)
             return
@@ -274,9 +299,12 @@ extend Lowerer {
         f.b.load(Mem.i32, ARR_LEN)
         f.b.set(n)
         // nil: remove the pair, moving the rest down.
-        f.b.get(o)
-        f.b.op(Op.i32Eqz)
-        f.b.open()
+        if !direct {
+            f.b.get(o)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+        }
+        if !direct {
         f.b.get(found)
         f.b.i32(0)
         f.b.op(Op.i32GeS)
@@ -312,20 +340,50 @@ extend Lowerer {
             f.b.get(k)
             f.b.call(self.rt.release)
         }
-        let removing = f.b.close()
-        f.b.open()
-        // A value: a new pair, in the old one's place or at the end.
-        let v = self.unwrap_into(f, o, vty)
-        var xt = ValType.i32
-        if let known = repr_val(self.repr(vty)) {
-            xt = known
         }
-        let x = f.b.local(xt)
-        self.owned_copy(f, v, vty)
-        f.b.set(x)
-        f.b.get(o)
-        f.b.call(self.rt.release)
+        var removing: [Instr] = []
+        if !direct {
+            removing = f.b.close()
+            f.b.open()
+            // A value: a new pair, in the old one's place or at the end.
+            let v = self.unwrap_into(f, o, vty)
+            self.owned_copy(f, v, vty)
+            f.b.set(x)
+            f.b.get(o)
+            f.b.call(self.rt.release)
+        }
+        // An existing pair that only this dictionary holds is updated in
+        // place: no new pair, no hash-index change (the key stays).
+        let inplace = f.b.local(ValType.i32)
         let pair_ptr = f.b.local(ValType.i32)
+        f.b.i32(0)
+        f.b.set(inplace)
+        f.b.get(found)
+        f.b.i32(0)
+        f.b.op(Op.i32GeS)
+        f.b.open()
+        self.elem_at(f, d, found)
+        f.b.load(Mem.i32, ARR_ELEMS)
+        f.b.tee(pair_ptr)
+        f.b.load(Mem.i32, RC)
+        f.b.i32(1)
+        f.b.op(Op.i32Eq)
+        f.b.set(inplace)
+        let found_then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, found_then, []))
+        f.b.get(inplace)
+        f.b.open()
+        if all.antall > 1 {
+            f.b.get(pair_ptr)
+            f.b.get(x)
+            self.store_field(f, all[1], true)
+        }
+        if self.repr(key) == Repr.ptr {
+            f.b.get(k)
+            f.b.call(self.rt.release)
+        }
+        let in_place = f.b.close()
+        f.b.open()
         self.alloc_instance(f, pair, all, [k, x])
         f.b.set(pair_ptr)
         f.b.get(found)
@@ -370,8 +428,12 @@ extend Lowerer {
             let added = f.b.close()
             f.b.emit(Instr.if_(BlockType.empty, added, []))
         }
-        let adding = f.b.close()
-        f.b.emit(Instr.if_(BlockType.empty, removing, adding))
+        let appending = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, in_place, appending))
+        if !direct {
+            let adding = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, removing, adding))
+        }
         // The block may have moved: store it back where it lives, without
         // releasing what is there (the same block, or one already freed).
         self.put_raw(f, pl, d)

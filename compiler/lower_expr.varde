@@ -188,7 +188,7 @@ extend Lowerer {
                 self.array_of(f, elem, keys, values)
                 ty
             }
-            .index(base, index) => self.index(f, base, index, ty),
+            .index(base, index) => self.index(f, base, index, ty, nil),
             .matchExpr(subject, arms) => self.match_expr(f, subject, arms, ty),
             .closureExpr(c) => {
                 self.closure(f, c, ty)

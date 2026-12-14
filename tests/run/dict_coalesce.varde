@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// `d[k] ?? x` on a dictionary reads the value directly (no optional box). The
+// default is evaluated only when the key is missing, the value is owned
+// (strings are copied correctly), and the dictionary is untouched.
+fn standard(x: Int) -> String {
+    print("standard \(x)")
+    return "d\(x)"
+}
+
+fn main() {
+    var navn: [Int: String] = [:]
+    navn[1] = "en"
+    navn[2] = "to"
+    let a = navn[1] ?? standard(1)
+    let b = navn[3] ?? standard(3)
+    print("\(a) \(b) \(navn.antall)")
+    var s = navn[2] ?? "ingen"
+    s += "!"
+    print("\(s) \(navn[2] ?? "ingen")")
+    var tall: [String: Int] = [:]
+    var i = 0
+    while i < 50 {
+        tall["k\(i % 7)"] = (tall["k\(i % 7)"] ?? 0) + i
+        i += 1
+    }
+    print("\(tall["k0"] ?? -1) \(tall["k6"] ?? -1) \(tall["k7"] ?? -1) \(tall.antall)")
+    let kopi = tall
+    tall["k0"] = (tall["k0"] ?? 0) + 1000
+    print("\(kopi["k0"] ?? -1) \(tall["k0"] ?? -1)")
+}

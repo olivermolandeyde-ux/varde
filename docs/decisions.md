@@ -299,6 +299,15 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D148 – `d[k] ?? x` og `d[k] = v` på ordbøker uten valgfri-boks, og oppdatering på stedet (V11-ytelse, dict)
+**Problem.** Profil (callgrind) av `dict`-benchmarken: ca. 380 instruksjoner per runde i `rt_alloc` (tre allokeringer: en `Optional`-boks for lesingen, en for verdien som skrives, og et nytt par), ca. 125 i `free`, ca. 220 i `dict_find_int`. 3,7× tregere enn Rust med overflow-sjekk.
+
+**Valg.** (1) `d[k] ?? x` der `d` er en ordbok og `x` ikke kan gi `try`: leses direkte i `index` (ny parameter `default`), og `x` regnes ut bare i grenen der nøkkelen mangler. Ingen boks. (2) `d[k] = v` der verdien har typen til ordbokens verdier og ikke er `nil` (`direct`): verdien lagres som den er, uten boks, og fjerne-grenen hoppes over. (3) Finnes nøkkelen og paret bare holdes av ordboken (RC = 1), oppdateres verdifeltet på stedet (gammel verdi frigjøres av `store_field`; en `String`-nøkkel som ble regnet ut frigjøres); ellers lages et nytt par som før (kopi-ved-skriving: en kopi av ordboken deler parene, så den beholder den gamle verdien). Samme endring i `compiler/lower_array.varde` og `lower_call.varde`, så modulene er byte-identiske (D139-mønsteret; `rt_varde`, `lower_varde`, `backend_varde` og bootstrap sjekker det).
+
+**Tester.** `tests/run/dict_coalesce.varde` (standardverdien regnes bare ut ved manglende nøkkel, strenger kopieres riktig, kopi av ordbok) og `tests/run/dict_update.varde` (kopi før/etter oppdatering, `nil` fjerner, valgfri verdi, klasseverdier, `String`-nøkler, Int-ordbok). Plantet feil: «alltid på stedet» (ignorerer RC) gjør tre kjøretester røde; å utelate frigjøringen av nøkkelen i oppdatering på stedet feiler også; begge er rullet tilbake.
+
+**Resultat.** `dict` 8,0 ms → 2,6 ms (3,7× → ca. 1,3× mot Rust med overflow-sjekk, 1,8× mot Rust uten). Gjenstår: `rt_alloc` nullstiller blokken i en løkke, og paret allokeres fortsatt ved nye nøkler.
+
 ## D147 – Resultatet kan overta registeret til første operand; multiplikasjons-overflow bruker flagget; `x / 2` uten ekstra skift (V11-ytelse)
 **Problem.** Allokatoren regnet en operand som levende gjennom hele instruksjonen som leser den, så resultatet fikk aldri samme register: `mov r12,r10; add r12,1; jo; mov r10,r12` der `add r10,1; jo` holder. `Int`-multiplikasjon med overflow-sjekk ga to `imul` (verdi og test), og `x / 2` ga `sar 63; shr 63` i stedet for bare `shr 63`.
 

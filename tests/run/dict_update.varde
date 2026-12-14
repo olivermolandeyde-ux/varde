@@ -1,0 +1,48 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// Updating a dictionary entry (D148): the pair is changed in place only when
+// nothing else holds it; a copy of the dictionary keeps the old value; a value
+// that may be nil still removes the key; reference values and string keys are
+// released exactly once.
+class Boks {
+    var verdi: Int
+}
+
+fn main() {
+    var a: [String: String] = [:]
+    a["x"] = "en"
+    a["y"] = "to"
+    let b = a
+    a["x"] = "EN"
+    a["z"] = "tre"
+    print("\(a["x"] ?? "-") \(b["x"] ?? "-") \(a.antall) \(b.antall)")
+    var c = b
+    c["y"] = "TO"
+    print("\(b["y"] ?? "-") \(c["y"] ?? "-") \(a["y"] ?? "-")")
+    var maybe: String? = nil
+    a["x"] = maybe
+    print("\(a["x"] ?? "borte") \(a.antall)")
+    maybe = "igjen"
+    a["x"] = maybe
+    a["x"] = nil
+    a["w"] = maybe
+    print("\(a["x"] ?? "borte") \(a["w"] ?? "borte") \(a.antall)")
+    var bokser: [Int: Boks] = [:]
+    var i = 0
+    while i < 20 {
+        bokser[i % 4] = Boks(verdi: i)
+        i += 1
+    }
+    let delt = bokser
+    bokser[1] = Boks(verdi: 100)
+    print("\((bokser[1] ?? Boks(verdi: -1)).verdi) \((delt[1] ?? Boks(verdi: -1)).verdi) \((bokser[2] ?? Boks(verdi: -1)).verdi) \(bokser.antall)")
+    var tall: [Int: Int] = [:]
+    i = 0
+    while i < 30 {
+        tall[i % 3] = i
+        i += 1
+    }
+    let kopi = tall
+    tall[0] = -1
+    tall[5] = 5
+    print("\(tall[0] ?? 9) \(tall[1] ?? 9) \(tall[2] ?? 9) \(tall[5] ?? 9) \(kopi[0] ?? 9) \(kopi[5] ?? 9) \(tall.antall) \(kopi.antall)")
+}

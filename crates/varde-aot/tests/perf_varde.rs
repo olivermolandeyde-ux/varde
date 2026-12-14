@@ -482,6 +482,23 @@ fn run() {
         }
         let expected = format!("{}\n", rust());
         assert_eq!(program.run(), expected, "{name}: the output differs");
+        // `PERF_PROFILE=<runs>`: run the program that often and print where
+        // each function starts, for `valgrind --tool=callgrind --smc-check=all`
+        // (functions show up there by address; `callgrind_annotate`).
+        if let Some(runs) = std::env::var("PERF_PROFILE")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            for (i, at) in program.native.code.internal.iter().enumerate() {
+                if let Some(at) = at {
+                    eprintln!("FUNC {i} {:#x}", program.native.exec.code(*at));
+                }
+            }
+            for _ in 0..runs {
+                std::hint::black_box(program.run());
+            }
+            continue;
+        }
         let (a, r) = compare(
             || {
                 std::hint::black_box(program.run());

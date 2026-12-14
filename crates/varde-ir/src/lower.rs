@@ -3376,7 +3376,18 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// `a[i]` on an array (traps outside it) or `d[k]` on a dictionary
     /// (nil if the key is missing).
-    fn index(&mut self, f: &mut Fx<'a>, base: &'a Expr, index: &'a Expr, ty: TyId) -> TyId {
+    ///
+    /// With `default`, the fused `d[k] ?? default` (D148): `ty` is the value
+    /// type, the value comes out without an optional box, and the default is
+    /// evaluated only when the key is missing.
+    fn index(
+        &mut self,
+        f: &mut Fx<'a>,
+        base: &'a Expr,
+        index: &'a Expr,
+        ty: TyId,
+        default: Option<&'a Expr>,
+    ) -> TyId {
         let bt = self.type_at(f, base.span);
         match self.env.types.get(bt).clone() {
             Ty::Array(elem) => {
@@ -3431,7 +3442,12 @@ impl<'a> Lowerer<'_, 'a> {
                 self.coerce(f, value, ty, index.span);
                 let then = f.b.close();
                 f.b.open();
-                self.zero(f, ty);
+                if let Some(default) = default {
+                    let td = self.expr(f, default);
+                    self.coerce(f, td, ty, default.span);
+                } else {
+                    self.zero(f, ty);
+                }
                 let els = f.b.close();
                 f.b.emit(Instr::If(self.repr(ty).block(), then, els));
                 for (l, t) in [(k, key), (d, bt)] {
@@ -3521,12 +3537,24 @@ impl<'a> Lowerer<'_, 'a> {
         };
         let pair = self.arr_elem(bt).unwrap_or(Types::ERROR);
         let slots = self.slots(pair).unwrap_or_default();
-        // The new value first, as for every assignment.
+        // The new value first, as for every assignment. A value that cannot be
+        // nil is stored as it is, with no optional box around it (D148).
+        let direct = !matches!(value.kind, ExprKind::Nil)
+            && self.type_at(f, value.span) == vty
+            && self.repr(vty) != Repr::Void
+            && slots.len() > 1;
         let opt = self.env.types.optional(vty);
-        let t = self.expr(f, value);
-        self.coerce(f, t, opt, value.span);
         let o = f.b.local(ValType::I32);
-        f.b.set(o);
+        let x = f.b.local(self.repr(vty).val().unwrap_or(ValType::I32));
+        if direct {
+            let t = self.expr(f, value);
+            self.coerce(f, t, vty, value.span);
+            f.b.set(x);
+        } else {
+            let t = self.expr(f, value);
+            self.coerce(f, t, opt, value.span);
+            f.b.set(o);
+        }
         let Some(place) = self.place(f, Some(base)) else {
             self.not_yet(f, target.span);
             return;
@@ -3544,54 +3572,90 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.load(Mem::I32, ARR_LEN);
         f.b.set(n);
         // nil: remove the pair, moving the rest down.
-        f.b.get(o);
-        f.b.op(Op::I32Eqz);
-        f.b.open();
+        if !direct {
+            f.b.get(o);
+            f.b.op(Op::I32Eqz);
+            f.b.open();
+        }
+        if !direct {
+            f.b.get(found);
+            f.b.i32(0);
+            f.b.op(Op::I32GeS);
+            f.b.open();
+            Self::elem_at(f, d, found);
+            f.b.load(Mem::I32, ARR_ELEMS);
+            f.b.call(self.rt.release);
+            Self::elem_at(f, d, found);
+            f.b.i32(ARR_ELEMS as i32);
+            f.b.op(Op::I32Add);
+            Self::elem_at(f, d, found);
+            f.b.i32(ARR_ELEMS as i32 + 8);
+            f.b.op(Op::I32Add);
+            f.b.get(n);
+            f.b.get(found);
+            f.b.op(Op::I32Sub);
+            f.b.i32(1);
+            f.b.op(Op::I32Sub);
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+            f.b.emit(Instr::MemoryCopy);
+            f.b.get(d);
+            f.b.get(n);
+            f.b.i32(1);
+            f.b.op(Op::I32Sub);
+            f.b.store(Mem::I32, ARR_LEN);
+            // The pairs moved down: the hash index no longer matches.
+            f.b.get(d);
+            f.b.call(self.rt.dict_forget);
+            let then = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+            if self.repr(key) == Repr::Ptr {
+                f.b.get(k);
+                f.b.call(self.rt.release);
+            }
+        }
+        let removing = if direct { Vec::new() } else { f.b.close() };
+        if !direct {
+            f.b.open();
+            // A value: a new pair, in the old one's place or at the end.
+            let v = self.unwrap_into(f, o, vty);
+            self.owned_copy(f, v, vty);
+            f.b.set(x);
+            f.b.get(o);
+            f.b.call(self.rt.release);
+        }
+        // An existing pair that only this dictionary holds is updated in
+        // place: no new pair, no hash-index change (the key stays).
+        let inplace = f.b.local(ValType::I32);
+        let pair_ptr = f.b.local(ValType::I32);
+        f.b.i32(0);
+        f.b.set(inplace);
         f.b.get(found);
         f.b.i32(0);
         f.b.op(Op::I32GeS);
         f.b.open();
         Self::elem_at(f, d, found);
         f.b.load(Mem::I32, ARR_ELEMS);
-        f.b.call(self.rt.release);
-        Self::elem_at(f, d, found);
-        f.b.i32(ARR_ELEMS as i32);
-        f.b.op(Op::I32Add);
-        Self::elem_at(f, d, found);
-        f.b.i32(ARR_ELEMS as i32 + 8);
-        f.b.op(Op::I32Add);
-        f.b.get(n);
-        f.b.get(found);
-        f.b.op(Op::I32Sub);
+        f.b.tee(pair_ptr);
+        f.b.load(Mem::I32, RC);
         f.b.i32(1);
-        f.b.op(Op::I32Sub);
-        f.b.i32(8);
-        f.b.op(Op::I32Mul);
-        f.b.emit(Instr::MemoryCopy);
-        f.b.get(d);
-        f.b.get(n);
-        f.b.i32(1);
-        f.b.op(Op::I32Sub);
-        f.b.store(Mem::I32, ARR_LEN);
-        // The pairs moved down: the hash index no longer matches.
-        f.b.get(d);
-        f.b.call(self.rt.dict_forget);
+        f.b.op(Op::I32Eq);
+        f.b.set(inplace);
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        f.b.get(inplace);
+        f.b.open();
+        if let Some(vs) = slots.get(1) {
+            f.b.get(pair_ptr);
+            f.b.get(x);
+            self.store_field(f, vs, true);
+        }
         if self.repr(key) == Repr::Ptr {
             f.b.get(k);
             f.b.call(self.rt.release);
         }
-        let removing = f.b.close();
+        let in_place = f.b.close();
         f.b.open();
-        // A value: a new pair, in the old one's place or at the end.
-        let v = self.unwrap_into(f, o, vty);
-        let x = f.b.local(self.repr(vty).val().unwrap_or(ValType::I32));
-        self.owned_copy(f, v, vty);
-        f.b.set(x);
-        f.b.get(o);
-        f.b.call(self.rt.release);
-        let pair_ptr = f.b.local(ValType::I32);
         self.alloc_instance(f, pair, &slots, vec![Some(k), Some(x)]);
         f.b.set(pair_ptr);
         f.b.get(found);
@@ -3635,8 +3699,12 @@ impl<'a> Lowerer<'_, 'a> {
             let then = f.b.close();
             f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         }
-        let adding = f.b.close();
-        f.b.emit(Instr::If(BlockType::Empty, removing, adding));
+        let appending = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, in_place, appending));
+        if !direct {
+            let adding = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, removing, adding));
+        }
         // The block may have moved: store it back where it lives, without
         // releasing what is there (the same block, or one already freed).
         self.put_raw(f, &place, d);
@@ -4341,7 +4409,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.array_of(f, elem, &values);
                 ty
             }
-            ExprKind::Index(base, index) => self.index(f, base, index, ty),
+            ExprKind::Index(base, index) => self.index(f, base, index, ty, None),
             ExprKind::Match { subject, arms } => self.match_expr(f, subject, arms, ty),
             ExprKind::Closure(c) => {
                 self.closure(f, c, ty);
@@ -5160,6 +5228,17 @@ impl<'a> Lowerer<'_, 'a> {
                 ty
             }
             BinOp::Coalesce => {
+                // `d[k] ?? x` on a dictionary: no optional box (D148).
+                if let ExprKind::Index(base, index) = &a.kind {
+                    let (at, bt) = (self.type_at(f, a.span), self.type_at(f, base.span));
+                    if ty != at
+                        && self.optional_inner(at) == Some(ty)
+                        && matches!(self.env.types.get(bt), Ty::Dict(..))
+                        && !has_try(b)
+                    {
+                        return self.index(f, base, index, ty, Some(b));
+                    }
+                }
                 let ta = self.expr(f, a);
                 let Some(inner) = self.optional_inner(ta) else {
                     return ta;
