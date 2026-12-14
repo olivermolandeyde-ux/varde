@@ -466,6 +466,14 @@ impl<'e, 'a> Body<'e, 'a> {
                 _ => {}
             }
         }
+        // Optionals and tuples of keys are keys; arrays are not (D160).
+        if self.env.known.get("Hashable") == Some(&p) {
+            match self.env.types.get(ty).clone() {
+                Ty::Optional(t) => return self.conforms(t, p),
+                Ty::Tuple(items) => return items.iter().all(|t| self.conforms(*t, p)),
+                _ => {}
+            }
+        }
         direct
             .into_iter()
             .any(|c| match self.env.types.get(c).clone() {

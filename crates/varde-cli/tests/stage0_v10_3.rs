@@ -317,6 +317,64 @@ fn stage0_dictionary_lookup_is_hashed() {
     );
 }
 
+/// V11.6 (D160): a dictionary with a struct key has a hash index too, so a
+/// lookup costs about the same with four times the entries.
+#[test]
+fn stage0_dictionary_with_struct_keys_is_hashed() {
+    let program = |size: usize, lookups: usize| {
+        format!(
+            "struct P: Hashable {{\n    let a: Int\n    let b: Int\n}}\nfn main() {{\n    var d: [P: Int] = [:]\n    var i = 0\n    while i < {size} {{\n        d[P(a: i, b: i % 7)] = i\n        i += 1\n    }}\n    var sum = 0\n    var j = 0\n    while j < {lookups} {{\n        sum += d[P(a: j % {size}, b: (j % {size}) % 7)] ?? 0\n        j += 1\n    }}\n    print(\"\\(sum)\")\n}}\n"
+        )
+    };
+    let lookups = |size: usize| {
+        let (with, log) = fuel_used("dict-struct", &program(size, 400));
+        let (without, _) = fuel_used("dict-struct-base", &program(size, 0));
+        (with - without, log)
+    };
+    let (small, small_log) = lookups(100);
+    let (large, large_log) = lookups(400);
+    assert_eq!(
+        small_log,
+        format!("{}\n", (0..400).map(|j| j % 100).sum::<usize>())
+    );
+    assert_eq!(large_log, format!("{}\n", (0..400).sum::<usize>()));
+    let ratio = large as f64 / small as f64;
+    println!("struct-key dictionary: ratio {ratio:.2}");
+    assert!(
+        ratio < 1.5,
+        "lookups grow with the dictionary again (ratio {ratio:.2})"
+    );
+}
+
+/// V11.6 (D160): `sortert()` is O(n log n): four times the elements cost
+/// well under sixteen times as much (insertion sort was quadratic).
+#[test]
+fn stage0_sort_is_not_quadratic() {
+    let program = |size: usize, sort: bool| {
+        format!(
+            "fn main() {{\n    var xs: [Int] = []\n    var s = 12345\n    var i = 0\n    while i < {size} {{\n        s = (s * 1103515245 + 12345) % 2147483648\n        xs.leggTil(s % 100000)\n        i += 1\n    }}\n    let ys = {}\n    print(\"\\(ys[0]) \\(ys[{size} - 1])\")\n}}\n",
+            if sort { "xs.sortert()" } else { "xs" }
+        )
+    };
+    let cost = |size: usize| {
+        let (with, log) = fuel_used("sort", &program(size, true));
+        let (without, _) = fuel_used("sort-base", &program(size, false));
+        (with - without, log)
+    };
+    let (small, _) = cost(500);
+    let (large, log) = cost(2000);
+    assert!(
+        log.starts_with("0 ") || log.split(' ').count() == 2,
+        "{log}"
+    );
+    let ratio = large as f64 / small as f64;
+    println!("sort: 500 elements cost {small}, 2000 cost {large}, ratio {ratio:.2}");
+    assert!(
+        ratio < 7.0,
+        "sorting grows quadratically (ratio {ratio:.2})"
+    );
+}
+
 #[test]
 fn stage0_array_append_pop_clear() {
     probe("array_append_pop_clear");

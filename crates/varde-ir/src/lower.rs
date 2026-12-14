@@ -109,6 +109,8 @@ pub fn lower_unit(
         box_drop: None,
         text_fns: HashMap::new(),
         cmp_fns: HashMap::new(),
+        hash_fns: HashMap::new(),
+        cmp_at_fns: HashMap::new(),
         eq_fns: HashMap::new(),
         handle_drops: HashMap::new(),
         arts: None,
@@ -208,6 +210,8 @@ struct Lowerer<'c, 'a> {
     text_fns: HashMap<(TyId, bool), FuncId>,
     /// `cmp(a, b) -> -1 | 0 | 1` per type.
     cmp_fns: HashMap<TyId, FuncId>,
+    hash_fns: HashMap<TyId, FuncId>,
+    cmp_at_fns: HashMap<TyId, FuncId>,
     /// `eq(a, b) -> Bool` per type (structural, D28).
     eq_fns: HashMap<TyId, FuncId>,
     /// Table index of the close function per kind of handle.
@@ -3506,6 +3510,142 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Whether a key of type `key` (not an integer or a string) is hashed
+    /// with a per-type function: it is a 32-bit value (D160).
+    fn general_key(&mut self, key: TyId) -> bool {
+        self.hashed_key(key).is_none() && matches!(self.repr(key), Repr::I32 | Repr::Ptr)
+    }
+
+    /// The `kind` the runtime's index functions take for keys of type
+    /// `key`: 1 for a string, 0 for an integer, `2 + t` where `t` is the
+    /// table entry of the hash function otherwise (D160). `None` for a key
+    /// without an index.
+    fn index_kind(&mut self, key: TyId) -> Option<i32> {
+        if let Some(string) = self.hashed_key(key) {
+            return Some(i32::from(string));
+        }
+        if self.general_key(key) {
+            let hash = self.hash_fn(key);
+            return Some(2 + self.m.table_index(hash) as i32);
+        }
+        None
+    }
+
+    /// `hash(a) -> i32` for a borrowed value of `ty`: the same value hashes
+    /// the same whenever `eq_fn` says two are equal (D160).
+    fn hash_fn(&mut self, ty: TyId) -> FuncId {
+        if let Some(&id) = self.hash_fns.get(&ty) {
+            return id;
+        }
+        let vt = self.repr(ty).val().unwrap_or(ValType::I32);
+        let id = self.m.add_func(Func {
+            name: "hash".into(),
+            params: vec![vt],
+            results: vec![ValType::I32],
+            locals: vec![],
+            body: vec![],
+            export: None,
+        });
+        self.hash_fns.insert(ty, id);
+        let mut f = Self::scratch(&[vt], &[ValType::I32]);
+        match (self.env.types.get(ty).clone(), self.repr(ty)) {
+            (_, Repr::I64) => {
+                f.b.get(0);
+                f.b.call(self.rt.hash_int);
+            }
+            (_, Repr::I32) => {
+                f.b.get(0);
+                f.b.op(Op::I64ExtendI32U);
+                f.b.call(self.rt.hash_int);
+            }
+            (_, Repr::F64) => {
+                // 0.0 and -0.0 are equal: they hash alike.
+                f.b.get(0);
+                f.b.f64(0.0);
+                f.b.op(Op::F64Eq);
+                f.b.open();
+                f.b.i64(0);
+                let then = f.b.close();
+                f.b.open();
+                f.b.get(0);
+                f.b.op(Op::I64ReinterpretF64);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I64), then, els));
+                f.b.call(self.rt.hash_int);
+            }
+            (Ty::Prim(Prim::String), _) => {
+                f.b.get(0);
+                f.b.call(self.rt.hash_str);
+            }
+            (Ty::Optional(inner), _) => {
+                // nil is 0; a value hashes as the value.
+                f.b.get(0);
+                f.b.op(Op::I32Eqz);
+                f.b.open();
+                f.b.i32(0);
+                let then = f.b.close();
+                f.b.open();
+                let a = self.unwrap_into(&mut f, 0, inner);
+                let h = self.hash_fn(inner);
+                f.b.get(a);
+                f.b.call(h);
+                let els = f.b.close();
+                f.b.emit(Instr::If(BlockType::Value(ValType::I32), then, els));
+            }
+            (Ty::Named(d, _), _) if self.kind_of(d) == Some(Kind::Enum) => {
+                // The case, then the payload of that case.
+                let cases = self.enum_cases(ty).unwrap_or_default();
+                let (tag, h) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
+                f.b.get(0);
+                f.b.load(Mem::I32, HEADER);
+                f.b.tee(tag);
+                f.b.set(h);
+                for (i, (_, fields)) in cases.iter().enumerate() {
+                    for (j, (_, ft)) in fields.iter().enumerate() {
+                        let rp = self.repr(*ft);
+                        let a = self.field_into(&mut f, 0, rp, case_offset(j));
+                        let hf = self.hash_fn(*ft);
+                        f.b.get(tag);
+                        f.b.i32(i as i32);
+                        f.b.op(Op::I32Eq);
+                        f.b.open();
+                        f.b.get(h);
+                        f.b.i32(0x0100_0193);
+                        f.b.op(Op::I32Mul);
+                        f.b.get(a);
+                        f.b.call(hf);
+                        f.b.op(Op::I32Xor);
+                        f.b.set(h);
+                        let then = f.b.close();
+                        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+                    }
+                }
+                f.b.get(h);
+            }
+            _ => {
+                // Field by field.
+                let slots = self.slots(ty).unwrap_or_default();
+                let h = f.b.local(ValType::I32);
+                f.b.i32(0x811C_9DC5_u32 as i32);
+                f.b.set(h);
+                for slot in &slots {
+                    let a = self.field_into(&mut f, 0, slot.repr, slot.offset);
+                    let hf = self.hash_fn(slot.ty);
+                    f.b.get(h);
+                    f.b.i32(0x0100_0193);
+                    f.b.op(Op::I32Mul);
+                    f.b.get(a);
+                    f.b.call(hf);
+                    f.b.op(Op::I32Xor);
+                    f.b.set(h);
+                }
+                f.b.get(h);
+            }
+        }
+        *self.m.func_mut(id) = f.b.finish("hash", None);
+        id
+    }
+
     /// The position (i32 local) of key `k` (borrowed, local) in the
     /// dictionary in local `d`, or -1.
     fn dict_find(&mut self, f: &mut Fx<'a>, d: u32, k: u32, key: TyId) -> u32 {
@@ -3520,6 +3660,21 @@ impl<'a> Lowerer<'_, 'a> {
             } else {
                 self.rt.dict_find_int
             });
+            f.b.set(found);
+            return found;
+        }
+        // Any other key that is one 32-bit value (a `Bool`, a `Char`, a
+        // struct, an enum, an optional) hashes with a function made for its
+        // type (D160).
+        if self.general_key(key) {
+            let hash = self.hash_fn(key);
+            let eq = self.eq_fn(key);
+            let found = f.b.local(ValType::I32);
+            f.b.get(d);
+            f.b.get(k);
+            f.b.i32(self.m.table_index(hash) as i32);
+            f.b.i32(self.m.table_index(eq) as i32);
+            f.b.call(self.rt.dict_find_gen);
             f.b.set(found);
             return found;
         }
@@ -3718,13 +3873,13 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(pair_ptr);
         f.b.store(Mem::I32, ARR_ELEMS);
         // A new pair at the end goes into the hash index too.
-        if let Some(string) = self.hashed_key(key) {
+        if let Some(kind) = self.index_kind(key) {
             f.b.get(found);
             f.b.get(n);
             f.b.op(Op::I32Eq);
             f.b.open();
             f.b.get(d);
-            f.b.i32(i32::from(string));
+            f.b.i32(kind);
             f.b.call(self.rt.dict_added);
             let then = f.b.close();
             f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
@@ -4210,67 +4365,35 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Sorts the unique array in local `c` in place (insertion sort).
     fn sort_in_place(&mut self, f: &mut Fx<'a>, c: u32, elem: TyId) {
-        // ponytail: insertion sort, O(n²); merge sort when lists get long.
-        let cmp = self.cmp_fn(elem);
-        let repr = self.repr(elem);
-        let vt = repr.val().unwrap_or(ValType::I32);
-        let n = f.b.local(ValType::I32);
+        // A stable merge sort in the runtime, O(n log n) (D160); it compares
+        // through a function that takes the addresses of two elements.
+        if self.repr(elem) == Repr::Void {
+            return;
+        }
+        let cmp = self.cmp_at_fn(elem);
         f.b.get(c);
-        f.b.load(Mem::I32, ARR_LEN);
-        f.b.set(n);
-        let (x, j) = (f.b.local(vt), f.b.local(ValType::I32));
-        let compact = Self::compact(elem);
-        let (eload, estore) = self.elem_mem(elem);
-        self.count_loop(f, n, &mut |_, f, i| {
-            Self::elem_at(f, c, i, compact);
-            f.b.load(eload, ARR_ELEMS);
-            f.b.set(x);
-            f.b.get(i);
-            f.b.set(j);
-            // Shift bigger elements one up, then put x in the gap.
-            let exit = f.b.open();
-            let again = f.b.open();
-            f.b.get(j);
-            f.b.op(Op::I32Eqz);
-            f.b.br_if(exit);
-            f.b.get(c);
-            f.b.get(j);
-            f.b.i32(1);
-            f.b.op(Op::I32Sub);
-            if !compact {
-                f.b.i32(8);
-                f.b.op(Op::I32Mul);
-            }
-            f.b.op(Op::I32Add);
-            f.b.load(eload, ARR_ELEMS);
-            f.b.get(x);
-            f.b.call(cmp);
-            f.b.i32(0);
-            f.b.op(Op::I32LeS);
-            f.b.br_if(exit);
-            Self::elem_at(f, c, j, compact);
-            f.b.get(c);
-            f.b.get(j);
-            f.b.i32(1);
-            f.b.op(Op::I32Sub);
-            if !compact {
-                f.b.i32(8);
-                f.b.op(Op::I32Mul);
-            }
-            f.b.op(Op::I32Add);
-            f.b.load(eload, ARR_ELEMS);
-            f.b.store(estore, ARR_ELEMS);
-            f.b.get(j);
-            f.b.i32(1);
-            f.b.op(Op::I32Sub);
-            f.b.set(j);
-            f.b.br(again);
-            f.close_loop();
-            f.close_block(BlockType::Empty);
-            Self::elem_at(f, c, j, compact);
-            f.b.get(x);
-            f.b.store(estore, ARR_ELEMS);
-        });
+        f.b.i32(Self::stride(elem) as i32);
+        f.b.i32(self.m.table_index(cmp) as i32);
+        f.b.call(self.rt.sort);
+    }
+
+    /// `cmp_at(a, b) -> -1 | 0 | 1` for the addresses of two elements of an
+    /// array of `elem`.
+    fn cmp_at_fn(&mut self, elem: TyId) -> FuncId {
+        if let Some(&id) = self.cmp_at_fns.get(&elem) {
+            return id;
+        }
+        let cmp = self.cmp_fn(elem);
+        let (eload, _) = self.elem_mem(elem);
+        let mut f = Self::scratch(&[ValType::I32, ValType::I32], &[ValType::I32]);
+        f.b.get(0);
+        f.b.load(eload, 0);
+        f.b.get(1);
+        f.b.load(eload, 0);
+        f.b.call(cmp);
+        let id = self.m.add_func(f.b.finish("cmp_at", None));
+        self.cmp_at_fns.insert(elem, id);
+        id
     }
 
     fn read_var(&mut self, f: &mut Fx<'a>, var: Var) {

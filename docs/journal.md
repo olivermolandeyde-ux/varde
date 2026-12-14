@@ -2495,4 +2495,6 @@ Ingen test er fjernet eller svekket.
 
 **D159 (V11.5).** `store()`/`små()` følger ett-til-ett-tilordningen for Latin-1, Latin utvidet A, gresk og kyrillisk. Løp (`lo, hi, delta, step`) generert fra Unicode-data i `rt_str_case`, speilet i `compiler/rt.varde`. Test først mot Rusts `char`-tilordning for hvert kodepunkt; planta feil fanget. Bootstrap 1 013 126 byte ×3, 0 forskjeller.
 
+**D160 (V11.6).** Ordbøker med `Bool`/`Char`/struct/enum/valgfri/tuppel-nøkler får hash-indeks (hash-funksjon per type via tabellen), og `sortert()` er stabil flettesortering i kjøretiden (`rt_sort`). Test først (forhold mellom størrelser); planta feil fanget. Kjøretiden har 55 funksjoner. Bootstrap 1 025 262 byte ×3, 0 forskjeller.
+
 STATUS: CONTINUE

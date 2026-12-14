@@ -343,6 +343,8 @@ class Lowerer {
     var text_fns: NameTable = NameTable()
     // `cmp(a, b) -> -1 | 0 | 1` per type.
     var cmp_fns: NameTable = NameTable()
+    var hash_fns: NameTable = NameTable()
+    var cmp_at_fns: NameTable = NameTable()
     // `eq(a, b) -> Bool` per type (structural, D28).
     var eq_fns: NameTable = NameTable()
     // Table index of the close function per kind of handle.

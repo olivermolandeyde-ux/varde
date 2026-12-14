@@ -688,6 +688,25 @@ class Body {
                 _ => {}
             }
         }
+        // Optionals and tuples of keys are keys; arrays are not (D160).
+        if let hash = self.env.known.get("Hashable") {
+            if hash == p {
+                match self.env.types.get(t) {
+                    .optional(x) => {
+                        return self.conforms(x, p)
+                    }
+                    .tuple(items) => {
+                        for x in items {
+                            if !self.conforms(x, p) {
+                                return false
+                            }
+                        }
+                        return true
+                    }
+                    _ => {}
+                }
+            }
+        }
         for c in direct {
             match self.env.types.get(c) {
                 .named(d, _) => {

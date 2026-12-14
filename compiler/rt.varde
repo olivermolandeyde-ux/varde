@@ -147,6 +147,8 @@ class Rt {
     var dict_find_str: Int = 0
     var dict_added: Int = 0
     var dict_forget: Int = 0
+    var dict_find_gen: Int = 0
+    var sort: Int = 0
     var true_str: Int = 0
     var false_str: Int = 0
     var empty_str: Int = 0
@@ -217,6 +219,8 @@ class Rt {
         self.put(m, self.dict_find_str, self.dict_find_fn(true))
         self.put(m, self.dict_added, self.dict_added_fn())
         self.put(m, self.dict_forget, self.dict_forget_fn())
+        self.put(m, self.dict_find_gen, self.dict_find_gen_fn())
+        self.put(m, self.sort, self.sort_fn())
         let b = new_builder([], [ValType.i32])
         b.global_get(self.live)
         self.put(m, self.live_count, b.finish("rt_live", RT_LIVE_EXPORT))
@@ -2891,9 +2895,13 @@ class Rt {
         b.finish("rt_hash_str", nil)
     }
 
-    // The hash of the key of pair `pair` (a local): `is_str` is a local.
-    fn pair_hash(b: FuncBuilder, pair: Int, is_str: Int) {
-        b.get(is_str)
+    // The hash of the key of pair `pair` (a local); `kind` is a local: 0 for
+    // an integer key, 1 for a string, and `2 + t` for another key, whose
+    // hash function is table entry `t` (D160).
+    fn pair_hash(b: FuncBuilder, pair: Int, kind: Int) {
+        b.get(kind)
+        b.i32(1)
+        b.op(Op.i32Eq)
         b.if_else(
             BlockType.value(ValType.i32),
             {
@@ -2902,9 +2910,23 @@ class Rt {
                 b.call(self.hash_str)
             },
             {
-                b.get(pair)
-                b.load(Mem.i64, HEADER)
-                b.call(self.hash_int)
+                b.get(kind)
+                b.if_else(
+                    BlockType.value(ValType.i32),
+                    {
+                        b.get(pair)
+                        b.load(Mem.i32, HEADER)
+                        b.get(kind)
+                        b.i32(2)
+                        b.op(Op.i32Sub)
+                        b.emit(Instr.callIndirect([ValType.i32], [ValType.i32]))
+                    },
+                    {
+                        b.get(pair)
+                        b.load(Mem.i64, HEADER)
+                        b.call(self.hash_int)
+                    },
+                )
             },
         )
     }
@@ -2945,11 +2967,11 @@ class Rt {
         b.store(Mem.i32, HEADER + 8)
     }
 
-    // `dict_index(dict, is_str) -> index block`: the dictionary's index,
+    // `dict_index(dict, kind) -> index block`: the dictionary's index,
     // built if it has none or if it does not cover exactly its pairs.
     fn dict_index_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
-        let (d, is_str) = (0, 1)
+        let (d, kind) = (0, 1)
         let idx = b.local(ValType.i32)
         let len = b.local(ValType.i32)
         let slots = b.local(ValType.i32)
@@ -3027,7 +3049,7 @@ class Rt {
                 b.op(Op.i32Add)
                 b.load(Mem.i32, ARR_ELEMS)
                 b.set(pair)
-                self.pair_hash(b, pair, is_str)
+                self.pair_hash(b, pair, kind)
                 b.set(hash)
                 b.get(i)
                 b.i32(1)
@@ -3131,11 +3153,11 @@ class Rt {
         b.finish(name, nil)
     }
 
-    // `dict_added(dict, is_str)`: the last pair was just appended. An index
+    // `dict_added(dict, kind)`: the last pair was just appended. An index
     // that covered the others takes it too (or goes, when it gets full).
     fn dict_added_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [])
-        let (d, is_str) = (0, 1)
+        let (d, kind) = (0, 1)
         let idx = b.local(ValType.i32)
         let len = b.local(ValType.i32)
         let pair = b.local(ValType.i32)
@@ -3177,7 +3199,7 @@ class Rt {
                     b.op(Op.i32Add)
                     b.load(Mem.i32, ARR_ELEMS)
                     b.set(pair)
-                    self.pair_hash(b, pair, is_str)
+                    self.pair_hash(b, pair, kind)
                     b.set(hash)
                     b.get(len)
                     b.set(value)
@@ -3209,6 +3231,291 @@ class Rt {
             b.store(Mem.i32, WEAK)
         })
         b.finish("rt_dict_forget", nil)
+    }
+
+    // `dict_find_gen(dict, key, hash, eq) -> position or -1` for a key that
+    // is neither an integer nor a string (D160): `hash` and `eq` are table
+    // entries, `hash(key) -> i32` and `eq(a, b) -> bool`. Keys of such
+    // types are one 32-bit value (a pointer, a `Bool` or a `Char`).
+    fn dict_find_gen_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [ValType.i32])
+        let (d, k, hf, ef) = (0, 1, 2, 3)
+        let idx = b.local(ValType.i32)
+        let slot = b.local(ValType.i32)
+        let e = b.local(ValType.i32)
+        let r = b.local(ValType.i32)
+        b.i32(-1)
+        b.set(r)
+        b.get(d)
+        b.get(hf)
+        b.i32(2)
+        b.op(Op.i32Add)
+        b.call(self.dict_index)
+        b.set(idx)
+        b.get(k)
+        b.get(hf)
+        b.emit(Instr.callIndirect([ValType.i32], [ValType.i32]))
+        b.get(idx)
+        b.load(Mem.i32, HEADER + 4)
+        b.op(Op.i32And)
+        b.set(slot)
+        b.block(BlockType.empty, { done in
+            b.loop_(BlockType.empty, { again in
+                b.get(idx)
+                b.get(slot)
+                b.i32(4)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, HEADER + 8)
+                b.tee(e)
+                b.op(Op.i32Eqz)
+                b.br_if(done)
+                // The pair at position `e - 1`.
+                b.get(d)
+                b.get(e)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.i32(8)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, ARR_ELEMS)
+                b.load(Mem.i32, HEADER)
+                b.get(k)
+                b.get(ef)
+                b.emit(Instr.callIndirect([ValType.i32, ValType.i32], [ValType.i32]))
+                b.if_({
+                    b.get(e)
+                    b.i32(1)
+                    b.op(Op.i32Sub)
+                    b.set(r)
+                    b.br(done)
+                })
+                b.get(slot)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.get(idx)
+                b.load(Mem.i32, HEADER + 4)
+                b.op(Op.i32And)
+                b.set(slot)
+                b.br(again)
+            })
+        })
+        b.get(r)
+        b.finish("rt_dict_find_gen", nil)
+    }
+
+    // `sort(array, stride, cmp)`: a stable merge sort of the array's
+    // elements in place (D160). `stride` is the size of one element (8, or
+    // 1 for a compact `Bool` array) and `cmp(a, b) -> -1 | 0 | 1` is a table
+    // entry that takes the *addresses* of two elements. Elements only move,
+    // so no reference count changes.
+    fn sort_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32], [])
+        let (arr, stride, cmp) = (0, 1, 2)
+        let (n, tmp, src, dst, w) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        let (lo, mid, hi, i, j, k, left, from) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        b.get(arr)
+        b.load(Mem.i32, ARR_LEN)
+        b.set(n)
+        b.get(n)
+        b.i32(2)
+        b.op(Op.i32LtU)
+        b.if_({
+            b.emit(Instr.return_)
+        })
+        b.get(n)
+        b.get(stride)
+        b.op(Op.i32Mul)
+        b.i32(-1)
+        b.call(self.alloc)
+        b.set(tmp)
+        b.get(arr)
+        b.i32(ARR_ELEMS)
+        b.op(Op.i32Add)
+        b.set(src)
+        b.get(tmp)
+        b.i32(HEADER)
+        b.op(Op.i32Add)
+        b.set(dst)
+        b.i32(1)
+        b.set(w)
+        b.while_(
+            {
+                b.get(w)
+                b.get(n)
+                b.op(Op.i32LtU)
+            },
+            { un10, un11 in
+                b.i32(0)
+                b.set(lo)
+                b.while_(
+                    {
+                        b.get(lo)
+                        b.get(n)
+                        b.op(Op.i32LtU)
+                    },
+                    { un12, un13 in
+                        // mid = min(lo + w, n), hi = min(lo + 2w, n)
+                        b.get(n)
+                        b.get(lo)
+                        b.get(w)
+                        b.op(Op.i32Add)
+                        b.get(n)
+                        b.get(lo)
+                        b.get(w)
+                        b.op(Op.i32Add)
+                        b.op(Op.i32LtU)
+                        b.emit(Instr.select)
+                        b.set(mid)
+                        b.get(n)
+                        b.get(mid)
+                        b.get(w)
+                        b.op(Op.i32Add)
+                        b.get(n)
+                        b.get(mid)
+                        b.get(w)
+                        b.op(Op.i32Add)
+                        b.op(Op.i32LtU)
+                        b.emit(Instr.select)
+                        b.set(hi)
+                        b.get(lo)
+                        b.set(i)
+                        b.get(mid)
+                        b.set(j)
+                        b.get(lo)
+                        b.set(k)
+                        b.while_(
+                            {
+                                b.get(k)
+                                b.get(hi)
+                                b.op(Op.i32LtU)
+                            },
+                            { un14, un15 in
+                                // Take from the left run while it has
+                                // elements and the right one has none or
+                                // does not come first (stable).
+                                b.get(i)
+                                b.get(mid)
+                                b.op(Op.i32LtU)
+                                b.if_else(
+                                    BlockType.value(ValType.i32),
+                                    {
+                                        b.get(j)
+                                        b.get(hi)
+                                        b.op(Op.i32GeU)
+                                        b.if_else(
+                                            BlockType.value(ValType.i32),
+                                            { b.i32(1) },
+                                            {
+                                                b.get(src)
+                                                b.get(i)
+                                                b.get(stride)
+                                                b.op(Op.i32Mul)
+                                                b.op(Op.i32Add)
+                                                b.get(src)
+                                                b.get(j)
+                                                b.get(stride)
+                                                b.op(Op.i32Mul)
+                                                b.op(Op.i32Add)
+                                                b.get(cmp)
+                                                b.emit(Instr.callIndirect([ValType.i32, ValType.i32], [ValType.i32]))
+                                                b.i32(0)
+                                                b.op(Op.i32LeS)
+                                            },
+                                        )
+                                    },
+                                    { b.i32(0) },
+                                )
+                                b.set(left)
+                                b.get(src)
+                                b.get(left)
+                                b.if_else(
+                                    BlockType.value(ValType.i32),
+                                    { b.get(i) },
+                                    { b.get(j) },
+                                )
+                                b.get(stride)
+                                b.op(Op.i32Mul)
+                                b.op(Op.i32Add)
+                                b.set(from)
+                                b.get(i)
+                                b.get(left)
+                                b.op(Op.i32Add)
+                                b.set(i)
+                                b.get(j)
+                                b.get(left)
+                                b.op(Op.i32Eqz)
+                                b.op(Op.i32Add)
+                                b.set(j)
+                                b.get(dst)
+                                b.get(k)
+                                b.get(stride)
+                                b.op(Op.i32Mul)
+                                b.op(Op.i32Add)
+                                b.get(from)
+                                b.get(stride)
+                                b.emit(Instr.memoryCopy)
+                                b.get(k)
+                                b.i32(1)
+                                b.op(Op.i32Add)
+                                b.set(k)
+                            },
+                        )
+                        b.get(lo)
+                        b.get(w)
+                        b.i32(1)
+                        b.op(Op.i32Shl)
+                        b.op(Op.i32Add)
+                        b.set(lo)
+                    },
+                )
+                // The merged runs are in `dst`: swap the roles.
+                b.get(src)
+                b.set(from)
+                b.get(dst)
+                b.set(src)
+                b.get(from)
+                b.set(dst)
+                b.get(w)
+                b.i32(1)
+                b.op(Op.i32Shl)
+                b.set(w)
+            },
+        )
+        // The result may be in the scratch block: copy it back.
+        b.get(src)
+        b.get(arr)
+        b.i32(ARR_ELEMS)
+        b.op(Op.i32Add)
+        b.op(Op.i32Ne)
+        b.if_({
+            b.get(arr)
+            b.i32(ARR_ELEMS)
+            b.op(Op.i32Add)
+            b.get(src)
+            b.get(n)
+            b.get(stride)
+            b.op(Op.i32Mul)
+            b.emit(Instr.memoryCopy)
+        })
+        b.get(tmp)
+        b.call(self.release)
+        b.finish("rt_sort", nil)
     }
 
     // Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.
@@ -4329,6 +4636,8 @@ fn rt_new(m: IrModule) -> Rt {
     rt.dict_find_str = rt_placeholder(m, "rt_dict_find_str")
     rt.dict_added = rt_placeholder(m, "rt_dict_added")
     rt.dict_forget = rt_placeholder(m, "rt_dict_forget")
+    rt.dict_find_gen = rt_placeholder(m, "rt_dict_find_gen")
+    rt.sort = rt_placeholder(m, "rt_sort")
     rt.build(m)
     rt
 }

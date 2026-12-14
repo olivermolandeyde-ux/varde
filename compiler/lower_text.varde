@@ -445,6 +445,133 @@ extend Lowerer {
         f.b.op(Op.i32Sub)
     }
 
+    // `hash(a) -> i32` for a borrowed value of `ty`: the same value hashes
+    // the same whenever `eq_fn` says two are equal (D160).
+    mut fn hash_fn(ty: Int) -> Int {
+        let key = "\(ty)"
+        if let known = self.hash_fns.get(key) {
+            return known
+        }
+        var vt = ValType.i32
+        if let t = repr_val(self.repr(ty)) {
+            vt = t
+        }
+        let id = self.m.add_func(IrFunc(name: "hash", params: [vt], results: [ValType.i32], locals: [], body: [], export: nil))
+        self.hash_fns.insert(key, id)
+        let f = scratch([vt], [ValType.i32])
+        let r = self.repr(ty)
+        var kind = -1
+        var is_opt = false
+        var inner = 0
+        match self.env.types.get(ty) {
+            .named(d, _) => {
+                if let info = self.env.ty_info(d) {
+                    kind = info.kind
+                }
+            }
+            .optional(i) => {
+                is_opt = true
+                inner = i
+            }
+            _ => {}
+        }
+        if r == Repr.i64 {
+            f.b.get(0)
+            f.b.call(self.rt.hash_int)
+        } else if r == Repr.i32 {
+            f.b.get(0)
+            f.b.op(Op.i64ExtendI32U)
+            f.b.call(self.rt.hash_int)
+        } else if r == Repr.f64 {
+            // 0.0 and -0.0 are equal: they hash alike.
+            f.b.get(0)
+            f.b.f64("0000000000000000")
+            f.b.op(Op.f64Eq)
+            f.b.open()
+            f.b.i64(0)
+            let then = f.b.close()
+            f.b.open()
+            f.b.get(0)
+            f.b.op(Op.i64ReinterpretF64)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i64), then, els))
+            f.b.call(self.rt.hash_int)
+        } else if self.prim(ty) == PRIM_STRING {
+            f.b.get(0)
+            f.b.call(self.rt.hash_str)
+        } else if is_opt {
+            // nil is 0; a value hashes as the value.
+            f.b.get(0)
+            f.b.op(Op.i32Eqz)
+            f.b.open()
+            f.b.i32(0)
+            let then = f.b.close()
+            f.b.open()
+            let a = self.unwrap_into(f, 0, inner)
+            let hf = self.hash_fn(inner)
+            f.b.get(a)
+            f.b.call(hf)
+            let els = f.b.close()
+            f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
+        } else if kind == KIND_ENUM {
+            // The case, then the payload of that case.
+            let cases = self.enum_cases(ty) ?? []
+            let tag = f.b.local(ValType.i32)
+            let h = f.b.local(ValType.i32)
+            f.b.get(0)
+            f.b.load(Mem.i32, HEADER)
+            f.b.tee(tag)
+            f.b.set(h)
+            var i = 0
+            while i < cases.antall {
+                let fields = cases[i].fields
+                var j = 0
+                while j < fields.antall {
+                    let ft = fields[j].ty
+                    let rp = self.repr(ft)
+                    let a = self.field_into(f, 0, rp, case_offset(j))
+                    let hf = self.hash_fn(ft)
+                    f.b.get(tag)
+                    f.b.i32(i)
+                    f.b.op(Op.i32Eq)
+                    f.b.open()
+                    f.b.get(h)
+                    f.b.i32(16777619)
+                    f.b.op(Op.i32Mul)
+                    f.b.get(a)
+                    f.b.call(hf)
+                    f.b.op(Op.i32Xor)
+                    f.b.set(h)
+                    let then = f.b.close()
+                    f.b.emit(Instr.if_(BlockType.empty, then, []))
+                    j += 1
+                }
+                i += 1
+            }
+            f.b.get(h)
+        } else {
+            // Field by field.
+            let all = self.slots(ty) ?? []
+            let h = f.b.local(ValType.i32)
+            f.b.i32(-2128831035)
+            f.b.set(h)
+            for slot in all {
+                let a = self.field_into(f, 0, slot.repr, slot.offset)
+                let hf = self.hash_fn(slot.ty)
+                f.b.get(h)
+                f.b.i32(16777619)
+                f.b.op(Op.i32Mul)
+                f.b.get(a)
+                f.b.call(hf)
+                f.b.op(Op.i32Xor)
+                f.b.set(h)
+            }
+            f.b.get(h)
+        }
+        self.m.funcs[id] = f.b.finish("hash", nil)
+        id
+    }
+
     // `eq(a, b) -> Bool` for borrowed values of `ty`: every field equal, the
     // same case with equal payloads, scalars by value. A class is equal only
     // to itself (D28).

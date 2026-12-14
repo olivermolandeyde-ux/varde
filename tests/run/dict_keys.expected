@@ -1,0 +1,12 @@
+2 3 2
+29 1100 1128 -1
+350 3850 3849 -1
+348 -1 3852
+349 348 7 3852 8 -1
+6 rod e1b e2 - nb -
+70 980 979 -1
+2 3 2 -1
+2000 true true 0 999
+appelsin,banan,banan,eple,eple,pære
+[false, false, false, true, true]
+[("a", 1), ("b", 2), ("c", 3), ("d", 4)]

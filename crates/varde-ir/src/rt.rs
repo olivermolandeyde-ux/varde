@@ -124,6 +124,8 @@ pub struct Rt {
     pub dict_find_str: FuncId,
     pub dict_added: FuncId,
     pub dict_forget: FuncId,
+    pub dict_find_gen: FuncId,
+    pub sort: FuncId,
 
     true_str: u32,
     false_str: u32,
@@ -243,6 +245,8 @@ impl Rt {
             dict_find_str: placeholder(m, "rt_dict_find_str"),
             dict_added: placeholder(m, "rt_dict_added"),
             dict_forget: placeholder(m, "rt_dict_forget"),
+            dict_find_gen: placeholder(m, "rt_dict_find_gen"),
+            sort: placeholder(m, "rt_sort"),
 
             true_str,
             false_str,
@@ -319,6 +323,8 @@ impl Rt {
         Self::put(m, self.dict_find_str, self.dict_find_fn(true));
         Self::put(m, self.dict_added, self.dict_added_fn());
         Self::put(m, self.dict_forget, self.dict_forget_fn());
+        Self::put(m, self.dict_find_gen, self.dict_find_gen_fn());
+        Self::put(m, self.sort, self.sort_fn());
         let mut b = FuncBuilder::new(&[], &[I32]);
         b.global_get(self.live);
         Self::put(
@@ -2991,9 +2997,13 @@ impl Rt {
         b.finish("rt_hash_str", None)
     }
 
-    /// The hash of the key of pair `pair` (a local): `is_str` is a local.
-    fn pair_hash(&self, b: &mut FuncBuilder, pair: u32, is_str: u32) {
-        b.get(is_str);
+    /// The hash of the key of pair `pair` (a local); `kind` is a local: 0 for
+    /// an integer key, 1 for a string, and `2 + t` for another key, whose
+    /// hash function is table entry `t` (D160).
+    fn pair_hash(&self, b: &mut FuncBuilder, pair: u32, kind: u32) {
+        b.get(kind);
+        b.i32(1);
+        b.op(Op::I32Eq);
         b.if_else(
             BlockType::Value(I32),
             |b| {
@@ -3002,9 +3012,26 @@ impl Rt {
                 b.call(self.hash_str);
             },
             |b| {
-                b.get(pair);
-                b.load(Mem::I64, HEADER);
-                b.call(self.hash_int);
+                b.get(kind);
+                b.if_else(
+                    BlockType::Value(I32),
+                    |b| {
+                        b.get(pair);
+                        b.load(Mem::I32, HEADER);
+                        b.get(kind);
+                        b.i32(2);
+                        b.op(Op::I32Sub);
+                        b.emit(Instr::CallIndirect {
+                            params: vec![I32],
+                            results: vec![I32],
+                        });
+                    },
+                    |b| {
+                        b.get(pair);
+                        b.load(Mem::I64, HEADER);
+                        b.call(self.hash_int);
+                    },
+                );
             },
         );
     }
@@ -3045,11 +3072,11 @@ impl Rt {
         b.store(Mem::I32, HEADER + 8);
     }
 
-    /// `dict_index(dict, is_str) -> index block`: the dictionary's index,
+    /// `dict_index(dict, kind) -> index block`: the dictionary's index,
     /// built if it has none or if it does not cover exactly its pairs.
     fn dict_index_fn(&self) -> Func {
         let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
-        let (d, is_str) = (0, 1);
+        let (d, kind) = (0, 1);
         let idx = b.local(I32);
         let len = b.local(I32);
         let slots = b.local(I32);
@@ -3127,7 +3154,7 @@ impl Rt {
                 b.op(Op::I32Add);
                 b.load(Mem::I32, ARR_ELEMS);
                 b.set(pair);
-                self.pair_hash(b, pair, is_str);
+                self.pair_hash(b, pair, kind);
                 b.set(hash);
                 b.get(i);
                 b.i32(1);
@@ -3228,11 +3255,11 @@ impl Rt {
         )
     }
 
-    /// `dict_added(dict, is_str)`: the last pair was just appended. An index
+    /// `dict_added(dict, kind)`: the last pair was just appended. An index
     /// that covered the others takes it too (or goes, when it gets full).
     fn dict_added_fn(&self) -> Func {
         let mut b = FuncBuilder::new(&[I32, I32], &[]);
-        let (d, is_str) = (0, 1);
+        let (d, kind) = (0, 1);
         let idx = b.local(I32);
         let len = b.local(I32);
         let pair = b.local(I32);
@@ -3274,7 +3301,7 @@ impl Rt {
                     b.op(Op::I32Add);
                     b.load(Mem::I32, ARR_ELEMS);
                     b.set(pair);
-                    self.pair_hash(b, pair, is_str);
+                    self.pair_hash(b, pair, kind);
                     b.set(hash);
                     b.get(len);
                     b.set(value);
@@ -3306,6 +3333,296 @@ impl Rt {
             b.store(Mem::I32, WEAK);
         });
         b.finish("rt_dict_forget", None)
+    }
+
+    /// `dict_find_gen(dict, key, hash, eq) -> position or -1` for a key that
+    /// is neither an integer nor a string (D160): `hash` and `eq` are table
+    /// entries, `hash(key) -> i32` and `eq(a, b) -> bool`. Keys of such
+    /// types are one 32-bit value (a pointer, a `Bool` or a `Char`).
+    fn dict_find_gen_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[I32]);
+        let (d, k, hf, ef) = (0, 1, 2, 3);
+        let idx = b.local(I32);
+        let slot = b.local(I32);
+        let e = b.local(I32);
+        let r = b.local(I32);
+        b.i32(-1);
+        b.set(r);
+        b.get(d);
+        b.get(hf);
+        b.i32(2);
+        b.op(Op::I32Add);
+        b.call(self.dict_index);
+        b.set(idx);
+        b.get(k);
+        b.get(hf);
+        b.emit(Instr::CallIndirect {
+            params: vec![I32],
+            results: vec![I32],
+        });
+        b.get(idx);
+        b.load(Mem::I32, HEADER + 4);
+        b.op(Op::I32And);
+        b.set(slot);
+        b.block(BlockType::Empty, |b, done| {
+            b.loop_(BlockType::Empty, |b, again| {
+                b.get(idx);
+                b.get(slot);
+                b.i32(4);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, HEADER + 8);
+                b.tee(e);
+                b.op(Op::I32Eqz);
+                b.br_if(done);
+                // The pair at position `e - 1`.
+                b.get(d);
+                b.get(e);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.i32(8);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, ARR_ELEMS);
+                b.load(Mem::I32, HEADER);
+                b.get(k);
+                b.get(ef);
+                b.emit(Instr::CallIndirect {
+                    params: vec![I32, I32],
+                    results: vec![I32],
+                });
+                b.if_(|b| {
+                    b.get(e);
+                    b.i32(1);
+                    b.op(Op::I32Sub);
+                    b.set(r);
+                    b.br(done);
+                });
+                b.get(slot);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.get(idx);
+                b.load(Mem::I32, HEADER + 4);
+                b.op(Op::I32And);
+                b.set(slot);
+                b.br(again);
+            });
+        });
+        b.get(r);
+        b.finish("rt_dict_find_gen", None)
+    }
+
+    /// `sort(array, stride, cmp)`: a stable merge sort of the array's
+    /// elements in place (D160). `stride` is the size of one element (8, or
+    /// 1 for a compact `Bool` array) and `cmp(a, b) -> -1 | 0 | 1` is a table
+    /// entry that takes the *addresses* of two elements. Elements only move,
+    /// so no reference count changes.
+    fn sort_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32], &[]);
+        let (arr, stride, cmp) = (0, 1, 2);
+        let (n, tmp, src, dst, w) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (lo, mid, hi, i, j, k, left, from) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        b.get(arr);
+        b.load(Mem::I32, ARR_LEN);
+        b.set(n);
+        b.get(n);
+        b.i32(2);
+        b.op(Op::I32LtU);
+        b.if_(|b| {
+            b.emit(Instr::Return);
+        });
+        b.get(n);
+        b.get(stride);
+        b.op(Op::I32Mul);
+        b.i32(-1);
+        b.call(self.alloc);
+        b.set(tmp);
+        b.get(arr);
+        b.i32(ARR_ELEMS as i32);
+        b.op(Op::I32Add);
+        b.set(src);
+        b.get(tmp);
+        b.i32(HEADER as i32);
+        b.op(Op::I32Add);
+        b.set(dst);
+        b.i32(1);
+        b.set(w);
+        b.while_(
+            |b| {
+                b.get(w);
+                b.get(n);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.i32(0);
+                b.set(lo);
+                b.while_(
+                    |b| {
+                        b.get(lo);
+                        b.get(n);
+                        b.op(Op::I32LtU);
+                    },
+                    |b, _, _| {
+                        // mid = min(lo + w, n), hi = min(lo + 2w, n)
+                        b.get(n);
+                        b.get(lo);
+                        b.get(w);
+                        b.op(Op::I32Add);
+                        b.get(n);
+                        b.get(lo);
+                        b.get(w);
+                        b.op(Op::I32Add);
+                        b.op(Op::I32LtU);
+                        b.emit(Instr::Select);
+                        b.set(mid);
+                        b.get(n);
+                        b.get(mid);
+                        b.get(w);
+                        b.op(Op::I32Add);
+                        b.get(n);
+                        b.get(mid);
+                        b.get(w);
+                        b.op(Op::I32Add);
+                        b.op(Op::I32LtU);
+                        b.emit(Instr::Select);
+                        b.set(hi);
+                        b.get(lo);
+                        b.set(i);
+                        b.get(mid);
+                        b.set(j);
+                        b.get(lo);
+                        b.set(k);
+                        b.while_(
+                            |b| {
+                                b.get(k);
+                                b.get(hi);
+                                b.op(Op::I32LtU);
+                            },
+                            |b, _, _| {
+                                // Take from the left run while it has
+                                // elements and the right one has none or
+                                // does not come first (stable).
+                                b.get(i);
+                                b.get(mid);
+                                b.op(Op::I32LtU);
+                                b.if_else(
+                                    BlockType::Value(I32),
+                                    |b| {
+                                        b.get(j);
+                                        b.get(hi);
+                                        b.op(Op::I32GeU);
+                                        b.if_else(
+                                            BlockType::Value(I32),
+                                            |b| b.i32(1),
+                                            |b| {
+                                                b.get(src);
+                                                b.get(i);
+                                                b.get(stride);
+                                                b.op(Op::I32Mul);
+                                                b.op(Op::I32Add);
+                                                b.get(src);
+                                                b.get(j);
+                                                b.get(stride);
+                                                b.op(Op::I32Mul);
+                                                b.op(Op::I32Add);
+                                                b.get(cmp);
+                                                b.emit(Instr::CallIndirect {
+                                                    params: vec![I32, I32],
+                                                    results: vec![I32],
+                                                });
+                                                b.i32(0);
+                                                b.op(Op::I32LeS);
+                                            },
+                                        );
+                                    },
+                                    |b| b.i32(0),
+                                );
+                                b.set(left);
+                                b.get(src);
+                                b.get(left);
+                                b.if_else(BlockType::Value(I32), |b| b.get(i), |b| b.get(j));
+                                b.get(stride);
+                                b.op(Op::I32Mul);
+                                b.op(Op::I32Add);
+                                b.set(from);
+                                b.get(i);
+                                b.get(left);
+                                b.op(Op::I32Add);
+                                b.set(i);
+                                b.get(j);
+                                b.get(left);
+                                b.op(Op::I32Eqz);
+                                b.op(Op::I32Add);
+                                b.set(j);
+                                b.get(dst);
+                                b.get(k);
+                                b.get(stride);
+                                b.op(Op::I32Mul);
+                                b.op(Op::I32Add);
+                                b.get(from);
+                                b.get(stride);
+                                b.emit(Instr::MemoryCopy);
+                                b.get(k);
+                                b.i32(1);
+                                b.op(Op::I32Add);
+                                b.set(k);
+                            },
+                        );
+                        b.get(lo);
+                        b.get(w);
+                        b.i32(1);
+                        b.op(Op::I32Shl);
+                        b.op(Op::I32Add);
+                        b.set(lo);
+                    },
+                );
+                // The merged runs are in `dst`: swap the roles.
+                b.get(src);
+                b.set(from);
+                b.get(dst);
+                b.set(src);
+                b.get(from);
+                b.set(dst);
+                b.get(w);
+                b.i32(1);
+                b.op(Op::I32Shl);
+                b.set(w);
+            },
+        );
+        // The result may be in the scratch block: copy it back.
+        b.get(src);
+        b.get(arr);
+        b.i32(ARR_ELEMS as i32);
+        b.op(Op::I32Add);
+        b.op(Op::I32Ne);
+        b.if_(|b| {
+            b.get(arr);
+            b.i32(ARR_ELEMS as i32);
+            b.op(Op::I32Add);
+            b.get(src);
+            b.get(n);
+            b.get(stride);
+            b.op(Op::I32Mul);
+            b.emit(Instr::MemoryCopy);
+        });
+        b.get(tmp);
+        b.call(self.release);
+        b.finish("rt_sort", None)
     }
 
     /// Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.

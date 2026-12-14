@@ -191,6 +191,31 @@ extend Lowerer {
         -1
     }
 
+    // Whether a key of type `key` (not an integer or a string) is hashed
+    // with a per-type function: it is a 32-bit value (D160).
+    fn general_key(key: Int) -> Bool {
+        if self.hashed_key(key) >= 0 {
+            return false
+        }
+        let r = self.repr(key)
+        r == Repr.i32 || r == Repr.ptr
+    }
+
+    // The `kind` the runtime's index functions take for keys of type `key`:
+    // 1 for a string, 0 for an integer, `2 + t` where `t` is the table entry
+    // of the hash function otherwise (D160). -1 for a key without an index.
+    mut fn index_kind(key: Int) -> Int {
+        let hashed = self.hashed_key(key)
+        if hashed >= 0 {
+            return hashed
+        }
+        if self.general_key(key) {
+            let hash = self.hash_fn(key)
+            return 2 + self.m.table_index(hash)
+        }
+        -1
+    }
+
     // The position (i32 local) of key `k` (borrowed, local) in the
     // dictionary in local `d`, or -1.
     mut fn dict_find(f: Fx, d: Int, k: Int, key: Int) -> Int {
@@ -206,6 +231,21 @@ extend Lowerer {
             } else {
                 f.b.call(self.rt.dict_find_int)
             }
+            f.b.set(found)
+            return found
+        }
+        // Any other key that is one 32-bit value (a `Bool`, a `Char`, a
+        // struct, an enum, an optional) hashes with a function made for its
+        // type (D160).
+        if self.general_key(key) {
+            let hash = self.hash_fn(key)
+            let eq = self.eq_fn(key)
+            let found = f.b.local(ValType.i32)
+            f.b.get(d)
+            f.b.get(k)
+            f.b.i32(self.m.table_index(hash))
+            f.b.i32(self.m.table_index(eq))
+            f.b.call(self.rt.dict_find_gen)
             f.b.set(found)
             return found
         }
@@ -419,14 +459,14 @@ extend Lowerer {
         f.b.get(pair_ptr)
         f.b.store(Mem.i32, ARR_ELEMS)
         // A new pair at the end goes into the hash index too.
-        let hashed = self.hashed_key(key)
-        if hashed >= 0 {
+        let kind = self.index_kind(key)
+        if kind >= 0 {
             f.b.get(found)
             f.b.get(n)
             f.b.op(Op.i32Eq)
             f.b.open()
             f.b.get(d)
-            f.b.i32(hashed)
+            f.b.i32(kind)
             f.b.call(self.rt.dict_added)
             let added = f.b.close()
             f.b.emit(Instr.if_(BlockType.empty, added, []))
@@ -511,73 +551,38 @@ extend Lowerer {
         c
     }
 
-    // Sorts the unique array in local `c` in place (insertion sort).
+    // Sorts the unique array in local `c` in place: a stable merge sort in
+    // the runtime, O(n log n) (D160); it compares through a function that
+    // takes the addresses of two elements.
     mut fn sort_in_place(f: Fx, c: Int, elem: Int) {
-        let cmp = self.cmp_fn(elem)
-        let repr = self.repr(elem)
-        var vt = ValType.i32
-        if let known = repr_val(repr) {
-            vt = known
+        if self.repr(elem) == Repr.void {
+            return
         }
-        let n = f.b.local(ValType.i32)
+        let cmp = self.cmp_at_fn(elem)
         f.b.get(c)
-        f.b.load(Mem.i32, ARR_LEN)
-        f.b.set(n)
-        let x = f.b.local(vt)
-        let j = f.b.local(ValType.i32)
-        let is_compact = compact(elem)
+        f.b.i32(stride(elem))
+        f.b.i32(self.m.table_index(cmp))
+        f.b.call(self.rt.sort)
+    }
+
+    // `cmp_at(a, b) -> -1 | 0 | 1` for the addresses of two elements of an
+    // array of `elem`.
+    mut fn cmp_at_fn(elem: Int) -> Int {
+        let key = "\(elem)"
+        if let known = self.cmp_at_fns.get(key) {
+            return known
+        }
+        let cmp = self.cmp_fn(elem)
         let eload = self.elem_load(elem)
-        let estore = self.elem_store(elem)
-        self.count_loop(f, n, { i in
-            self.elem_at(f, c, i, is_compact)
-            f.b.load(eload, ARR_ELEMS)
-            f.b.set(x)
-            f.b.get(i)
-            f.b.set(j)
-            // Shift bigger elements one up, then put x in the gap.
-            let exit = f.b.open()
-            let again = f.b.open()
-            f.b.get(j)
-            f.b.op(Op.i32Eqz)
-            f.b.br_if(exit)
-            f.b.get(c)
-            f.b.get(j)
-            f.b.i32(1)
-            f.b.op(Op.i32Sub)
-            if !is_compact {
-                f.b.i32(8)
-                f.b.op(Op.i32Mul)
-            }
-            f.b.op(Op.i32Add)
-            f.b.load(eload, ARR_ELEMS)
-            f.b.get(x)
-            f.b.call(cmp)
-            f.b.i32(0)
-            f.b.op(Op.i32LeS)
-            f.b.br_if(exit)
-            self.elem_at(f, c, j, is_compact)
-            f.b.get(c)
-            f.b.get(j)
-            f.b.i32(1)
-            f.b.op(Op.i32Sub)
-            if !is_compact {
-                f.b.i32(8)
-                f.b.op(Op.i32Mul)
-            }
-            f.b.op(Op.i32Add)
-            f.b.load(eload, ARR_ELEMS)
-            f.b.store(estore, ARR_ELEMS)
-            f.b.get(j)
-            f.b.i32(1)
-            f.b.op(Op.i32Sub)
-            f.b.set(j)
-            f.b.br(again)
-            f.close_loop()
-            f.close_block(BlockType.empty)
-            self.elem_at(f, c, j, is_compact)
-            f.b.get(x)
-            f.b.store(estore, ARR_ELEMS)
-        })
+        let f = scratch([ValType.i32, ValType.i32], [ValType.i32])
+        f.b.get(0)
+        f.b.load(eload, 0)
+        f.b.get(1)
+        f.b.load(eload, 0)
+        f.b.call(cmp)
+        let id = self.m.add_func(f.b.finish("cmp_at", nil))
+        self.cmp_at_fns.insert(key, id)
+        id
     }
 
     // ----- writes into elements (D115) -----

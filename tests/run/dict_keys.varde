@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// Dictionaries with keys other than Int and String (Bool, Char, structs,
+// enums, optionals, tuples) use a hash index too (D160), and `sortert()` is a
+// stable merge sort. Everything must agree with a plain search.
+struct Punkt: Hashable {
+    let x: Int
+    let y: Int
+}
+
+enum Farge: Hashable {
+    rod
+    gronn
+    egen(Int)
+    navn(String)
+}
+
+fn main() {
+    var b: [Bool: Int] = [:]
+    b[true] = 1
+    b[false] = 2
+    b[true] = 3
+    print("\(b.antall) \(b[true] ?? -1) \(b[false] ?? -1)")
+
+    var c: [Char: Int] = [:]
+    var i = 0
+    while i < 12 {
+        var at = 0
+        for ch in "ABCDEFGHIJKLMNOPQRSTUVWXYZæøå" {
+            c[ch] = i * 100 + at
+            at += 1
+        }
+        i += 1
+    }
+    var first = -1
+    var last = -1
+    var none = -1
+    for ch in "A" {
+        first = c[ch] ?? -1
+    }
+    for ch in "å" {
+        last = c[ch] ?? -1
+    }
+    for ch in "a" {
+        none = c[ch] ?? -1
+    }
+    print("\(c.antall) \(first) \(last) \(none)")
+
+    var p: [Punkt: Int] = [:]
+    var n = 0
+    while n < 4000 {
+        p[Punkt(x: n % 50, y: n % 70)] = n
+        n += 1
+    }
+    print("\(p.antall) \(p[Punkt(x: 0, y: 0)] ?? -1) \(p[Punkt(x: 49, y: 69)] ?? -1) \(p[Punkt(x: 50, y: 0)] ?? -1)")
+    p[Punkt(x: 0, y: 0)] = nil
+    p[Punkt(x: 1, y: 1)] = nil
+    print("\(p.antall) \(p[Punkt(x: 0, y: 0)] ?? -1) \(p[Punkt(x: 2, y: 2)] ?? -1)")
+    let q = p
+    p[Punkt(x: 2, y: 2)] = 7
+    p[Punkt(x: 99, y: 99)] = 8
+    print("\(p.antall) \(q.antall) \(p[Punkt(x: 2, y: 2)] ?? -1) \(q[Punkt(x: 2, y: 2)] ?? -1) \(p[Punkt(x: 99, y: 99)] ?? -1) \(q[Punkt(x: 99, y: 99)] ?? -1)")
+
+    var f: [Farge: String] = [:]
+    f[.rod] = "rod"
+    f[.gronn] = "gronn"
+    f[.egen(1)] = "e1"
+    f[.egen(2)] = "e2"
+    f[.navn("a")] = "na"
+    f[.navn("b")] = "nb"
+    f[.egen(1)] = "e1b"
+    print("\(f.antall) \(f[.rod] ?? "-") \(f[.egen(1)] ?? "-") \(f[.egen(2)] ?? "-") \(f[.egen(3)] ?? "-") \(f[.navn("b")] ?? "-") \(f[.navn("c")] ?? "-")")
+
+    var t: [(Int, Int): Int] = [:]
+    var m = 0
+    while m < 1000 {
+        t[(m % 10, m % 7)] = m
+        m += 1
+    }
+    print("\(t.antall) \(t[(0, 0)] ?? -1) \(t[(9, 6)] ?? -1) \(t[(10, 0)] ?? -1)")
+
+    var o: [Int?: Int] = [:]
+    o[nil] = 1
+    o[5] = 2
+    o[nil] = 3
+    print("\(o.antall) \(o[nil] ?? -1) \(o[5] ?? -1) \(o[6] ?? -1)")
+
+    // Sorting: many elements, with equal keys kept in order.
+    var xs: [Int] = []
+    var s = 12345
+    var k = 0
+    while k < 2000 {
+        s = (s * 1103515245 + 12345) % 2147483648
+        xs.leggTil(s % 1000)
+        k += 1
+    }
+    let sorted = xs.sortert()
+    var ok = true
+    var z = 1
+    while z < sorted.antall {
+        if sorted[z - 1] > sorted[z] {
+            ok = false
+        }
+        z += 1
+    }
+    var sum = 0
+    for v in xs {
+        sum += v
+    }
+    var sum2 = 0
+    for v in sorted {
+        sum2 += v
+    }
+    print("\(sorted.antall) \(ok) \(sum == sum2) \(sorted[0]) \(sorted[1999])")
+    let words = ["pære", "eple", "banan", "eple", "appelsin", "banan"].sortert()
+    print(words.sammen(","))
+    let flags = [true, false, true, false, false].sortert()
+    print("\(flags)")
+    let d: [String: Int] = ["b": 2, "a": 1, "d": 4, "c": 3]
+    print("\(d.sortert())")
+}

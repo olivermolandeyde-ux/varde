@@ -52,3 +52,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D157 (V11.3): Float32 kortest mulig (1-9 sifre, prøver nærmeste og nabo), -0.0 med fortegn; speilet i Varde; planta feil fanget
 - D158 (V11.4): == på tupler og tabeller (Equatable for [T], T?, tupler; eq_fn for tabeller); speilet i Varde; planta feil fanget
 - D159 (V11.5): store()/små() med Unicode-løp (Latin-1, Latin utvidet A, gresk, kyrillisk); speilet i Varde; planta feil fanget
+- D160 (V11.6): hash-indeks for alle Hashable-nøkler (hash_fn per type, rt_dict_find_gen), sortert() som flettesortering i kjøretiden; speilet i Varde; planta feil fanget
+- ORDRE (Oliver, natt): jobb selv til VOKNET; V11.7-V11.13, så ytelsesleksen; minimal chat; full rapport ved VOKNET (se STATE.md øverst)
