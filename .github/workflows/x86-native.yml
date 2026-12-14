@@ -62,8 +62,8 @@ jobs:
         run: |
           set -o pipefail
           cargo test -p varde-aot --test native_x86 -- --nocapture 2>&1 | tee native.log
-          # All eight must have run natively: no ignored, none failed.
-          grep -q 'test result: ok. 8 passed; 0 failed; 0 ignored' native.log
+          # All nine must have run natively (count raised from 8 when the ninth test was added): no ignored, none failed.
+          grep -q 'test result: ok. 9 passed; 0 failed; 0 ignored' native.log
 
       - name: Release tests for varde-aot
         run: cargo test --release -p varde-aot
