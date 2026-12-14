@@ -31,3 +31,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 02:08 kjørt tests/perf/{dict,dispatch,strings}.varde + perf_varde.rs: dispatch 1,6x, dict ~670x, strings ~340x (datastrukturer, P3)
 - 02:10 rt_str_append (Rust+Varde) + concat_into bruker den; tester kjøres
 - 02:26 strings 340x -> 1,6x med str_append; tests/run/string_append + rt_varde 38 funksjoner
+- 02:44 D143 skrevet, bootstrap kjører i bakgrunnen
+- 03:02 kjørt just bootstrap: stage2==stage3 963 858 B, 0 forskjeller (D143 trygt); strings 1,6x; dict ~650x gjenstår (P3)
