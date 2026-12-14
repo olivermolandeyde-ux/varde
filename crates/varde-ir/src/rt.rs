@@ -77,6 +77,7 @@ pub struct Rt {
     pub str_repeat: FuncId,
     pub str_case: FuncId,
     pub parse_int: FuncId,
+    pub parse_uint: FuncId,
     pub parse_float: FuncId,
     big_mul_add: FuncId,
     big_shl: FuncId,
@@ -194,6 +195,7 @@ impl Rt {
             str_repeat: placeholder(m, "rt_str_repeat"),
             str_case: placeholder(m, "rt_str_case"),
             parse_int: placeholder(m, "rt_parse_int"),
+            parse_uint: placeholder(m, "rt_parse_uint"),
             parse_float: placeholder(m, "rt_parse_float"),
             big_mul_add: placeholder(m, "rt_big_mul_add"),
             big_shl: placeholder(m, "rt_big_shl"),
@@ -267,6 +269,7 @@ impl Rt {
         Self::put(m, self.str_repeat, self.str_repeat_fn());
         Self::put(m, self.str_case, self.str_case_fn());
         Self::put(m, self.parse_int, self.parse_int_fn());
+        Self::put(m, self.parse_uint, self.parse_uint_fn());
         Self::put(m, self.parse_float, self.parse_float_fn());
         Self::put(m, self.big_mul_add, self.big_mul_add_fn());
         Self::put(m, self.big_shl, self.big_shl_fn());
@@ -719,6 +722,102 @@ impl Rt {
         b.get(v);
         b.i32(1);
         b.finish("rt_parse_int", None)
+    }
+
+    /// `parse_uint(s) -> (value, ok)`: `[+]digits` (or `-` before zeros) as a
+    /// `UInt64`, the whole range of the type (D156). `ok` is 0 for anything
+    /// else, including a value of 2^64 or more.
+    fn parse_uint_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I64, I32]);
+        let (i, n, neg, d, v) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I64),
+        );
+        Self::str_len(&mut b, 0);
+        b.set(n);
+        Self::byte_at(&mut b, 0, i);
+        b.load(Mem::I32U8, STR_BYTES);
+        b.set(d);
+        b.get(n);
+        b.i32(0);
+        b.op(Op::I32Ne);
+        b.get(d);
+        b.i32(0x2d);
+        b.op(Op::I32Eq);
+        b.get(d);
+        b.i32(0x2b);
+        b.op(Op::I32Eq);
+        b.op(Op::I32Or);
+        b.op(Op::I32And);
+        b.if_(|b| {
+            b.get(d);
+            b.i32(0x2d);
+            b.op(Op::I32Eq);
+            b.set(neg);
+            b.i32(1);
+            b.set(i);
+        });
+        // No digits at all is not a number.
+        b.get(i);
+        b.get(n);
+        b.op(Op::I32GeU);
+        b.if_(|b| {
+            b.i64(0);
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        Self::range(&mut b, i, n, |b, _| {
+            Self::byte_at(b, 0, i);
+            b.load(Mem::I32U8, STR_BYTES);
+            b.i32(0x30);
+            b.op(Op::I32Sub);
+            b.tee(d);
+            b.i32(9);
+            b.op(Op::I32GtU);
+            // v * 10 + d must stay below 2^64: v <= (2^64 - 1) / 10, and
+            // when it is equal, the digit is at most 5.
+            b.get(v);
+            b.i64(1_844_674_407_370_955_161);
+            b.op(Op::I64GtU);
+            b.op(Op::I32Or);
+            b.get(v);
+            b.i64(1_844_674_407_370_955_161);
+            b.op(Op::I64Eq);
+            b.get(d);
+            b.i32(5);
+            b.op(Op::I32GtU);
+            b.op(Op::I32And);
+            b.op(Op::I32Or);
+            b.if_(|b| {
+                b.i64(0);
+                b.i32(0);
+                b.emit(Instr::Return);
+            });
+            b.get(v);
+            b.i64(10);
+            b.op(Op::I64Mul);
+            b.get(d);
+            b.op(Op::I64ExtendI32U);
+            b.op(Op::I64Add);
+            b.set(v);
+        });
+        // A minus sign only goes with zero.
+        b.get(neg);
+        b.get(v);
+        b.i64(0);
+        b.op(Op::I64Ne);
+        b.op(Op::I32And);
+        b.if_(|b| {
+            b.i64(0);
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        b.get(v);
+        b.i32(1);
+        b.finish("rt_parse_uint", None)
     }
 
     /// `big_mul_add(x, len, m, a) -> len`: `x = x * m + a` on a number of `len`

@@ -5644,8 +5644,11 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.local(if float { ValType::F64 } else { ValType::I64 }),
             f.b.local(ValType::I32),
         );
+        let uint64 = self.prim(to) == Some(Prim::UInt64);
         f.b.call(if float {
             self.rt.parse_float
+        } else if uint64 {
+            self.rt.parse_uint
         } else {
             self.rt.parse_int
         });
@@ -5653,7 +5656,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.set(v);
         f.b.get(s);
         f.b.call(self.rt.release);
-        if !float {
+        // `parse_uint` already covers the whole range of `UInt64`.
+        if !float && !uint64 {
             self.fits(f, v, to, ok);
         }
         f.b.get(ok);
@@ -5785,6 +5789,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// `as` and `Int(x)` between number types; narrowing traps if the
     /// value does not fit (spec §4).
     fn convert(&mut self, f: &mut Fx<'a>, from: TyId, to: TyId, span: Span) {
+        const TWO_63: f64 = 9_223_372_036_854_775_808.0;
         let (pf, pt) = (self.prim(from), self.prim(to));
         let trap_negative = |f: &mut Fx<'a>| {
             let v = f.b.local(ValType::I64);
@@ -5820,11 +5825,30 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             (Repr::F64, Repr::I64) => {
-                // Truncates toward zero; NaN and out-of-range trap. UInt64
-                // values of 2^63 and above trap too (docs/STUBS.md).
-                f.b.op(Op::I64TruncF64S);
+                // Truncates toward zero; NaN and out-of-range trap.
                 if pt == Some(Prim::UInt64) {
+                    // From 2^63 up, convert the part above 2^63 and set the
+                    // top bit; the truncation traps at 2^64 (D156).
+                    let x = f.b.local(ValType::F64);
+                    f.b.tee(x);
+                    f.b.f64(TWO_63);
+                    f.b.op(Op::F64Ge);
+                    f.b.open();
+                    f.b.get(x);
+                    f.b.f64(TWO_63);
+                    f.b.op(Op::F64Sub);
+                    f.b.op(Op::I64TruncF64S);
+                    f.b.i64(i64::MIN);
+                    f.b.op(Op::I64Xor);
+                    let big = f.b.close();
+                    f.b.open();
+                    f.b.get(x);
+                    f.b.op(Op::I64TruncF64S);
                     trap_negative(f);
+                    let small = f.b.close();
+                    f.b.emit(Instr::If(BlockType::Value(ValType::I64), big, small));
+                } else {
+                    f.b.op(Op::I64TruncF64S);
                 }
                 self.check_range(f, to);
             }

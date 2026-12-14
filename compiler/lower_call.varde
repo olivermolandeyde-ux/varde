@@ -69,8 +69,11 @@ extend Lowerer {
         }
         let v = f.b.local(vt)
         let ok = f.b.local(ValType.i32)
+        let uint64 = self.prim(to) == PRIM_UINT64
         if float {
             f.b.call(self.rt.parse_float)
+        } else if uint64 {
+            f.b.call(self.rt.parse_uint)
         } else {
             f.b.call(self.rt.parse_int)
         }
@@ -78,7 +81,8 @@ extend Lowerer {
         f.b.set(v)
         f.b.get(s)
         f.b.call(self.rt.release)
-        if !float {
+        // `parse_uint` already covers the whole range of `UInt64`.
+        if !float && !uint64 {
             self.fits(f, v, to, ok)
         }
         f.b.get(ok)
@@ -124,11 +128,30 @@ extend Lowerer {
                 f.b.op(Op.f64PromoteF32)
             }
         } else if rf == Repr.f64 && rto == Repr.i64 {
-            // Truncates toward zero; NaN and out-of-range trap. UInt64 values
-            // of 2^63 and above trap too (docs/STUBS.md).
-            f.b.op(Op.i64TruncF64S)
+            // Truncates toward zero; NaN and out-of-range trap.
             if pt == PRIM_UINT64 {
+                // From 2^63 up, convert the part above 2^63 and set the top
+                // bit; the truncation traps at 2^64 (D156).
+                let x = f.b.local(ValType.f64)
+                f.b.tee(x)
+                f.b.f64("43e0000000000000")
+                f.b.op(Op.f64Ge)
+                f.b.open()
+                f.b.get(x)
+                f.b.f64("43e0000000000000")
+                f.b.op(Op.f64Sub)
+                f.b.op(Op.i64TruncF64S)
+                f.b.i64((-9223372036854775807 - 1))
+                f.b.op(Op.i64Xor)
+                let big = f.b.close()
+                f.b.open()
+                f.b.get(x)
+                f.b.op(Op.i64TruncF64S)
                 self.trap_negative(f)
+                let small = f.b.close()
+                f.b.emit(Instr.if_(BlockType.value(ValType.i64), big, small))
+            } else {
+                f.b.op(Op.i64TruncF64S)
             }
             self.check_range(f, to)
         } else if rf == Repr.i32 && rto == Repr.i64 {

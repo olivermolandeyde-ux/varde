@@ -93,7 +93,7 @@ fn run_corpus() -> Vec<(String, String, String)> {
 #[test]
 fn varde_compiler_runs_the_run_corpus() {
     let corpus = run_corpus();
-    assert_eq!(corpus.len(), 54, "the corpus of tests/run changed size");
+    assert_eq!(corpus.len(), 55, "the corpus of tests/run changed size");
     let cases: Vec<(String, String)> = corpus
         .iter()
         .map(|(n, s, _)| (format!("run/{n}"), s.clone()))

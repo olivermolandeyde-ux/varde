@@ -11,7 +11,6 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | En Varde-`mut fn` som kalles på et tabellelement (`t.ds[0].merk()`), kjører kroppen mens elementet er tatt ut. Når kroppen endrer den samme tabellen gjennom en klassereferanse, kan tilbakelagringen treffe en flyttet blokk. Verdien, indeksene og argumentene kjøres før adressen (D115), men selve metodekroppen gjør ikke det; det krever eksklusiv tilgang | `varde-ir/src/lower.rs` | etter V10 |
 | `==` på en struct eller enum som inneholder en tabell, typesjekkes, men gir E0294; tabeller er ikke `Equatable`. Låst av `stage0_known_gap_equality_with_arrays`. Typesjekken i Varde sammenligner typer gjennom nøkkeltekster (D110) | `varde-ir/src/lower.rs`, `varde-types` | etter V10 |
 | Ordbøker med andre nøkler enn `Int` og `String` er en liste av par med lineært oppslag (O(n) per oppslag); med `Int`/`String`-nøkkel har de hash-indeks (D145). `sortert()` er innsettingssortering (O(n²)) | `varde-ir/src/lower.rs` | V4 (optimalisering) |
-| `UInt64("...")` bruker heltallsparsingen og gir `nil` fra 2^63 og opp, selv om verdien passer. Låst av `tests/stage0/known_gap_uint64_parse.varde` (D91) | `varde-ir/src/rt.rs` (`parse_int`) | V5 |
 | `store()`/`små()` endrer bare a–z og Latin-1-bokstaver (æ, ø, å, é, ...) | `varde-ir/src/rt.rs` | V5 |
 | `mut fn` på en protokollverdi og `a?.m()` der `m` er en `mut fn` gir E0294 | `varde-ir/src/lower.rs` | V5 |
 | Midlertidige verdier slippes på feilveien (`try` midt i et uttrykk) for tekst, regning, sammenligning, kall og argumenter, mottakere, closures-kall, konstruksjoner, tupler, enum-tilfeller, liste- og ordbok-literaler, indeksering og tilordning. Andre uttrykk (for eksempel `match`- eller `if`-uttrykk som delverdi av et større uttrykk med `try`) er ikke gjennomgått og kan lekke | `varde-ir/src/lower.rs` (`hold`, `stash`, `temps`) | V5 |
@@ -20,8 +19,8 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | Feilteksten i `kompilator`-ABI-en er én linje per feil (`linje:kolonne: error[KODE]: melding`, engelsk), ikke Rusts `report` med kildelinje, markør, forslag og norsk tekst (D131) | `compiler/backend.varde` | etter V10 (verktøy) |
 | `s += "ab"` kopierer hele strengen hver gang (O(n) per tillegg); lister legges til i amortisert konstant tid | `varde-ir/src/rt.rs` | V5 |
 | `Float32` skrives med f64-utvidelsen (0.100000001490116), ikke kortest mulige (D24 sier ikke noe annet) | `varde-ir/src/rt.rs` | V5 |
+| `x as? UInt64` på en `Float` på 2^63 eller mer gir `nil`, selv om verdien passer (`UInt64(x)` virker fra D156) | `varde-ir/src/lower.rs` (`exact_number`) | V11 |
 | `==` på tupler avvises av typesjekken (tupler er ikke `Equatable`) | `varde-types` | V5 |
-| `Float` til `UInt64` gir felle fra 2^63 og opp, selv om verdien passer | `varde-ir/src/lower.rs` | V4 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke. `varde pkg` pakker derfor én fil, og `varde.lock` har ingen avhengighetsgraf | `varde-types` | V9 (pakker) |
 | `Camera`, `Microphone`, `VideoStream` og `AudioStream` har typer og står i kontrakten (`api/media.vapi`), men ingen metode er koblet til | `std/`, `varde-ir` | V6 (media) |
 | Generiske protokoller (`Sequence<Element>`) sjekkes ikke for krav; `for` virker bare over lister, ordbøker, strenger og områder | `varde-types` | V5 |

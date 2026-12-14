@@ -39,7 +39,6 @@ const PROBES: &[&str] = &[
     "closure_mutates_self_with_defer",
     "float_parse_is_exact",
     "float_to_uint64_is_numeric",
-    "known_gap_uint64_parse",
     "optional_payloads_and_coalesce",
     "recursive_drop_limit_ok",
     "recursive_drop_limit_trap",
@@ -48,6 +47,7 @@ const PROBES: &[&str] = &[
     "throws_try_defer_in_class_methods",
     "typed_ids_and_nested_payloads",
     "uint64_full_range",
+    "uint64_parse_full_range",
     "uint64_prints_full_range",
 ];
 
@@ -240,8 +240,8 @@ fn stage0_float_parse_is_exact() {
 }
 
 #[test]
-fn stage0_known_gap_uint64_parse() {
-    probe("known_gap_uint64_parse");
+fn stage0_uint64_parse_full_range() {
+    probe("uint64_parse_full_range");
 }
 
 /// B9: the only way from `Float` to `UInt64` is the numeric conversion, and

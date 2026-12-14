@@ -131,6 +131,7 @@ class Rt {
     var str_repeat: Int = 0
     var str_case: Int = 0
     var parse_int: Int = 0
+    var parse_uint: Int = 0
     var parse_float: Int = 0
     var big_mul_add: Int = 0
     var big_shl: Int = 0
@@ -199,6 +200,7 @@ class Rt {
         self.put(m, self.str_repeat, self.str_repeat_fn())
         self.put(m, self.str_case, self.str_case_fn())
         self.put(m, self.parse_int, self.parse_int_fn())
+        self.put(m, self.parse_uint, self.parse_uint_fn())
         self.put(m, self.parse_float, self.parse_float_fn())
         self.put(m, self.big_mul_add, self.big_mul_add_fn())
         self.put(m, self.big_shl, self.big_shl_fn())
@@ -617,6 +619,102 @@ class Rt {
         b.get(v)
         b.i32(1)
         b.finish("rt_parse_int", nil)
+    }
+
+    // `parse_uint(s) -> (value, ok)`: `[+]digits` (or `-` before zeros) as a
+    // `UInt64`, the whole range of the type (D156). `ok` is 0 for anything
+    // else, including a value of 2^64 or more.
+    fn parse_uint_fn() -> IrFunc {
+        let b = new_builder([ValType.i32], [ValType.i64, ValType.i32])
+        let (i, n, neg, d, v) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i64),
+        )
+        rt_str_len(b, 0)
+        b.set(n)
+        rt_byte_at(b, 0, i)
+        b.load(Mem.i32u8, STR_BYTES)
+        b.set(d)
+        b.get(n)
+        b.i32(0)
+        b.op(Op.i32Ne)
+        b.get(d)
+        b.i32(45)
+        b.op(Op.i32Eq)
+        b.get(d)
+        b.i32(43)
+        b.op(Op.i32Eq)
+        b.op(Op.i32Or)
+        b.op(Op.i32And)
+        b.if_({
+            b.get(d)
+            b.i32(45)
+            b.op(Op.i32Eq)
+            b.set(neg)
+            b.i32(1)
+            b.set(i)
+        })
+        // No digits at all is not a number.
+        b.get(i)
+        b.get(n)
+        b.op(Op.i32GeU)
+        b.if_({
+            b.i64(0)
+            b.i32(0)
+            b.emit(Instr.return_)
+        })
+        rt_range(b, i, n, { un8 in
+            rt_byte_at(b, 0, i)
+            b.load(Mem.i32u8, STR_BYTES)
+            b.i32(48)
+            b.op(Op.i32Sub)
+            b.tee(d)
+            b.i32(9)
+            b.op(Op.i32GtU)
+            // v * 10 + d must stay below 2^64: v <= (2^64 - 1) / 10, and
+            // when it is equal, the digit is at most 5.
+            b.get(v)
+            b.i64(1844674407370955161)
+            b.op(Op.i64GtU)
+            b.op(Op.i32Or)
+            b.get(v)
+            b.i64(1844674407370955161)
+            b.op(Op.i64Eq)
+            b.get(d)
+            b.i32(5)
+            b.op(Op.i32GtU)
+            b.op(Op.i32And)
+            b.op(Op.i32Or)
+            b.if_({
+                b.i64(0)
+                b.i32(0)
+                b.emit(Instr.return_)
+            })
+            b.get(v)
+            b.i64(10)
+            b.op(Op.i64Mul)
+            b.get(d)
+            b.op(Op.i64ExtendI32U)
+            b.op(Op.i64Add)
+            b.set(v)
+        })
+        // A minus sign only goes with zero.
+        b.get(neg)
+        b.get(v)
+        b.i64(0)
+        b.op(Op.i64Ne)
+        b.op(Op.i32And)
+        b.if_({
+            b.i64(0)
+            b.i32(0)
+            b.emit(Instr.return_)
+        })
+        b.get(v)
+        b.i32(1)
+        b.finish("rt_parse_uint", nil)
     }
 
     // `big_mul_add(x, len, m, a) -> len`: `x = x * m + a` on a number of `len`
@@ -3949,6 +4047,7 @@ fn rt_new(m: IrModule) -> Rt {
     rt.str_repeat = rt_placeholder(m, "rt_str_repeat")
     rt.str_case = rt_placeholder(m, "rt_str_case")
     rt.parse_int = rt_placeholder(m, "rt_parse_int")
+    rt.parse_uint = rt_placeholder(m, "rt_parse_uint")
     rt.parse_float = rt_placeholder(m, "rt_parse_float")
     rt.big_mul_add = rt_placeholder(m, "rt_big_mul_add")
     rt.big_shl = rt_placeholder(m, "rt_big_shl")

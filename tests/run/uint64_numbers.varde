@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V11.2 (D156): `UInt64("...")` reads the whole range, and a `Float` from 2^63
+// up converts to `UInt64`.
+fn tekst(x: UInt64?) -> String {
+    if let v = x {
+        "\(v)"
+    } else {
+        "nil"
+    }
+}
+
+fn main() {
+    print(tekst(x: UInt64("0")))
+    print(tekst(x: UInt64("9223372036854775808")))
+    print(tekst(x: UInt64("18446744073709551615")))
+    print(tekst(x: UInt64("18446744073709551616")))
+    print(tekst(x: UInt64("+18446744073709551614")))
+    print(tekst(x: UInt64("-0")))
+    print(tekst(x: UInt64("-1")))
+    print(tekst(x: UInt64("12a")))
+    print(tekst(x: UInt64("")))
+    print("\(UInt8("255") ?? 0) \(UInt8("256") == nil) \(UInt32("4294967296") == nil)")
+    print("\(UInt64(9223372036854775808.0))")
+    print("\(UInt64(18446744073709549568.0))")
+    print("\(UInt64(1e19))")
+    print("\(UInt64(2.9))")
+}
