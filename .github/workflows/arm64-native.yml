@@ -45,10 +45,11 @@ jobs:
           cargo test --release -p varde-aot 2>&1 | tee aot.log
           grep -E '^test result' aot.log
 
-      - name: Benchmarks against Rust (numbers only, not a gate)
-        run: |
-          cargo test -q --release -p varde-aot --test perf_varde -- --ignored --nocapture 2>&1 | tee perf.log
-          cargo test -q --release -p varde-aot --test perf_x86 -- --ignored --nocapture 2>&1 | tee -a perf.log || true
+      # The ARM64 kernels (hash, memory, recursion) against the same Rust
+      # code, as `just bench` runs them. The Varde-program rig (`perf_varde`)
+      # compiles for x86-64 only, so there are no ARM64 numbers for it.
+      - name: Kernel benchmarks against Rust (numbers only, not a gate)
+        run: cargo test --release -q -p varde-aot --test bench -- --ignored --nocapture 2>&1 | tee perf.log
 
       - name: Summary
         if: always()
@@ -57,6 +58,6 @@ jobs:
             echo "## Checks executed on $(uname -m) $(uname -s)"
             echo '```'
             grep -E '^test result' aot.log || true
-            cat perf.log 2>/dev/null | grep -E '^(fib|collatz|primes|mandelbrot|bintrees|nbody|spectral|dict|dispatch|strings|kernel|hash|memory|recursion)' || true
+            cat perf.log 2>/dev/null || true
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
