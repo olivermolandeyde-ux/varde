@@ -304,6 +304,66 @@ fn a_helper_that_misses_one_kind_of_overflow_is_not_taken_for_checked_addition()
     }
 }
 
+fn count_op(wasm: &[u8], op: u8) -> usize {
+    let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
+    let module = varde_wasm::decode(bytes).expect("decodes");
+    let program = varde_aot::lower_x86_64(&module).expect("lowers");
+    program
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i.op, varde_aot::Op::Num(o) if o == op))
+        .count()
+}
+
+#[test]
+fn division_and_remainder_by_a_constant_use_a_multiplication_and_match_the_interpreter() {
+    // Divisors that are not powers of two become a high multiplication (D150);
+    // powers of two, 0, -1, 1 and negative ones keep the other paths. Every
+    // one of them must answer like the interpreter, at the edges of `i64`.
+    for d in [
+        3i64,
+        5,
+        6,
+        7,
+        10,
+        12,
+        100,
+        1000,
+        1_000_003,
+        641,
+        i64::MAX,
+        i64::MAX - 1,
+        1 << 40 | 1,
+        2,
+        8,
+        1,
+        -1,
+        0,
+        -3,
+        -7,
+        i64::MIN,
+    ] {
+        for op in ["div_s", "rem_s"] {
+            let wasm = module(&format!(
+                r#"(module (func (export "f") (param i64) (result i64)
+                     (i64.{op} (local.get 0) (i64.const {d}))))"#
+            ));
+            let magic = d >= 3 && !(d as u64).is_power_of_two();
+            assert_eq!(
+                count_op(&wasm, varde_aot::I64_MULH_S) > 0,
+                magic,
+                "{op} by {d}: expected the multiplication form: {magic}"
+            );
+            let extra = [d, d.wrapping_sub(1), d.wrapping_add(1), d.wrapping_neg()];
+            for x in I64S.into_iter().chain(PROBES).chain(extra) {
+                agree(&wasm, &[Value::I64(x)], &format!("{op} {x} by {d}"));
+            }
+        }
+    }
+}
+
 #[test]
 fn remainder_compared_with_zero_and_dead_divisions_match_the_interpreter() {
     // `x % 2^k == 0` becomes a mask; the quotient nobody reads goes away, but a

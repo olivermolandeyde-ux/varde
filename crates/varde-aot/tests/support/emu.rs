@@ -958,6 +958,20 @@ impl Emu<'_> {
                 let (ext, rm) = self.modrm(&rex);
                 let v = self.read(rm, rex.w);
                 match ext {
+                    5 => {
+                        // `imul r/m`: the signed product of rax and the
+                        // operand, high half in rdx, low half in rax.
+                        let (a, b) = (self.r[0], v);
+                        if rex.w {
+                            let p = i128::from(a as i64) * i128::from(b as i64);
+                            self.r[0] = p as u64;
+                            self.r[2] = (p >> 64) as u64;
+                        } else {
+                            let p = i64::from(a as u32 as i32) * i64::from(b as u32 as i32);
+                            self.r[0] = u64::from(p as u32);
+                            self.r[2] = u64::from((p >> 32) as u32);
+                        }
+                    }
                     6 => self.div(v, false, rex.w)?,
                     7 => self.div(v, true, rex.w)?,
                     other => return Err(format!("group F7 /{other}")),

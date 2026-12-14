@@ -69,6 +69,9 @@ impl Target {
 pub const I64_ADD_OVERFLOWS: u8 = 0xF0;
 pub const I64_SUB_OVERFLOWS: u8 = 0xF1;
 pub const I64_MUL_OVERFLOWS: u8 = 0xF2;
+/// The high 64 bits of the signed 128-bit product of two `i64` (x86-64 only):
+/// division by a constant is a multiplication by a "magic" number and shifts.
+pub const I64_MULH_S: u8 = 0xF3;
 
 /// Optimises every function of the program.
 pub fn optimize(program: &mut Program, target: Target) {
@@ -124,6 +127,11 @@ pub fn optimize_function(f: &mut Function, target: Target) {
         if !changed {
             break;
         }
+    }
+    // Last, so that the recognisers of checked multiplication above still see
+    // the plain division they look for.
+    if target.x86() && magic_divisions(f) {
+        dce_changed(f);
     }
     layout(f);
 }
@@ -247,6 +255,7 @@ pub(crate) fn eval(op: u8, a: &[Const]) -> Option<Const> {
     Some(match (op, a) {
         (0x45, [I32(x)]) => b(*x == 0),
         (0x50, [I64(x)]) => b(*x == 0),
+        (I64_MULH_S, [I64(x), I64(y)]) => I64(((i128::from(*x) * i128::from(*y)) >> 64) as i64),
         (0x46..=0x4F, [I32(x), I32(y)]) => {
             let (ux, uy) = (*x as u32, *y as u32);
             b(match op {
@@ -1453,6 +1462,191 @@ fn strength(f: &mut Function) -> bool {
         b.insts = out;
     }
     changed
+}
+
+// ---------------------------------------------------------------------------
+// Division by a constant that is not a power of two.
+
+/// The multiplier and shift that turn the signed division of a 64-bit `x` by
+/// `d >= 2` into a high multiplication (Hacker's Delight, 10-1).
+pub(crate) fn magic_signed(d: i64) -> (i64, u32) {
+    debug_assert!(d >= 2);
+    let two63: u64 = 1 << 63;
+    let ad = d as u64;
+    let anc = two63 - 1 - two63 % ad;
+    let mut p = 63u32;
+    let mut q1 = two63 / anc;
+    let mut r1 = two63 - q1 * anc;
+    let mut q2 = two63 / ad;
+    let mut r2 = two63 - q2 * ad;
+    loop {
+        p += 1;
+        q1 = q1.wrapping_mul(2);
+        r1 = r1.wrapping_mul(2);
+        if r1 >= anc {
+            q1 = q1.wrapping_add(1);
+            r1 = r1.wrapping_sub(anc);
+        }
+        q2 = q2.wrapping_mul(2);
+        r2 = r2.wrapping_mul(2);
+        if r2 >= ad {
+            q2 = q2.wrapping_add(1);
+            r2 = r2.wrapping_sub(ad);
+        }
+        let delta = ad - r2;
+        if !(q1 < delta || (q1 == delta && r1 == 0)) {
+            break;
+        }
+    }
+    (q2.wrapping_add(1) as i64, p - 64)
+}
+
+/// `x / d` and `x % d` for a constant `d > 1`, as the multiply-and-shift the
+/// hardware divider (tens of cycles) is replaced with. Signed 64-bit only; the
+/// divisor is neither 0 nor -1, so the original could not trap either.
+fn magic_divisions(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let mut next = regs as u32;
+    let mut changed = false;
+    let i64t = varde_wasm::ValType::I64;
+    for b in &mut f.blocks {
+        let old = core::mem::take(&mut b.insts);
+        let mut out: Vec<Inst> = Vec::with_capacity(old.len());
+        for inst in old {
+            let (Op::Num(op @ (0x7F | 0x81)), Some(Const::I64(d))) =
+                (&inst.op, inst.src.get(1).and_then(|r| global[r.index()]))
+            else {
+                out.push(inst);
+                continue;
+            };
+            if d < 3 || (d as u64).is_power_of_two() {
+                out.push(inst);
+                continue;
+            }
+            let remainder = *op == 0x81;
+            let (m, s) = magic_signed(d);
+            let x = inst.src[0];
+            let dst = inst.dst[0];
+            let mut fresh = |out: &mut Vec<Inst>, op: Op, src: Vec<Reg>| {
+                let r = Reg(next);
+                next += 1;
+                out.push(Inst {
+                    op,
+                    src,
+                    dst: vec![r],
+                    dst_ty: vec![i64t],
+                });
+                r
+            };
+            let mc = fresh(&mut out, Op::Const(Const::I64(m)), vec![]);
+            let mut h = fresh(&mut out, Op::Num(I64_MULH_S), vec![x, mc]);
+            if m < 0 {
+                h = fresh(&mut out, Op::Num(0x7C), vec![h, x]);
+            }
+            if s > 0 {
+                let sc = fresh(&mut out, Op::Const(Const::I64(i64::from(s))), vec![]);
+                h = fresh(&mut out, Op::Num(0x87), vec![h, sc]);
+            }
+            let c63 = fresh(&mut out, Op::Const(Const::I64(63)), vec![]);
+            let sign = fresh(&mut out, Op::Num(0x88), vec![h, c63]);
+            if remainder {
+                let q = fresh(&mut out, Op::Num(0x7C), vec![h, sign]);
+                let dc = fresh(&mut out, Op::Const(Const::I64(d)), vec![]);
+                let p = fresh(&mut out, Op::Num(0x7E), vec![q, dc]);
+                out.push(Inst {
+                    op: Op::Num(0x7D),
+                    src: vec![x, p],
+                    dst: vec![dst],
+                    dst_ty: vec![i64t],
+                });
+            } else {
+                out.push(Inst {
+                    op: Op::Num(0x7C),
+                    src: vec![h, sign],
+                    dst: vec![dst],
+                    dst_ty: vec![i64t],
+                });
+            }
+            changed = true;
+        }
+        b.insts = out;
+    }
+    changed
+}
+
+#[cfg(test)]
+mod magic_tests {
+    use super::magic_signed;
+    use alloc::vec;
+
+    fn divide(x: i64, d: i64) -> i64 {
+        let (m, s) = magic_signed(d);
+        let mut h = ((i128::from(x) * i128::from(m)) >> 64) as i64;
+        if m < 0 {
+            h = h.wrapping_add(x);
+        }
+        h >>= s;
+        h.wrapping_add(((h as u64) >> 63) as i64)
+    }
+
+    #[test]
+    fn the_magic_division_matches_the_hardware_one() {
+        let ds = [
+            3i64,
+            5,
+            6,
+            7,
+            9,
+            10,
+            11,
+            12,
+            25,
+            100,
+            641,
+            1000,
+            1_000_003,
+            65_537,
+            1 << 32 | 1,
+            i64::MAX,
+            i64::MAX - 1,
+            (1 << 62) + 1,
+            3 << 40,
+        ];
+        let mut xs = vec![
+            0i64,
+            1,
+            -1,
+            2,
+            -2,
+            i64::MAX,
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MAX - 1,
+        ];
+        let mut v = 0x9E37_79B9_7F4A_7C15u64;
+        for _ in 0..4000 {
+            v ^= v << 13;
+            v ^= v >> 7;
+            v ^= v << 17;
+            xs.push(v as i64);
+            xs.push((v >> 20) as i64);
+            xs.push(-((v >> 40) as i64));
+        }
+        for d in ds {
+            let near = [
+                d,
+                -d,
+                d - 1,
+                d.wrapping_add(1),
+                d.wrapping_mul(2),
+                d.wrapping_mul(-2),
+            ];
+            for x in xs.iter().copied().chain(near) {
+                assert_eq!(divide(x, d), x / d, "{x} / {d}");
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

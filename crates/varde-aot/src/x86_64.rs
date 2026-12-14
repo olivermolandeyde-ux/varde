@@ -267,6 +267,13 @@ impl Asm {
         self.modrm_rr(dst, src);
     }
 
+    /// `imul r/m` with one operand: `rdx:rax = rax * src` (signed).
+    fn imul_wide(&mut self, src: u8, w: bool) {
+        self.rex(w, 0, src);
+        self.emit(0xF7);
+        self.modrm_rr(5, src);
+    }
+
     fn shift_cl(&mut self, ext: u8, dst: u8, w: bool) {
         self.rex(w, 0, dst);
         self.emit(0xD3);
@@ -1528,6 +1535,15 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         0x71 | 0x83 => bin(asm, ctx, inst, 0x21, wide),
         0x72 | 0x84 => bin(asm, ctx, inst, 0x09, wide),
         0x73 | 0x85 => bin(asm, ctx, inst, 0x31, wide),
+        crate::I64_MULH_S => {
+            let a = ctx.read(asm, inst.src[0], RAX);
+            if a != RAX {
+                asm.mov_rr(RAX, a, true);
+            }
+            let b = ctx.read(asm, inst.src[1], R11);
+            asm.imul_wide(b, true);
+            ctx.write(asm, dst, RDX);
+        }
         0x6D | 0x7F => divmod(asm, ctx, inst, true, true, wide),
         0x6E | 0x80 => divmod(asm, ctx, inst, false, true, wide),
         0x6F | 0x81 => divmod(asm, ctx, inst, true, false, wide),

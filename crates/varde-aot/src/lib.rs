@@ -20,7 +20,7 @@ mod cse;
 mod dce;
 mod opt;
 mod rc;
-pub use opt::{I64_ADD_OVERFLOWS, I64_MUL_OVERFLOWS, I64_SUB_OVERFLOWS, Target};
+pub use opt::{I64_ADD_OVERFLOWS, I64_MUL_OVERFLOWS, I64_MULH_S, I64_SUB_OVERFLOWS, Target};
 pub mod regalloc;
 pub mod runtime;
 mod shrink;
