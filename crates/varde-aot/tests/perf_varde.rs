@@ -216,6 +216,63 @@ fn rust_spectral() -> String {
     format!("{}", ((vbv / vv).sqrt() * 1000000.0) as i64)
 }
 
+fn rust_dict() -> String {
+    let mut d: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for i in 0..std::hint::black_box(100_000i64) {
+        let k = (i * 7919) % 5003;
+        *d.entry(k).or_insert(0) += 1;
+    }
+    let mut sum = 0;
+    for k in 0..5003i64 {
+        sum += d.get(&k).copied().unwrap_or(0) * k;
+    }
+    format!("{sum} {}", d.len())
+}
+
+fn rust_dispatch() -> String {
+    #[derive(Clone, Copy)]
+    enum Op {
+        Pluss,
+        Minus,
+        Gange,
+        Ingen,
+    }
+    impl Op {
+        fn bruk(self, a: i64, b: i64) -> i64 {
+            match self {
+                Op::Pluss => a + b,
+                Op::Minus => a - b,
+                Op::Gange => a * b % 1000,
+                Op::Ingen => a,
+            }
+        }
+    }
+    let ops = std::hint::black_box([Op::Pluss, Op::Gange, Op::Minus, Op::Ingen]);
+    let (mut acc, mut i) = (1i64, 0i64);
+    while i < std::hint::black_box(10_000_000) {
+        acc = ops[(i % 4) as usize].bruk(acc, i) % 1000003;
+        i += 1;
+    }
+    format!("{acc}")
+}
+
+fn rust_strings() -> String {
+    let mut s = String::new();
+    for i in 0..std::hint::black_box(8_000) {
+        s.push_str("ab");
+        s.push_str(&format!("{}", i % 10));
+    }
+    let deler: Vec<&str> = s.split('9').collect();
+    let lengder: usize = deler.iter().map(|d| d.len()).sum();
+    format!(
+        "{} {} {} {}",
+        s.len(),
+        deler.len(),
+        lengder,
+        s.contains("ab5ab6")
+    )
+}
+
 fn source(name: &str) -> String {
     let path = format!("{}/tests/perf/{name}.varde", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -243,7 +300,7 @@ fn varde_programs_against_rust_on_x86() {
 
 fn run() {
     type Rust = fn() -> String;
-    let programs: [(&str, Rust); 7] = [
+    let programs: [(&str, Rust); 10] = [
         ("fib", rust_fib),
         ("collatz", rust_collatz),
         ("primes", rust_primes),
@@ -251,6 +308,9 @@ fn run() {
         ("bintrees", rust_bintrees),
         ("nbody", rust_nbody),
         ("spectral", rust_spectral),
+        ("dict", rust_dict),
+        ("dispatch", rust_dispatch),
+        ("strings", rust_strings),
     ];
     let only = std::env::var("PERF_ONLY").ok();
     let mut rows: Vec<(&str, Duration, Duration)> = Vec::new();

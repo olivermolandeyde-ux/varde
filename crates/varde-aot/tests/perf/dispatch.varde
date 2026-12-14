@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+enum Op {
+    pluss, minus, gange, ingen
+
+    fn bruk(a: Int, b: Int) -> Int {
+        match self {
+            .pluss => a + b
+            .minus => a - b
+            .gange => a * b % 1000
+            .ingen => a
+        }
+    }
+}
+
+fn main() {
+    let ops = [Op.pluss, Op.gange, Op.minus, Op.ingen]
+    var acc = 1
+    var i = 0
+    while i < 10000000 {
+        acc = ops[i % 4].bruk(a: acc, b: i) % 1000003
+        i += 1
+    }
+    print("\(acc)")
+}

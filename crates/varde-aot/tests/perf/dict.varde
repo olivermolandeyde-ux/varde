@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn main() {
+    var d: [Int: Int] = [:]
+    var i = 0
+    while i < 100000 {
+        let k = (i * 7919) % 5003
+        d[k] = (d[k] ?? 0) + 1
+        i += 1
+    }
+    var sum = 0
+    var k = 0
+    while k < 5003 {
+        sum += (d[k] ?? 0) * k
+        k += 1
+    }
+    print("\(sum) \(d.antall)")
+}

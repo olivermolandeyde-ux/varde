@@ -20,6 +20,9 @@
 | bintrees (klasser, allokering) | 1,3 | 1,0 | 20 trær av dybde 16 |
 | nbody (klasser med `Float`-felt, array) | 45,5 | 6,7 | 200 000 steg, fem legemer |
 | spectral-norm (`Float`, funksjonskall, array) | 7,4 | 2,9 | n = 400, ti runder |
+| dispatch (enum, `match`, metodekall) | 1,6 | 1,6 | ti millioner kall |
+| dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 670 | **ordbok = array av par med lineært søk** |
+| strings (`s += …` 16 000 ganger, `splitt`, `inneholder`) | 340 | 340 | **hver `+=` kopierer hele teksten** |
 
 «Første måling» for fib, collatz, primes og mandelbrot er før noen forbedring (`opt.rs` fantes ikke). For bintrees, nbody og spectral kom programmene til senere, så tallet er fra første kjøring etter at de var skrevet (etter de første forbedringsrundene); nbody var da 45× fordi hvert `k[i].x` telte referanser opp og ned to ganger.
 
@@ -35,6 +38,7 @@ Småkjernene i WAT (`perf_x86`, direkte WASM → maskinkode uten Varde-kompilato
 7. **Små ting**: `eqz(a<b)` blir `a>=b` så greinen er ett `cmp`+`jcc`; konstanter som direkte operander; to-adresse ALU; grensesjekk ut av veien; parallelle kopier i stedet for push/pop; funksjoner krympes før inlining.
 
 ## 4. Hva som gjenstår (og hvorfor)
+- **dict ≈ 670× og strings ≈ 340× er ikke kodekvalitet, men datastrukturer i språkimplementasjonen (P3).** En ordbok er en liste av nøkkel/verdi-par med lineært søk (`dict_find` i `lower.rs`, merket «ponytail: linear search»; søket er selv fort, ca. 3 ns per sammenligning, men hver innsetting og oppslag ser på halvparten av nøklene), og `s += t` lager en ny tekst og kopierer den gamle (`rt_str_concat`), så en tekst bygd av n delstrenger koster O(n²) (pluss at blokker over 512 byte nullstilles hele). En hash-indeks for ordbøker (som beholder rekkefølgen) og en `str_append` som utvider på stedet når teksten er unik krever samme endring i `lower.rs`, `rt.rs`, og Varde-kompilatoren (`compiler/*.varde`) slik at modulene fortsatt er like byte for byte, og så en ny bootstrap (stage1 = stage2 = stage3). Det er det største enkeltfunnet i hele målingen, og det er ikke gjort ennå (P3).
 - **primes 5,5×**: arrayene bruker 8 byte per element også for `Bool`, så en liste på 2 millioner er 16 MB mot 2 MB i Rust; å fylle den tar alene 20 ms mot ca. 2 ms. Utfyllingen (`leggTil`) går gjennom unikhetssjekk (er arrayen kun eid av oss?) og vekst. Løsningen ligger i kompilatoren/runtimen (kompakte elementer, og utløfting av unikhetssjekk (er arrayen kun eid av oss?)en ut av løkker), ikke i `varde-aot`.
 - **nbody 6,7×**: hver feltlesing er fortsatt grensesjekk av arrayet, lasting av objektpekeren og lasting av feltet, og et lager av `Float` gjør at alle lastinger etterpå må tas på nytt (`cse` vet ikke at et `f64`-lager ikke kan røre en `i32`-lengde). Rust holder alt i registre. Å få dette ned krever typebasert alias-analyse eller at kompilatoren holder feltene i lokale variabler.
 - **fib 3,1×**: Rust/LLVM gjør rekursjonen om til en løkke med utrulling (omtrent halvparten av kallene forsvinner); den ligger utenfor det en peephole-optimerer tar.
@@ -43,7 +47,7 @@ Småkjernene i WAT (`perf_x86`, direkte WASM → maskinkode uten Varde-kompilato
 ## 5. Forbehold
 - Rust-programmene bruker `i64` uten overflowsjekk i `--release`; Varde sjekker hver `Int`-operasjon og feller ved overflow. Forholdstallene måler derfor delvis en språkforskjell, ikke bare kodekvalitet. En rettferdigere Rust-baseline med `checked_add` er ikke laget.
 - Små programmer (5–50 ms) er støyfølsomme. Tallene over er fra tre kjøringer av hele tabellen; spredningen er innen ±5 % for Varde-siden.
-- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: av syv programmer er tre innen 1,8× og to over 5×.
+- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: av ti programmer er fire innen 1,8×, tre over 5× (primes, nbody, og de to datastrukturproblemene dict og strings langt over).
 
 ## 6. Sikkerhet
 Alle nye passer har tester mot tolken, og for hver ble en feil plantet og sett fanget (D142). Hele `cargo test -p varde-aot` (21 testfiler), `clippy -D warnings` og `just x86-static`/`x86-native` er grønne etter siste endring (se `docs/logg-natt.md`).

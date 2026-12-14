@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn main() {
+    var s = ""
+    var i = 0
+    while i < 8000 {
+        s += "ab"
+        s += "\(i % 10)"
+        i += 1
+    }
+    let deler = s.splitt("9")
+    var lengder = 0
+    for d in deler { lengder += d.antall }
+    print("\(s.antall) \(deler.antall) \(lengder) \(s.inneholder("ab5ab6"))")
+}
