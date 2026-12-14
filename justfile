@@ -70,6 +70,10 @@ perf:
     {{t}} $(({{scale}} * 300)) cargo test --release -q -p varde-aot --test perf_x86 -- --ignored --nocapture
     {{t}} $(({{scale}} * 600)) cargo test --release -q -p varde-aot --test perf_varde -- --ignored --nocapture
 
+# V11-ytelse: instructions per run of each benchmark (valgrind), against docs/reports/perf-instr.txt; --update rewrites it.
+perf-count:
+    scripts/perf_count.sh
+
 # V10.7: stage1 (built by Rust) builds stage2, stage2 builds stage3, and all three
 # are the same bytes (D140), then stage3 compiles the corpus like Rust. Nothing after stage1 calls the Rust compiler.
 # By hand: `cargo run -q -p varde-cli --bin varde -- bootstrap -o target/bootstrap`.

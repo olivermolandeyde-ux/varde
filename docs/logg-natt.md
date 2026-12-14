@@ -46,3 +46,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 18:00 D148 dict (8,0 -> 2,6 ms), D149 grensesjekker (nbody 3,1x), D150 deling med konstant (dispatch 1,1x): speilet i Varde, planta feil fanget
 - 22:30 D151: kompakte Bool-tabeller (DROP -2) + ulest innlasting fjernet i typet modus: primes 40 -> 23 ms (2,8x); workspace 109 binærer ok, bootstrap 977 496 byte x3, 0 forskjeller
 - 15:00 D152: last i resultatreg., register-deling løkkevariabler/blokkparametere, hopp over videresendingsblokker, felles grensesjekk; instruksjoner primes -20 %, collatz -19 %, nbody -10 %; workspace 109 ok, x86-native ok
+- 17:30 revisor runde 2: 4/4/3/4/4. D153: feil i lookahead rettet, seks tester, inline_self (fib 1,5x), just perf-count

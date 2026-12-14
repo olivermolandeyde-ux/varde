@@ -37,6 +37,8 @@ const CALLER_LIMIT: usize = 6000;
 /// Rounds of inlining over the program: a function that became a leaf by
 /// inlining can itself be inlined in the next round.
 const INLINE_ROUNDS: usize = 3;
+/// Largest self-recursive function that gets one copy of itself inlined.
+const SELF_INLINE_INSTS: usize = 24;
 /// Rounds of the local passes on one function.
 const LOCAL_ROUNDS: usize = 8;
 
@@ -101,6 +103,13 @@ pub fn optimize(program: &mut Program, target: Target) {
     if inline_fast_paths(program) {
         for f in &mut program.functions {
             optimize_function(f, target);
+        }
+    }
+    if target.x86() {
+        for f in &mut program.functions {
+            if inline_self(f) {
+                optimize_function(f, target);
+            }
         }
     }
 }
@@ -1985,6 +1994,44 @@ fn is_leaf(f: &Function) -> bool {
     f.blocks
         .iter()
         .all(|b| b.insts.iter().all(|i| !i.op.is_call()))
+}
+
+/// A small function that calls nothing but itself gets one copy of its own
+/// body in place of each of those calls (`fib` makes half as many calls).
+/// Returns whether anything was done.
+fn inline_self(f: &mut Function) -> bool {
+    let mut sites = 0;
+    for b in &f.blocks {
+        for i in &b.insts {
+            match i.op {
+                Op::Call(c) if c == f.index => sites += 1,
+                _ if i.op.is_call() => return false,
+                _ => {}
+            }
+        }
+    }
+    if sites == 0
+        || sites > 3
+        || instruction_count(f) > SELF_INLINE_INSTS
+        || real_blocks(f) > INLINE_BLOCKS
+    {
+        return false;
+    }
+    let original = f.clone();
+    // From the last call to the first: a copy splits its block, and the calls
+    // before it keep their places.
+    let mut places = Vec::new();
+    for (bi, b) in f.blocks.iter().enumerate() {
+        for (k, i) in b.insts.iter().enumerate() {
+            if matches!(i.op, Op::Call(c) if c == original.index) {
+                places.push((bi, k));
+            }
+        }
+    }
+    for &(bi, k) in places.iter().rev() {
+        splice(f, bi, k, &original);
+    }
+    true
 }
 
 /// Copies small leaf functions into their callers. Returns whether anything

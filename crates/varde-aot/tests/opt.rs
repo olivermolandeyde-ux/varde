@@ -717,3 +717,68 @@ fn a_multiply_guarded_by_branches_becomes_one_overflow_test_and_only_that_shape(
         }
     }
 }
+
+fn call_count(wasm: &[u8]) -> usize {
+    let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
+    let module = varde_wasm::decode(bytes).expect("decodes");
+    let program = varde_aot::lower_x86_64(&module).expect("lowers");
+    program
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter(|i| matches!(i.op, varde_aot::Op::Call(_)))
+        .count()
+}
+
+#[test]
+fn a_small_self_recursive_function_gets_one_copy_of_itself_and_still_agrees() {
+    // fib calls itself twice; each call is replaced by a copy of the body, so
+    // four calls are left (D153). A function that also calls another function
+    // is left alone.
+    let fib = module(
+        r#"(module (func $fib (export "f") (param i32) (result i32)
+             (if (result i32) (i32.lt_s (local.get 0) (i32.const 2))
+               (then (local.get 0))
+               (else (i32.add
+                 (call $fib (i32.sub (local.get 0) (i32.const 1)))
+                 (call $fib (i32.sub (local.get 0) (i32.const 2))))))))"#,
+    );
+    assert_eq!(
+        call_count(&fib),
+        4,
+        "one level of the recursion is unrolled"
+    );
+    for n in -3..22 {
+        agree(&fib, &[Value::I32(n)], &format!("fib {n}"));
+    }
+    // A recursion with a side effect on memory in each frame keeps its order.
+    let count = module(
+        r#"(module (memory 1)
+             (func $f (export "f") (param i32) (result i32)
+               (if (result i32) (i32.le_s (local.get 0) (i32.const 0))
+                 (then (i32.load (i32.const 0)))
+                 (else
+                   (i32.store (i32.const 0) (i32.add (i32.load (i32.const 0)) (local.get 0)))
+                   (call $f (i32.sub (local.get 0) (i32.const 1)))))))"#,
+    );
+    assert_eq!(
+        call_count(&count),
+        1,
+        "one call site, one copy, one call left"
+    );
+    for n in -2..12 {
+        agree(&count, &[Value::I32(n)], &format!("count {n}"));
+    }
+    let other = module(
+        r#"(module
+             (func $g (param i32) (result i32) (i32.add (local.get 0) (i32.const 1)))
+             (func $f (export "f") (param i32) (result i32)
+               (if (result i32) (i32.le_s (local.get 0) (i32.const 0))
+                 (then (i32.const 0))
+                 (else (call $g (call $f (i32.sub (local.get 0) (i32.const 1))))))))"#,
+    );
+    for n in -2..12 {
+        agree(&other, &[Value::I32(n)], &format!("other {n}"));
+    }
+}

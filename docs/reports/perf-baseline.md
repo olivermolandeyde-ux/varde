@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Ytelse: Varde mot Rust på x86-64 (V11-ytelse, P0–P2)
 
-**Status:** måling og to runder med forbedringer. Gradert av en fersk, uavhengig revisor (se §7). Milepælen er **ikke** ferdig: målet 1,5× er nådd for 2 av 10 programmer.
+**Status:** måling og to runder med forbedringer. Gradert av en fersk, uavhengig revisor (se §7). Milepælen er **ikke** ferdig: målet 1,5× mot vanlig Rust er nådd for 5–6 av 10 programmer (fib, mandelbrot, bintrees, dispatch, strings; dict og collatz ligger på grensen), ikke for primes, nbody og spectral.
 
 ## 1. Hvordan det måles
 - Varde-siden er kompilert med `lower_x86_64_typed` (D146: Varde-moduler holder minnet typet); den vanlige `lower_x86_64` for vilkårlig WASM er litt tregere på nbody.
@@ -9,21 +9,21 @@
 - Hele Varde-programmer (`crates/varde-aot/tests/perf/*.varde`) kompileres av Varde-kompilatoren til WASM og så av `varde-aot` til maskinkode. Samme algoritme er skrevet for hånd i Rust (`tests/perf_varde.rs`, `-O`).
 - Utdata sjekkes først: begge programmene må skrive samme linje. Så tas minste av fem kjøringer av hver.
 - Kommando: `just perf` (kjører både `perf_x86` og `perf_varde`, ignorerte tester). `PERF_ONLY=<navn>` kjører ett program, `PERF_DUMP_DIR=<mappe>` skriver `.wasm`, `.ir` og `.bin` (maskinkode, se den med `objdump -D -b binary -m i386:x86-64 -M intel`).
-- Spredningen mellom kjøringer er ca. ±10–15 %, mest på Rust-siden (Rust-tidene for de korteste programmene svinger).
+- Spredningen mellom kjøringer er på denne delte maskinen opptil ±30 % og noen ganger toppet (nbody 24 ms og 49 ms med samme kode). Derfor er instruksjoner per kjøring (`just perf-count`, valgrind) det som regnes som mål på endringer; tidene under er beste av flere kjøringer.
 
-## 2. Resultat (forholdstall Varde/Rust, lavere er bedre; siste fulle kjøring etter D151, spredning ±10–15 %)
+## 2. Resultat (forholdstall Varde/Rust, lavere er bedre; beste av tre fulle kjøringer etter D153; spredning opptil ±30 %)
 | Program | Første måling | Nå | Hva det er |
 |---|---|---|---|
-| fib (rekursjon, `Int`) | 5,5 | 2,2 (1,6 mot Rust med overflow-sjekk) | `fib(32)` |
-| collatz (heltall, deling, løkke) | 8,2 | 1,9 (1,15 mot Rust med overflow-sjekk) | lengste Collatz-kjede under 300 000 |
-| primes (array av `Bool`) | 11,5 | 2,8 (2,3 mot Rust med overflow-sjekk) | sil til 2 000 000 |
-| mandelbrot (`Float`) | 4,4 | 1,45 | 300×300, 50 steg |
+| fib (rekursjon, `Int`) | 5,5 | 1,5 (0,8–1,0 mot Rust med overflow-sjekk) | `fib(32)`; D153: ett nivå av rekursjonen rullet ut |
+| collatz (heltall, deling, løkke) | 8,2 | 1,8 (1,05–1,1 mot Rust med overflow-sjekk) | lengste Collatz-kjede under 300 000 |
+| primes (array av `Bool`) | 11,5 | 2,4 (1,7–2,2 mot Rust med overflow-sjekk) | sil til 2 000 000 |
+| mandelbrot (`Float`) | 4,4 | 1,4–1,7 | 300×300, 50 steg |
 | bintrees (klasser, allokering) | 1,3 | 0,9 | 20 trær av dybde 16 |
-| nbody (klasser med `Float`-felt, array) | 45,5 | 3,0 | 200 000 steg, fem legemer |
+| nbody (klasser med `Float`-felt, array) | 45,5 | 2,8 | 200 000 steg, fem legemer |
 | spectral-norm (`Float`, funksjonskall, array) | 7,4 | 2,6–3,0 (1,2–1,5 mot Rust med overflow-sjekk) | n = 400, ti runder |
 | dispatch (enum, `match`, metodekall) | 1,6 | 1,1 (D150: deling med konstant blir multiplikasjon) | ti millioner kall |
 | dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 1,6 | D145: hash-indeks; D148: ingen valgfri-boks, oppdatering på stedet |
-| strings (`s += …` 16 000 ganger, `splitt`, `inneholder`) | 340 | 1,5 | rettet i D143: `+=` utvider på stedet når ingen andre eier teksten |
+| strings (`s += …` 16 000 ganger, `splitt`, `inneholder`) | 340 | 1,4–1,5 | rettet i D143: `+=` utvider på stedet når ingen andre eier teksten |
 
 «Første måling» for fib, collatz, primes og mandelbrot er før noen forbedring (`opt.rs` fantes ikke). For bintrees, nbody og spectral kom programmene til senere, så tallet er fra første kjøring etter at de var skrevet (etter de første forbedringsrundene); nbody var da 45× fordi hvert `k[i].x` telte referanser opp og ned to ganger.
 
@@ -49,13 +49,13 @@ Småkjernene i WAT (`perf_x86`, direkte WASM → maskinkode uten Varde-kompilato
 - **dict (rettet, D145).** Var ≈ 650× fordi en ordbok er en liste av par med lineært søk. Nå har ordbøker med `Int`- eller `String`-nøkkel en hash-indeks som bygges ved første oppslag og ligger i `WEAK`-ordet i array-blokkens header (arrayer er aldri `weak`-mål); resultat 5×. Andre nøkkeltyper søkes fortsatt lineært.
 - **primes 2,8× (var 5,5×; kompakte `Bool`-tabeller i D151)**: det som er igjen er eierskapssjekken per tilordning (last RC og lengde, grensesjekk; ca. 45 instruksjoner per iterasjon i sil-løkka) og `&&` av to sammenligninger via `setcc`/`movzx`. Videre: løft sjekkene ut av løkka (krever at kompilatoren vet at tabellen ikke deles), og la sub-ords lagre ikke slå ut husket 32/64-bit-innlasting i typet modus.
 - **nbody 3,0× (var 6,7×, D146; D147 og D149 gir mer)**: hver feltlesing er fortsatt grensesjekk av arrayet, lasting av objektpekeren og lasting av feltet, og et lager av `Float` gjør at alle lastinger etterpå må tas på nytt (`cse` vet ikke at et `f64`-lager ikke kan røre en `i32`-lengde). Rust holder alt i registre. Å få dette ned krever typebasert alias-analyse eller at kompilatoren holder feltene i lokale variabler.
-- **fib 2,6×**: Rust/LLVM gjør rekursjonen om til en løkke med utrulling (omtrent halvparten av kallene forsvinner); den ligger utenfor det en peephole-optimerer tar.
+- **fib (rettet i D153: 2,5–3,0× → 1,5×)**: Rust/LLVM ruller ut rekursjonen og halverer kallene. Nå gjør `inline_self` det samme for små funksjoner som bare kaller seg selv: ett nivå, hvert kall byttes med en kopi av kroppen (fire kall i stedet for to; 176 M → 134 M instruksjoner).
 - **ARM64**: ikke målt (kan ikke kjøres i skyen). Den portable delen av optimereren (konstantfolding, inlining, `rc.rs`, `cse.rs`) gjelder også der; overflow-flagget og `xmm`-registrene er bare x86-64. Kommandoen Oliver må kjøre på en ARM64-maskin: `just perf` (de ignorerte testene hopper over når arkitekturen er feil, så ARM64-måling krever en egen driver; ikke skrevet).
 
 ## 5. Forbehold
-- Rust-programmene bruker `i64` uten overflowsjekk i `--release`; Varde sjekker hver `Int`-operasjon og feller ved overflow. Forholdstallene måler derfor delvis en språkforskjell, ikke bare kodekvalitet. En rettferdigere Rust-baseline med `checked_add` er ikke laget.
-- Små programmer (5–50 ms) er støyfølsomme. Tallene over er siste fulle kjøring; spredningen er ±10–15 % (isolerte kjøringer av nbody gir 3,9–6,0 på den delte maskinen).
-- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: av ti programmer er seks innen 1,6× (mandelbrot, bintrees, dispatch, strings, dict og delvis collatz), og fire ligger mellom 1,9× og 3,0× (fib, primes, nbody, spectral; mot Rust med overflow-sjekk er fib 1,6, primes 2,3, spectral 1,2–1,5). Årsakene står i §4.
+- Rust-programmene bruker `i64` uten overflowsjekk i `--release`; Varde sjekker hver `Int`-operasjon og feller ved overflow. Forholdstallene i første kolonne måler derfor delvis en språkforskjell, ikke bare kodekvalitet. Til de seks heltallsprogrammene (fib, collatz, primes, spectral, dict, dispatch) finnes en Rust-baseline med `checked_*` (siste kolonne i riggen); for de fire flyttalls- og klasseprogrammene (mandelbrot, bintrees, nbody, strings) er det ingen heltallsregning å sjekke, så der er første kolonne det ærlige tallet.
+- Små programmer (5–50 ms) er støyfølsomme. Tallene over er beste av tre kjøringer; spredningen er opptil ±30 % (nbody 24–50 ms med samme kode).
+- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: mot vanlig Rust er fem programmer innen 1,5× (fib, mandelbrot, bintrees, dispatch, strings), dict og collatz ligger på 1,4–1,8, og tre er langt unna: primes 2,4×, nbody 2,8×, spectral 2,4–2,8× (mot Rust med overflow-sjekk er primes 1,7–2,2, spectral 1,2–2,1). Bare bintrees og dispatch er innen 1,25×. Årsakene står i §4.
 
 ## 6. Sikkerhet
 Alle nye passer har tester mot tolken, og for hver ble en feil plantet og sett fanget (D142). Hele `cargo test -p varde-aot` (21 testfiler), `clippy -D warnings` og `just x86-static`/`x86-native` er grønne etter siste endring (se `docs/logg-natt.md`).
@@ -66,4 +66,11 @@ En fersk revisor kjørte testene selv (`cargo test -p varde-aot`: 21 filer grøn
 Funn og hva som er gjort:
 - Plantede feil som ingen test fanget: 32-bit `imul` og `add`/`sub` byttet i overflow-testen, feil bredde i `load_width` (8 og 16 bit), `sub` behandlet som kommutativ i flyttallskoden. Rettet: tre nye tester (`overflow_tests_with_register_operands_match_checked_arithmetic`, `a_remembered_load_of_every_width_is_dropped_by_an_overlapping_store`, flyttallstesten) og den døde `swap`-grenen i `float_arithmetic` er fjernet. Alle plantene er satt inn på nytt og fanges nå (unntatt `sub`-kommutativ, som ikke lenger kan skje fordi grenen er borte).
 - Dokumentene: gammel P3-linje om ordbok, «fire innen 1,8×» (er fem), støy ±5 % mot ±10–15 %, bintrees i STATE, og at tabellen er målt med den typede lowering-en. Rettet.
-- Ikke gjort: ARM64 er ikke kjørt (aarch64-endringene, inkludert den delte allokatoren fra D142 og memmove-rettingen, må kjøres av Oliver: `cargo test -p varde-aot` og `just bench` på en ARM64-maskin); en `checked_*`-baseline i Rust og en `Vec<i64>`-variant av primes (så de to forklaringene «språkforskjell» blir målinger); kompakte `Bool`-arrays; gjenkjenningen av sjekket aritmetikk er probe-basert (restrisiko dokumentert i D147).
+- Ikke gjort: ARM64 er ikke kjørt (aarch64-endringene, inkludert den delte allokatoren fra D142 og memmove-rettingen, må kjøres av Oliver: `cargo test -p varde-aot` og `just bench` på en ARM64-maskin); en `Vec<i64>`-variant av primes; gjenkjenningen av sjekket aritmetikk er probe-basert (restrisiko dokumentert i D147).
+
+## 8. Andre uavhengige vurdering (P4, runde 2, etter D152)
+Karakterer fra en fersk revisor som kjørte testene selv: **riktighet og teststyrke 4, ærlighet i dokumentene 4, ytelse mot målet 3, ingeniørkvalitet 4, samlet 4.** Revisoren bekreftet instruksjonstellingene i D152 eksakt (callgrind), fant ingen svekkede tester, og fant:
+- En ekte feil i `lookahead_extent` (D152): når den første lastingen skriver over sitt eget adresseregister (`x = load [x]`), gjaldt den felles grensesjekken feil verdi, så et gyldig program kunne få en falsk grensefeil. Rettet (D153) og dekket av en emulatortest.
+- Plantede feil som ingen hurtigtest fanget (forhåndssjekk forbi et kall og forbi et lager gjennom et annet register, blokkparameter som arver sjekker, `own_end`-vakten). Rettet i D153: fem nye tester, alle plantene fanges nå.
+- Dokumentfeil: fib-tallet var ikke reprodusert, to utdaterte setninger om `checked`-baseline og kompakte `Bool`-arrays, støyen var undervurdert, tabelloverskriften sa D151. Rettet i denne versjonen.
+- Det som skal til for 5 på ytelse etter revisoren: alle programmer innen 1,5× av vanlig Rust (eller 1,25× av Rust med overflow-sjekk). Gjenstår: primes (eierskapssjekk og grensesjekker per tilordning ca. 33 instruksjoner i sil-løkka), nbody og spectral (løfting av tabell- og objektlastinger ut av løkker, typebasert alias-analyse), ARM64 på ekte maskinvare, og at AOT faktisk kobles inn i CLI-en så den målte konfigurasjonen (typet lowering) er den som leveres.

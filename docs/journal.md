@@ -2478,4 +2478,6 @@ Ingen test er fjernet eller svekket.
 
 **D152 (maskinkode-fyll).** Fire små x86-64-endringer (last rett i resultatregisteret; register-deling for løkkevariabler og blokkparametere i `regalloc.rs`; hopp over videresendingsblokker; felles grensesjekk for lastinger i rekke), målt i instruksjoner per kjøring fordi tiden på den delte maskinen svinger ±30 %: primes −20 %, collatz −19 %, nbody −10 %, dispatch −9 %. Underveis ga en første versjon av kjedene en feil kjøring i `primes` (løkkevariabelen ble overskrevet av en verdi som var regnet fra en kopi av den); perf-riggens utdatasjekk fanget den, rotsjekken og «operanden er død der resultatet blir født» er lagt til, og en alloc-test dekker tilfellet. Hele arbeidsområdet (109 binærer), clippy, fmt og `just x86-native` ok.
 
+**D153 (revisorens funn, fib).** Revisor runde 2 ga 4/4/3/4/4 (rapport i `perf-baseline.md` §8). Rettet: feil i forhåndssjekken for grenser (første last som skriver adresseregisteret), seks manglende tester med plantede feil, dokumentfeil (fib-tall, utdaterte setninger, støy ±30 %). Ny: `inline_self` (fib 2,5–3,0× → 1,5×), `just perf-count` (instruksjoner per kjøring mot `docs/reports/perf-instr.txt`). Gjenstår for 5 på ytelse: primes 2,4×, nbody 2,8×, spectral 2,4–2,8× mot vanlig Rust.
+
 STATUS: CONTINUE
