@@ -20,3 +20,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - NB: lokal tag v10 og gren v10 har samme navn: bruk refs/heads/v10 ved push.
 - kjørt perf_x86 (x86-64 release): hash 8.2x / memory 3.8x (LLVM folder LCG, villedende), recursion 2.7x, hash_xs 1.68x, memory_xs 1.66x. Rigg: support/kernels.rs, perf_x86.rs, just perf.
 - x86_64.rs: immediates, shift-imm, fused cmp+jcc, two-address ALU, bounds trap out of line, lea-address. hash_xs 1.68→1.01, memory_xs 1.66→1.09, recursion 2.7→3.4 (undersøkes). emu.rs lært imul-imm/xor-imm; x86.rs byte-test oppdatert (imm i stedet for mov).
+- x86: direct pass_args, single-result call/return, jmp-next elimination, cmp+jcc across moves, stack trap out-of-line. recursion 3.4→1.74, memory_xs 1.03, hash_xs 1.01. cargo test -p varde-aot grønn, clippy ren.

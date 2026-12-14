@@ -703,7 +703,7 @@ impl Asm {
 }
 
 /// Where one virtual register lives in the emitted function.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Loc {
     Reg(u8),
     Slot(i32),
@@ -731,8 +731,10 @@ struct Ctx<'a> {
 struct Plan {
     konst: Vec<Option<i64>>,
     skip: Vec<bool>,
-    /// Per block: the last instruction is fused with the `br_if`.
-    fuse: Vec<bool>,
+    /// Per block: the index of the comparison the `br_if` consumes. Only moves
+    /// and constants follow it (they leave the flags alone), so the `cmp` is
+    /// emitted in place and the `jcc` at the end of the block.
+    fuse: Vec<Option<usize>>,
 }
 
 /// The integer opcodes whose second operand can be an immediate.
@@ -834,12 +836,18 @@ fn plan_function(fun: &Function, regs: usize) -> Plan {
         .blocks
         .iter()
         .map(|b| {
-            let (Terminator::BrIf { cond, .. }, Some(last)) = (&b.term, b.insts.last()) else {
-                return false;
+            let Terminator::BrIf { cond, .. } = &b.term else {
+                return None;
             };
-            matches!(last.op, Op::Num(op) if is_cmp_or_eqz(op))
-                && last.dst[0] == *cond
-                && uses[cond.index()] == 1
+            let at = b.insts.iter().rposition(|i| i.dst.contains(cond))?;
+            let inst = &b.insts[at];
+            let flag_safe = b.insts[at + 1..]
+                .iter()
+                .all(|i| matches!(i.op, Op::Const(_) | Op::Copy));
+            (matches!(inst.op, Op::Num(op) if is_cmp_or_eqz(op))
+                && flag_safe
+                && uses[cond.index()] == 1)
+                .then_some(at)
         })
         .collect();
     Plan { konst, skip, fuse }
@@ -856,10 +864,7 @@ fn trap(asm: &mut Asm, code: u8, target: u32) {
 /// Continues in place unless a trap code is pending, then leaves the function.
 fn trap_check(asm: &mut Asm, target: u32) {
     asm.cmp_mem_imm8(R15, TRAP_SLOT, 0, false);
-    let clear = asm.label();
-    asm.jcc_label(0x4, clear);
-    asm.jmp_label(target);
-    asm.place(clear);
+    asm.jcc_label(0x5, target);
 }
 
 impl Ctx<'_> {
@@ -1090,6 +1095,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     }
     let trap_label = asm.label();
     let bounds_label = asm.label();
+    let stack_label = asm.label();
     let ctx = Ctx {
         alloc: &alloc,
         saved: &saved,
@@ -1108,10 +1114,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     // `rsp` must stay above the limit the runtime installed; a runaway
     // recursion traps instead of walking into guard pages.
     asm.cmp_reg_mem(RSP, R15, LIMIT, true);
-    let fits = asm.label();
-    asm.jcc_label(0x3, fits);
-    trap(asm, TRAP_STACK, trap_label);
-    asm.place(fits);
+    asm.jcc_label(0x2, stack_label);
     // Arguments arrive in the internal convention. Floats and stores to spill
     // slots come first, then the register-to-register moves as one parallel
     // copy (the argument registers are also homes), then the stack arguments.
@@ -1151,19 +1154,25 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     }
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
-        let fused = ctx.plan.fuse[b];
-        let n = block.insts.len() - usize::from(fused);
-        for inst in &block.insts[..n] {
+        let mut fused = None;
+        for (k, inst) in block.insts.iter().enumerate() {
             if matches!(inst.op, Op::Const(_)) && ctx.plan.skip[inst.dst[0].index()] {
+                continue;
+            }
+            if ctx.plan.fuse[b] == Some(k) {
+                fused = Some(emit_compare(asm, &ctx, inst));
                 continue;
             }
             encode_inst(asm, &ctx, inst, imports)?;
         }
-        let compare = if fused { block.insts.last() } else { None };
-        encode_term(asm, &ctx, fun, &block.term, &labels, compare)?;
+        encode_term(asm, &ctx, fun, &block.term, &labels, (b, fused))?;
     }
     asm.place(bounds_label);
     asm.mov_imm(R11, TRAP_BOUNDS as i64, false);
+    asm.store_mem(R11, R15, TRAP_SLOT, false);
+    asm.jmp_label(trap_label);
+    asm.place(stack_label);
+    asm.mov_imm(R11, TRAP_STACK as i64, false);
     asm.store_mem(R11, R15, TRAP_SLOT, false);
     // The one exit every trap uses. The frame is intact at every trap site, so
     // the ordinary epilogue unwinds correctly from anywhere.
@@ -2420,6 +2429,14 @@ fn encode_call(
     // A callee that trapped returns normally with the trap code set; leaving
     // here keeps the caller from reading results that were never produced.
     trap_check(asm, ctx.trap);
+    // One integer result is already in `rax`: it goes straight to its home.
+    if let [only] = inst.dst[..]
+        && ctx.is_int(only)
+    {
+        ctx.write(asm, only, RAX);
+        asm.add_rsp(8 * pushed as u32);
+        return Ok(());
+    }
     // Results arrive in registers shared with regular code, so they go through
     // the stack: no parallel move can clobber one on the way to a home.
     for i in (0..inst.dst.len()).rev() {
@@ -2595,13 +2612,21 @@ fn encode_term(
     fun: &Function,
     term: &Terminator,
     labels: &[u32],
-    fused: Option<&crate::Inst>,
+    (this, fused): (usize, Option<u8>),
 ) -> Result<(), Unsupported> {
+    // A jump to the block that follows is not emitted.
+    let next = this as u32 + 1;
     match term {
-        Terminator::Fall(target) => asm.jmp_label(labels[*target as usize]),
+        Terminator::Fall(target) => {
+            if *target != next {
+                asm.jmp_label(labels[*target as usize]);
+            }
+        }
         Terminator::Br { target, args } => {
             pass_args(asm, ctx, fun, args, *target)?;
-            asm.jmp_label(labels[*target as usize]);
+            if *target != next {
+                asm.jmp_label(labels[*target as usize]);
+            }
         }
         Terminator::BrIf {
             cond,
@@ -2609,18 +2634,25 @@ fn encode_term(
             args,
             other,
         } => {
-            if let Some(cmp) = fused {
-                // The comparison and the branch are one `cmp` + `jcc`: leave
-                // for `other` on the opposite condition.
-                let cc = emit_compare(asm, ctx, cmp);
-                asm.jcc_label(cc ^ 1, labels[*other as usize]);
+            let cc = match fused {
+                // The comparison and the branch are one `cmp` + `jcc`.
+                Some(cc) => cc,
+                None => {
+                    let c = ctx.read(asm, *cond, RAX);
+                    asm.test_rr(c, c, false);
+                    0x5
+                }
+            };
+            if args.is_empty() && *other == next {
+                // The false side falls through.
+                asm.jcc_label(cc, labels[*target as usize]);
             } else {
-                let c = ctx.read(asm, *cond, RAX);
-                asm.alu_imm8(7, c, 0, false);
-                asm.jcc_label(0x4, labels[*other as usize]);
+                asm.jcc_label(cc ^ 1, labels[*other as usize]);
+                pass_args(asm, ctx, fun, args, *target)?;
+                if *target != next {
+                    asm.jmp_label(labels[*target as usize]);
+                }
             }
-            pass_args(asm, ctx, fun, args, *target)?;
-            asm.jmp_label(labels[*target as usize]);
         }
         Terminator::BrTable {
             index,
@@ -2654,6 +2686,16 @@ fn encode_term(
             if args.len() > RESULT_REGS.len() {
                 return Err(Unsupported::new("more than six results"));
             }
+            if let [only] = args[..]
+                && ctx.is_int(only)
+            {
+                let x = ctx.read(asm, only, RAX);
+                if x != RAX {
+                    asm.mov_rr(RAX, x, ctx.wide(only));
+                }
+                epilogue(asm, ctx);
+                return Ok(());
+            }
             for v in args {
                 if ctx.is_float(*v) {
                     ctx.read_float(asm, *v, XMM_A);
@@ -2679,6 +2721,60 @@ fn encode_term(
     Ok(())
 }
 
+/// Copies integer arguments into the parameters without the detour through
+/// the stack, when no destination is also a source of another copy that would
+/// run after it: stores to spill slots first, then one parallel move among the
+/// registers, then loads from spill slots. Returns false (having emitted
+/// nothing) when the shape needs the stack.
+fn direct_args(asm: &mut Asm, ctx: &Ctx, params: &[Reg], args: &[Reg]) -> bool {
+    if args.iter().chain(params).any(|r| ctx.is_float(*r)) {
+        return false;
+    }
+    let pairs: Vec<(Loc, Loc, bool)> = params
+        .iter()
+        .zip(args)
+        .map(|(p, a)| (ctx.loc(*p), ctx.loc(*a), ctx.wide(*p)))
+        .filter(|(d, s, _)| d != s)
+        .collect();
+    // A destination slot that another argument reads would be overwritten first.
+    for (i, (d, _, _)) in pairs.iter().enumerate() {
+        if matches!(d, Loc::Slot(_))
+            && pairs
+                .iter()
+                .enumerate()
+                .any(|(j, (_, s, _))| j != i && s == d)
+        {
+            return false;
+        }
+    }
+    for (d, s, wide) in &pairs {
+        if let Loc::Slot(off) = d {
+            let x = match s {
+                Loc::Reg(x) => *x,
+                Loc::Slot(from) => {
+                    asm.load_mem(RAX, RBP, *from, *wide);
+                    RAX
+                }
+            };
+            asm.store_mem(x, RBP, *off, *wide);
+        }
+    }
+    let moves: Vec<(u8, u8, bool)> = pairs
+        .iter()
+        .filter_map(|(d, s, wide)| match (d, s) {
+            (Loc::Reg(d), Loc::Reg(s)) => Some((*d, *s, *wide)),
+            _ => None,
+        })
+        .collect();
+    parallel_move(asm, moves);
+    for (d, s, wide) in &pairs {
+        if let (Loc::Reg(d), Loc::Slot(from)) = (d, s) {
+            asm.load_mem(*d, RBP, *from, *wide);
+        }
+    }
+    true
+}
+
 /// Moves values into a block's parameters through the stack, which avoids
 /// every cycle a register-to-register shuffle would need. A jump to the label
 /// follows, since the pass is emitted out of line for `br_if` and `br_table`.
@@ -2691,6 +2787,9 @@ fn pass_args(
 ) -> Result<(), Unsupported> {
     let params = &fun.blocks[target as usize].params;
     debug_assert_eq!(params.len(), args.len());
+    if direct_args(asm, ctx, params, args) {
+        return Ok(());
+    }
     for v in args {
         if ctx.is_float(*v) {
             ctx.read_float(asm, *v, XMM_A);
