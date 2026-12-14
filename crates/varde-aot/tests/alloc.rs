@@ -43,8 +43,8 @@ fn check(fun: &Function, a: &Allocation) {
     assert_eq!(a.regs.len(), a.intervals.len());
     assert_eq!(a.slots.len(), a.intervals.len());
     assert_eq!(a.types.len(), a.intervals.len());
-    for i in 0..a.regs.len() {
-        if !defined[i] {
+    for (i, &is_defined) in defined.iter().enumerate() {
+        if !is_defined {
             assert!(
                 a.regs[i].is_none() && a.slots[i].is_none(),
                 "register {i} is never defined and must get no home"
