@@ -298,3 +298,75 @@ native_test! {
         assert_eq!(o.rsp, o.rbp - 48 - 8);
     }
 }
+
+native_test! {
+    /// `memory.copy` and `memory.fill` on the CPU (`rep movsb`, `rep stosb`,
+    /// and `std` for a copy whose destination starts inside its source), with
+    /// the bytes read back one by one and folded into one number.
+    fn native_memory_copy_and_fill_follow_memmove_and_fill() {
+        use varde_wasm::instr::{LoadOp, MemArg, StoreOp};
+        let effect = |op: Op, src: &[u32]| Inst {
+            op,
+            src: src.iter().map(|r| Reg(*r)).collect(),
+            dst: vec![],
+            dst_ty: vec![],
+        };
+        let cases = [(102, 100, 10), (100, 102, 10), (100, 100, 6), (130, 100, 0), (140, 100, 16)];
+        for (dst, src, len) in cases {
+            for fill in [false, true] {
+                // The model: bytes 100..116 hold 1..=16.
+                let mut bytes = [0u8; 256];
+                let mut insts = Vec::new();
+                let mut next = 0u32;
+                let mut reg = || {
+                    next += 1;
+                    next - 1
+                };
+                for i in 0..16u8 {
+                    bytes[100 + i as usize] = i + 1;
+                    let (a, v) = (reg(), reg());
+                    insts.push(konst(100 + i32::from(i), a));
+                    insts.push(konst(i32::from(i) + 1, v));
+                    insts.push(effect(
+                        Op::Store(StoreOp::I32_8, MemArg { align: 0, offset: 0 }),
+                        &[a, v],
+                    ));
+                }
+                let (d, s, n) = (reg(), reg(), reg());
+                // A fill takes its value from `s`: only the low byte counts.
+                let operand = if fill { 0x15A } else { src };
+                insts.extend([konst(dst, d), konst(operand, s), konst(len, n)]);
+                if fill {
+                    bytes[dst as usize..(dst + len) as usize].fill(0x5A);
+                    insts.push(effect(Op::MemoryFill, &[d, s, n]));
+                } else {
+                    bytes.copy_within(src as usize..(src + len) as usize, dst as usize);
+                    insts.push(effect(Op::MemoryCopy, &[d, s, n]));
+                }
+                let mut acc = reg();
+                insts.push(konst(0, acc));
+                let mut want = 0u32;
+                for i in 0..64 {
+                    let (a, b, m, k, sum) = (reg(), reg(), reg(), reg(), reg());
+                    insts.push(konst(96 + i, a));
+                    insts.push(inst(
+                        Op::Load(LoadOp::I32U8, MemArg { align: 0, offset: 0 }),
+                        &[a],
+                        b,
+                    ));
+                    insts.push(konst(31, k));
+                    insts.push(inst(Op::Num(0x6C), &[acc, k], m));
+                    insts.push(inst(Op::Num(0x6A), &[m, b], sum));
+                    acc = sum;
+                    want = want.wrapping_mul(31).wrapping_add(u32::from(bytes[96 + i as usize]));
+                }
+                let program = Program {
+                    functions: vec![function(0, insts, acc)],
+                };
+                let mut nat = Native::new(&program, 0, None);
+                let o = nat.enter(0, &[], 0);
+                assert_eq!(o.rax as u32, want, "{} {dst} {src} {len}", if fill { "fill" } else { "copy" });
+            }
+        }
+    }
+}

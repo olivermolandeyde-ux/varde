@@ -311,12 +311,6 @@ impl Asm {
         self.modrm_rr(b, a);
     }
 
-    fn inc(&mut self, r: u8, w: bool) {
-        self.rex(w, 0, r);
-        self.emit(0xFF);
-        self.modrm_rr(0, r);
-    }
-
     fn dec(&mut self, r: u8, w: bool) {
         self.rex(w, 0, r);
         self.emit(0xFF);
@@ -328,12 +322,6 @@ impl Asm {
         self.emit(0xC1);
         self.modrm_rr(ext, dst);
         self.emit(imm);
-    }
-
-    fn mov8_reg_mem(&mut self, dst: u8, base: u8, disp: i32) {
-        self.rex(false, dst, base);
-        self.emit(0x8A);
-        self.modrm_mem(dst, base, disp);
     }
 
     fn mov8_mem_reg(&mut self, src: u8, base: u8, disp: i32) {
@@ -2408,20 +2396,55 @@ fn encode_store(
     Ok(())
 }
 
-/// Byte loop over `len` bytes, with the bounds check done once up front.
-fn byte_loop(asm: &mut Asm, _shift: u8) {
-    let top = asm.label();
+impl Asm {
+    /// `rep movsb`: copies `rcx` bytes from `[rsi]` to `[rdi]`.
+    fn rep_movsb(&mut self) {
+        self.emit(0xF3);
+        self.emit(0xA4);
+    }
+
+    /// `rep stosb`: stores `al` at `[rdi]`, `rcx` times.
+    fn rep_stosb(&mut self) {
+        self.emit(0xF3);
+        self.emit(0xAA);
+    }
+
+    /// `std` (1) and `cld` (0): the direction the string instructions walk.
+    fn direction(&mut self, down: bool) {
+        self.emit(if down { 0xFD } else { 0xFC });
+    }
+}
+
+/// `memory.copy` with both ranges already checked and `rax` = destination,
+/// `r11` = source (real addresses), `rcx` = length. Like `memmove`: when the
+/// destination starts inside the source it copies from the end. `rsi` and
+/// `rdi` may hold live values, so they are saved around the copy.
+fn copy_bytes(asm: &mut Asm) {
+    let forward = asm.label();
     let done = asm.label();
-    asm.place(top);
-    asm.test_rr(RCX, RCX, true);
-    asm.jcc_label(0x4, done);
-    asm.mov8_reg_mem(RDX, R11, 0);
-    asm.mov8_mem_reg(RDX, RAX, 0);
-    asm.inc(RAX, true);
-    asm.inc(R11, true);
-    asm.dec(RCX, true);
-    asm.jmp_label(top);
+    asm.push_r(RSI);
+    asm.push_r(RDI);
+    asm.mov_rr(RDI, RAX, true);
+    asm.mov_rr(RSI, R11, true);
+    asm.alu(0x39, RDI, RSI, true);
+    asm.jcc_label(0x6, forward);
+    asm.mov_rr(RDX, RSI, true);
+    asm.alu(0x01, RDX, RCX, true);
+    asm.alu(0x39, RDI, RDX, true);
+    asm.jcc_label(0x3, forward);
+    asm.alu(0x01, RSI, RCX, true);
+    asm.dec(RSI, true);
+    asm.alu(0x01, RDI, RCX, true);
+    asm.dec(RDI, true);
+    asm.direction(true);
+    asm.rep_movsb();
+    asm.direction(false);
+    asm.jmp_label(done);
+    asm.place(forward);
+    asm.rep_movsb();
     asm.place(done);
+    asm.pop_r(RDI);
+    asm.pop_r(RSI);
 }
 
 fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
@@ -2444,7 +2467,7 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.load_mem(RDX, R15, 0, true);
     asm.alu(0x01, RAX, RDX, true);
     asm.alu(0x01, R11, RDX, true);
-    byte_loop(asm, 0);
+    copy_bytes(asm);
     Ok(())
 }
 
@@ -2464,16 +2487,12 @@ fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.alu(0x01, RAX, RDX, true);
     let val = ctx.read(asm, inst.src[1], R11);
     asm.mov_rr(RDX, val, false);
-    let top = asm.label();
-    let done = asm.label();
-    asm.place(top);
-    asm.test_rr(RCX, RCX, true);
-    asm.jcc_label(0x4, done);
-    asm.mov8_mem_reg(RDX, RAX, 0);
-    asm.inc(RAX, true);
-    asm.dec(RCX, true);
-    asm.jmp_label(top);
-    asm.place(done);
+    // `rdi` may hold a live value: save it around the fill.
+    asm.push_r(RDI);
+    asm.mov_rr(RDI, RAX, true);
+    asm.mov_rr(RAX, RDX, false);
+    asm.rep_stosb();
+    asm.pop_r(RDI);
     Ok(())
 }
 

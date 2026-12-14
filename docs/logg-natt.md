@@ -36,3 +36,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 03:03 forsøk: typet minne i cse gir nbody 6,7x->4,7x; rullet tilbake (usant for generell WASM), notert i rapporten
 - 03:04 forsøk: bounds-sjekk-eliminering innen blokk: ingen målbar effekt, forkastet
 - 03:05 STATE/journal oppdatert (D143, forkastede forsøk)
+- 03:12 D144: memory.copy/fill via rep movsb/stosb + memmove-feil funnet (overlapp, dst>src) og testet emu+native; primes uendret (sidefeil/8 B Bool)

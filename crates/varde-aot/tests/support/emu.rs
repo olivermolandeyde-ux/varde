@@ -86,6 +86,8 @@ struct Emu<'a> {
     flags: (u64, u64, bool),
     /// OF from the last `add`, `sub`, `cmp` or `imul`.
     of: bool,
+    /// The direction flag: set by `std`, so string instructions walk down.
+    down: bool,
     /// The sixteen SSE registers, as raw bits.
     xmm: [u64; 16],
     /// CF, ZF and PF from the last `ucomisd`; `None` means integer flags.
@@ -772,6 +774,25 @@ impl Emu<'_> {
             }
         }
         match op {
+            0xFC | 0xFD => self.down = op == 0xFD,
+            0xA4 | 0xAA if f3 => {
+                // rep movsb / rep stosb on linear memory.
+                let step = if self.down { u64::MAX } else { 1 };
+                while self.r[1] != 0 {
+                    let at = self.r[7] as usize;
+                    assert!(at < self.memory.len(), "string store past the end");
+                    if op == 0xA4 {
+                        let from = self.r[6] as usize;
+                        assert!(from < self.memory.len(), "string load past the end");
+                        self.memory[at] = self.memory[from];
+                        self.r[6] = self.r[6].wrapping_add(step);
+                    } else {
+                        self.memory[at] = self.r[0] as u8;
+                    }
+                    self.r[7] = self.r[7].wrapping_add(step);
+                    self.r[1] -= 1;
+                }
+            }
             0x50..=0x57 => {
                 let n = (op - 0x50) | rex.b;
                 let v = self.r[n as usize];
@@ -1174,6 +1195,7 @@ fn run_entry_with(
         rip: 0,
         flags: (0, 0, true),
         of: false,
+        down: false,
         xmm: [0; 16],
         fcmp: None,
         hosts,

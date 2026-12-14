@@ -1684,6 +1684,67 @@ mod tests {
         let err = run_memory(&program, &mut memory).expect_err("must trap");
         assert!(err.contains("trap 1"), "{err}");
     }
+    /// Runs `memory.copy dst, src, len` on memory that holds `i % 251` at `i`.
+    fn copy_in_memory(dst: i32, src: i32, len: i32) -> Vec<u8> {
+        let insts = vec![
+            konst(dst, 0),
+            konst(src, 1),
+            konst(len, 2),
+            Inst {
+                op: Op::MemoryCopy,
+                src: vec![Reg(0), Reg(1), Reg(2)],
+                dst: vec![],
+                dst_ty: vec![],
+            },
+        ];
+        let program = one_block(insts, 0);
+        let mut memory: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        run_memory(&program, &mut memory).expect("runs");
+        memory
+    }
+
+    #[test]
+    fn memory_copy_moves_overlapping_ranges_like_memmove() {
+        for (dst, src, len) in [
+            (4, 0, 10),     // the destination starts inside the source
+            (0, 4, 10),     // the source starts inside the destination
+            (1, 0, 3000),   // a long shift up by one byte
+            (0, 1, 3000),   // a long shift down by one byte
+            (100, 100, 50), // the same range
+            (200, 0, 100),  // disjoint
+            (0, 200, 0),    // nothing
+        ] {
+            let mut want: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+            want.copy_within(src as usize..(src + len) as usize, dst as usize);
+            assert_eq!(
+                copy_in_memory(dst, src, len),
+                want,
+                "copy of {len} bytes from {src} to {dst}"
+            );
+        }
+    }
+
+    #[test]
+    fn memory_fill_writes_exactly_the_range() {
+        let insts = vec![
+            konst(10, 0),
+            konst(0x1AB, 1), // only the low byte counts
+            konst(40, 2),
+            Inst {
+                op: Op::MemoryFill,
+                src: vec![Reg(0), Reg(1), Reg(2)],
+                dst: vec![],
+                dst_ty: vec![],
+            },
+        ];
+        let program = one_block(insts, 0);
+        let mut memory: Vec<u8> = (0..4096).map(|i| (i % 251) as u8).collect();
+        let mut want = memory.clone();
+        want[10..50].fill(0xAB);
+        run_memory(&program, &mut memory).expect("runs");
+        assert_eq!(memory, want);
+    }
+
     /// xorshift64*: the same small generator the engine fuzzer uses.
     struct Rng(u64);
 
