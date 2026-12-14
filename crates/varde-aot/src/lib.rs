@@ -17,6 +17,7 @@ extern crate alloc;
 
 pub mod aarch64;
 mod dce;
+mod opt;
 pub mod regalloc;
 pub mod runtime;
 mod shrink;
@@ -974,8 +975,17 @@ fn lower_function(
     })
 }
 
-/// Lowers every defined function of a validated module.
+/// Lowers every defined function of a validated module and optimises the
+/// result (`opt.rs`).
 pub fn lower(module: &Module<'_>) -> Result<Program, Unsupported> {
+    let mut program = lower_unoptimized(module)?;
+    opt::optimize(&mut program);
+    Ok(program)
+}
+
+/// Lowering and dead-store elimination only: the front end as the V7 tests
+/// look at it, and the baseline the optimiser's own tests compare with.
+pub fn lower_unoptimized(module: &Module<'_>) -> Result<Program, Unsupported> {
     let mut func_types = Vec::new();
     for imp in &module.imports {
         match imp.ty {

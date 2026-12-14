@@ -700,7 +700,9 @@ fn the_oracle_catches_a_parameter_used_after_a_leading_call() {
     );
     let bytes: &'static [u8] = Box::leak(wasm.into_boxed_slice());
     let m = varde_wasm::decode(bytes).expect("decodes");
-    let program = varde_aot::lower(&m).expect("lowers");
+    // The optimiser inlines `$g`, and then there is no call left to be live
+    // over: the oracle is tested on the front end's output.
+    let program = varde_aot::lower_unoptimized(&m).expect("lowers");
     let f = program.functions.iter().find(|f| f.index == 1).expect("f");
     let live = live_over_calls(f);
     assert!(

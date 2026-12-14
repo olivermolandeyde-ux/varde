@@ -19,7 +19,9 @@ fn lower(src: &str) -> Program {
     let wasm = wat::assemble(&items[1..]).expect("assemble");
     let bytes: &'static [u8] = Box::leak(wasm.into_boxed_slice());
     let module = varde_wasm::decode(bytes).expect("decode");
-    varde_aot::lower(&module).expect("lowers")
+    // The pass under test is the dead-store elimination of the front end; the
+    // optimiser would fold these tiny functions away and hide it.
+    varde_aot::lower_unoptimized(&module).expect("lowers")
 }
 
 fn consts(program: &Program) -> usize {

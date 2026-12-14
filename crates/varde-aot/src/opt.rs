@@ -1,0 +1,1094 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+//! The optimiser between lowering and the backends (V11 performance, P2).
+//!
+//! The Varde compiler emits a lot of structure a machine does not need: a
+//! checked add is a call of a four-line helper, a `while` loop is a chain of
+//! blocks that only jump to the next one, every constant travels through a
+//! copy, and the overflow guard of `3 * n` still tests whether `3` is `-1`.
+//! None of that is wrong, but together it keeps the generated code several times
+//! slower than the same algorithm in Rust. These passes work on the shared IR,
+//! so both backends gain, and each of them is local enough to check by reading:
+//!
+//! - `inline`: a small function that calls nothing is copied into its callers;
+//! - `fold`: constants and copies are propagated, operations on constants are
+//!   computed, and a branch on a constant becomes a jump;
+//! - `thread` and `merge`: empty blocks are jumped over, a block with one
+//!   predecessor is joined to it, unreachable blocks are dropped;
+//! - `layout`: blocks are ordered so the likely successor follows, with the
+//!   trap blocks last.
+//!
+//! A register is not in SSA form (a local has several definitions), so facts
+//! about a register hold everywhere only when it has exactly one definition;
+//! inside a block they are tracked up to the next redefinition. Block
+//! parameters and function parameters count as unknown.
+
+use alloc::vec;
+use alloc::vec::Vec;
+
+use crate::dce;
+use crate::{Block, BlockId, Const, Function, Inst, Op, Program, Reg, Terminator};
+
+/// Largest callee, in instructions, that is copied into a caller.
+const INLINE_INSTS: usize = 40;
+/// Most blocks of such a callee.
+const INLINE_BLOCKS: usize = 12;
+/// A caller stops growing by inlining past this many instructions.
+const CALLER_LIMIT: usize = 6000;
+/// Rounds of inlining over the program: a function that became a leaf by
+/// inlining can itself be inlined in the next round.
+const INLINE_ROUNDS: usize = 3;
+/// Rounds of the local passes on one function.
+const LOCAL_ROUNDS: usize = 8;
+
+/// Optimises every function of the program.
+pub fn optimize(program: &mut Program) {
+    for _ in 0..INLINE_ROUNDS {
+        if !inline(program) {
+            break;
+        }
+    }
+    for f in &mut program.functions {
+        optimize_function(f);
+    }
+}
+
+/// The local passes, repeated until nothing changes.
+pub fn optimize_function(f: &mut Function) {
+    for _ in 0..LOCAL_ROUNDS {
+        let mut changed = fold(f);
+        changed |= thread(f);
+        changed |= merge(f);
+        if dce_changed(f) {
+            changed = true;
+        }
+        if !changed {
+            break;
+        }
+    }
+    layout(f);
+}
+
+fn dce_changed(f: &mut Function) -> bool {
+    let before: usize = f
+        .blocks
+        .iter()
+        .map(|b| b.insts.len() + b.params.len())
+        .sum();
+    dce::eliminate(&mut f.blocks);
+    let after: usize = f
+        .blocks
+        .iter()
+        .map(|b| b.insts.len() + b.params.len())
+        .sum();
+    before != after
+}
+
+// ---------------------------------------------------------------------------
+// Walking registers and edges.
+
+fn term_regs(term: &Terminator) -> Vec<Reg> {
+    match term {
+        Terminator::Fall(_) | Terminator::Unreachable => Vec::new(),
+        Terminator::Br { args, .. } | Terminator::Return(args) => args.clone(),
+        Terminator::BrIf { cond, args, .. } => {
+            let mut v = vec![*cond];
+            v.extend(args);
+            v
+        }
+        Terminator::BrTable { index, args, .. } => {
+            let mut v = vec![*index];
+            v.extend(args);
+            v
+        }
+    }
+}
+
+fn successors(term: &Terminator) -> Vec<BlockId> {
+    match term {
+        Terminator::Fall(t) => vec![*t],
+        Terminator::Br { target, .. } => vec![*target],
+        Terminator::BrIf { target, other, .. } => vec![*target, *other],
+        Terminator::BrTable {
+            targets, default, ..
+        } => {
+            let mut v = targets.clone();
+            v.push(*default);
+            v
+        }
+        Terminator::Return(_) | Terminator::Unreachable => Vec::new(),
+    }
+}
+
+/// Applies `f` to every block id the terminator names.
+fn map_targets(term: &mut Terminator, mut f: impl FnMut(BlockId) -> BlockId) {
+    match term {
+        Terminator::Fall(t) => *t = f(*t),
+        Terminator::Br { target, .. } => *target = f(*target),
+        Terminator::BrIf { target, other, .. } => {
+            *target = f(*target);
+            *other = f(*other);
+        }
+        Terminator::BrTable {
+            targets, default, ..
+        } => {
+            for t in targets.iter_mut() {
+                *t = f(*t);
+            }
+            *default = f(*default);
+        }
+        Terminator::Return(_) | Terminator::Unreachable => {}
+    }
+}
+
+/// Applies `f` to every register the terminator reads.
+fn map_term_regs(term: &mut Terminator, mut f: impl FnMut(Reg) -> Reg) {
+    match term {
+        Terminator::Fall(_) | Terminator::Unreachable => {}
+        Terminator::Br { args, .. } | Terminator::Return(args) => {
+            for a in args.iter_mut() {
+                *a = f(*a);
+            }
+        }
+        Terminator::BrIf { cond, args, .. } => {
+            *cond = f(*cond);
+            for a in args.iter_mut() {
+                *a = f(*a);
+            }
+        }
+        Terminator::BrTable { index, args, .. } => {
+            *index = f(*index);
+            for a in args.iter_mut() {
+                *a = f(*a);
+            }
+        }
+    }
+}
+
+fn register_count(f: &Function) -> usize {
+    let mut n = 0;
+    let mut see = |r: &Reg| n = n.max(r.index() + 1);
+    for b in &f.blocks {
+        b.params.iter().for_each(&mut see);
+        for i in &b.insts {
+            i.src.iter().for_each(&mut see);
+            i.dst.iter().for_each(&mut see);
+        }
+        term_regs(&b.term).iter().for_each(&mut see);
+    }
+    n
+}
+
+// ---------------------------------------------------------------------------
+// Constant and copy propagation.
+
+fn eval(op: u8, a: &[Const]) -> Option<Const> {
+    use Const::{I32, I64};
+    let b = |c: bool| I32(c as i32);
+    Some(match (op, a) {
+        (0x45, [I32(x)]) => b(*x == 0),
+        (0x50, [I64(x)]) => b(*x == 0),
+        (0x46..=0x4F, [I32(x), I32(y)]) => {
+            let (ux, uy) = (*x as u32, *y as u32);
+            b(match op {
+                0x46 => x == y,
+                0x47 => x != y,
+                0x48 => x < y,
+                0x49 => ux < uy,
+                0x4A => x > y,
+                0x4B => ux > uy,
+                0x4C => x <= y,
+                0x4D => ux <= uy,
+                0x4E => x >= y,
+                _ => ux >= uy,
+            })
+        }
+        (0x51..=0x5A, [I64(x), I64(y)]) => {
+            let (ux, uy) = (*x as u64, *y as u64);
+            b(match op {
+                0x51 => x == y,
+                0x52 => x != y,
+                0x53 => x < y,
+                0x54 => ux < uy,
+                0x55 => x > y,
+                0x56 => ux > uy,
+                0x57 => x <= y,
+                0x58 => ux <= uy,
+                0x59 => x >= y,
+                _ => ux >= uy,
+            })
+        }
+        (0x67, [I32(x)]) => I32(x.leading_zeros() as i32),
+        (0x68, [I32(x)]) => I32(x.trailing_zeros() as i32),
+        (0x69, [I32(x)]) => I32(x.count_ones() as i32),
+        (0x6A..=0x78, [I32(x), I32(y)]) => {
+            let (ux, uy) = (*x as u32, *y as u32);
+            I32(match op {
+                0x6A => x.wrapping_add(*y),
+                0x6B => x.wrapping_sub(*y),
+                0x6C => x.wrapping_mul(*y),
+                0x6D => {
+                    if *y == 0 || (*x == i32::MIN && *y == -1) {
+                        return None;
+                    }
+                    x.wrapping_div(*y)
+                }
+                0x6E => {
+                    if uy == 0 {
+                        return None;
+                    }
+                    (ux / uy) as i32
+                }
+                0x6F => {
+                    if *y == 0 {
+                        return None;
+                    }
+                    x.wrapping_rem(*y)
+                }
+                0x70 => {
+                    if uy == 0 {
+                        return None;
+                    }
+                    (ux % uy) as i32
+                }
+                0x71 => x & y,
+                0x72 => x | y,
+                0x73 => x ^ y,
+                0x74 => x.wrapping_shl(uy),
+                0x75 => x.wrapping_shr(uy),
+                0x76 => ux.wrapping_shr(uy) as i32,
+                0x77 => ux.rotate_left(uy % 32) as i32,
+                _ => ux.rotate_right(uy % 32) as i32,
+            })
+        }
+        (0x79, [I64(x)]) => I64(x.leading_zeros() as i64),
+        (0x7A, [I64(x)]) => I64(x.trailing_zeros() as i64),
+        (0x7B, [I64(x)]) => I64(x.count_ones() as i64),
+        (0x7C..=0x8A, [I64(x), I64(y)]) => {
+            let (ux, uy) = (*x as u64, *y as u64);
+            I64(match op {
+                0x7C => x.wrapping_add(*y),
+                0x7D => x.wrapping_sub(*y),
+                0x7E => x.wrapping_mul(*y),
+                0x7F => {
+                    if *y == 0 || (*x == i64::MIN && *y == -1) {
+                        return None;
+                    }
+                    x.wrapping_div(*y)
+                }
+                0x80 => {
+                    if uy == 0 {
+                        return None;
+                    }
+                    (ux / uy) as i64
+                }
+                0x81 => {
+                    if *y == 0 {
+                        return None;
+                    }
+                    x.wrapping_rem(*y)
+                }
+                0x82 => {
+                    if uy == 0 {
+                        return None;
+                    }
+                    (ux % uy) as i64
+                }
+                0x83 => x & y,
+                0x84 => x | y,
+                0x85 => x ^ y,
+                0x86 => x.wrapping_shl(uy as u32),
+                0x87 => x.wrapping_shr(uy as u32),
+                0x88 => ux.wrapping_shr(uy as u32) as i64,
+                0x89 => ux.rotate_left((uy % 64) as u32) as i64,
+                _ => ux.rotate_right((uy % 64) as u32) as i64,
+            })
+        }
+        (0xA7, [I64(x)]) => I32(*x as i32),
+        (0xAC, [I32(x)]) => I64(*x as i64),
+        (0xAD, [I32(x)]) => I64(*x as u32 as i64),
+        (0xC0, [I32(x)]) => I32(*x as i8 as i32),
+        (0xC1, [I32(x)]) => I32(*x as i16 as i32),
+        (0xC2, [I64(x)]) => I64(*x as i8 as i64),
+        (0xC3, [I64(x)]) => I64(*x as i16 as i64),
+        (0xC4, [I64(x)]) => I64(*x as i32 as i64),
+        _ => return None,
+    })
+}
+
+fn is_zero(c: &Const) -> bool {
+    matches!(c, Const::I32(0) | Const::I64(0))
+}
+
+fn is_one(c: &Const) -> bool {
+    matches!(c, Const::I32(1) | Const::I64(1))
+}
+
+/// What an operation computes when only one operand is known and it is enough:
+/// `x & 0` is 0, `x * 0` is 0, and `x + 0`, `x - 0`, `x * 1`, `x | 0`, `x ^ 0`,
+/// `x << 0` are `x`.
+enum Algebra {
+    Zero,
+    Same(usize),
+}
+
+fn algebra(op: u8, known: &[Option<Const>]) -> Option<Algebra> {
+    let (l, r) = (known.first()?.as_ref(), known.get(1)?.as_ref());
+    let and = matches!(op, 0x71 | 0x83);
+    let mul = matches!(op, 0x6C | 0x7E);
+    if (and || mul) && (l.is_some_and(is_zero) || r.is_some_and(is_zero)) {
+        return Some(Algebra::Zero);
+    }
+    let right_identity = matches!(op, 0x6A | 0x6B | 0x72 | 0x73 | 0x74..=0x78)
+        || matches!(op, 0x7C | 0x7D | 0x84 | 0x85 | 0x86..=0x8A);
+    if right_identity && r.is_some_and(is_zero) {
+        return Some(Algebra::Same(0));
+    }
+    if mul && r.is_some_and(is_one) {
+        return Some(Algebra::Same(0));
+    }
+    if matches!(op, 0x6A | 0x72 | 0x73 | 0x7C | 0x84 | 0x85) && l.is_some_and(is_zero) {
+        return Some(Algebra::Same(1));
+    }
+    if mul && l.is_some_and(is_one) {
+        return Some(Algebra::Same(1));
+    }
+    None
+}
+
+fn const_inst(c: Const, dst: Reg, ty: varde_wasm::ValType) -> Inst {
+    Inst {
+        op: Op::Const(c),
+        src: Vec::new(),
+        dst: vec![dst],
+        dst_ty: vec![ty],
+    }
+}
+
+/// The value a register holds everywhere, when it has exactly one definition
+/// and that is a constant (found by propagating through copies and folds).
+fn global_constants(f: &Function, regs: usize) -> Vec<Option<Const>> {
+    let mut defs = vec![0u32; regs];
+    for b in &f.blocks {
+        for p in &b.params {
+            defs[p.index()] += 2;
+        }
+        for i in &b.insts {
+            for d in &i.dst {
+                defs[d.index()] += 1;
+            }
+        }
+    }
+    let mut known: Vec<Option<Const>> = vec![None; regs];
+    // Constants and what follows from them, to a fixed point. Each round can
+    // only add to `known`, so the number of rounds is bounded by the chain length.
+    for _ in 0..16 {
+        let mut grew = false;
+        for b in &f.blocks {
+            for i in &b.insts {
+                let [d] = i.dst[..] else { continue };
+                if defs[d.index()] != 1 || known[d.index()].is_some() {
+                    continue;
+                }
+                let value = match &i.op {
+                    Op::Const(c) => Some(*c),
+                    Op::Copy => known[i.src[0].index()],
+                    Op::Num(op) => {
+                        let args: Option<Vec<Const>> =
+                            i.src.iter().map(|s| known[s.index()]).collect();
+                        args.and_then(|a| eval(*op, &a))
+                    }
+                    _ => None,
+                };
+                if let Some(v) = value {
+                    known[d.index()] = Some(v);
+                    grew = true;
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    known
+}
+
+/// Replaces what is computable by constants and copies, and branches on a known
+/// condition by jumps. Returns whether anything changed.
+fn fold(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let mut local = global.clone();
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let mut touched: Vec<usize> = Vec::new();
+        for inst in &mut b.insts {
+            let known: Vec<Option<Const>> = inst.src.iter().map(|s| local[s.index()]).collect();
+            let mut result: Option<Const> = None;
+            match &inst.op {
+                Op::Copy => result = known[0],
+                Op::Num(op) => {
+                    if known.iter().all(Option::is_some) {
+                        let args: Vec<Const> = known.iter().map(|k| k.unwrap()).collect();
+                        result = eval(*op, &args);
+                    }
+                    if result.is_none() {
+                        match algebra(*op, &known) {
+                            Some(Algebra::Zero) => {
+                                result = Some(match inst.dst_ty[0] {
+                                    varde_wasm::ValType::I64 => Const::I64(0),
+                                    _ => Const::I32(0),
+                                });
+                            }
+                            Some(Algebra::Same(side)) => {
+                                // The other operand is the result.
+                                let other = inst.src[side];
+                                inst.op = Op::Copy;
+                                inst.src = vec![other];
+                                changed = true;
+                            }
+                            None => {}
+                        }
+                    }
+                }
+                Op::Select => {
+                    if let Some(c) = known[2] {
+                        let pick = if is_zero(&c) { 1 } else { 0 };
+                        let chosen = inst.src[pick];
+                        inst.op = Op::Copy;
+                        inst.src = vec![chosen];
+                        changed = true;
+                        result = local[chosen.index()];
+                    }
+                }
+                _ => {}
+            }
+            if let Some(c) = result {
+                if !matches!(inst.op, Op::Const(_)) {
+                    *inst = const_inst(c, inst.dst[0], inst.dst_ty[0]);
+                    changed = true;
+                }
+            }
+            // What the instruction writes is known only if it is a constant.
+            let written = match &inst.op {
+                Op::Const(c) => Some(*c),
+                _ => None,
+            };
+            for d in &inst.dst {
+                let i = d.index();
+                touched.push(i);
+                if global[i].is_none() {
+                    local[i] = written;
+                }
+            }
+        }
+        // A branch on a known condition is a jump.
+        let new_term = match &b.term {
+            Terminator::BrIf {
+                cond,
+                target,
+                args,
+                other,
+            } => local[cond.index()].map(|c| {
+                if is_zero(&c) {
+                    Terminator::Fall(*other)
+                } else {
+                    Terminator::Br {
+                        target: *target,
+                        args: args.clone(),
+                    }
+                }
+            }),
+            Terminator::BrTable {
+                index,
+                targets,
+                default,
+                args,
+            } => match local[index.index()] {
+                Some(Const::I32(i)) => {
+                    let t = targets.get(i as u32 as usize).copied().unwrap_or(*default);
+                    Some(Terminator::Br {
+                        target: t,
+                        args: args.clone(),
+                    })
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some(t) = new_term {
+            b.term = t;
+            changed = true;
+        }
+        // Forget what this block learned about registers with several
+        // definitions.
+        for i in touched {
+            local[i] = global[i];
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// The shape of the graph.
+
+fn reachable(f: &Function) -> Vec<bool> {
+    let mut seen = vec![false; f.blocks.len()];
+    let mut stack = vec![f.entry];
+    seen[f.entry as usize] = true;
+    while let Some(b) = stack.pop() {
+        for t in successors(&f.blocks[b as usize].term) {
+            if !seen[t as usize] {
+                seen[t as usize] = true;
+                stack.push(t);
+            }
+        }
+    }
+    seen
+}
+
+/// Keeps the blocks in `order` (first is the entry), renumbered in that order.
+fn keep(f: &mut Function, order: &[BlockId]) {
+    let mut map = vec![u32::MAX; f.blocks.len()];
+    for (new, old) in order.iter().enumerate() {
+        map[*old as usize] = new as u32;
+    }
+    let mut old: Vec<Option<Block>> = core::mem::take(&mut f.blocks)
+        .into_iter()
+        .map(Some)
+        .collect();
+    for id in order {
+        let mut b = old[*id as usize].take().expect("a block kept once");
+        map_targets(&mut b.term, |t| map[t as usize]);
+        f.blocks.push(b);
+    }
+    f.entry = 0;
+}
+
+fn drop_unreachable(f: &mut Function) -> bool {
+    let seen = reachable(f);
+    if seen.iter().all(|s| *s) {
+        return false;
+    }
+    let order: Vec<BlockId> = (0..f.blocks.len() as u32)
+        .filter(|b| seen[*b as usize])
+        .collect();
+    keep(f, &order);
+    true
+}
+
+/// Jumps over blocks that do nothing but jump.
+fn thread(f: &mut Function) -> bool {
+    let n = f.blocks.len();
+    // Where an edge into block `b` really ends up, and the arguments to add.
+    let forward = |f: &Function, b: BlockId| -> Option<(BlockId, Vec<Reg>)> {
+        let blk = &f.blocks[b as usize];
+        if !blk.insts.is_empty() || !blk.params.is_empty() {
+            return None;
+        }
+        match &blk.term {
+            Terminator::Fall(t) if *t != b => Some((*t, Vec::new())),
+            Terminator::Br { target, args } if *target != b => Some((*target, args.clone())),
+            _ => None,
+        }
+    };
+    let mut changed = false;
+    for a in 0..n {
+        // A chain of empty blocks is followed to its end, at most `n` steps.
+        let mut term = f.blocks[a].term.clone();
+        let before = term.clone();
+        match &mut term {
+            Terminator::Fall(t) => {
+                let mut steps = 0;
+                while let Some((next, args)) = forward(f, *t) {
+                    if !args.is_empty() || steps > n {
+                        break;
+                    }
+                    *t = next;
+                    steps += 1;
+                }
+            }
+            Terminator::Br { target, args } => {
+                let mut steps = 0;
+                // The new arguments replace the old ones only when the old
+                // list is empty: the empty block has no parameters.
+                while args.is_empty() && steps <= n {
+                    let Some((next, more)) = forward(f, *target) else {
+                        break;
+                    };
+                    *target = next;
+                    *args = more;
+                    steps += 1;
+                }
+            }
+            Terminator::BrIf {
+                target,
+                args,
+                other,
+                ..
+            } => {
+                // The taken edge is threaded only when it stays free of
+                // values: shrink-wrapping (`shrink.rs`) looks for exactly such
+                // an early exit.
+                let mut steps = 0;
+                while args.is_empty() && steps <= n {
+                    match forward(f, *target) {
+                        Some((next, more)) if more.is_empty() => *target = next,
+                        _ => break,
+                    }
+                    steps += 1;
+                }
+                steps = 0;
+                while steps <= n {
+                    match forward(f, *other) {
+                        Some((next, more)) if more.is_empty() => *other = next,
+                        _ => break,
+                    }
+                    steps += 1;
+                }
+            }
+            Terminator::BrTable {
+                targets,
+                default,
+                args,
+                ..
+            } => {
+                if args.is_empty() {
+                    for t in targets.iter_mut().chain(core::iter::once(default)) {
+                        let mut steps = 0;
+                        while steps <= n {
+                            match forward(f, *t) {
+                                Some((next, more)) if more.is_empty() => *t = next,
+                                _ => break,
+                            }
+                            steps += 1;
+                        }
+                    }
+                }
+            }
+            Terminator::Return(_) | Terminator::Unreachable => {}
+        }
+        if term != before {
+            f.blocks[a].term = term;
+            changed = true;
+        }
+    }
+    changed | drop_unreachable(f)
+}
+
+/// Joins a block to its only predecessor when that one jumps straight to it.
+fn merge(f: &mut Function) -> bool {
+    let mut changed = false;
+    loop {
+        let n = f.blocks.len();
+        let mut preds = vec![0u32; n];
+        for b in &f.blocks {
+            for t in successors(&b.term) {
+                preds[t as usize] += 1;
+            }
+        }
+        let mut found = None;
+        for a in 0..n {
+            let (target, args) = match &f.blocks[a].term {
+                Terminator::Fall(t) => (*t, Vec::new()),
+                Terminator::Br { target, args } => (*target, args.clone()),
+                _ => continue,
+            };
+            let t = target as usize;
+            if t == a || t == f.entry as usize || preds[t] != 1 {
+                continue;
+            }
+            let params = &f.blocks[t].params;
+            // The copies run one after the other, so no argument may be a
+            // parameter that an earlier copy has already overwritten.
+            if args.iter().any(|r| params.contains(r)) {
+                continue;
+            }
+            found = Some((a, t, args));
+            break;
+        }
+        let Some((a, t, args)) = found else { break };
+        let b = core::mem::replace(
+            &mut f.blocks[t],
+            Block {
+                params: Vec::new(),
+                param_types: Vec::new(),
+                insts: Vec::new(),
+                term: Terminator::Unreachable,
+            },
+        );
+        for ((p, ty), arg) in b.params.iter().zip(&b.param_types).zip(&args) {
+            f.blocks[a].insts.push(Inst {
+                op: Op::Copy,
+                src: vec![*arg],
+                dst: vec![*p],
+                dst_ty: vec![*ty],
+            });
+        }
+        f.blocks[a].insts.extend(b.insts);
+        f.blocks[a].term = b.term;
+        // `t` is now an orphan; the sweep below removes it.
+        drop_unreachable(f);
+        changed = true;
+    }
+    changed
+}
+
+/// Orders the blocks so that the likely successor follows its predecessor and
+/// the blocks that only trap come last.
+fn layout(f: &mut Function) {
+    let n = f.blocks.len();
+    let cold = |f: &Function, b: BlockId| {
+        let blk = &f.blocks[b as usize];
+        matches!(blk.term, Terminator::Unreachable) && blk.insts.len() <= 1
+    };
+    let mut placed = vec![false; n];
+    let mut order: Vec<BlockId> = Vec::new();
+    let mut later: Vec<BlockId> = Vec::new();
+    let mut stack = vec![f.entry];
+    while let Some(start) = stack.pop() {
+        if placed[start as usize] {
+            continue;
+        }
+        let mut b = start;
+        loop {
+            placed[b as usize] = true;
+            order.push(b);
+            let succ = match &f.blocks[b as usize].term {
+                // The false side takes no arguments, so it falls through for free.
+                Terminator::BrIf { target, other, .. } => vec![*other, *target],
+                t => successors(t),
+            };
+            let mut next = None;
+            let mut rest = Vec::new();
+            for s in succ {
+                if placed[s as usize] {
+                    continue;
+                }
+                if cold(f, s) {
+                    later.push(s);
+                } else if next.is_none() {
+                    next = Some(s);
+                } else {
+                    rest.push(s);
+                }
+            }
+            for s in rest.into_iter().rev() {
+                stack.push(s);
+            }
+            match next {
+                Some(s) => b = s,
+                None => break,
+            }
+        }
+    }
+    for b in later {
+        if !placed[b as usize] {
+            placed[b as usize] = true;
+            order.push(b);
+        }
+    }
+    // Blocks no edge reaches are gone already; anything left over keeps its place.
+    for b in 0..n as u32 {
+        if !placed[b as usize] {
+            order.push(b);
+        }
+    }
+    keep(f, &order);
+}
+
+// ---------------------------------------------------------------------------
+// Inlining.
+
+fn instruction_count(f: &Function) -> usize {
+    f.blocks.iter().map(|b| b.insts.len()).sum()
+}
+
+fn is_leaf(f: &Function) -> bool {
+    f.blocks
+        .iter()
+        .all(|b| b.insts.iter().all(|i| !i.op.is_call()))
+}
+
+/// Copies small leaf functions into their callers. Returns whether anything
+/// was inlined.
+fn inline(program: &mut Program) -> bool {
+    // Candidates are chosen from the program as it is at the start of the round.
+    let candidates: Vec<Function> = program
+        .functions
+        .iter()
+        .filter(|f| {
+            is_leaf(f) && instruction_count(f) <= INLINE_INSTS && f.blocks.len() <= INLINE_BLOCKS
+        })
+        .cloned()
+        .collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut any = false;
+    for caller in &mut program.functions {
+        let mut budget = 64;
+        'again: while budget > 0 && instruction_count(caller) < CALLER_LIMIT {
+            for bi in 0..caller.blocks.len() {
+                for k in 0..caller.blocks[bi].insts.len() {
+                    let Op::Call(index) = caller.blocks[bi].insts[k].op else {
+                        continue;
+                    };
+                    if index == caller.index {
+                        continue;
+                    }
+                    let Some(callee) = candidates.iter().find(|c| c.index == index) else {
+                        continue;
+                    };
+                    splice(caller, bi, k, callee);
+                    budget -= 1;
+                    any = true;
+                    continue 'again;
+                }
+            }
+            break;
+        }
+    }
+    any
+}
+
+/// Replaces the call at `caller.blocks[bi].insts[k]` by a copy of `callee`.
+fn splice(caller: &mut Function, bi: usize, k: usize, callee: &Function) {
+    let base = register_count(caller) as u32;
+    let offset = caller.blocks.len() as u32;
+    let rename = |r: Reg| Reg(r.0 + base);
+
+    let call = caller.blocks[bi].insts[k].clone();
+    let tail_insts: Vec<Inst> = caller.blocks[bi].insts.split_off(k + 1);
+    caller.blocks[bi].insts.truncate(k);
+    let old_term = core::mem::replace(
+        &mut caller.blocks[bi].term,
+        Terminator::Br {
+            target: offset + callee.entry,
+            args: call.src.clone(),
+        },
+    );
+    // The block after the call takes the call's results as parameters; the
+    // callee's returns pass them.
+    let tail = caller.blocks.len() as u32 + callee.blocks.len() as u32;
+    for b in &callee.blocks {
+        let mut c = b.clone();
+        c.params = c.params.iter().map(|r| rename(*r)).collect();
+        for i in &mut c.insts {
+            i.src = i.src.iter().map(|r| rename(*r)).collect();
+            i.dst = i.dst.iter().map(|r| rename(*r)).collect();
+        }
+        map_term_regs(&mut c.term, rename);
+        map_targets(&mut c.term, |t| t + offset);
+        if let Terminator::Return(vals) = &c.term {
+            c.term = Terminator::Br {
+                target: tail,
+                args: vals.clone(),
+            };
+        }
+        caller.blocks.push(c);
+    }
+    caller.blocks.push(Block {
+        params: call.dst.clone(),
+        param_types: call.dst_ty.clone(),
+        insts: tail_insts,
+        term: old_term,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use varde_wasm::{FuncType, ValType};
+
+    fn inst(op: Op, src: &[u32], dst: u32) -> Inst {
+        Inst {
+            op,
+            src: src.iter().map(|r| Reg(*r)).collect(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    fn konst(v: i32, dst: u32) -> Inst {
+        inst(Op::Const(Const::I32(v)), &[], dst)
+    }
+
+    fn block(insts: Vec<Inst>, term: Terminator) -> Block {
+        Block {
+            params: Vec::new(),
+            param_types: Vec::new(),
+            insts,
+            term,
+        }
+    }
+
+    fn function(blocks: Vec<Block>) -> Function {
+        Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks,
+        }
+    }
+
+    #[test]
+    fn constants_fold_through_copies_and_arithmetic() {
+        let mut f = function(vec![block(
+            vec![
+                konst(40, 0),
+                konst(2, 1),
+                inst(Op::Num(0x6A), &[0, 1], 2),
+                inst(Op::Copy, &[2], 3),
+            ],
+            Terminator::Return(vec![Reg(3)]),
+        )]);
+        optimize_function(&mut f);
+        assert_eq!(f.blocks.len(), 1);
+        assert_eq!(f.blocks[0].insts.len(), 1);
+        assert_eq!(f.blocks[0].insts[0].op, Op::Const(Const::I32(42)));
+    }
+
+    #[test]
+    fn a_branch_on_a_constant_becomes_a_jump_and_the_dead_side_goes() {
+        let mut f = function(vec![
+            block(
+                vec![konst(0, 0)],
+                Terminator::BrIf {
+                    cond: Reg(0),
+                    target: 1,
+                    args: vec![],
+                    other: 2,
+                },
+            ),
+            block(vec![], Terminator::Unreachable),
+            block(vec![konst(7, 1)], Terminator::Return(vec![Reg(1)])),
+        ]);
+        optimize_function(&mut f);
+        assert_eq!(f.blocks.len(), 1);
+        assert!(matches!(f.blocks[0].term, Terminator::Return(_)));
+    }
+
+    #[test]
+    fn a_division_by_zero_is_not_folded() {
+        let mut f = function(vec![block(
+            vec![konst(1, 0), konst(0, 1), inst(Op::Num(0x6D), &[0, 1], 2)],
+            Terminator::Return(vec![Reg(2)]),
+        )]);
+        optimize_function(&mut f);
+        assert!(
+            f.blocks[0]
+                .insts
+                .iter()
+                .any(|i| matches!(i.op, Op::Num(0x6D)))
+        );
+    }
+
+    #[test]
+    fn a_register_with_two_definitions_is_not_a_constant() {
+        // r0 = 1; if (r9) { r0 = 2 }; return r0 + 1
+        let mut f = function(vec![
+            Block {
+                params: vec![Reg(9)],
+                param_types: vec![ValType::I32],
+                insts: vec![konst(1, 0)],
+                term: Terminator::BrIf {
+                    cond: Reg(9),
+                    target: 1,
+                    args: vec![],
+                    other: 2,
+                },
+            },
+            block(vec![konst(2, 0)], Terminator::Fall(2)),
+            block(
+                vec![konst(1, 1), inst(Op::Num(0x6A), &[0, 1], 2)],
+                Terminator::Return(vec![Reg(2)]),
+            ),
+        ]);
+        optimize_function(&mut f);
+        let returns_constant = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .any(|i| matches!(i.op, Op::Const(Const::I32(2))) && i.dst[0] == Reg(2));
+        assert!(!returns_constant, "folded a value that depends on r9");
+    }
+
+    #[test]
+    fn empty_blocks_are_jumped_over_and_single_predecessors_merged() {
+        let mut f = function(vec![
+            block(vec![konst(5, 0)], Terminator::Fall(1)),
+            block(
+                vec![],
+                Terminator::Br {
+                    target: 2,
+                    args: vec![],
+                },
+            ),
+            block(
+                vec![inst(Op::Copy, &[0], 1)],
+                Terminator::Return(vec![Reg(1)]),
+            ),
+        ]);
+        optimize_function(&mut f);
+        assert_eq!(f.blocks.len(), 1);
+    }
+
+    #[test]
+    fn a_small_leaf_is_inlined_and_folds() {
+        let callee = Function {
+            index: 1,
+            ty: FuncType {
+                params: vec![ValType::I32],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![Reg(0)],
+                param_types: vec![ValType::I32],
+                insts: vec![konst(1, 1), inst(Op::Num(0x6A), &[0, 1], 2)],
+                term: Terminator::Return(vec![Reg(2)]),
+            }],
+        };
+        let caller = Function {
+            index: 2,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![block(
+                vec![
+                    konst(41, 0),
+                    Inst {
+                        op: Op::Call(1),
+                        src: vec![Reg(0)],
+                        dst: vec![Reg(1)],
+                        dst_ty: vec![ValType::I32],
+                    },
+                ],
+                Terminator::Return(vec![Reg(1)]),
+            )],
+        };
+        let mut p = Program {
+            functions: vec![callee, caller],
+        };
+        optimize(&mut p);
+        let f = &p.functions[1];
+        let calls = f
+            .blocks
+            .iter()
+            .flat_map(|b| &b.insts)
+            .filter(|i| i.op.is_call())
+            .count();
+        assert_eq!(calls, 0);
+        assert!(
+            f.blocks
+                .iter()
+                .flat_map(|b| &b.insts)
+                .any(|i| i.op == Op::Const(Const::I32(42)))
+        );
+    }
+}
