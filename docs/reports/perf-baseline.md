@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # Ytelse: Varde mot Rust på x86-64 (V11-ytelse, P0–P2)
 
-**Status:** måling og første runde med forbedringer. Skrevet av arbeidsøkta, ikke gradert av en uavhengig revisor ennå (det hører til P4).
+**Status:** måling og to runder med forbedringer. Gradert av en fersk, uavhengig revisor (se §7). Milepælen er **ikke** ferdig: målet 1,5× er nådd for 2 av 10 programmer.
 
 ## 1. Hvordan det måles
+- Varde-siden er kompilert med `lower_x86_64_typed` (D146: Varde-moduler holder minnet typet); den vanlige `lower_x86_64` for vilkårlig WASM er litt tregere på nbody.
 - Maskin: skyens x86-64 (4 kjerner), `--release`, kjørt nativt (`crates/varde-aot/tests/support/x86_native.rs`, `native_module.rs`).
 - Hele Varde-programmer (`crates/varde-aot/tests/perf/*.varde`) kompileres av Varde-kompilatoren til WASM og så av `varde-aot` til maskinkode. Samme algoritme er skrevet for hånd i Rust (`tests/perf_varde.rs`, `-O`).
 - Utdata sjekkes først: begge programmene må skrive samme linje. Så tas minste av fem kjøringer av hver.
@@ -48,8 +49,16 @@ Småkjernene i WAT (`perf_x86`, direkte WASM → maskinkode uten Varde-kompilato
 
 ## 5. Forbehold
 - Rust-programmene bruker `i64` uten overflowsjekk i `--release`; Varde sjekker hver `Int`-operasjon og feller ved overflow. Forholdstallene måler derfor delvis en språkforskjell, ikke bare kodekvalitet. En rettferdigere Rust-baseline med `checked_add` er ikke laget.
-- Små programmer (5–50 ms) er støyfølsomme. Tallene over er fra tre kjøringer av hele tabellen; spredningen er innen ±5 % for Varde-siden.
-- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: av ti programmer er fire innen 1,8× (collatz, mandelbrot, bintrees, dispatch, strings er 1,0–1,8), tre mellom 2,5× og 4,1× (fib, spectral, nbody) og to rundt 5× (primes, dict). Årsakene står i §4.
+- Små programmer (5–50 ms) er støyfølsomme. Tallene over er siste fulle kjøring; spredningen er ±10–15 % (isolerte kjøringer av nbody gir 3,9–6,0 på den delte maskinen).
+- Målet i planen (alle innen 1,5×, de fleste innen 1,25×) er ikke nådd: av ti programmer er fem innen 1,8× (collatz, mandelbrot, bintrees, dispatch, strings er 1,0–1,8), tre mellom 2,5× og 4,1× (fib, spectral, nbody) og to rundt 5× (primes, dict). Årsakene står i §4.
 
 ## 6. Sikkerhet
 Alle nye passer har tester mot tolken, og for hver ble en feil plantet og sett fanget (D142). Hele `cargo test -p varde-aot` (21 testfiler), `clippy -D warnings` og `just x86-static`/`x86-native` er grønne etter siste endring (se `docs/logg-natt.md`).
+
+## 7. Uavhengig vurdering (P4, første runde)
+En fersk revisor kjørte testene selv (`cargo test -p varde-aot`: 21 filer grønne; clippy og fmt rene), målte på nytt (tabellen reproduseres innen støyen), plantet feil i ny kode og leste diffen mot taggen `v10`. Karakterer (1–6): **riktighet og teststyrke 4, ærlighet i dokumentene 4, ytelse mot målet 3, ingeniørkvalitet 4, samlet 4.**
+
+Funn og hva som er gjort:
+- Plantede feil som ingen test fanget: 32-bit `imul` og `add`/`sub` byttet i overflow-testen, feil bredde i `load_width` (8 og 16 bit), `sub` behandlet som kommutativ i flyttallskoden. Rettet: tre nye tester (`overflow_tests_with_register_operands_match_checked_arithmetic`, `a_remembered_load_of_every_width_is_dropped_by_an_overlapping_store`, flyttallstesten) og den døde `swap`-grenen i `float_arithmetic` er fjernet. Alle plantene er satt inn på nytt og fanges nå (unntatt `sub`-kommutativ, som ikke lenger kan skje fordi grenen er borte).
+- Dokumentene: gammel P3-linje om ordbok, «fire innen 1,8×» (er fem), støy ±5 % mot ±10–15 %, bintrees i STATE, og at tabellen er målt med den typede lowering-en. Rettet.
+- Ikke gjort: ARM64 er ikke kjørt (aarch64-endringene, inkludert den delte allokatoren fra D142 og memmove-rettingen, må kjøres av Oliver: `cargo test -p varde-aot` og `just bench` på en ARM64-maskin); en `checked_*`-baseline i Rust og en `Vec<i64>`-variant av primes (så de to forklaringene «språkforskjell» blir målinger); kompakte `Bool`-arrays; gjenkjenningen av sjekket aritmetikk er probe-basert (restrisiko dokumentert i D147).

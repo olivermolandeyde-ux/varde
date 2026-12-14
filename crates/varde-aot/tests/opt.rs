@@ -489,6 +489,75 @@ fn a_store_only_keeps_a_remembered_load_when_the_bytes_cannot_overlap() {
 }
 
 #[test]
+fn a_remembered_load_of_every_width_is_dropped_by_an_overlapping_store() {
+    // Same base register, so only the byte ranges decide: an 8-byte load is
+    // hit by a 4-byte store at +4, a 2-byte load by a 1-byte store at +1, and
+    // a 1-byte load by a 4-byte store that ends on it. An 8-byte float load is
+    // hit by an integer store (the plain lowering does not know the classes).
+    let wasm = module(
+        r#"(module (memory 1)
+          (func (export "f") (param i32 i64) (result i64)
+            (local i64)
+            (local.set 0 (i32.and (local.get 0) (i32.const 960)))
+            (i64.store (local.get 0) (local.get 1))
+            (local.set 2 (i64.load (local.get 0)))
+            (i32.store offset=4 (local.get 0) (i32.const 0x1234567))
+            (local.set 2 (i64.add (local.get 2) (i64.load (local.get 0))))
+            (i32.store16 offset=8 (local.get 0) (i32.const 0xABCD))
+            (local.set 2 (i64.add (local.get 2) (i64.load16_u offset=8 (local.get 0))))
+            (i32.store8 offset=9 (local.get 0) (i32.const 0x77))
+            (local.set 2 (i64.add (local.get 2) (i64.load16_u offset=8 (local.get 0))))
+            (i32.store8 offset=16 (local.get 0) (i32.const 0x55))
+            (local.set 2 (i64.add (local.get 2) (i64.load8_u offset=16 (local.get 0))))
+            (i32.store offset=14 (local.get 0) (i32.const -1))
+            (local.set 2 (i64.add (local.get 2) (i64.load8_u offset=16 (local.get 0))))
+            (f64.store offset=24 (local.get 0) (f64.const 1.5))
+            (local.set 2 (i64.add (local.get 2) (i64.load offset=24 (local.get 0))))
+            (i32.store offset=28 (local.get 0) (i32.const 7))
+            (i64.add (local.get 2) (i64.load offset=24 (local.get 0)))))"#,
+    );
+    for a in [0, 8, 64, 960] {
+        for x in [0i64, 1, -1, 0x1122_3344_5566_7788] {
+            agree(
+                &wasm,
+                &[Value::I32(a), Value::I64(x)],
+                "overlapping store of every width",
+            );
+        }
+    }
+}
+
+#[test]
+fn float_subtract_and_divide_keep_their_operand_order_whatever_registers_they_get() {
+    // The result may share a register with either operand (the right one when
+    // that operand dies here); `a - b` and `a / b` must not turn into `b - a`.
+    let wasm = module(
+        r#"(module
+          (func (export "f") (param f64 f64 f64) (result f64)
+            (f64.add
+              (f64.sub (local.get 0) (f64.mul (local.get 1) (local.get 2)))
+              (f64.div (local.get 1) (f64.add (local.get 0) (local.get 2)))))
+          (func (export "g") (param f64 f64 f64) (result f64)
+            (f64.sub
+              (f64.div (local.get 0) (f64.add (local.get 1) (f64.const 0.25)))
+              (f64.sub (local.get 2) (f64.mul (local.get 0) (local.get 1))))))"#,
+    );
+    for a in [0.5f64, -3.0, 7.25] {
+        for b in [1.5f64, 2.0, -0.125] {
+            for c in [4.0f64, -9.5, 0.75] {
+                let args = [
+                    Value::F64(a.to_bits()),
+                    Value::F64(b.to_bits()),
+                    Value::F64(c.to_bits()),
+                ];
+                agree_named(&wasm, "f", &args);
+                agree_named(&wasm, "g", &args);
+            }
+        }
+    }
+}
+
+#[test]
 fn without_the_typed_assumption_a_float_store_still_invalidates_an_integer_load() {
     // The typed lowering may keep integer loads across float stores; the
     // ordinary one must not (the same bytes can be read as either).

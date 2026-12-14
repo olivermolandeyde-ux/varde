@@ -2540,4 +2540,114 @@ mod tests {
             }
         }
     }
+    /// The overflow tests (`I64_ADD_OVERFLOWS` and its siblings) with register
+    /// operands, as a value (`setcc`) and as a branch whose value instruction
+    /// is not right before it (so the flag has to be recomputed).
+    #[test]
+    fn overflow_tests_with_register_operands_match_checked_arithmetic() {
+        const PROBES: [i64; 14] = [
+            0,
+            1,
+            -1,
+            2,
+            -2,
+            1 << 31,
+            -(1 << 31),
+            1 << 32,
+            3_037_000_499,
+            3_037_000_500,
+            -3_037_000_500,
+            i64::MAX,
+            i64::MIN,
+            i64::MAX / 2 + 1,
+        ];
+        let int = |op: u8, src: [u32; 2], dst: u32, ty: ValType| Inst {
+            op: Op::Num(op),
+            src: vec![Reg(src[0]), Reg(src[1])],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ty],
+        };
+        let two = |insts: Vec<Inst>, term: Terminator, rest: Vec<Block>, result: ValType| {
+            let mut blocks = vec![Block {
+                params: vec![Reg(0), Reg(1)],
+                param_types: vec![ValType::I64, ValType::I64],
+                insts,
+                term,
+            }];
+            blocks.extend(rest);
+            Program {
+                functions: vec![Function {
+                    index: 0,
+                    ty: FuncType {
+                        params: vec![ValType::I64, ValType::I64],
+                        results: vec![result],
+                    },
+                    entry: 0,
+                    blocks,
+                }],
+            }
+        };
+        type Checked = fn(i64, i64) -> Option<i64>;
+        let ops: [(u8, u8, Checked); 3] = [
+            (0xF0, 0x7C, i64::checked_add),
+            (0xF1, 0x7D, i64::checked_sub),
+            (0xF2, 0x7E, i64::checked_mul),
+        ];
+        for (flag_op, value_op, checked) in ops {
+            // The flag as a value.
+            let as_value = two(
+                vec![int(flag_op, [0, 1], 2, ValType::I32)],
+                Terminator::Return(vec![Reg(2)]),
+                vec![],
+                ValType::I32,
+            );
+            // The flag as a branch condition, an unrelated instruction between
+            // the value and the test.
+            let as_branch = two(
+                vec![
+                    int(value_op, [0, 1], 2, ValType::I64),
+                    int(0x85, [2, 0], 3, ValType::I64),
+                    int(flag_op, [0, 1], 4, ValType::I32),
+                ],
+                Terminator::BrIf {
+                    cond: Reg(4),
+                    target: 1,
+                    args: vec![],
+                    other: 2,
+                },
+                vec![
+                    Block {
+                        params: vec![],
+                        param_types: vec![],
+                        insts: vec![],
+                        term: Terminator::Unreachable,
+                    },
+                    Block {
+                        params: vec![],
+                        param_types: vec![],
+                        insts: vec![],
+                        term: Terminator::Return(vec![Reg(2)]),
+                    },
+                ],
+                ValType::I64,
+            );
+            let value_code = compile(&as_value, 0).expect("encodes");
+            let branch_code = compile(&as_branch, 0).expect("encodes");
+            for a in PROBES {
+                for b in PROBES {
+                    let mut instance = [0u64; 64];
+                    let mut memory = vec![0u8; 1 << 16];
+                    let args = [a as u64, b as u64];
+                    let got = run(&value_code, 0, &args, &mut instance, &mut memory).expect("runs");
+                    let overflow = checked(a, b).is_none();
+                    assert_eq!(got & 1, u64::from(overflow), "{flag_op:#x} {a} {b}");
+                    let got = run(&branch_code, 0, &args, &mut instance, &mut memory);
+                    match checked(a, b) {
+                        Some(v) => assert_eq!(got, Ok(v as u64), "{value_op:#x} {a} {b}"),
+                        None => assert!(got.is_err(), "{value_op:#x} {a} {b}: {got:?}"),
+                    }
+                }
+            }
+        }
+    }
 }

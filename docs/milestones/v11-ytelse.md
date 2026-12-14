@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # V11-ytelse – Varde-programmer så raske som Rust
 
-**Status: pågår. P0 og P1 gjort, P2 godt i gang (14. des 2026), P3 og P4 gjenstår. Startet etter V10 (Olivers ønske 13. des 2026: «få alt i toppstand, performance nær så bra som Rust»).** Tall og forklaring: `docs/reports/perf-baseline.md`; beslutning D142.
+**Status: pågår. P0 og P1 gjort, P2 og P3 delvis (14. des 2026), P4 gradert første gang (overall 4; målet er ikke nådd, så milepælen er åpen). Startet etter V10 (Olivers ønske 13. des 2026: «få alt i toppstand, performance nær så bra som Rust»).** Tall og forklaring: `docs/reports/perf-baseline.md`; beslutning D142.
 
 ## 1. Mål og utgangspunkt
 Målet er at maskinkoden `varde-aot` lager fra Varde-programmer er nær Rust (`-O`) på vanlige benchmark-programmer, på x86-64 og ARM64. Kravet fra V7 er 2x. Målt (ARM64, `docs/reports/aot-slow-path.md`): hash ca. 1,26x, memory 1,30x, recursion 1,33x. Det er bare tre små programmer. **Ingen har målt noe på x86-64**, og ingen større programmer er målt.
@@ -21,7 +21,7 @@ Benchmark-sakene Oliver sendte (tall fra en ukjent kilde, brukt bare til å velg
 - [x] **P0 Målerigg og korpus** (10 Varde-programmer med Rust-motstykke og 5 WAT-kjerner; `just perf`; rapport skrevet; korpuset skal utvides til 10–15). Ti–femten benchmark-programmer i Varde (`bench/`) med like Rust-programmer, en driver som kompilerer, kjører nativt (x86-64 her), sjekker lik utdata, og skriver forholdstall. Akseptanse: `just perf` skriver en tabell; første tall for x86-64 ligger i `docs/reports/perf-baseline.md`.
 - [x] **P1 Finn hvor tiden går** (gjort per program med `PERF_DUMP_DIR`; årsakene står i rapporten §3–4). For de tre dårligste programmene: sammenlign IR, WASM og maskinkode mot Rusts. Akseptanse: en rangert liste over årsaker med målt effekt.
 - [ ] **P2 Rettelser i `varde-aot`** (gjort: se rapporten §3; gjenstår: typebasert alias-analyse, løftet enhetlig-sjekk, mer coalescing, deling med konstant via magiske tall) (registertildeling, kallkonvensjon på x86-64 som i D66, konstanter, peephole), én om gangen, hver med før/etter-tall og fuzz mot tolken. Akseptanse: forholdstallene går ned, ingen regresjon, fuzz og spesifikasjonskorpus grønt.
-- [ ] **P3 Rettelser i runtime (`rt`)** (allokator, strenger, lister) der P1 peker dit. Endringen gjøres likt i Rust og Varde (D139-mønsteret). **Delvis:** `rt_str_append` (D143) gjort, `strings` 340× → 1,6×, bootstrap stage2 = stage3 (963 858 byte). Gjenstår: ordbok med hash-indeks (`dict` ≈ 650×), kompakte Bool-/Int8-arrays (`primes`).
+- [ ] **P3 Rettelser i runtime (`rt`)** (allokator, strenger, lister) der P1 peker dit. Endringen gjøres likt i Rust og Varde (D139-mønsteret). **Delvis:** `rt_str_append` (D143) gjort, `strings` 340× → 1,6×, bootstrap stage2 = stage3 (963 858 byte). Ordbok med hash-indeks gjort (D145, `dict` 650× → 4,9×). Gjenstår: kompakte Bool-/Int8-arrays (`primes`, ca. 120 steder i `lower.rs`, `compiler/*.varde` og `rt`, må endres likt).
 - [ ] **P4 Mål og rapport.** Tabell mot Rust for hele korpuset, på x86-64; ARM64 føres som ikke kjørt med kommandoer til Oliver. Fersk underagent setter karakterer.
 - Mål: alle programmer innen 1,5x av Rust, de fleste innen 1,25x. Settes opp på nytt etter P1 når vi vet hva som er mulig.
 

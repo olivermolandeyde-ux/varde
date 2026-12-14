@@ -2006,7 +2006,7 @@ fn encode_float_num(
                 0xA2 => 0x59,
                 _ => 0x5E,
             };
-            float_arithmetic(asm, ctx, inst, opcode, single, op <= 0xA2 && op != 0xA1);
+            float_arithmetic(asm, ctx, inst, opcode, single);
             return Ok(());
         }
         0xA4 | 0xA5 => {
@@ -2334,16 +2334,10 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32
 
 /// `dst = a op b` for add, subtract, multiply and divide: two-address, with the
 /// result going straight into its home when it has one (`movaps dst, a` then
-/// `op dst, b`, or just `op dst, b` when `dst` already holds `a`). `swap` says
-/// the operation is commutative.
-fn float_arithmetic(
-    asm: &mut Asm,
-    ctx: &Ctx,
-    inst: &crate::Inst,
-    opcode: u8,
-    single: bool,
-    swap: bool,
-) {
+/// `op dst, b`, or just `op dst, b` when `dst` already holds `a`). When `dst`
+/// is `b`'s register (and `b` is not `a`) the scratch registers are used, so
+/// the operand order never changes.
+fn float_arithmetic(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, opcode: u8, single: bool) {
     let emit = |asm: &mut Asm, d: u8, s: u8| {
         if single {
             asm.ss(opcode, d, s);
@@ -2355,8 +2349,6 @@ fn float_arithmetic(
     if let Some(hd) = ctx.float_home(d) {
         let hb = ctx.float_home(b);
         if hb != Some(hd) || a == b {
-            // `dst` is not `b`'s register (or both operands are the same
-            // value): put `a` in `dst`, then combine with `b`.
             let rb = match hb {
                 Some(h) => h,
                 None => {
@@ -2366,18 +2358,6 @@ fn float_arithmetic(
             };
             ctx.read_float(asm, a, hd);
             emit(asm, hd, if a == b { hd } else { rb });
-            return;
-        }
-        if swap {
-            // `dst` holds `b` and the operation commutes: `dst = dst op a`.
-            let ra = match ctx.float_home(a) {
-                Some(h) => h,
-                None => {
-                    ctx.read_float(asm, a, XMM_A);
-                    XMM_A
-                }
-            };
-            emit(asm, hd, ra);
             return;
         }
     }
