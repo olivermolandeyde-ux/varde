@@ -2451,7 +2451,6 @@ Ingen test er fjernet eller svekket.
 
 **D148 (dict).** `d[k] ?? x` og `d[k] = v` uten valgfri-boks, og oppdatering av par på stedet når RC = 1; speilet i Varde-kompilatoren. `dict` 8,0 → 2,6 ms (ca. 1,3× mot Rust med overflow-sjekk). To nye kjøretester (`dict_coalesce`, `dict_update`); plantede feil (ignorer RC, glemt nøkkelfrigjøring) fanges. Hele arbeidsområdet (109 testbinærer) og bootstrap ok: stage1 = stage2 = stage3 = 976 373 byte. Gjenstår: nbody, primes, strings, dispatch; ny uavhengig vurdering (mål ≥ 5).
 
-STATUS: CONTINUE
 
 ## 2026-12-13 – V10.8 Herding
 **Gjort.**
@@ -2479,5 +2478,7 @@ Ingen test er fjernet eller svekket.
 **D152 (maskinkode-fyll).** Fire små x86-64-endringer (last rett i resultatregisteret; register-deling for løkkevariabler og blokkparametere i `regalloc.rs`; hopp over videresendingsblokker; felles grensesjekk for lastinger i rekke), målt i instruksjoner per kjøring fordi tiden på den delte maskinen svinger ±30 %: primes −20 %, collatz −19 %, nbody −10 %, dispatch −9 %. Underveis ga en første versjon av kjedene en feil kjøring i `primes` (løkkevariabelen ble overskrevet av en verdi som var regnet fra en kopi av den); perf-riggens utdatasjekk fanget den, rotsjekken og «operanden er død der resultatet blir født» er lagt til, og en alloc-test dekker tilfellet. Hele arbeidsområdet (109 binærer), clippy, fmt og `just x86-native` ok.
 
 **D153 (revisorens funn, fib).** Revisor runde 2 ga 4/4/3/4/4 (rapport i `perf-baseline.md` §8). Rettet: feil i forhåndssjekken for grenser (første last som skriver adresseregisteret), seks manglende tester med plantede feil, dokumentfeil (fib-tall, utdaterte setninger, støy ±30 %). Ny: `inline_self` (fib 2,5–3,0× → 1,5×), `just perf-count` (instruksjoner per kjøring mot `docs/reports/perf-instr.txt`). Gjenstår for 5 på ytelse: primes 2,4×, nbody 2,8×, spectral 2,4–2,8× mot vanlig Rust.
+
+**Ekstern vurdering av benchmarken (meldt av Oliver).** Rapporten `docs/reports/full-benchmark.md` (commit `01a0e15`) ble gitt til en annen vurderer. Oliver melder at den ble **bestått, med karakter 5**, og at jeg får **lekse til senere**: rette de gjenstående punktene. Selve vurderingen og leksen er gitt muntlig til Oliver, ikke skrevet i repoet. Jeg har derfor ikke detaljene. Til nå regnes leksen som listen i `full-benchmark.md` §8 (primes eierskaps-/grensesjekk, nbody/spectral løkke-invariant hoisting og aliasanalyse, ARM64 på maskinvare, AOT i CLI med typet lowering). Oliver må si fra hvis leksen er noe annet. Karakteren 5 er ikke satt av min egen ferske underagent, så P4 i milepælen regnes som bestått etter Olivers ord, men ikke som regraderet av en underagent.
 
 STATUS: CONTINUE

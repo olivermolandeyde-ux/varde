@@ -112,3 +112,4 @@ STATUS: CONTINUE
 - Hot reload krever at data-segmentene slutter på samme offset, likt antall globale verdier, lik minnestørrelse og lik funksjons- og tabellform; ellers avviser `App::reload` byttet (D64). Ventende vertsoperasjoner blokkerer også. Apper eksporterer `render`, som tegner på nytt uten å initialisere; `start` gjør begge deler. Modulbyttene eies av `Instance::from_owned`; ikke gjeninnfør `Box::leak`.
 
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
+  - **Ekstern vurdering av ytelsesbenchmarken:** bestått med karakter 5 (meldt av Oliver, ikke skrevet i repoet). Lekse til senere: de gjenstående punktene i `docs/reports/full-benchmark.md` §8, inntil Oliver presiserer.
