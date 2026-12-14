@@ -2446,3 +2446,15 @@ Ingen test er fjernet eller svekket. Terskelen for enhetsfuzzen ble ikke senket 
 
 Ingen test er fjernet eller svekket.
 STATUS: CONTINUE
+
+## 2026-12-13 – V10.8 Herding
+**Gjort.**
+- V10.8.0: utdaterte V10-påstander rettet i STUBS, spec, FOR-TINDR, developing-en/no, STATE, ROADMAP og `docs/milestones/v10.md` (V10.1 og V10.5–V10.7 avkrysset). V10.1 var ferdig hele tiden; bare avkrysningsboksen og statuslinjen var gamle.
+- V10.8.1: ren kloning (commit `fd830ab`), `VARDE_TIME_SCALE=4 just ci`: 122 suiter, 729 bestått, 0 feilet, 20:18–23:55 UTC (3 t 37 min). Bootstrap i den kjøringen: stage2 445 s, stage3 447 s, 964 170 byte, 80 moduler og 630 avvisninger, 0 avvik.
+- V10.8.2: `just x86-native` 8 bestått. ARM64 er ikke kjørt (skyen er x86-64); kommandoer til Oliver står i `docs/reports/v10.md`.
+- V10.8.3: fersk revisor for hele V10: første runde (a5 b5 c5 d3 e4, samlet 4). Planlagt feil i `compiler/wasm.varde` (`sleb`) ble fanget på 4,3 s av to raske tester.
+
+**Funn og rettelser (revisoren).** ROADMAP sa «ikke startet»; planen for V10.8 var uten avkrysninger; STATE hadde utdaterte maskin- og tidsnotater; en påstand om `just bench` var unøyaktig (kompilatorfarten kjører også på x86-64, AOT-mot-Rust gjør ikke det og teller likevel som bestått); utdraget manglet kommandolinjer og x86-native-resultatet; «Hva som ikke er gjort» manglet D141, ARM64-testtall og at taggene `v0`–`v9` ikke finnes på GitHub. Alt rettet.
+
+Ingen test er fjernet eller svekket.
+STATUS: CONTINUE

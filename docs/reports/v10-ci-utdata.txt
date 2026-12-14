@@ -1,4 +1,4 @@
-# VARDE_TIME_SCALE=4 just ci i en ren kloning (commit fd830ab), x86-64 Linux (sky, 4 kjerner), 13 Dec 2026 20:18–23:55 UTC (3 t 37 min). Filtrert: kommandoer, testresultater og målinger.
+# VARDE_TIME_SCALE=4 just ci i en ren kloning (commit fd830ab), x86-64 Linux (sky, 4 kjerner), 13 Dec 2026 20:18–23:55 UTC (3 t 37 min). Filtrert: kommandoer, testresultater og målinger. Loggen har ingen «error: Recipe»-linje, og den siste oppskriften (x86-static) er ferdig; just stopper ved første feil.
 cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo run -q -p varde-cli -- fmt --check examples/*.varde tests/run/*.varde
@@ -114,6 +114,7 @@ cargo build -q -p varde-wasm --target x86_64-unknown-none
 cargo build -q -p varde-wasm --target aarch64-unknown-none
 cargo build -q -p varde-aot --target x86_64-unknown-none
 cargo build -q -p varde-aot --target aarch64-unknown-none
+VARDE_FUZZ_ITERS=300000 perl -e 'alarm shift; exec @ARGV or die'  $((4 * 600)) cargo test --release -q -p varde-cli --test fuzz_smoke -- --nocapture --test-threads 1
 test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 177.27s
 perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test --release -q -p varde-cli --test bench -- --ignored --nocapture
 test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.69s
@@ -263,6 +264,19 @@ memory pages when making stage2 and stage3: [2859, 2859]
 stage3: 80 modules and 630 rejections compared with Rust, 0 differences; blocks alive after a compilation (ok, rejected): [Some(2), Some(2)]
 test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 1097.06s
 cargo build -q -p varde-selfhost --release --target wasm32-wasip1
+VARDE_SELFHOST_WASM=$PWD/target/wasm32-wasip1/release/varde_selfhost.wasm perl -e 'alarm shift; exec @ARGV or die'  $((4 * 600)) cargo test -q --release -p varde-cli --test selfhost -- --ignored --nocapture
 test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.32s
 perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.62s
+
+# just x86-native (kjørt etterpå i den rene kloningen og i repoet):
+perl -e 'alarm shift; exec @ARGV or die'  $((1 * 300)) cargo test -p varde-aot --test native_x86 -- --nocapture
+[native_external_calls_are_aligned_for_every_signature] arch=x86_64 os=linux native
+[native_internal_calls_with_stack_arguments] arch=x86_64 os=linux native
+[native_indirect_calls_through_the_thunk] arch=x86_64 os=linux native
+[native_nested_frames_preserve_each_others_registers] arch=x86_64 os=linux native
+[native_r10_and_every_live_value_survive_external_calls] arch=x86_64 os=linux native
+[native_recursion_with_an_external_call_per_level] arch=x86_64 os=linux native
+[native_traps_and_the_stack_limit_work_through_the_thunk] arch=x86_64 os=linux native
+[the_native_trampoline_enters_and_leaves_cleanly] arch=x86_64 os=linux native
+test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s

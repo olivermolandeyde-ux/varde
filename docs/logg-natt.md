@@ -14,3 +14,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 13.12 23:55 UTC: ren-kloning CI grønn: 122 suiter, 729 bestått, 0 feilet (3 t 37 min). Utdrag: docs/reports/v10-ci-utdata.txt.
 - 13.12 23:58 UTC: kjørt just x86-native i ren kloning: 8 bestått.
 - 13.12 ~00:00 UTC: startet fersk revisor for hele V10 (docs/reports/v10.md). Venter.
+- 14.12 ~00:30 UTC: revisor V10 runde 1: a5 b5 c5 d3 e4, samlet 4; 12 funn rettet (ROADMAP, v10.8-plan, STATE, bench-påstand, utdrag, ikke-gjort). Ber om omkarakter.

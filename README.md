@@ -326,7 +326,7 @@ CI).
 | `just fuzz` | fuzz smoke test of the parsers and the WASM decoder (`VARDE_FUZZ_ITERS`, default 300 000), release mode | any | exit code 0 |
 | `just slow` | the `host_examples` tests in release mode (ignored by default because they are slow) | any | exit code 0 |
 | `just selfhost` | builds `varde-selfhost` for `wasm32-wasip1` and runs the compiler on Varde's own engine | any | exit code 0 |
-| `just bench` | compile-speed benchmark (100 000 lines under 5 s), and the AOT benchmarks | AOT-vs-Rust timing only on ARM64; **on x86-64 it prints `skipping` and times nothing** | exit code 0. On ARM64 a table of ratios |
+| `just bench` | compile-speed benchmark (100 000 lines under 5 s), and the AOT benchmarks | compile-speed on any host; AOT-vs-Rust timing only on ARM64: **on x86-64 that part returns early, times nothing and still counts as passed** | exit code 0. On ARM64 a table of ratios |
 | `just x86-static` | LLVM decodes all generated x86-64 code (static; not execution) | any, needs `clang` and `llvm-objdump` | exit code 0; test output reports functions and instructions decoded and no invalid instruction |
 | `just x86-native` | the 8 native x86-64 tests; first prints a warning on non-x86 hosts | **x86-64 Unix only** | `8 passed; 0 failed; 0 ignored`. On ARM64: `IGNORED; nothing ran natively` and `8 ignored` — not a pass |
 | `just parser-slow`, `just types-slow`, `just ir-slow`, `just backend-slow` | the large differential tests of the Varde compiler against the Rust compiler (V10.2–V10.6): parser, type checker, IR and encoder, and the backend with fuzzing and the compiler compiling itself. Each is `#[ignore]`d in `just check`. | any (4 cores, about 8 GB of memory per test; run one at a time) | exit code 0 |

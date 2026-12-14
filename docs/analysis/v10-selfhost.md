@@ -143,7 +143,7 @@ Hver milepæl får egen `docs/milestones/v10.N.md`, rapport og karakterer. V10.1
 ## 11. Status
 
 - V10.0 (denne analysen) er levert.
-- Ingen kompilatorlogikk er flyttet til Varde ennå.
+- Ingen kompilatorlogikk er flyttet til Varde ennå. (Historie fra V10.0/V10.1: hele kompilatoren finnes nå i Varde, se `docs/reports/v10.md`.)
 - V9-taggen og V9-artefaktene er urørt.
 - V10.1-infrastrukturen er levert: byte-I/O, `kompilator`-ABI, flerfilspakke-fundament, deterministisk `Env` og bootstrap-harness-skjelett, med tester. Akseptansen om at en Varde-kompilator bygger «hello» er ikke oppfylt, fordi kompilatorlogikken først kommer i V10.2–V10.5, og ABI-en mangler en feilstatus. V10.1 var derfor ikke formelt ferdig, og V10.2 var ikke startet. (Historie: hello-porten er oppfylt i V10.6, D136, og V10.1 er ferdig.)
 - Den reviderte planen står i D76 og i milepælsfilen: V10.1b er en egen hello-gate etter V10.2–V10.5, ikke en senking av kravet. Gaten skal kjøre den ekte Varde-enheten gjennom V9-ABI-en, laste den produserte modulen med `varde-host-mock`, kreve forventet utdata og teste ugyldig kilde, ugyldig ABI-inndata og kompilatorfeil.
