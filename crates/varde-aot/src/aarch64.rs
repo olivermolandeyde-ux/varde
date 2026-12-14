@@ -94,6 +94,7 @@ const HOST_ARGS: [u8; 5] = [1, 2, 3, 4, 5];
 
 const EQ: u8 = 0;
 const NE: u8 = 1;
+const HS: u8 = 2;
 const LO: u8 = 3;
 const HI: u8 = 8;
 const LS: u8 = 9;
@@ -1886,8 +1887,28 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
     asm.ldr(SCRATCH3, INSTANCE, 0, 8);
     asm.add_reg(SCRATCH, SCRATCH, SCRATCH3, false, true);
     asm.add_reg(SCRATCH2, SCRATCH2, SCRATCH3, false, true);
-    let top = asm.label();
+    let forward = asm.label();
     let done = asm.label();
+    // The destination starts inside the source: copy from the end, like
+    // `memmove` (a copy forward would read bytes it has already overwritten).
+    asm.cmp_reg(SCRATCH, SCRATCH2, true);
+    asm.b_cond_label(LS, forward);
+    asm.add_reg(SCRATCH3, SCRATCH2, SCRATCH5, false, true);
+    asm.cmp_reg(SCRATCH, SCRATCH3, true);
+    asm.b_cond_label(HS, forward);
+    asm.add_reg(SCRATCH, SCRATCH, SCRATCH5, false, true);
+    asm.add_reg(SCRATCH2, SCRATCH2, SCRATCH5, false, true);
+    let back = asm.label();
+    asm.place(back);
+    asm.cbz_x(SCRATCH5, done);
+    asm.add_imm(SCRATCH, SCRATCH, 1, true, true);
+    asm.add_imm(SCRATCH2, SCRATCH2, 1, true, true);
+    asm.emit(0x3940_0000 | ((SCRATCH2 as u32) << 5) | SCRATCH3 as u32); // ldrb w11, [x10]
+    asm.emit(0x3900_0000 | ((SCRATCH as u32) << 5) | SCRATCH3 as u32); // strb w11, [x9]
+    asm.add_imm(SCRATCH5, SCRATCH5, 1, true, true);
+    asm.b_label(back);
+    let top = asm.label();
+    asm.place(forward);
     asm.place(top);
     asm.cbz_x(SCRATCH5, done);
     asm.emit(0x3940_0000 | ((SCRATCH2 as u32) << 5) | SCRATCH3 as u32); // ldrb w11, [x10]
