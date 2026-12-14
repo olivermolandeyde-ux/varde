@@ -34,3 +34,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 02:44 D143 skrevet, bootstrap kjører i bakgrunnen
 - 03:02 kjørt just bootstrap: stage2==stage3 963 858 B, 0 forskjeller (D143 trygt); strings 1,6x; dict ~650x gjenstår (P3)
 - 03:03 forsøk: typet minne i cse gir nbody 6,7x->4,7x; rullet tilbake (usant for generell WASM), notert i rapporten
+- 03:04 forsøk: bounds-sjekk-eliminering innen blokk: ingen målbar effekt, forkastet
+- 03:05 STATE/journal oppdatert (D143, forkastede forsøk)
