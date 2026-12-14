@@ -82,10 +82,16 @@ impl State {
     }
 }
 
-fn key_of(inst: &Inst) -> Option<Key> {
+/// `canon[r]` is the first register that holds the same constant as `r` (and
+/// `r` itself for everything else), so `x << 8` computed with two different
+/// registers that both hold 8 is still one expression.
+fn key_of(inst: &Inst, canon: &[Reg]) -> Option<Key> {
+    let c = |r: Reg| canon.get(r.index()).copied().unwrap_or(r);
     match &inst.op {
-        Op::Num(op) if inst.dst.len() == 1 => Some(Key::Num(*op, inst.src.clone())),
-        Op::Load(kind, m) => Some(Key::Load(*kind, m.offset, inst.src[0])),
+        Op::Num(op) if inst.dst.len() == 1 => {
+            Some(Key::Num(*op, inst.src.iter().map(|r| c(*r)).collect()))
+        }
+        Op::Load(kind, m) => Some(Key::Load(*kind, m.offset, c(inst.src[0]))),
         _ => None,
     }
 }
@@ -132,6 +138,18 @@ pub fn run(f: &mut Function) -> bool {
         }
     }
 
+    // Registers that hold the same constant everywhere share one name in keys.
+    let regs = crate::opt::register_count(f);
+    let known = crate::opt::global_constants(f, regs);
+    let mut canon: Vec<Reg> = (0..regs as u32).map(Reg).collect();
+    for r in 0..regs {
+        if let Some(c) = known[r]
+            && let Some(first) = (0..r).find(|q| known[*q] == Some(c))
+        {
+            canon[r] = Reg(first as u32);
+        }
+    }
+
     let mut exit: Vec<Option<State>> = vec![None; n];
     let mut changed = false;
     for b in order {
@@ -173,7 +191,7 @@ pub fn run(f: &mut Function) -> bool {
                     changed = true;
                 }
             }
-            if let Some(key) = key_of(inst) {
+            if let Some(key) = key_of(inst, &canon) {
                 let hit = st.exprs.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
                 if let Some(v) = hit {
                     let replacement = match st.fact(v) {

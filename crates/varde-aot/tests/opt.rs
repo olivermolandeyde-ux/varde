@@ -462,3 +462,33 @@ fn a_branch_on_a_non_boolean_does_not_make_its_value_one() {
         }
     }
 }
+
+#[test]
+fn a_multiply_guarded_by_branches_becomes_one_overflow_test_and_only_that_shape() {
+    let guarded = |zero_test: &str| {
+        module(&format!(
+            r#"(module (func (export "f") (param i64 i64) (result i64)
+              (local $p i64)
+              (local.set $p (i64.mul (local.get 0) (local.get 1)))
+              (if {zero_test}
+                (then
+                  (if (i32.and (i64.eq (local.get 0) (i64.const -1))
+                               (i64.eq (local.get 1) (i64.const -9223372036854775808)))
+                    (then unreachable))
+                  (if (i64.ne (i64.div_s (local.get $p) (local.get 0)) (local.get 1))
+                    (then unreachable))))
+              (local.get $p)))"#
+        ))
+    };
+    let right = guarded("(i64.ne (local.get 0) (i64.const 0))");
+    // The guards run when the first factor is zero: a division by zero traps
+    // there, and nothing is checked otherwise. It must not be taken for a
+    // multiply check.
+    let wrong = guarded("(i64.eqz (local.get 0))");
+    for a in I64S {
+        for b in I64S {
+            agree(&right, &[Value::I64(a), Value::I64(b)], "checked multiply");
+            agree(&wrong, &[Value::I64(a), Value::I64(b)], "inverted guard");
+        }
+    }
+}

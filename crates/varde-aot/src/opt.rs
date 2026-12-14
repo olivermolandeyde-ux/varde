@@ -64,6 +64,12 @@ pub fn optimize(program: &mut Program, target: Target) {
             recognise_checked(f);
         }
     }
+    // Shrink every function first: a helper that checked its arithmetic by hand
+    // is a leaf of a dozen instructions once its guards are recognised, and only
+    // then small enough to copy into its callers.
+    for f in &mut program.functions {
+        optimize_function(f, target);
+    }
     for _ in 0..INLINE_ROUNDS {
         if !inline(program) {
             break;
@@ -92,6 +98,7 @@ pub fn optimize_function(f: &mut Function, target: Target) {
         changed |= invert_compares(f);
         if target == Target::X86_64 {
             changed |= recognise_inline(f);
+            changed |= recognise_mul_branches(f);
             changed |= pair_flags(f);
         }
         changed |= thread(f);
@@ -409,7 +416,7 @@ fn same_class(inst: &Inst) -> bool {
 
 /// The value a register holds everywhere, when it has exactly one definition
 /// and that is a constant (found by propagating through copies and folds).
-fn global_constants(f: &Function, regs: usize) -> Vec<Option<Const>> {
+pub(crate) fn global_constants(f: &Function, regs: usize) -> Vec<Option<Const>> {
     let mut defs = vec![0u32; regs];
     for b in &f.blocks {
         for p in &b.params {
@@ -830,6 +837,177 @@ fn invert_compares(f: &mut Function) -> bool {
         }
     }
     changed
+}
+
+/// What a branch condition says about a register: `(x, true)` when the branch
+/// is taken exactly if `x != 0`, `(x, false)` when exactly if `x == 0`.
+fn nonzero_test(insts: &[Inst], cond: Reg) -> Option<(Reg, bool)> {
+    let at = definition_before(insts, insts.len(), cond)?;
+    let inst = &insts[at];
+    match (&inst.op, &inst.src[..]) {
+        (Op::Num(0x50), [x]) => Some((*x, false)),
+        (Op::Num(0x45), [y]) => {
+            let (x, positive) = nonzero_test(&insts[..at], *y)?;
+            Some((x, !positive))
+        }
+        _ => None,
+    }
+}
+
+/// The overflow guard of a checked `i64` multiply the Varde compiler wrote out
+/// as branches (it does so when the factors are not constants):
+///
+/// ```text
+/// p = a * b
+/// if a != 0 {
+///     if a == -1 && b == MIN { trap }
+///     if p / a != b { trap }
+/// }
+/// ```
+///
+/// is one overflow test of `a` and `b`; the two guard blocks go unreachable.
+fn recognise_mul_branches(f: &mut Function) -> bool {
+    let is_trap = |blocks: &[Block], t: BlockId| {
+        matches!(blocks[t as usize].term, Terminator::Unreachable)
+            && blocks[t as usize]
+                .insts
+                .iter()
+                .all(|i| matches!(i.op, Op::Unreachable))
+    };
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let defs = definition_counts(f, regs);
+    let mut preds = vec![0u32; f.blocks.len()];
+    for b in &f.blocks {
+        for t in successors(&b.term) {
+            preds[t as usize] += 1;
+        }
+    }
+    for x in 0..f.blocks.len() {
+        let Terminator::BrIf {
+            cond,
+            target,
+            args,
+            other,
+        } = f.blocks[x].term.clone()
+        else {
+            continue;
+        };
+        if !args.is_empty() {
+            continue;
+        }
+        let Some((a, nonzero)) = nonzero_test(&f.blocks[x].insts, cond) else {
+            continue;
+        };
+        let (check, join) = if nonzero {
+            (target, other)
+        } else {
+            (other, target)
+        };
+        let c1 = check as usize;
+        // The first guard block: `a == -1 && b == MIN`, then a branch to a trap.
+        let first = &f.blocks[c1];
+        if preds[c1] != 1 {
+            continue;
+        }
+        let Terminator::BrIf {
+            cond: both,
+            target: trap1,
+            args: no_args1,
+            other: second,
+        } = first.term.clone()
+        else {
+            continue;
+        };
+        if !no_args1.is_empty() || !is_trap(&f.blocks, trap1) || preds[second as usize] != 1 {
+            continue;
+        }
+        // Its instructions: a == -1, b == MIN, and.
+        let mut b_reg = None;
+        let mut shape_ok = true;
+        let mut eq_a = false;
+        let mut eq_min = false;
+        let mut and_ok = false;
+        for i in &first.insts {
+            match (&i.op, &i.src[..]) {
+                (Op::Const(_), []) => {}
+                (Op::Num(0x51), [p, q]) => {
+                    if *p == a && global[q.index()] == Some(Const::I64(-1)) {
+                        eq_a = true;
+                    } else if global[q.index()] == Some(Const::I64(i64::MIN)) {
+                        b_reg = Some(*p);
+                        eq_min = true;
+                    } else {
+                        shape_ok = false;
+                    }
+                }
+                (Op::Num(0x71), [p, q]) => {
+                    and_ok = both == i.dst[0] && p != q;
+                }
+                _ => shape_ok = false,
+            }
+        }
+        let Some(b) = b_reg else { continue };
+        if !(shape_ok && eq_a && eq_min && and_ok) {
+            continue;
+        }
+        // The second guard block: `p / a != b`, then a branch to a trap, else on.
+        let s = second as usize;
+        let Terminator::BrIf {
+            cond: differs,
+            target: trap2,
+            args: no_args2,
+            other: after,
+        } = f.blocks[s].term.clone()
+        else {
+            continue;
+        };
+        if !no_args2.is_empty() || !is_trap(&f.blocks, trap2) || after != join {
+            continue;
+        }
+        let blk = &f.blocks[s];
+        let Some(div) = blk.insts.iter().position(|i| matches!(i.op, Op::Num(0x7F))) else {
+            continue;
+        };
+        let (p, q) = (blk.insts[div].src[0], blk.insts[div].src[1]);
+        let quotient = blk.insts[div].dst[0];
+        let ne_ok = blk.insts.iter().any(|i| {
+            matches!(i.op, Op::Num(0x52)) && i.src == [quotient, b] && i.dst[0] == differs
+        });
+        if q != a || !ne_ok || blk.insts.len() > 3 {
+            continue;
+        }
+        // `p = a * b` is in the branching block, and nothing rewrites `a`, `b` or
+        // `p` between it and the end of that block.
+        let insts = &f.blocks[x].insts;
+        let Some(mul) = insts
+            .iter()
+            .rposition(|i| matches!(i.op, Op::Num(0x7E)) && i.dst == [p])
+        else {
+            continue;
+        };
+        let operands_ok = (insts[mul].src == [a, b] || insts[mul].src == [b, a])
+            && !written_between(insts, mul, insts.len(), &[a, b, p])
+            && defs[p.index()] >= 1;
+        if !operands_ok {
+            continue;
+        }
+        let flag = Reg(register_count(f) as u32);
+        f.blocks[x].insts.push(Inst {
+            op: Op::Num(I64_MUL_OVERFLOWS),
+            src: vec![a, b],
+            dst: vec![flag],
+            dst_ty: vec![varde_wasm::ValType::I32],
+        });
+        f.blocks[x].term = Terminator::BrIf {
+            cond: flag,
+            target: trap2,
+            args: Vec::new(),
+            other: join,
+        };
+        return true;
+    }
+    false
 }
 
 /// Moves an overflow test directly behind the add or subtract it tests, so the
@@ -1504,6 +1682,17 @@ fn instruction_count(f: &Function) -> usize {
     f.blocks.iter().map(|b| b.insts.len()).sum()
 }
 
+/// The blocks of `f` that do something: not the ones that only trap.
+fn real_blocks(f: &Function) -> usize {
+    f.blocks
+        .iter()
+        .filter(|b| {
+            !(matches!(b.term, Terminator::Unreachable)
+                && b.insts.iter().all(|i| matches!(i.op, Op::Unreachable)))
+        })
+        .count()
+}
+
 fn is_leaf(f: &Function) -> bool {
     f.blocks
         .iter()
@@ -1518,7 +1707,7 @@ fn inline(program: &mut Program) -> bool {
         .functions
         .iter()
         .filter(|f| {
-            is_leaf(f) && instruction_count(f) <= INLINE_INSTS && f.blocks.len() <= INLINE_BLOCKS
+            is_leaf(f) && instruction_count(f) <= INLINE_INSTS && real_blocks(f) <= INLINE_BLOCKS
         })
         .cloned()
         .collect();
