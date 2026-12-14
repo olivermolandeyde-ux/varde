@@ -1,4 +1,4 @@
-<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
+**Status: lukket 14. des 2026. Ekstern vurdering (meldt av Oliver): bestått, karakter 5, med lekse til senere (se «Restliste» under). Tidligere gradert av fersk underagent: runde 1 og 2 begge 4/4/3/4/4. Startet etter V10 (Olivers ønske 13. des 2026: «få alt i toppstand, performance nær så bra som Rust»).** Tall og forklaring: `docs/reports/perf-baseline.md` og `docs/reports/full-benchmark.md`; beslutningene D142–D154.<!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
 # V11-ytelse – Varde-programmer så raske som Rust
 
 **Status: pågår. P0 og P1 gjort, P2 og P3 delvis (14. des 2026), P4 gradert første gang (overall 4; målet er ikke nådd, så milepælen er åpen). Startet etter V10 (Olivers ønske 13. des 2026: «få alt i toppstand, performance nær så bra som Rust»).** Tall og forklaring: `docs/reports/perf-baseline.md`; beslutning D142.
@@ -27,3 +27,9 @@ Benchmark-sakene Oliver sendte (tall fra en ukjent kilde, brukt bare til å velg
 
 ## 4. Ikke i denne planen
 Raskere kompilator (`varde build` går fortsatt på Rust; Varde-kompilatoren er ca. 240x tregere), og alt som ikke er kjøretidsfart.
+
+## Restliste (lekse til senere, ikke del av V11)
+- `primes`: eierskaps- og grensesjekk per tilordning i sil-løkka (ca. 32 instruksjoner per iterasjon; løfte sjekk og lengdelast ut av løkka krever løkkerotasjon og at den langsomme veien (kopi-ved-skriving) flyttes ut av løkka).
+- `nbody`, `spectral`: løkke-invariante lastinger og typebasert aliasanalyse (som skiller felt fra tabellelementer).
+- AOT koblet inn i CLI-en med typet lowering (i dag brukes typet minne bare i perf-riggen og Varde-modulene).
+- ARM64-tidsmåling av de ti Varde-programmene (perf-riggen er bare x86-64).
