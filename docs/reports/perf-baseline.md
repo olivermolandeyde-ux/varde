@@ -21,7 +21,7 @@
 | nbody (klasser med `Float`-felt, array) | 45,5 | 6,7 | 200 000 steg, fem legemer |
 | spectral-norm (`Float`, funksjonskall, array) | 7,4 | 2,9 | n = 400, ti runder |
 | dispatch (enum, `match`, metodekall) | 1,6 | 1,6 | ti millioner kall |
-| dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 670 | **ordbok = array av par med lineært søk** |
+| dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 5,0 | rettet i D145: hash-indeks for `Int`/`String`-nøkler |
 | strings (`s += …` 16 000 ganger, `splitt`, `inneholder`) | 340 | 1,6 | rettet i D143: `+=` utvider på stedet når ingen andre eier teksten |
 
 «Første måling» for fib, collatz, primes og mandelbrot er før noen forbedring (`opt.rs` fantes ikke). For bintrees, nbody og spectral kom programmene til senere, så tallet er fra første kjøring etter at de var skrevet (etter de første forbedringsrundene); nbody var da 45× fordi hvert `k[i].x` telte referanser opp og ned to ganger.
@@ -39,7 +39,7 @@ Småkjernene i WAT (`perf_x86`, direkte WASM → maskinkode uten Varde-kompilato
 
 ## 4. Hva som gjenstår (og hvorfor)
 - **Typet minne (nbody 6,7× → ca. 4,7× målt som forsøk).** Hvis en `Float`-lagring ikke slo ut lagrede `Int32`-lesninger (array-lengde, peker) i CSE, ble nbody 35 % raskere. Det er usant for vilkårlig WASM (en modul kan skrive `f64` og lese bytene som `i32`), så forsøket er rullet tilbake. Skal det gjøres, må det være et eksplisitt valg («modulen er laget av Varde-kompilatoren, og alle spor skriver og leser samme type») som drivere setter, med bevis for at lowering-en alltid følger det. Ikke gjort.
-- **dict ≈ 650× er datastruktur, ikke kodekvalitet (P3).** En ordbok er en liste av nøkkel/verdi-par med lineært søk (`dict_find` i `lower.rs`, merket «ponytail: linear search»); hver innsetting og hvert oppslag ser på halvparten av nøklene, og ordboken er ellers en vanlig array (literal, iterasjon, likhet, kopi-ved-skriving bruker samme oppbygning), så en hash-indeks berører mye. Ikke gjort ennå. `strings` var det andre funnet (340×, `s += t` kopierte hele teksten hver gang); det er rettet i D143 med `rt_str_append` (1,6×).
+- **dict (rettet, D145).** Var ≈ 650× fordi en ordbok er en liste av par med lineært søk. Nå har ordbøker med `Int`- eller `String`-nøkkel en hash-indeks som bygges ved første oppslag og ligger i `WEAK`-ordet i array-blokkens header (arrayer er aldri `weak`-mål); resultat 5×. Andre nøkkeltyper søkes fortsatt lineært.
 - **primes 5,5×**: arrayene bruker 8 byte per element også for `Bool`, så en liste på 2 millioner er 16 MB mot 2 MB i Rust; å fylle den tar alene 20 ms mot ca. 2 ms. Utfyllingen (`leggTil`) går gjennom unikhetssjekk (er arrayen kun eid av oss?) og vekst. Løsningen ligger i kompilatoren/runtimen (kompakte elementer, og utløfting av unikhetssjekk (er arrayen kun eid av oss?)en ut av løkker), ikke i `varde-aot`.
 - **nbody 6,7×**: hver feltlesing er fortsatt grensesjekk av arrayet, lasting av objektpekeren og lasting av feltet, og et lager av `Float` gjør at alle lastinger etterpå må tas på nytt (`cse` vet ikke at et `f64`-lager ikke kan røre en `i32`-lengde). Rust holder alt i registre. Å få dette ned krever typebasert alias-analyse eller at kompilatoren holder feltene i lokale variabler.
 - **fib 3,1×**: Rust/LLVM gjør rekursjonen om til en løkke med utrulling (omtrent halvparten av kallene forsvinner); den ligger utenfor det en peephole-optimerer tar.
