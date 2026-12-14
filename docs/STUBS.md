@@ -59,8 +59,8 @@ Fjernet i V2: parseren stopper ikke lenger ved første feil, og feilmeldinger fi
 - **Moduler med importer bygges fortsatt ikke i driveren**, men de telles nå blant de 3 122 hoppede formene. Måltallet er nådd likevel, fordi de samme sakene også finnes i moduler uten importer. Å koble moduler sammen i driveren er utsatt til V8, der pakker og moduler får sin egen semantikk.
 - `memory.grow` i emulatoren er begrenset til 1 024 sider og til modulens egen maks, siden bufferen eier tabellsiden på slutten.
 
-## V7 – benchmark (oppgave 10, målt, målet ikke nådd)
-- **AOT er omtrent 2,6–4,0x tregere enn Rust**, ikke innen 2x: `hash` og `memory` rundt 2,6x, `recursion` rundt 4,0x på ARM64 (to kjøringer; maskinen er ikke stille). `bench::aot_against_rust` er gaten og feiler i `just bench` til dette er rettet; ikke svekk den.
+## V7 – benchmark (oppgave 10; historie: målet er nådd etter D43–D81, se `docs/reports/aot-slow-path.md`: ca. 1,26x, 1,30x og 1,33x)
+- **(Historie, V7:) AOT var omtrent 2,6–4,0x tregere enn Rust**, ikke innen 2x: `hash` og `memory` rundt 2,6x, `recursion` rundt 4,0x på ARM64 (to kjøringer; maskinen er ikke stille). `bench::aot_against_rust` er gaten og feiler i `just bench` til dette er rettet; ikke svekk den.
 - **Årsaker, fra IR-en:** hver lokal leses og skrives gjennom en `Copy` til en fersk virtuell register, og konstanter lastes på nytt i hver iterasjon (hash-løkka er 11 IR-instruksjoner der Rust har 4). Kall legger argumenter på stakken og sparer alle allokerbare registre i prologen (D43). Tiltakene står som oppgave 10b.
 - **x86-64 er ikke målt:** koden kan ikke kjøres nativt på denne maskinen (D41). Alle tall er ARM64 kjørt nativt.
 

@@ -269,7 +269,7 @@ test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; fini
 perl -e 'alarm shift; exec @ARGV or die'  $((4 * 300)) cargo test -q -p varde-aot --test x86_disasm -- --ignored --nocapture
 test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.62s
 
-# just x86-native (kjørt etterpå i den rene kloningen og i repoet):
+# just x86-native (kjørt etterpå i den rene kloningen og i repoet; med VARDE_TIME_SCALE=1, ikke 4):
 perl -e 'alarm shift; exec @ARGV or die'  $((1 * 300)) cargo test -p varde-aot --test native_x86 -- --nocapture
 [native_external_calls_are_aligned_for_every_signature] arch=x86_64 os=linux native
 [native_internal_calls_with_stack_arguments] arch=x86_64 os=linux native
