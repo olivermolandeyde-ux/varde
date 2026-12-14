@@ -1,0 +1,61 @@
+name: Varde Native ARM64 Tests
+
+# Runs on a genuine ARM64 Linux runner (GitHub-hosted ubuntu-24.04-arm). The AOT
+# backend's ARM64 code is only compiled, never executed, on the x86-64 dev
+# machine, so this job is where it actually runs (jit tests execute the
+# generated code on the CPU only when the host is aarch64).
+
+on:
+  push:
+    branches: [v10]
+  workflow_dispatch:
+
+jobs:
+  native-arm64:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: v10
+
+      - name: Install Rust (pinned toolchain)
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --no-self-update \
+            -c rustfmt,clippy \
+            -t aarch64-unknown-none,wasm32-wasip1
+          rustup default 1.99.1
+
+      - name: Verify architecture
+        run: |
+          uname -m
+          rustc -vV
+          test "$(uname -m)" = "aarch64"
+          rustc -vV | grep -q '^host: aarch64-unknown-linux-gnu$'
+
+      - name: Tests for varde-aot (release)
+        run: |
+          set -o pipefail
+          cargo test --release -p varde-aot 2>&1 | tee aot.log
+          grep -E '^test result' aot.log
+
+      - name: Benchmarks against Rust (numbers only, not a gate)
+        run: |
+          cargo test -q --release -p varde-aot --test perf_varde -- --ignored --nocapture 2>&1 | tee perf.log
+          cargo test -q --release -p varde-aot --test perf_x86 -- --ignored --nocapture 2>&1 | tee -a perf.log || true
+
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo "## Checks executed on $(uname -m) $(uname -s)"
+            echo '```'
+            grep -E '^test result' aot.log || true
+            cat perf.log 2>/dev/null | grep -E '^(fib|collatz|primes|mandelbrot|bintrees|nbody|spectral|dict|dispatch|strings|kernel|hash|memory|recursion)' || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
