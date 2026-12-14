@@ -2443,6 +2443,10 @@ fn lookahead_extent(insts: &[crate::Inst]) -> u64 {
         return 0;
     };
     let reg = first.src[0];
+    // `x = load [x]` makes the later accesses go through a new value.
+    if first.dst.contains(&reg) {
+        return extent;
+    }
     for inst in &insts[1..] {
         if is_store {
             break;

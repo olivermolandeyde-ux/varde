@@ -2,6 +2,15 @@
 // Arrays of Bool keep one byte per element (D151). Every way of reading and
 // writing them has to agree on that: literals, indexing, appending, copying,
 // iteration, the array methods, and values that come out of a dictionary.
+class Merke {
+    var biter: [Bool] = []
+}
+
+enum Pakke {
+    bits(flagg: [Bool])
+    tom
+}
+
 fn main() {
     var a = [true, false, true]
     a.leggTil(false)
@@ -59,4 +68,22 @@ fn main() {
     print("\(nøstet)")
     let tom: [Bool] = []
     print("\(tom) \(tom.antall)")
+    let doble = flagg.flatMap { x in [x, !x] }
+    print("\(doble) \(doble.antall)")
+    var rydd = [true, false, true]
+    let før = rydd
+    rydd.fjernAlle()
+    print("\(før) \(rydd) \(rydd.erTom) \(før.erTom)")
+    let m = Merke()
+    m.biter.leggTil(true)
+    m.biter.leggTil(false)
+    m.biter[1] = true
+    let sett = m.biter
+    m.biter[0] = false
+    print("\(sett) \(m.biter)")
+    let p = Pakke.bits(flagg: [false, true, true])
+    match p {
+        .bits(f) => print("\(f) \(f[1])")
+        .tom => print("tom")
+    }
 }

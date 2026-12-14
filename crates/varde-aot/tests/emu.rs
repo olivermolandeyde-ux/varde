@@ -1621,6 +1621,118 @@ mod tests {
         assert!(err.contains("trap 3"), "the division traps first: {err}");
     }
 
+    // The run of accesses the one check covers ends where the register gets a
+    // new value, also when the first access itself writes it.
+    #[test]
+    fn a_hoisted_bounds_check_stops_at_a_load_that_overwrites_its_address() {
+        // r1 = 4000; r1 = [r1] (which is 8); r2 = [r1 + 100]: valid, 108 < 4096.
+        let load_into_self = Inst {
+            op: Op::Load(
+                LoadOp::I32,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(1)],
+            dst: vec![Reg(1)],
+            dst_ty: vec![ValType::I32],
+        };
+        let program = one_block(
+            vec![
+                address_inst(4000, 1),
+                load_into_self,
+                load_with_offset(1, 100, 2),
+            ],
+            2,
+        );
+        let mut memory = vec![0u8; 4096];
+        memory[4000..4004].copy_from_slice(&8u32.to_le_bytes());
+        memory[108..112].copy_from_slice(&5u32.to_le_bytes());
+        assert_eq!(run_memory(&program, &mut memory), Ok(5));
+    }
+
+    // A store through another register comes between two loads: the later
+    // load's trap must come after the store.
+    #[test]
+    fn a_hoisted_bounds_check_stops_at_a_store_through_another_register() {
+        let program = one_block(
+            vec![
+                address_inst(4000, 1),
+                address_inst(16, 3),
+                konst(7, 5),
+                load_with_offset(1, 0, 6),
+                store_at(StoreOp::I32, 5, 3),
+                load_with_offset(1, 100, 2),
+            ],
+            2,
+        );
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        assert_eq!(&memory[16..20], &7u32.to_le_bytes(), "the store was done");
+    }
+
+    // A call comes between two loads: its effects happen before the later trap.
+    #[test]
+    fn a_hoisted_bounds_check_stops_at_a_call() {
+        let insts = vec![
+            address_inst(4000, 1),
+            konst(3, 100),
+            konst(4, 101),
+            load_with_offset(1, 0, 6),
+            Inst {
+                op: Op::Call(0),
+                src: vec![Reg(100), Reg(101)],
+                dst: vec![Reg(102)],
+                dst_ty: vec![ValType::I32],
+            },
+            load_with_offset(1, 100, 2),
+        ];
+        let program = Program {
+            functions: vec![function(1, vec![], vec![ValType::I32], insts, 2)],
+        };
+        let code = compile(&program, 1).expect("encodes");
+        let mut memory = vec![0u8; 4096];
+        memory[64..72].copy_from_slice(&HOST_BASE.to_le_bytes());
+        let mut instance = vec![0u64; varde_aot::runtime::HEADER + 1];
+        instance[varde_aot::runtime::HOST_TABLE] = 64;
+        let err = run_with_hosts(&code, 1, &[], &mut instance, &mut memory, &[sum_host])
+            .expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        assert_eq!(instance[7], 1, "the host function ran before the trap");
+    }
+
+    // A block parameter is a new value: the checks passed for the register
+    // before the block do not carry over to it (one way in, from b0).
+    #[test]
+    fn a_block_parameter_does_not_inherit_the_checks_of_its_register() {
+        let program = blocks_program(vec![
+            Block {
+                params: vec![],
+                param_types: vec![],
+                insts: vec![
+                    address_inst(0, 1),
+                    load_with_offset(1, 0, 3),
+                    address_inst(4094, 2),
+                ],
+                term: Terminator::Br {
+                    target: 1,
+                    args: vec![Reg(2)],
+                },
+            },
+            Block {
+                params: vec![Reg(1)],
+                param_types: vec![ValType::I32],
+                insts: vec![load_with_offset(1, 0, 4)],
+                term: Terminator::Return(vec![Reg(4)]),
+            },
+        ]);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+    }
+
     // A register that is defined again has not passed any check.
     #[test]
     fn a_redefined_register_is_checked_again() {

@@ -380,4 +380,36 @@ mod loop_variable_reuse {
         assert!(shares(&f, 1, 4), "r4 shares r1's register");
         assert!(!shares(&f, 1, 5), "r5 does not overwrite r1");
     }
+    #[test]
+    fn two_parameters_that_live_at_once_never_share_the_variable_register() {
+        // b0: r1 = 5; jump b1(r1, r1). b1(r4, r5): r6 = r4 + r5; r1 = r6;
+        // return r1. Both parameters want r1's register, but they are live
+        // together, so at most one gets it.
+        let b0 = Block {
+            params: vec![],
+            param_types: vec![],
+            insts: vec![konst(5, 1)],
+            term: Terminator::Br {
+                target: 1,
+                args: vec![Reg(1), Reg(1)],
+            },
+        };
+        let b1 = Block {
+            params: vec![Reg(4), Reg(5)],
+            param_types: vec![ValType::I32, ValType::I32],
+            insts: vec![add(4, 5, 6), copy(6, 1)],
+            term: Terminator::Return(vec![Reg(1)]),
+        };
+        let f = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![b0, b1],
+        };
+        let alloc = allocate_coalescing(&f, 4, 0, 0, 0, &|i| matches!(i.op, Op::Num(0x6A)));
+        assert_ne!(alloc.regs[4], alloc.regs[5], "r4 and r5 are live together");
+    }
 }
