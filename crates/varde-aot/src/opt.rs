@@ -50,6 +50,14 @@ pub fn optimize(program: &mut Program) {
     for f in &mut program.functions {
         optimize_function(f);
     }
+    // The fast paths of the bigger helpers (release, array stores) go in last,
+    // from the bodies as they now are, in one pass: the slow side of each copy
+    // still calls the helper, and that call is not inlined again.
+    if inline_fast_paths(program) {
+        for f in &mut program.functions {
+            optimize_function(f);
+        }
+    }
 }
 
 /// The local passes, repeated until nothing changes.
@@ -696,11 +704,34 @@ fn thread(f: &mut Function) -> bool {
             _ => None,
         }
     };
+    // A jump to a block that does nothing but return is the return itself.
+    let trivial_return = |f: &Function, b: BlockId| -> Option<Vec<Reg>> {
+        let blk = &f.blocks[b as usize];
+        match &blk.term {
+            Terminator::Return(args) if blk.insts.is_empty() && blk.params.is_empty() => {
+                Some(args.clone())
+            }
+            _ => None,
+        }
+    };
     let mut changed = false;
     for a in 0..n {
         // A chain of empty blocks is followed to its end, at most `n` steps.
         let mut term = f.blocks[a].term.clone();
         let before = term.clone();
+        match &term {
+            Terminator::Fall(t) => {
+                if let Some(args) = trivial_return(f, *t) {
+                    term = Terminator::Return(args);
+                }
+            }
+            Terminator::Br { target, args } if args.is_empty() => {
+                if let Some(ret) = trivial_return(f, *target) {
+                    term = Terminator::Return(ret);
+                }
+            }
+            _ => {}
+        }
         match &mut term {
             Terminator::Fall(t) => {
                 let mut steps = 0;
@@ -954,6 +985,223 @@ fn inline(program: &mut Program) -> bool {
         }
     }
     any
+}
+
+// ---------------------------------------------------------------------------
+// Inlining the fast path of a function that is not small.
+
+/// Largest call-free region, in instructions and blocks, copied into a caller.
+const FAST_INSTS: usize = 24;
+const FAST_BLOCKS: usize = 8;
+/// Most call sites of one caller that get a copy.
+const FAST_SITES: usize = 48;
+
+/// A function whose entry leads, without a call, to a return: its call-free
+/// region, which is copied into a caller, with a call of the real function
+/// wherever the region would have to continue into a call.
+struct FastPath {
+    index: u32,
+    func: Function,
+    /// Per block of `func`: in the region.
+    region: Vec<bool>,
+}
+
+fn is_slow_block(b: &Block) -> bool {
+    b.insts.iter().any(|i| {
+        i.op.is_call() || matches!(i.op, Op::MemoryCopy | Op::MemoryFill | Op::Unreachable)
+    })
+}
+
+fn fast_path(f: &Function) -> Option<FastPath> {
+    let n = f.blocks.len();
+    let mut region = vec![false; n];
+    let mut stack = vec![f.entry];
+    let (mut insts, mut blocks, mut returns, mut exits) = (0, 0, false, false);
+    if is_slow_block(&f.blocks[f.entry as usize]) {
+        return None;
+    }
+    region[f.entry as usize] = true;
+    while let Some(b) = stack.pop() {
+        let blk = &f.blocks[b as usize];
+        insts += blk.insts.len();
+        blocks += 1;
+        if insts > FAST_INSTS || blocks > FAST_BLOCKS {
+            return None;
+        }
+        let writes = blk
+            .insts
+            .iter()
+            .any(|i| matches!(i.op, Op::Store(..) | Op::GlobalSet(_)));
+        match &blk.term {
+            Terminator::Return(_) => returns = true,
+            // A side effect before the end of the region would run again in
+            // the real call that follows a slow exit.
+            _ if writes => return None,
+            Terminator::BrTable { .. } => return None,
+            _ => {}
+        }
+        if writes && !matches!(blk.term, Terminator::Return(_)) {
+            return None;
+        }
+        for t in successors(&blk.term) {
+            if is_slow_block(&f.blocks[t as usize]) {
+                exits = true;
+            } else if !region[t as usize] {
+                region[t as usize] = true;
+                stack.push(t);
+            }
+        }
+    }
+    // The point is a fast path that skips the call and a slow path that keeps it.
+    (returns && exits).then(|| FastPath {
+        index: f.index,
+        func: f.clone(),
+        region,
+    })
+}
+
+fn inline_fast_paths(program: &mut Program) -> bool {
+    let candidates: Vec<FastPath> = program.functions.iter().filter_map(fast_path).collect();
+    if candidates.is_empty() {
+        return false;
+    }
+    let mut any = false;
+    for caller in &mut program.functions {
+        let mut sites = 0;
+        // The blocks that hold the real calls: their calls must stay calls.
+        let mut stubs: Vec<BlockId> = Vec::new();
+        let mut bi = 0;
+        while bi < caller.blocks.len() {
+            if stubs.contains(&(bi as BlockId)) {
+                bi += 1;
+                continue;
+            }
+            let found = caller.blocks[bi]
+                .insts
+                .iter()
+                .enumerate()
+                .find_map(|(k, i)| {
+                    let Op::Call(index) = i.op else { return None };
+                    if index == caller.index {
+                        return None;
+                    }
+                    candidates.iter().find(|c| c.index == index).map(|c| (k, c))
+                });
+            match found {
+                Some((k, fp)) if sites < FAST_SITES => {
+                    let slow = splice_fast(caller, bi, k, fp);
+                    stubs.push(slow);
+                    sites += 1;
+                    any = true;
+                    // The rest of this block now sits in the tail block, which
+                    // the scan reaches later.
+                }
+                _ => bi += 1,
+            }
+        }
+    }
+    any
+}
+
+/// Replaces the call at `caller.blocks[bi].insts[k]` by the fast path of
+/// `fp` and, behind it, the real call.
+fn splice_fast(caller: &mut Function, bi: usize, k: usize, fp: &FastPath) -> BlockId {
+    let base = register_count(caller) as u32;
+    let offset = caller.blocks.len() as u32;
+    let rename = |r: Reg| Reg(r.0 + base);
+    let call = caller.blocks[bi].insts[k].clone();
+    let tail_insts: Vec<Inst> = caller.blocks[bi].insts.split_off(k + 1);
+    caller.blocks[bi].insts.truncate(k);
+    let old_term = core::mem::replace(
+        &mut caller.blocks[bi].term,
+        Terminator::Br {
+            target: offset + fp.func.entry,
+            args: call.src.clone(),
+        },
+    );
+    // Ids: the region's blocks first, in order, then the slow block and the tail.
+    let mut new_id = vec![u32::MAX; fp.func.blocks.len()];
+    let mut next = offset;
+    for (i, inr) in fp.region.iter().enumerate() {
+        if *inr {
+            new_id[i] = next;
+            next += 1;
+        }
+    }
+    let slow = next;
+    let tail = next + 1;
+    for (i, b) in fp.func.blocks.iter().enumerate() {
+        if !fp.region[i] {
+            continue;
+        }
+        let mut c = b.clone();
+        c.params = c.params.iter().map(|r| rename(*r)).collect();
+        for inst in &mut c.insts {
+            inst.src = inst.src.iter().map(|r| rename(*r)).collect();
+            inst.dst = inst.dst.iter().map(|r| rename(*r)).collect();
+        }
+        map_term_regs(&mut c.term, rename);
+        // An edge into a block outside the region goes to the slow block,
+        // which takes no values.
+        const SLOW: u32 = u32::MAX - 1;
+        match &mut c.term {
+            Terminator::Br { target, args } if new_id[*target as usize] == u32::MAX => {
+                *target = SLOW;
+                args.clear();
+            }
+            Terminator::BrIf {
+                target,
+                args,
+                other,
+                ..
+            } => {
+                if new_id[*target as usize] == u32::MAX {
+                    *target = SLOW;
+                    args.clear();
+                }
+                if new_id[*other as usize] == u32::MAX {
+                    *other = SLOW;
+                }
+            }
+            Terminator::Fall(t) if new_id[*t as usize] == u32::MAX => *t = SLOW,
+            _ => {}
+        }
+        map_targets(&mut c.term, |t| {
+            if t == SLOW { slow } else { new_id[t as usize] }
+        });
+        if let Terminator::Return(vals) = &c.term {
+            c.term = Terminator::Br {
+                target: tail,
+                args: vals.clone(),
+            };
+        }
+        caller.blocks.push(c);
+    }
+    // The real call, with its results passed on to the tail.
+    let temps: Vec<Reg> = (0..call.dst.len())
+        .map(|i| Reg(base + register_count(&fp.func) as u32 + i as u32))
+        .collect();
+    caller.blocks.push(Block {
+        params: Vec::new(),
+        param_types: Vec::new(),
+        insts: vec![Inst {
+            op: call.op.clone(),
+            src: call.src.clone(),
+            dst: temps.clone(),
+            dst_ty: call.dst_ty.clone(),
+        }],
+        term: Terminator::Br {
+            target: tail,
+            args: temps,
+        },
+    });
+    caller.blocks.push(Block {
+        params: call.dst.clone(),
+        param_types: call.dst_ty.clone(),
+        insts: tail_insts,
+        term: old_term,
+    });
+    slow
 }
 
 /// Replaces the call at `caller.blocks[bi].insts[k]` by a copy of `callee`.
