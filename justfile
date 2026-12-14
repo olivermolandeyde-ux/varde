@@ -65,9 +65,10 @@ backend-slow:
     {{t}} $(({{scale}} * 600)) cargo test -q -p varde-cli --test varde_modules_run -- --ignored --nocapture --test-threads 1
     {{t}} $(({{scale}} * 1800)) cargo test -q -p varde-cli --test backend_varde -- --ignored --nocapture --test-threads 1
 
-# V11-ytelse: AOT-compiled kernels against equal Rust, timed natively (x86-64 only).
+# V11-ytelse: AOT-compiled kernels and whole Varde programs against equal Rust, timed natively (x86-64 only).
 perf:
     {{t}} $(({{scale}} * 300)) cargo test --release -q -p varde-aot --test perf_x86 -- --ignored --nocapture
+    {{t}} $(({{scale}} * 600)) cargo test --release -q -p varde-aot --test perf_varde -- --ignored --nocapture
 
 # V10.7: stage1 (built by Rust) builds stage2, stage2 builds stage3, and all three
 # are the same bytes (D140), then stage3 compiles the corpus like Rust. Nothing after stage1 calls the Rust compiler.

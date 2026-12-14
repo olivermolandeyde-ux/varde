@@ -2457,4 +2457,11 @@ STATUS: CONTINUE
 **Funn og rettelser (revisoren).** ROADMAP sa «ikke startet»; planen for V10.8 var uten avkrysninger; STATE hadde utdaterte maskin- og tidsnotater; en påstand om `just bench` var unøyaktig (kompilatorfarten kjører også på x86-64, AOT-mot-Rust gjør ikke det og teller likevel som bestått); utdraget manglet kommandolinjer og x86-native-resultatet; «Hva som ikke er gjort» manglet D141, ARM64-testtall og at taggene `v0`–`v9` ikke finnes på GitHub. Alt rettet.
 
 Ingen test er fjernet eller svekket.
+
+## 2026-12-14 – V11-ytelse: måling og første forbedringer (x86-64)
+**Gjort.** Målerigg (`just perf`; `tests/perf_x86.rs`, `tests/perf_varde.rs`, `tests/perf/*.varde`, `support/native_module.rs`): hele Varde-programmer kjørt nativt mot samme algoritme i Rust. Ny optimerer i `varde-aot`: `opt.rs`, `cse.rs`, `rc.rs`, flyttallsregistre og bedre registertildeling (D142). Forholdstall nå: fib 3,1, collatz 1,8, primes 5,5, mandelbrot 1,6, bintrees 1,0, nbody 6,7, spectral 2,9 (første målinger 5,5, 8,2, 11,5, 4,4, 1,3, 45, 7,4).
+**Funn.** Allokatoren ga hjem til registernumre ingen definerte og spilte reelle verdier (stor gevinst da det ble rettet). Varde-kompilatoren skriver ut overflow-sjekkene for `Int` for hånd (som sekvenser og som greiner), så de ble kjent igjen og blir `jo`. Retain/release rundt hver feltlesing var den dominerende kostnaden i objektkode. Alt dette ligger i `varde-aot`, så modulene er uendret.
+**Feil underveis.** Min første `cse` antok at «tatt gren» betyr verdien 1 (for en betingelse som ikke er en sammenligning), og `every_run_test_matches_the_interpreter_on_x86` falt på `collections.varde` og `while_let_queue.varde`; rettet og dekket av en egen test. Planting av feil i hver ny passe ble fanget (D142). Ingen test er fjernet eller svekket.
+**Ikke gjort.** ARM64-måling; flere benchmark-programmer; mål 1,5× er ikke nådd for primes, nbody og fib (årsaker i rapporten).
+
 STATUS: CONTINUE

@@ -27,3 +27,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - rc.rs: retain/release pairs without a call between them cancel (helpers found by simulation); benchmarks bintrees, nbody, spectral added (nbody 45x→10x)
 - cse.rs: common subexpressions/loads/known branch tests along single-predecessor chains (nbody 11x→7.7x); fixed own bug: 'not zero' is not 1 (caught by emu test + new opt test)
 - opt: functions shrunk before inlining, trap blocks not counted, multiply guard branches → one overflow test (spectral 5.3x→2.9x); cse: equal constants share a key
+- docs: perf-baseline.md, D142, v11-ytelse, STATE, journal oppdatert; just perf kjører også perf_varde
