@@ -396,3 +396,69 @@ fn floats_in_registers_survive_calls_and_loops() {
         }
     }
 }
+
+#[test]
+fn repeated_loads_and_tests_are_shared_only_when_nothing_changed_in_between() {
+    // A load after a store to the same address must see the stored value; two
+    // loads with nothing between them are one; a condition tested twice gives
+    // the same branch; a local rewritten between two identical sums is not
+    // reused.
+    let wasm = module(
+        r#"(module (memory 1)
+          (func $touch (param i32 i32)
+            (i32.store (local.get 1) (local.get 0))
+            (if (i32.gt_u (local.get 0) (i32.const 4294967040))
+              (then (call $touch (i32.const 0) (local.get 1)))))
+          (func (export "f") (param i32 i32 i32) (result i32)
+            (local i32 i32 i32 i32)
+            (local.set 6 (i32.and (local.get 0) (i32.const 1020)))
+            (i32.store (local.get 6) (local.get 0))
+            (local.set 3 (i32.load (local.get 6)))
+            (local.set 3 (i32.add (local.get 3) (i32.load (local.get 6))))
+            (i32.store (local.get 6) (local.get 1))
+            (local.set 3 (i32.add (local.get 3) (i32.load (local.get 6))))
+            (call $touch (local.get 2) (local.get 6))
+            (local.set 3 (i32.add (local.get 3) (i32.load (local.get 6))))
+            (if (i32.lt_u (local.get 0) (local.get 1))
+              (then
+                (if (i32.lt_u (local.get 0) (local.get 1))
+                  (then (local.set 3 (i32.add (local.get 3) (i32.const 1000))))
+                  (else (local.set 3 (i32.add (local.get 3) (i32.const 2000)))))))
+            (local.set 4 (i32.add (local.get 0) (local.get 1)))
+            (local.set 0 (i32.add (local.get 0) (i32.const 1)))
+            (local.set 5 (i32.add (local.get 0) (local.get 1)))
+            (i32.add (i32.add (local.get 3) (local.get 4)) (i32.mul (local.get 5) (i32.const 3)))))"#,
+    );
+    for a in [0, 1, 5, -3] {
+        for b in [0, 2, 5, -7] {
+            for c in [0, 9, -1] {
+                agree(
+                    &wasm,
+                    &[Value::I32(a), Value::I32(b), Value::I32(c)],
+                    "shared loads",
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_branch_on_a_non_boolean_does_not_make_its_value_one() {
+    // `if x` takes the branch for any non-zero x; a later identical load of x
+    // must still give x, not 1.
+    let wasm = module(
+        r#"(module (memory 1)
+          (func (export "f") (param i32 i32) (result i32)
+            (local i32)
+            (local.set 2 (i32.and (local.get 0) (i32.const 1020)))
+            (i32.store (local.get 2) (local.get 1))
+            (if (result i32) (i32.load (local.get 2))
+              (then (i32.add (i32.load (local.get 2)) (i32.const 100)))
+              (else (i32.add (i32.load (local.get 2)) (i32.const 200))))))"#,
+    );
+    for a in [0, 4, 8, 1020] {
+        for b in [0, 1, 2, 7, -1, 123456] {
+            agree(&wasm, &[Value::I32(a), Value::I32(b)], "branch on a load");
+        }
+    }
+}

@@ -88,6 +88,7 @@ pub fn optimize_function(f: &mut Function, target: Target) {
         let mut changed = strength(f);
         changed |= drop_dead_divisions(f);
         changed |= fold(f);
+        changed |= crate::cse::run(f);
         changed |= invert_compares(f);
         if target == Target::X86_64 {
             changed |= recognise_inline(f);

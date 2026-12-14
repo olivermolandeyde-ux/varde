@@ -16,6 +16,7 @@
 extern crate alloc;
 
 pub mod aarch64;
+mod cse;
 mod dce;
 mod opt;
 mod rc;
