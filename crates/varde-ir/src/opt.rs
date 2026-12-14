@@ -44,11 +44,13 @@ pub fn optimize(m: &mut Module, checked: Checked) {
 
 // ----- sharing locals -----
 
-/// One use of a local: where (pre-order position), whether it reads, and
-/// the loops around it (by their start position).
+/// One use of a local: where (pre-order position), whether it reads, whether
+/// it sits inside an `if` arm (so it may not run), and the loops around it
+/// (by their start position).
 struct Use {
     at: usize,
     read: bool,
+    cond: bool,
     loops: Vec<usize>,
 }
 
@@ -56,6 +58,7 @@ fn collect_uses(
     body: &[Instr],
     pos: &mut usize,
     loops: &mut Vec<usize>,
+    cond: bool,
     uses: &mut HashMap<u32, Vec<Use>>,
     loop_end: &mut HashMap<usize, usize>,
 ) {
@@ -66,22 +69,23 @@ fn collect_uses(
             uses.entry(l).or_default().push(Use {
                 at: here,
                 read,
+                cond,
                 loops: loops.clone(),
             })
         };
         match i {
             Instr::LocalGet(l) => note(*l, true),
             Instr::LocalSet(l) | Instr::LocalTee(l) => note(*l, false),
-            Instr::Block(_, b) => collect_uses(b, pos, loops, uses, loop_end),
+            Instr::Block(_, b) => collect_uses(b, pos, loops, cond, uses, loop_end),
             Instr::Loop(_, b) => {
                 loops.push(here);
-                collect_uses(b, pos, loops, uses, loop_end);
+                collect_uses(b, pos, loops, cond, uses, loop_end);
                 loops.pop();
                 loop_end.insert(here, *pos);
             }
             Instr::If(_, t, e) => {
-                collect_uses(t, pos, loops, uses, loop_end);
-                collect_uses(e, pos, loops, uses, loop_end);
+                collect_uses(t, pos, loops, true, uses, loop_end);
+                collect_uses(e, pos, loops, true, uses, loop_end);
             }
             _ => {}
         }
@@ -89,14 +93,21 @@ fn collect_uses(
 }
 
 /// Gives locals whose lifetimes do not overlap the same slot. A local
-/// read before it is written relies on starting at zero and keeps a slot
-/// of its own; one used in a loop it was set before lives to the loop's
+/// read before it is written, or first written inside an `if` arm, relies
+/// on starting at zero and keeps a slot of its own; one used in a loop it was set before lives to the loop's
 /// end, since the next round may read it.
 pub fn coalesce_locals(f: &mut Func) {
     let first_local = f.params.len() as u32;
     let mut uses: HashMap<u32, Vec<Use>> = HashMap::new();
     let mut loop_end: HashMap<usize, usize> = HashMap::new();
-    collect_uses(&f.body, &mut 0, &mut Vec::new(), &mut uses, &mut loop_end);
+    collect_uses(
+        &f.body,
+        &mut 0,
+        &mut Vec::new(),
+        false,
+        &mut uses,
+        &mut loop_end,
+    );
     let mut intervals: Vec<(usize, usize, u32, bool)> = Vec::new();
     for (&l, list) in &uses {
         if l < first_local {
@@ -104,7 +115,12 @@ pub fn coalesce_locals(f: &mut Func) {
         }
         let start = list.iter().map(|u| u.at).min().unwrap_or(0);
         let mut end = list.iter().map(|u| u.at).max().unwrap_or(0);
-        let first_read = list.iter().min_by_key(|u| u.at).is_some_and(|u| u.read);
+        // A first use that reads, or writes only on some paths, leaves the
+        // other paths to the zero the local starts at.
+        let first_read = list
+            .iter()
+            .min_by_key(|u| u.at)
+            .is_some_and(|u| u.read || u.cond);
         for u in list {
             for lp in &u.loops {
                 // Set before the loop, used in it: live to its end.
@@ -694,6 +710,23 @@ mod tests {
                 Drop,
                 I32Const(1),
                 LocalSet(1),
+                LocalGet(1),
+                Drop,
+            ],
+            2,
+        );
+        coalesce_locals(&mut f);
+        assert_eq!(f.locals.len(), 2);
+        // First written in one arm of an `if`, read after it: the other arm
+        // leaves the zero start, so it never shares a slot either.
+        let mut f = func(
+            vec![
+                I32Const(1),
+                LocalSet(0),
+                LocalGet(0),
+                Drop,
+                I32Const(1),
+                If(BlockType::Empty, vec![I32Const(1), LocalSet(1)], vec![]),
                 LocalGet(1),
                 Drop,
             ],

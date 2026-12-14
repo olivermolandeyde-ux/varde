@@ -37,8 +37,8 @@ const PROBES: &[&str] = &[
     "closure_call_frames_ok",
     "closure_call_frames_trap",
     "closure_mutates_self_with_defer",
+    "float_parse_is_exact",
     "float_to_uint64_is_numeric",
-    "known_gap_float_parse",
     "known_gap_uint64_parse",
     "optional_payloads_and_coalesce",
     "recursive_drop_limit_ok",
@@ -235,8 +235,8 @@ fn stage0_recursive_drop_limit() {
 }
 
 #[test]
-fn stage0_known_gap_float_parse() {
-    probe("known_gap_float_parse");
+fn stage0_float_parse_is_exact() {
+    probe("float_parse_is_exact");
 }
 
 #[test]

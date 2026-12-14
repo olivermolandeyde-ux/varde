@@ -33,6 +33,11 @@ const SMALL = 512
 // `(SMALL / 8 + 1) * 4`. The list of class `c` (1024 bytes is 10, 2 GiB is
 // 31) is at `BIG_LISTS + 4 * c`.
 const BIG_LISTS = 260
+// The exact float parser's numbers: 128 limbs of 32 bits, at most 770
+// significant digits (D155).
+const BIG_LIMBS = 128
+const BIG_BYTES = BIG_LIMBS * 4
+const BIG_DIGITS = 770
 
 // Address of byte `i` of string `s`, minus `STR_BYTES`.
 fn rt_byte_at(b: FuncBuilder, s: Int, i: Int) {
@@ -127,6 +132,12 @@ class Rt {
     var str_case: Int = 0
     var parse_int: Int = 0
     var parse_float: Int = 0
+    var big_mul_add: Int = 0
+    var big_shl: Int = 0
+    var big_cmp: Int = 0
+    var big_sub: Int = 0
+    var big_bitlen: Int = 0
+    var float_exact: Int = 0
     var hash_int: Int = 0
     var hash_str: Int = 0
     var dict_index: Int = 0
@@ -189,6 +200,12 @@ class Rt {
         self.put(m, self.str_case, self.str_case_fn())
         self.put(m, self.parse_int, self.parse_int_fn())
         self.put(m, self.parse_float, self.parse_float_fn())
+        self.put(m, self.big_mul_add, self.big_mul_add_fn())
+        self.put(m, self.big_shl, self.big_shl_fn())
+        self.put(m, self.big_cmp, self.big_cmp_fn())
+        self.put(m, self.big_sub, self.big_sub_fn())
+        self.put(m, self.big_bitlen, self.big_bitlen_fn())
+        self.put(m, self.float_exact, self.float_exact_fn())
         self.put(m, self.hash_int, self.hash_int_fn())
         self.put(m, self.hash_str, self.hash_str_fn())
         self.put(m, self.dict_index, self.dict_index_fn())
@@ -602,12 +619,837 @@ class Rt {
         b.finish("rt_parse_int", nil)
     }
 
-    // `parse_float(s) -> (value, ok)`: `[-]digits[.digits][e[-]digits]`.
+    // `big_mul_add(x, len, m, a) -> len`: `x = x * m + a` on a number of `len`
+    // 32-bit limbs (little endian, top limb not zero); returns the new length.
+    fn big_mul_add_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [ValType.i32])
+        let (i, carry, t, limb) = (b.local(ValType.i32), b.local(ValType.i64), b.local(ValType.i64), b.local(ValType.i64))
+        b.get(3)
+        b.op(Op.i64ExtendI32U)
+        b.set(carry)
+        b.block(BlockType.empty, { done in
+            b.loop_(BlockType.empty, { again in
+                // Stop once the limbs are used up and nothing carries.
+                b.get(i)
+                b.get(1)
+                b.op(Op.i32GeU)
+                b.get(carry)
+                b.op(Op.i64Eqz)
+                b.op(Op.i32And)
+                b.br_if(done)
+                b.get(i)
+                b.get(1)
+                b.op(Op.i32LtU)
+                b.if_else(
+                    BlockType.value(ValType.i64),
+                    {
+                        b.get(0)
+                        b.get(i)
+                        b.i32(2)
+                        b.op(Op.i32Shl)
+                        b.op(Op.i32Add)
+                        b.load(Mem.i32, 0)
+                        b.op(Op.i64ExtendI32U)
+                    },
+                    { b.i64(0) },
+                )
+                b.set(limb)
+                b.get(limb)
+                b.get(2)
+                b.op(Op.i64ExtendI32U)
+                b.op(Op.i64Mul)
+                b.get(carry)
+                b.op(Op.i64Add)
+                b.set(t)
+                b.get(0)
+                b.get(i)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.get(t)
+                b.op(Op.i32WrapI64)
+                b.store(Mem.i32, 0)
+                b.get(t)
+                b.i64(32)
+                b.op(Op.i64ShrU)
+                b.set(carry)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(i)
+                b.br(again)
+            })
+        })
+        b.get(i)
+        b.finish("rt_big_mul_add", nil)
+    }
+
+    // `big_shl(dst, src, len, bits) -> len`: `dst = src << bits` (`dst` may be
+    // `src`); returns the new length.
+    fn big_shl_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [ValType.i32])
+        let (i, limbs, sh, j, out) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        let (hi, lo) = (b.local(ValType.i64), b.local(ValType.i64))
+        b.get(3)
+        b.i32(5)
+        b.op(Op.i32ShrU)
+        b.set(limbs)
+        b.get(3)
+        b.i32(31)
+        b.op(Op.i32And)
+        b.set(sh)
+        // Zero stays zero.
+        b.get(2)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.i32(0)
+            b.emit(Instr.return_)
+        })
+        b.get(2)
+        b.get(limbs)
+        b.op(Op.i32Add)
+        b.set(out)
+        // `out` limbs hold the number, plus one more for what spills over.
+        b.get(out)
+        b.set(i)
+        b.while_(
+            {
+                b.get(i)
+                b.i32(0)
+                b.op(Op.i32GeS)
+            },
+            { un101, un102 in
+                b.get(i)
+                b.get(limbs)
+                b.op(Op.i32Sub)
+                b.set(j)
+                // hi = src[j], lo = src[j - 1]; 0 outside 0..len.
+                for (target, back) in [(hi, 0), (lo, 1)] {
+                    b.get(j)
+                    b.i32(back)
+                    b.op(Op.i32Sub)
+                    b.i32(0)
+                    b.op(Op.i32GeS)
+                    b.get(j)
+                    b.i32(back)
+                    b.op(Op.i32Sub)
+                    b.get(2)
+                    b.op(Op.i32LtS)
+                    b.op(Op.i32And)
+                    b.if_else(
+                        BlockType.value(ValType.i64),
+                        {
+                            b.get(1)
+                            b.get(j)
+                            b.i32(back)
+                            b.op(Op.i32Sub)
+                            b.i32(2)
+                            b.op(Op.i32Shl)
+                            b.op(Op.i32Add)
+                            b.load(Mem.i32, 0)
+                            b.op(Op.i64ExtendI32U)
+                        },
+                        { b.i64(0) },
+                    )
+                    b.set(target)
+                }
+                b.get(0)
+                b.get(i)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.get(hi)
+                b.i64(32)
+                b.op(Op.i64Shl)
+                b.get(lo)
+                b.op(Op.i64Or)
+                b.i64(32)
+                b.get(sh)
+                b.op(Op.i64ExtendI32U)
+                b.op(Op.i64Sub)
+                b.op(Op.i64ShrU)
+                b.op(Op.i32WrapI64)
+                b.store(Mem.i32, 0)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.set(i)
+            },
+        )
+        // The length is `out` or `out + 1`, whichever has a top limb.
+        b.get(out)
+        b.i32(1)
+        b.op(Op.i32Add)
+        b.set(out)
+        b.while_(
+            {
+                b.get(out)
+                b.i32(0)
+                b.op(Op.i32GtU)
+                b.get(0)
+                b.get(out)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, 0)
+                b.op(Op.i32Eqz)
+                b.op(Op.i32And)
+            },
+            { un103, un104 in
+                b.get(out)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.set(out)
+            },
+        )
+        b.get(out)
+        b.finish("rt_big_shl", nil)
+    }
+
+    // `big_cmp(a, la, b, lb) -> -1, 0 or 1`.
+    fn big_cmp_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [ValType.i32])
+        let (i, x, y) = (b.local(ValType.i32), b.local(ValType.i32), b.local(ValType.i32))
+        b.get(1)
+        b.get(3)
+        b.op(Op.i32Ne)
+        b.if_({
+            b.get(1)
+            b.get(3)
+            b.op(Op.i32LtU)
+            b.if_else(BlockType.value(ValType.i32), { b.i32(-1) }, { b.i32(1) })
+            b.emit(Instr.return_)
+        })
+        b.get(1)
+        b.set(i)
+        b.while_(
+            {
+                b.get(i)
+                b.i32(0)
+                b.op(Op.i32GtS)
+            },
+            { un105, un106 in
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.set(i)
+                for (value, base) in [(x, 0), (y, 2)] {
+                    b.get(base)
+                    b.get(i)
+                    b.i32(2)
+                    b.op(Op.i32Shl)
+                    b.op(Op.i32Add)
+                    b.load(Mem.i32, 0)
+                    b.set(value)
+                }
+                b.get(x)
+                b.get(y)
+                b.op(Op.i32Ne)
+                b.if_({
+                    b.get(x)
+                    b.get(y)
+                    b.op(Op.i32LtU)
+                    b.if_else(BlockType.value(ValType.i32), { b.i32(-1) }, { b.i32(1) })
+                    b.emit(Instr.return_)
+                })
+            },
+        )
+        b.i32(0)
+        b.finish("rt_big_cmp", nil)
+    }
+
+    // `big_sub(a, la, b, lb) -> len`: `a -= b`, where `a >= b`; returns the
+    // new length of `a`.
+    fn big_sub_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32, ValType.i32, ValType.i32], [ValType.i32])
+        let (i, len) = (b.local(ValType.i32), b.local(ValType.i32))
+        let (borrow, t, y) = (b.local(ValType.i64), b.local(ValType.i64), b.local(ValType.i64))
+        b.while_(
+            {
+                b.get(i)
+                b.get(1)
+                b.op(Op.i32LtU)
+            },
+            { un107, un108 in
+                b.get(i)
+                b.get(3)
+                b.op(Op.i32LtU)
+                b.if_else(
+                    BlockType.value(ValType.i64),
+                    {
+                        b.get(2)
+                        b.get(i)
+                        b.i32(2)
+                        b.op(Op.i32Shl)
+                        b.op(Op.i32Add)
+                        b.load(Mem.i32, 0)
+                        b.op(Op.i64ExtendI32U)
+                    },
+                    { b.i64(0) },
+                )
+                b.set(y)
+                b.get(0)
+                b.get(i)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, 0)
+                b.op(Op.i64ExtendI32U)
+                b.get(y)
+                b.op(Op.i64Sub)
+                b.get(borrow)
+                b.op(Op.i64Sub)
+                b.set(t)
+                b.get(0)
+                b.get(i)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.get(t)
+                b.op(Op.i32WrapI64)
+                b.store(Mem.i32, 0)
+                b.get(t)
+                b.i64(63)
+                b.op(Op.i64ShrU)
+                b.set(borrow)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(i)
+            },
+        )
+        b.get(1)
+        b.set(len)
+        b.while_(
+            {
+                b.get(len)
+                b.i32(0)
+                b.op(Op.i32GtU)
+                b.get(0)
+                b.get(len)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.i32(2)
+                b.op(Op.i32Shl)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, 0)
+                b.op(Op.i32Eqz)
+                b.op(Op.i32And)
+            },
+            { un109, un110 in
+                b.get(len)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.set(len)
+            },
+        )
+        b.get(len)
+        b.finish("rt_big_sub", nil)
+    }
+
+    // `big_bitlen(x, len)`: the number of bits of `x`, 0 for zero.
+    fn big_bitlen_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
+        let (v, n) = (b.local(ValType.i32), b.local(ValType.i32))
+        b.get(1)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.i32(0)
+            b.emit(Instr.return_)
+        })
+        b.get(0)
+        b.get(1)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.i32(2)
+        b.op(Op.i32Shl)
+        b.op(Op.i32Add)
+        b.load(Mem.i32, 0)
+        b.set(v)
+        b.while_(
+            { b.get(v) },
+            { un111, un112 in
+                b.get(v)
+                b.i32(1)
+                b.op(Op.i32ShrU)
+                b.set(v)
+                b.get(n)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(n)
+            },
+        )
+        b.get(1)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.i32(5)
+        b.op(Op.i32Shl)
+        b.get(n)
+        b.op(Op.i32Add)
+        b.finish("rt_big_bitlen", nil)
+    }
+
+    // `float_exact(s, e) -> (value, ok)`: the digits of the number text `s`
+    // (a validated `[-]digits[.digits][e[-]digits]`) times `10^e`, rounded to
+    // the nearest double with ties to even. Exact: the digits go into a
+    // binary integer, the quotient of the two integers is found bit by bit,
+    // and what is left over decides the rounding. `ok` is 0 on overflow.
+    fn float_exact_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32], [ValType.f64, ValType.i32])
+        let (p, nn, mm, tt, i, n, d, sig, trunc, la, lb, sh) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        let (j, nbits, ex, prec, shift, k, c) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        let (q, mant, rem, half, bits, tmp) = (
+            b.local(ValType.i64),
+            b.local(ValType.i64),
+            b.local(ValType.i64),
+            b.local(ValType.i64),
+            b.local(ValType.i64),
+            b.local(ValType.i64),
+        )
+        let result = b.local(ValType.f64)
+        let (ok, cnt, ln, lm, lt, pw) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        b.i32(BIG_BYTES * 3 + 8)
+        b.i32(-1)
+        b.call(self.alloc)
+        b.set(p)
+        b.get(p)
+        b.i32(STR_BYTES)
+        b.op(Op.i32Add)
+        b.set(nn)
+        b.get(nn)
+        b.i32(BIG_BYTES)
+        b.op(Op.i32Add)
+        b.set(mm)
+        b.get(mm)
+        b.i32(BIG_BYTES)
+        b.op(Op.i32Add)
+        b.set(tt)
+        // N = 0 and M = 1.
+        b.get(mm)
+        b.i32(1)
+        b.store(Mem.i32, 0)
+        b.i32(1)
+        b.set(lm)
+        // The digits go into N; those past `BIG_DIGITS` only set `trunc`.
+        rt_str_len(b, 0)
+        b.set(n)
+        b.i32(0)
+        b.set(i)
+        b.get(0)
+        b.load(Mem.i32u8, STR_BYTES)
+        b.i32(45)
+        b.op(Op.i32Eq)
+        b.if_({
+            b.i32(1)
+            b.set(i)
+        })
+        b.block(BlockType.empty, { done in
+            b.loop_(BlockType.empty, { again in
+                b.get(i)
+                b.get(n)
+                b.op(Op.i32GeU)
+                b.br_if(done)
+                rt_byte_at(b, 0, i)
+                b.load(Mem.i32u8, STR_BYTES)
+                b.set(c)
+                b.get(c)
+                b.i32(32)
+                b.op(Op.i32Or)
+                b.i32(101)
+                b.op(Op.i32Eq)
+                b.br_if(done)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(i)
+                b.get(c)
+                b.i32(46)
+                b.op(Op.i32Eq)
+                b.br_if(again)
+                b.get(c)
+                b.i32(48)
+                b.op(Op.i32Sub)
+                b.set(d)
+                // A leading zero adds nothing.
+                b.get(sig)
+                b.get(d)
+                b.op(Op.i32Or)
+                b.op(Op.i32Eqz)
+                b.br_if(again)
+                b.get(sig)
+                b.i32(BIG_DIGITS)
+                b.op(Op.i32LtU)
+                b.if_else(
+                    BlockType.empty,
+                    {
+                        b.get(nn)
+                        b.get(ln)
+                        b.i32(10)
+                        b.get(d)
+                        b.call(self.big_mul_add)
+                        b.set(ln)
+                    },
+                    {
+                        b.get(d)
+                        b.if_({
+                            b.i32(1)
+                            b.set(trunc)
+                        })
+                    },
+                )
+                b.get(sig)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(sig)
+                b.br(again)
+            })
+        })
+        b.get(sig)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.get(p)
+            b.call(self.release)
+            b.f64("0000000000000000")
+            b.i32(1)
+            b.emit(Instr.return_)
+        })
+        // N = digits * 10^e if e >= 0, else M = 10^-e: nine digits at a time.
+        b.i32(0)
+        b.get(1)
+        b.op(Op.i32Sub)
+        b.get(1)
+        b.get(1)
+        b.i32(0)
+        b.op(Op.i32LtS)
+        b.emit(Instr.select)
+        b.set(cnt)
+        for (base, len, positive) in [(nn, ln, true), (mm, lm, false)] {
+            b.get(1)
+            b.i32(0)
+            b.op(Op.i32GeS)
+            if !positive {
+                b.op(Op.i32Eqz)
+            }
+            b.if_({
+                b.while_(
+                    {
+                        b.get(cnt)
+                        b.i32(9)
+                        b.op(Op.i32GeS)
+                    },
+                    { un113, un114 in
+                        b.get(base)
+                        b.get(len)
+                        b.i32(1000000000)
+                        b.i32(0)
+                        b.call(self.big_mul_add)
+                        b.set(len)
+                        b.get(cnt)
+                        b.i32(9)
+                        b.op(Op.i32Sub)
+                        b.set(cnt)
+                    },
+                )
+                b.i32(1)
+                b.set(pw)
+                b.while_(
+                    { b.get(cnt) },
+                    { un115, un116 in
+                        b.get(pw)
+                        b.i32(10)
+                        b.op(Op.i32Mul)
+                        b.set(pw)
+                        b.get(cnt)
+                        b.i32(1)
+                        b.op(Op.i32Sub)
+                        b.set(cnt)
+                    },
+                )
+                b.get(base)
+                b.get(len)
+                b.get(pw)
+                b.i32(0)
+                b.call(self.big_mul_add)
+                b.set(len)
+            })
+        }
+        // Scale so that N / M lies in (2^54, 2^56).
+        b.get(nn)
+        b.get(ln)
+        b.call(self.big_bitlen)
+        b.set(la)
+        b.get(mm)
+        b.get(lm)
+        b.call(self.big_bitlen)
+        b.set(lb)
+        b.i32(55)
+        b.get(la)
+        b.get(lb)
+        b.op(Op.i32Sub)
+        b.op(Op.i32Sub)
+        b.set(sh)
+        b.get(sh)
+        b.i32(0)
+        b.op(Op.i32GeS)
+        b.if_else(
+            BlockType.empty,
+            {
+                b.get(nn)
+                b.get(nn)
+                b.get(ln)
+                b.get(sh)
+                b.call(self.big_shl)
+                b.set(ln)
+            },
+            {
+                b.get(mm)
+                b.get(mm)
+                b.get(lm)
+                b.i32(0)
+                b.get(sh)
+                b.op(Op.i32Sub)
+                b.call(self.big_shl)
+                b.set(lm)
+            },
+        )
+        // q = floor(N / M), one bit at a time; what is left in N is the rest.
+        b.i32(55)
+        b.set(j)
+        b.while_(
+            {
+                b.get(j)
+                b.i32(0)
+                b.op(Op.i32GeS)
+            },
+            { un117, un118 in
+                b.get(tt)
+                b.get(mm)
+                b.get(lm)
+                b.get(j)
+                b.call(self.big_shl)
+                b.set(lt)
+                b.get(nn)
+                b.get(ln)
+                b.get(tt)
+                b.get(lt)
+                b.call(self.big_cmp)
+                b.i32(0)
+                b.op(Op.i32GeS)
+                b.if_({
+                    b.get(nn)
+                    b.get(ln)
+                    b.get(tt)
+                    b.get(lt)
+                    b.call(self.big_sub)
+                    b.set(ln)
+                    b.get(q)
+                    b.i64(1)
+                    b.get(j)
+                    b.op(Op.i64ExtendI32U)
+                    b.op(Op.i64Shl)
+                    b.op(Op.i64Or)
+                    b.set(q)
+                })
+                b.get(j)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.set(j)
+            },
+        )
+        b.get(ln)
+        b.i32(0)
+        b.op(Op.i32Ne)
+        b.get(trunc)
+        b.op(Op.i32Or)
+        b.set(trunc)
+        b.get(p)
+        b.call(self.release)
+        // The width of q, and the exponent of its leading bit.
+        b.get(q)
+        b.set(tmp)
+        b.while_(
+            {
+                b.get(tmp)
+                b.op(Op.i64Eqz)
+                b.op(Op.i32Eqz)
+            },
+            { un119, un120 in
+                b.get(tmp)
+                b.i64(1)
+                b.op(Op.i64ShrU)
+                b.set(tmp)
+                b.get(nbits)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(nbits)
+            },
+        )
+        b.get(nbits)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.get(sh)
+        b.op(Op.i32Sub)
+        b.set(ex)
+        // The precision: 53 bits, fewer for a subnormal.
+        b.i32(53)
+        b.set(prec)
+        b.get(ex)
+        b.i32(-1022)
+        b.op(Op.i32LtS)
+        b.if_({
+            b.get(ex)
+            b.i32(1075)
+            b.op(Op.i32Add)
+            b.set(prec)
+        })
+        // Too small even to round up to the least subnormal.
+        b.get(prec)
+        b.i32(0)
+        b.op(Op.i32LtS)
+        b.if_({
+            b.f64("0000000000000000")
+            b.i32(1)
+            b.emit(Instr.return_)
+        })
+        b.get(nbits)
+        b.get(prec)
+        b.op(Op.i32Sub)
+        b.set(shift)
+        b.get(q)
+        b.get(shift)
+        b.op(Op.i64ExtendI32U)
+        b.op(Op.i64ShrU)
+        b.set(mant)
+        b.i64(1)
+        b.get(shift)
+        b.op(Op.i64ExtendI32U)
+        b.op(Op.i64Shl)
+        b.i64(1)
+        b.op(Op.i64Sub)
+        b.get(q)
+        b.op(Op.i64And)
+        b.set(rem)
+        b.i64(1)
+        b.get(shift)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.op(Op.i64ExtendI32U)
+        b.op(Op.i64Shl)
+        b.set(half)
+        // Round to nearest, ties to even; anything left over breaks a tie up.
+        b.get(rem)
+        b.get(half)
+        b.op(Op.i64GtU)
+        b.get(rem)
+        b.get(half)
+        b.op(Op.i64Eq)
+        b.get(trunc)
+        b.get(mant)
+        b.i64(1)
+        b.op(Op.i64And)
+        b.op(Op.i32WrapI64)
+        b.op(Op.i32Or)
+        b.op(Op.i32And)
+        b.op(Op.i32Or)
+        b.if_({
+            b.get(mant)
+            b.i64(1)
+            b.op(Op.i64Add)
+            b.set(mant)
+        })
+        b.get(mant)
+        b.op(Op.i64Eqz)
+        b.if_({
+            b.f64("0000000000000000")
+            b.i32(1)
+            b.emit(Instr.return_)
+        })
+        // value = mant * 2^k. The biased exponent field is k + 1075 for a
+        // mantissa of 2^52 or more, and the carry into it does the rest.
+        b.get(shift)
+        b.get(sh)
+        b.op(Op.i32Sub)
+        b.set(k)
+        b.get(k)
+        b.i32(1075)
+        b.op(Op.i32Add)
+        b.op(Op.i64ExtendI32S)
+        b.i64(52)
+        b.op(Op.i64Shl)
+        b.get(mant)
+        b.i64(4503599627370496)
+        b.op(Op.i64Sub)
+        b.op(Op.i64Add)
+        b.set(bits)
+        b.i32(1)
+        b.set(ok)
+        b.get(bits)
+        b.i64(9218868437227405312)
+        b.op(Op.i64GeU)
+        b.if_({
+            b.i32(0)
+            b.set(ok)
+            b.i64(0)
+            b.set(bits)
+        })
+        b.get(bits)
+        b.op(Op.f64ReinterpretI64)
+        b.set(result)
+        b.get(result)
+        b.get(ok)
+        b.finish("rt_float_exact", nil)
+    }
+
+    // `parse_float(s) -> (value, ok)`: `[-]digits[.digits][e[-]digits]`,
+    // rounded to the nearest double (D155). Up to 15 significant digits and
+    // a power of ten up to 22 take the fast exact path (one multiplication or
+    // division of two exact doubles); anything else goes through
+    // `float_exact`. A number too large for a double is not a number (`ok`
+    // is 0); one too small is zero.
     fn parse_float_fn() -> IrFunc {
-        // ponytail: digit-by-digit in f64, so the last bit can be off for
-        // long inputs; a correctly rounded parser when that matters.
         let b = new_builder([ValType.i32], [ValType.f64, ValType.i32])
-        let (i, n, d, neg, digits, exp, eneg) = (
+        let (i, n, d, neg, digits, exp, eneg, sig, fracd, ee, top, kept) = (
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
             b.local(ValType.i32),
             b.local(ValType.i32),
             b.local(ValType.i32),
@@ -617,6 +1459,7 @@ class Rt {
             b.local(ValType.i32),
         )
         let (v, scale) = (b.local(ValType.f64), b.local(ValType.f64))
+        let acc = b.local(ValType.i64)
         let fail = {
             b.f64("0000000000000000")
             b.i32(0)
@@ -633,8 +1476,6 @@ class Rt {
         }
         rt_str_len(b, 0)
         b.set(n)
-        b.f64("3ff0000000000000")
-        b.set(scale)
         at_end()
         b.if_(fail)
         byte()
@@ -677,19 +1518,33 @@ class Rt {
                     b.i32(9)
                     b.op(Op.i32GtU)
                     b.br_if(done)
-                    b.get(v)
-                    b.f64("4024000000000000")
-                    b.op(Op.f64Mul)
+                    // The first 19 significant digits as an integer.
+                    b.get(sig)
                     b.get(d)
-                    b.op(Op.i64ExtendI32U)
-                    b.op(Op.f64ConvertI64S)
-                    b.op(Op.f64Add)
-                    b.set(v)
+                    b.op(Op.i32Or)
+                    b.if_({
+                        b.get(sig)
+                        b.i32(19)
+                        b.op(Op.i32LtU)
+                        b.if_({
+                            b.get(acc)
+                            b.i64(10)
+                            b.op(Op.i64Mul)
+                            b.get(d)
+                            b.op(Op.i64ExtendI32U)
+                            b.op(Op.i64Add)
+                            b.set(acc)
+                        })
+                        b.get(sig)
+                        b.i32(1)
+                        b.op(Op.i32Add)
+                        b.set(sig)
+                    })
                     if fraction {
-                        b.get(scale)
-                        b.f64("4024000000000000")
-                        b.op(Op.f64Mul)
-                        b.set(scale)
+                        b.get(fracd)
+                        b.i32(1)
+                        b.op(Op.i32Add)
+                        b.set(fracd)
                     }
                     b.get(digits)
                     b.i32(1)
@@ -706,10 +1561,6 @@ class Rt {
         b.get(digits)
         b.op(Op.i32Eqz)
         b.if_(fail)
-        b.get(v)
-        b.get(scale)
-        b.op(Op.f64Div)
-        b.set(v)
         // Exponent.
         at_end()
         b.if_else(
@@ -759,10 +1610,10 @@ class Rt {
                         b.op(Op.i32Add)
                         b.set(exp)
                         b.get(exp)
-                        b.i32(400)
+                        b.i32(100000)
                         b.op(Op.i32GtU)
                         b.if_({
-                            b.i32(400)
+                            b.i32(100000)
                             b.set(exp)
                         })
                         b.get(i)
@@ -772,30 +1623,123 @@ class Rt {
                         b.br(again)
                     })
                 })
-                b.while_(
-                    { b.get(exp) },
-                    { un9, un10 in
-                        b.get(v)
-                        b.f64("4024000000000000")
-                        b.op(Op.f64Div)
-                        b.get(v)
-                        b.f64("4024000000000000")
-                        b.op(Op.f64Mul)
-                        b.get(eneg)
-                        b.emit(Instr.select)
-                        b.set(v)
-                        b.get(exp)
-                        b.i32(1)
-                        b.op(Op.i32Sub)
-                        b.set(exp)
-                    },
-                )
             },
         )
         // Anything left over is not part of a number.
         at_end()
         b.op(Op.i32Eqz)
         b.if_(fail)
+        // value = digits * 10^ee, with `kept` of the `sig` significant digits
+        // in the integer; the others are dropped from the exponent.
+        b.get(sig)
+        b.i32(BIG_DIGITS)
+        b.get(sig)
+        b.i32(BIG_DIGITS)
+        b.op(Op.i32LtU)
+        b.emit(Instr.select)
+        b.set(kept)
+        b.i32(0)
+        b.get(exp)
+        b.op(Op.i32Sub)
+        b.get(exp)
+        b.get(eneg)
+        b.emit(Instr.select)
+        b.get(fracd)
+        b.op(Op.i32Sub)
+        b.get(sig)
+        b.get(kept)
+        b.op(Op.i32Sub)
+        b.op(Op.i32Add)
+        b.set(ee)
+        b.get(ee)
+        b.get(kept)
+        b.op(Op.i32Add)
+        b.set(top)
+        b.get(sig)
+        b.op(Op.i32Eqz)
+        b.if_else(
+            BlockType.empty,
+            {},
+            {
+                // Too large for a double: not a number. Too small: zero.
+                b.get(top)
+                b.i32(310)
+                b.op(Op.i32GtS)
+                b.if_(fail)
+                b.get(top)
+                b.i32(-330)
+                b.op(Op.i32GeS)
+                b.if_else(
+                    BlockType.empty,
+                    {
+                        b.get(sig)
+                        b.i32(15)
+                        b.op(Op.i32LeU)
+                        b.get(ee)
+                        b.i32(22)
+                        b.op(Op.i32Add)
+                        b.i32(44)
+                        b.op(Op.i32LeU)
+                        b.op(Op.i32And)
+                        b.if_else(
+                            BlockType.empty,
+                            {
+                                // Both are exact doubles: one rounding.
+                                b.get(acc)
+                                b.op(Op.f64ConvertI64S)
+                                b.set(v)
+                                b.f64("3ff0000000000000")
+                                b.set(scale)
+                                b.i32(0)
+                                b.get(ee)
+                                b.op(Op.i32Sub)
+                                b.get(ee)
+                                b.get(ee)
+                                b.i32(0)
+                                b.op(Op.i32LtS)
+                                b.emit(Instr.select)
+                                b.set(exp)
+                                b.while_(
+                                    { b.get(exp) },
+                                    { un121, un122 in
+                                        b.get(scale)
+                                        b.f64("4024000000000000")
+                                        b.op(Op.f64Mul)
+                                        b.set(scale)
+                                        b.get(exp)
+                                        b.i32(1)
+                                        b.op(Op.i32Sub)
+                                        b.set(exp)
+                                    },
+                                )
+                                b.get(v)
+                                b.get(scale)
+                                b.op(Op.f64Div)
+                                b.get(v)
+                                b.get(scale)
+                                b.op(Op.f64Mul)
+                                b.get(ee)
+                                b.i32(0)
+                                b.op(Op.i32LtS)
+                                b.emit(Instr.select)
+                                b.set(v)
+                            },
+                            {
+                                b.get(0)
+                                b.get(ee)
+                                b.call(self.float_exact)
+                                b.set(d)
+                                b.set(v)
+                                b.get(d)
+                                b.op(Op.i32Eqz)
+                                b.if_(fail)
+                            },
+                        )
+                    },
+                    {},
+                )
+            },
+        )
         b.get(neg)
         b.if_({
             b.get(v)
@@ -3006,6 +3950,12 @@ fn rt_new(m: IrModule) -> Rt {
     rt.str_case = rt_placeholder(m, "rt_str_case")
     rt.parse_int = rt_placeholder(m, "rt_parse_int")
     rt.parse_float = rt_placeholder(m, "rt_parse_float")
+    rt.big_mul_add = rt_placeholder(m, "rt_big_mul_add")
+    rt.big_shl = rt_placeholder(m, "rt_big_shl")
+    rt.big_cmp = rt_placeholder(m, "rt_big_cmp")
+    rt.big_sub = rt_placeholder(m, "rt_big_sub")
+    rt.big_bitlen = rt_placeholder(m, "rt_big_bitlen")
+    rt.float_exact = rt_placeholder(m, "rt_float_exact")
     rt.hash_int = rt_placeholder(m, "rt_hash_int")
     rt.hash_str = rt_placeholder(m, "rt_hash_str")
     rt.dict_index = rt_placeholder(m, "rt_dict_index")

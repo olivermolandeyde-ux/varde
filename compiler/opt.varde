@@ -116,11 +116,13 @@ class LocalUses {
     var loop_end: [Int] = []
     var open: [Int] = []
     var pos: Int = 0
+    // How many `if` arms enclose the position being walked.
+    var arms: Int = 0
 
     mut fn note(l: Int, read: Bool) {
         if self.first_at[l] == 0 {
             self.first_at[l] = self.pos
-            self.first_read[l] = read
+            self.first_read[l] = read || self.arms > 0
         }
         self.last_at[l] = self.pos
         for k in self.open {
@@ -155,8 +157,10 @@ class LocalUses {
                     self.loop_end[k] = self.pos
                 }
                 .if_(_, t, e) => {
+                    self.arms += 1
                     self.walk(t)
                     self.walk(e)
+                    self.arms -= 1
                 }
                 _ => {}
             }
@@ -241,8 +245,8 @@ fn rename_locals(body: [Instr], map: [Int]) -> [Instr] {
 }
 
 // Gives locals whose lifetimes do not overlap the same slot. A local read
-// before it is written relies on starting at zero and keeps a slot of its
-// own; one used in a loop it was set before lives to the loop's end, since
+// before it is written, or first written inside an `if` arm, relies on
+// starting at zero and keeps a slot of its own; one used in a loop it was set before lives to the loop's end, since
 // the next round may read it.
 fn coalesce_locals(f: IrFunc) -> IrFunc {
     let first_local = f.params.antall

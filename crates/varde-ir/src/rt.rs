@@ -23,6 +23,11 @@ const SMALL: i32 = 512;
 /// the list of class `c` (1024 bytes is 10, 2 GiB is 31) is at
 /// `BIG_LISTS + 4 * c`.
 const BIG_LISTS: i32 = (SMALL / 8 + 1) * 4;
+/// The exact float parser's numbers: 128 limbs of 32 bits, at most 770
+/// significant digits (D155).
+const BIG_LIMBS: i32 = 128;
+const BIG_BYTES: i32 = BIG_LIMBS * 4;
+const BIG_DIGITS: i32 = 770;
 
 #[derive(Clone)]
 pub struct Rt {
@@ -73,6 +78,12 @@ pub struct Rt {
     pub str_case: FuncId,
     pub parse_int: FuncId,
     pub parse_float: FuncId,
+    big_mul_add: FuncId,
+    big_shl: FuncId,
+    big_cmp: FuncId,
+    big_sub: FuncId,
+    big_bitlen: FuncId,
+    float_exact: FuncId,
     pub hash_int: FuncId,
     pub hash_str: FuncId,
     pub dict_index: FuncId,
@@ -184,6 +195,12 @@ impl Rt {
             str_case: placeholder(m, "rt_str_case"),
             parse_int: placeholder(m, "rt_parse_int"),
             parse_float: placeholder(m, "rt_parse_float"),
+            big_mul_add: placeholder(m, "rt_big_mul_add"),
+            big_shl: placeholder(m, "rt_big_shl"),
+            big_cmp: placeholder(m, "rt_big_cmp"),
+            big_sub: placeholder(m, "rt_big_sub"),
+            big_bitlen: placeholder(m, "rt_big_bitlen"),
+            float_exact: placeholder(m, "rt_float_exact"),
             hash_int: placeholder(m, "rt_hash_int"),
             hash_str: placeholder(m, "rt_hash_str"),
             dict_index: placeholder(m, "rt_dict_index"),
@@ -251,6 +268,12 @@ impl Rt {
         Self::put(m, self.str_case, self.str_case_fn());
         Self::put(m, self.parse_int, self.parse_int_fn());
         Self::put(m, self.parse_float, self.parse_float_fn());
+        Self::put(m, self.big_mul_add, self.big_mul_add_fn());
+        Self::put(m, self.big_shl, self.big_shl_fn());
+        Self::put(m, self.big_cmp, self.big_cmp_fn());
+        Self::put(m, self.big_sub, self.big_sub_fn());
+        Self::put(m, self.big_bitlen, self.big_bitlen_fn());
+        Self::put(m, self.float_exact, self.float_exact_fn());
         Self::put(m, self.hash_int, self.hash_int_fn());
         Self::put(m, self.hash_str, self.hash_str_fn());
         Self::put(m, self.dict_index, self.dict_index_fn());
@@ -698,12 +721,837 @@ impl Rt {
         b.finish("rt_parse_int", None)
     }
 
-    /// `parse_float(s) -> (value, ok)`: `[-]digits[.digits][e[-]digits]`.
+    /// `big_mul_add(x, len, m, a) -> len`: `x = x * m + a` on a number of `len`
+    /// 32-bit limbs (little endian, top limb not zero); returns the new length.
+    fn big_mul_add_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[I32]);
+        let (i, carry, t, limb) = (b.local(I32), b.local(I64), b.local(I64), b.local(I64));
+        b.get(3);
+        b.op(Op::I64ExtendI32U);
+        b.set(carry);
+        b.block(BlockType::Empty, |b, done| {
+            b.loop_(BlockType::Empty, |b, again| {
+                // Stop once the limbs are used up and nothing carries.
+                b.get(i);
+                b.get(1);
+                b.op(Op::I32GeU);
+                b.get(carry);
+                b.op(Op::I64Eqz);
+                b.op(Op::I32And);
+                b.br_if(done);
+                b.get(i);
+                b.get(1);
+                b.op(Op::I32LtU);
+                b.if_else(
+                    BlockType::Value(I64),
+                    |b| {
+                        b.get(0);
+                        b.get(i);
+                        b.i32(2);
+                        b.op(Op::I32Shl);
+                        b.op(Op::I32Add);
+                        b.load(Mem::I32, 0);
+                        b.op(Op::I64ExtendI32U);
+                    },
+                    |b| b.i64(0),
+                );
+                b.set(limb);
+                b.get(limb);
+                b.get(2);
+                b.op(Op::I64ExtendI32U);
+                b.op(Op::I64Mul);
+                b.get(carry);
+                b.op(Op::I64Add);
+                b.set(t);
+                b.get(0);
+                b.get(i);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.get(t);
+                b.op(Op::I32WrapI64);
+                b.store(Mem::I32, 0);
+                b.get(t);
+                b.i64(32);
+                b.op(Op::I64ShrU);
+                b.set(carry);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+                b.br(again);
+            });
+        });
+        b.get(i);
+        b.finish("rt_big_mul_add", None)
+    }
+
+    /// `big_shl(dst, src, len, bits) -> len`: `dst = src << bits` (`dst` may be
+    /// `src`); returns the new length.
+    fn big_shl_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[I32]);
+        let (i, limbs, sh, j, out) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (hi, lo) = (b.local(I64), b.local(I64));
+        b.get(3);
+        b.i32(5);
+        b.op(Op::I32ShrU);
+        b.set(limbs);
+        b.get(3);
+        b.i32(31);
+        b.op(Op::I32And);
+        b.set(sh);
+        // Zero stays zero.
+        b.get(2);
+        b.op(Op::I32Eqz);
+        b.if_(|b| {
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        b.get(2);
+        b.get(limbs);
+        b.op(Op::I32Add);
+        b.set(out);
+        // `out` limbs hold the number, plus one more for what spills over.
+        b.get(out);
+        b.set(i);
+        b.while_(
+            |b| {
+                b.get(i);
+                b.i32(0);
+                b.op(Op::I32GeS);
+            },
+            |b, _, _| {
+                b.get(i);
+                b.get(limbs);
+                b.op(Op::I32Sub);
+                b.set(j);
+                // hi = src[j], lo = src[j - 1]; 0 outside 0..len.
+                for (target, back) in [(hi, 0), (lo, 1)] {
+                    b.get(j);
+                    b.i32(back);
+                    b.op(Op::I32Sub);
+                    b.i32(0);
+                    b.op(Op::I32GeS);
+                    b.get(j);
+                    b.i32(back);
+                    b.op(Op::I32Sub);
+                    b.get(2);
+                    b.op(Op::I32LtS);
+                    b.op(Op::I32And);
+                    b.if_else(
+                        BlockType::Value(I64),
+                        |b| {
+                            b.get(1);
+                            b.get(j);
+                            b.i32(back);
+                            b.op(Op::I32Sub);
+                            b.i32(2);
+                            b.op(Op::I32Shl);
+                            b.op(Op::I32Add);
+                            b.load(Mem::I32, 0);
+                            b.op(Op::I64ExtendI32U);
+                        },
+                        |b| b.i64(0),
+                    );
+                    b.set(target);
+                }
+                b.get(0);
+                b.get(i);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.get(hi);
+                b.i64(32);
+                b.op(Op::I64Shl);
+                b.get(lo);
+                b.op(Op::I64Or);
+                b.i64(32);
+                b.get(sh);
+                b.op(Op::I64ExtendI32U);
+                b.op(Op::I64Sub);
+                b.op(Op::I64ShrU);
+                b.op(Op::I32WrapI64);
+                b.store(Mem::I32, 0);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.set(i);
+            },
+        );
+        // The length is `out` or `out + 1`, whichever has a top limb.
+        b.get(out);
+        b.i32(1);
+        b.op(Op::I32Add);
+        b.set(out);
+        b.while_(
+            |b| {
+                b.get(out);
+                b.i32(0);
+                b.op(Op::I32GtU);
+                b.get(0);
+                b.get(out);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, 0);
+                b.op(Op::I32Eqz);
+                b.op(Op::I32And);
+            },
+            |b, _, _| {
+                b.get(out);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.set(out);
+            },
+        );
+        b.get(out);
+        b.finish("rt_big_shl", None)
+    }
+
+    /// `big_cmp(a, la, b, lb) -> -1, 0 or 1`.
+    fn big_cmp_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[I32]);
+        let (i, x, y) = (b.local(I32), b.local(I32), b.local(I32));
+        b.get(1);
+        b.get(3);
+        b.op(Op::I32Ne);
+        b.if_(|b| {
+            b.get(1);
+            b.get(3);
+            b.op(Op::I32LtU);
+            b.if_else(BlockType::Value(I32), |b| b.i32(-1), |b| b.i32(1));
+            b.emit(Instr::Return);
+        });
+        b.get(1);
+        b.set(i);
+        b.while_(
+            |b| {
+                b.get(i);
+                b.i32(0);
+                b.op(Op::I32GtS);
+            },
+            |b, _, _| {
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.set(i);
+                for (value, base) in [(x, 0), (y, 2)] {
+                    b.get(base);
+                    b.get(i);
+                    b.i32(2);
+                    b.op(Op::I32Shl);
+                    b.op(Op::I32Add);
+                    b.load(Mem::I32, 0);
+                    b.set(value);
+                }
+                b.get(x);
+                b.get(y);
+                b.op(Op::I32Ne);
+                b.if_(|b| {
+                    b.get(x);
+                    b.get(y);
+                    b.op(Op::I32LtU);
+                    b.if_else(BlockType::Value(I32), |b| b.i32(-1), |b| b.i32(1));
+                    b.emit(Instr::Return);
+                });
+            },
+        );
+        b.i32(0);
+        b.finish("rt_big_cmp", None)
+    }
+
+    /// `big_sub(a, la, b, lb) -> len`: `a -= b`, where `a >= b`; returns the
+    /// new length of `a`.
+    fn big_sub_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32, I32, I32], &[I32]);
+        let (i, len) = (b.local(I32), b.local(I32));
+        let (borrow, t, y) = (b.local(I64), b.local(I64), b.local(I64));
+        b.while_(
+            |b| {
+                b.get(i);
+                b.get(1);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(i);
+                b.get(3);
+                b.op(Op::I32LtU);
+                b.if_else(
+                    BlockType::Value(I64),
+                    |b| {
+                        b.get(2);
+                        b.get(i);
+                        b.i32(2);
+                        b.op(Op::I32Shl);
+                        b.op(Op::I32Add);
+                        b.load(Mem::I32, 0);
+                        b.op(Op::I64ExtendI32U);
+                    },
+                    |b| b.i64(0),
+                );
+                b.set(y);
+                b.get(0);
+                b.get(i);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, 0);
+                b.op(Op::I64ExtendI32U);
+                b.get(y);
+                b.op(Op::I64Sub);
+                b.get(borrow);
+                b.op(Op::I64Sub);
+                b.set(t);
+                b.get(0);
+                b.get(i);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.get(t);
+                b.op(Op::I32WrapI64);
+                b.store(Mem::I32, 0);
+                b.get(t);
+                b.i64(63);
+                b.op(Op::I64ShrU);
+                b.set(borrow);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+            },
+        );
+        b.get(1);
+        b.set(len);
+        b.while_(
+            |b| {
+                b.get(len);
+                b.i32(0);
+                b.op(Op::I32GtU);
+                b.get(0);
+                b.get(len);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.i32(2);
+                b.op(Op::I32Shl);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, 0);
+                b.op(Op::I32Eqz);
+                b.op(Op::I32And);
+            },
+            |b, _, _| {
+                b.get(len);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.set(len);
+            },
+        );
+        b.get(len);
+        b.finish("rt_big_sub", None)
+    }
+
+    /// `big_bitlen(x, len)`: the number of bits of `x`, 0 for zero.
+    fn big_bitlen_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let (v, n) = (b.local(I32), b.local(I32));
+        b.get(1);
+        b.op(Op::I32Eqz);
+        b.if_(|b| {
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        b.get(0);
+        b.get(1);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.i32(2);
+        b.op(Op::I32Shl);
+        b.op(Op::I32Add);
+        b.load(Mem::I32, 0);
+        b.set(v);
+        b.while_(
+            |b| b.get(v),
+            |b, _, _| {
+                b.get(v);
+                b.i32(1);
+                b.op(Op::I32ShrU);
+                b.set(v);
+                b.get(n);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(n);
+            },
+        );
+        b.get(1);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.i32(5);
+        b.op(Op::I32Shl);
+        b.get(n);
+        b.op(Op::I32Add);
+        b.finish("rt_big_bitlen", None)
+    }
+
+    /// `float_exact(s, e) -> (value, ok)`: the digits of the number text `s`
+    /// (a validated `[-]digits[.digits][e[-]digits]`) times `10^e`, rounded to
+    /// the nearest double with ties to even. Exact: the digits go into a
+    /// binary integer, the quotient of the two integers is found bit by bit,
+    /// and what is left over decides the rounding. `ok` is 0 on overflow.
+    fn float_exact_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[F64, I32]);
+        let (p, nn, mm, tt, i, n, d, sig, trunc, la, lb, sh) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (j, nbits, ex, prec, shift, k, c) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (q, mant, rem, half, bits, tmp) = (
+            b.local(I64),
+            b.local(I64),
+            b.local(I64),
+            b.local(I64),
+            b.local(I64),
+            b.local(I64),
+        );
+        let result = b.local(F64);
+        let (ok, cnt, ln, lm, lt, pw) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        b.i32(BIG_BYTES * 3 + 8);
+        b.i32(-1);
+        b.call(self.alloc);
+        b.set(p);
+        b.get(p);
+        b.i32(STR_BYTES as i32);
+        b.op(Op::I32Add);
+        b.set(nn);
+        b.get(nn);
+        b.i32(BIG_BYTES);
+        b.op(Op::I32Add);
+        b.set(mm);
+        b.get(mm);
+        b.i32(BIG_BYTES);
+        b.op(Op::I32Add);
+        b.set(tt);
+        // N = 0 and M = 1.
+        b.get(mm);
+        b.i32(1);
+        b.store(Mem::I32, 0);
+        b.i32(1);
+        b.set(lm);
+        // The digits go into N; those past `BIG_DIGITS` only set `trunc`.
+        Self::str_len(&mut b, 0);
+        b.set(n);
+        b.i32(0);
+        b.set(i);
+        b.get(0);
+        b.load(Mem::I32U8, STR_BYTES);
+        b.i32(0x2d);
+        b.op(Op::I32Eq);
+        b.if_(|b| {
+            b.i32(1);
+            b.set(i);
+        });
+        b.block(BlockType::Empty, |b, done| {
+            b.loop_(BlockType::Empty, |b, again| {
+                b.get(i);
+                b.get(n);
+                b.op(Op::I32GeU);
+                b.br_if(done);
+                Self::byte_at(b, 0, i);
+                b.load(Mem::I32U8, STR_BYTES);
+                b.set(c);
+                b.get(c);
+                b.i32(0x20);
+                b.op(Op::I32Or);
+                b.i32(0x65);
+                b.op(Op::I32Eq);
+                b.br_if(done);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+                b.get(c);
+                b.i32(0x2e);
+                b.op(Op::I32Eq);
+                b.br_if(again);
+                b.get(c);
+                b.i32(0x30);
+                b.op(Op::I32Sub);
+                b.set(d);
+                // A leading zero adds nothing.
+                b.get(sig);
+                b.get(d);
+                b.op(Op::I32Or);
+                b.op(Op::I32Eqz);
+                b.br_if(again);
+                b.get(sig);
+                b.i32(BIG_DIGITS);
+                b.op(Op::I32LtU);
+                b.if_else(
+                    BlockType::Empty,
+                    |b| {
+                        b.get(nn);
+                        b.get(ln);
+                        b.i32(10);
+                        b.get(d);
+                        b.call(self.big_mul_add);
+                        b.set(ln);
+                    },
+                    |b| {
+                        b.get(d);
+                        b.if_(|b| {
+                            b.i32(1);
+                            b.set(trunc);
+                        });
+                    },
+                );
+                b.get(sig);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(sig);
+                b.br(again);
+            });
+        });
+        b.get(sig);
+        b.op(Op::I32Eqz);
+        b.if_(|b| {
+            b.get(p);
+            b.call(self.release);
+            b.f64(0.0);
+            b.i32(1);
+            b.emit(Instr::Return);
+        });
+        // N = digits * 10^e if e >= 0, else M = 10^-e: nine digits at a time.
+        b.i32(0);
+        b.get(1);
+        b.op(Op::I32Sub);
+        b.get(1);
+        b.get(1);
+        b.i32(0);
+        b.op(Op::I32LtS);
+        b.emit(Instr::Select);
+        b.set(cnt);
+        for (base, len, positive) in [(nn, ln, true), (mm, lm, false)] {
+            b.get(1);
+            b.i32(0);
+            b.op(Op::I32GeS);
+            if !positive {
+                b.op(Op::I32Eqz);
+            }
+            b.if_(|b| {
+                b.while_(
+                    |b| {
+                        b.get(cnt);
+                        b.i32(9);
+                        b.op(Op::I32GeS);
+                    },
+                    |b, _, _| {
+                        b.get(base);
+                        b.get(len);
+                        b.i32(1_000_000_000);
+                        b.i32(0);
+                        b.call(self.big_mul_add);
+                        b.set(len);
+                        b.get(cnt);
+                        b.i32(9);
+                        b.op(Op::I32Sub);
+                        b.set(cnt);
+                    },
+                );
+                b.i32(1);
+                b.set(pw);
+                b.while_(
+                    |b| b.get(cnt),
+                    |b, _, _| {
+                        b.get(pw);
+                        b.i32(10);
+                        b.op(Op::I32Mul);
+                        b.set(pw);
+                        b.get(cnt);
+                        b.i32(1);
+                        b.op(Op::I32Sub);
+                        b.set(cnt);
+                    },
+                );
+                b.get(base);
+                b.get(len);
+                b.get(pw);
+                b.i32(0);
+                b.call(self.big_mul_add);
+                b.set(len);
+            });
+        }
+        // Scale so that N / M lies in (2^54, 2^56).
+        b.get(nn);
+        b.get(ln);
+        b.call(self.big_bitlen);
+        b.set(la);
+        b.get(mm);
+        b.get(lm);
+        b.call(self.big_bitlen);
+        b.set(lb);
+        b.i32(55);
+        b.get(la);
+        b.get(lb);
+        b.op(Op::I32Sub);
+        b.op(Op::I32Sub);
+        b.set(sh);
+        b.get(sh);
+        b.i32(0);
+        b.op(Op::I32GeS);
+        b.if_else(
+            BlockType::Empty,
+            |b| {
+                b.get(nn);
+                b.get(nn);
+                b.get(ln);
+                b.get(sh);
+                b.call(self.big_shl);
+                b.set(ln);
+            },
+            |b| {
+                b.get(mm);
+                b.get(mm);
+                b.get(lm);
+                b.i32(0);
+                b.get(sh);
+                b.op(Op::I32Sub);
+                b.call(self.big_shl);
+                b.set(lm);
+            },
+        );
+        // q = floor(N / M), one bit at a time; what is left in N is the rest.
+        b.i32(55);
+        b.set(j);
+        b.while_(
+            |b| {
+                b.get(j);
+                b.i32(0);
+                b.op(Op::I32GeS);
+            },
+            |b, _, _| {
+                b.get(tt);
+                b.get(mm);
+                b.get(lm);
+                b.get(j);
+                b.call(self.big_shl);
+                b.set(lt);
+                b.get(nn);
+                b.get(ln);
+                b.get(tt);
+                b.get(lt);
+                b.call(self.big_cmp);
+                b.i32(0);
+                b.op(Op::I32GeS);
+                b.if_(|b| {
+                    b.get(nn);
+                    b.get(ln);
+                    b.get(tt);
+                    b.get(lt);
+                    b.call(self.big_sub);
+                    b.set(ln);
+                    b.get(q);
+                    b.i64(1);
+                    b.get(j);
+                    b.op(Op::I64ExtendI32U);
+                    b.op(Op::I64Shl);
+                    b.op(Op::I64Or);
+                    b.set(q);
+                });
+                b.get(j);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.set(j);
+            },
+        );
+        b.get(ln);
+        b.i32(0);
+        b.op(Op::I32Ne);
+        b.get(trunc);
+        b.op(Op::I32Or);
+        b.set(trunc);
+        b.get(p);
+        b.call(self.release);
+        // The width of q, and the exponent of its leading bit.
+        b.get(q);
+        b.set(tmp);
+        b.while_(
+            |b| {
+                b.get(tmp);
+                b.op(Op::I64Eqz);
+                b.op(Op::I32Eqz);
+            },
+            |b, _, _| {
+                b.get(tmp);
+                b.i64(1);
+                b.op(Op::I64ShrU);
+                b.set(tmp);
+                b.get(nbits);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(nbits);
+            },
+        );
+        b.get(nbits);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.get(sh);
+        b.op(Op::I32Sub);
+        b.set(ex);
+        // The precision: 53 bits, fewer for a subnormal.
+        b.i32(53);
+        b.set(prec);
+        b.get(ex);
+        b.i32(-1022);
+        b.op(Op::I32LtS);
+        b.if_(|b| {
+            b.get(ex);
+            b.i32(1075);
+            b.op(Op::I32Add);
+            b.set(prec);
+        });
+        // Too small even to round up to the least subnormal.
+        b.get(prec);
+        b.i32(0);
+        b.op(Op::I32LtS);
+        b.if_(|b| {
+            b.f64(0.0);
+            b.i32(1);
+            b.emit(Instr::Return);
+        });
+        b.get(nbits);
+        b.get(prec);
+        b.op(Op::I32Sub);
+        b.set(shift);
+        b.get(q);
+        b.get(shift);
+        b.op(Op::I64ExtendI32U);
+        b.op(Op::I64ShrU);
+        b.set(mant);
+        b.i64(1);
+        b.get(shift);
+        b.op(Op::I64ExtendI32U);
+        b.op(Op::I64Shl);
+        b.i64(1);
+        b.op(Op::I64Sub);
+        b.get(q);
+        b.op(Op::I64And);
+        b.set(rem);
+        b.i64(1);
+        b.get(shift);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.op(Op::I64ExtendI32U);
+        b.op(Op::I64Shl);
+        b.set(half);
+        // Round to nearest, ties to even; anything left over breaks a tie up.
+        b.get(rem);
+        b.get(half);
+        b.op(Op::I64GtU);
+        b.get(rem);
+        b.get(half);
+        b.op(Op::I64Eq);
+        b.get(trunc);
+        b.get(mant);
+        b.i64(1);
+        b.op(Op::I64And);
+        b.op(Op::I32WrapI64);
+        b.op(Op::I32Or);
+        b.op(Op::I32And);
+        b.op(Op::I32Or);
+        b.if_(|b| {
+            b.get(mant);
+            b.i64(1);
+            b.op(Op::I64Add);
+            b.set(mant);
+        });
+        b.get(mant);
+        b.op(Op::I64Eqz);
+        b.if_(|b| {
+            b.f64(0.0);
+            b.i32(1);
+            b.emit(Instr::Return);
+        });
+        // value = mant * 2^k. The biased exponent field is k + 1075 for a
+        // mantissa of 2^52 or more, and the carry into it does the rest.
+        b.get(shift);
+        b.get(sh);
+        b.op(Op::I32Sub);
+        b.set(k);
+        b.get(k);
+        b.i32(1075);
+        b.op(Op::I32Add);
+        b.op(Op::I64ExtendI32S);
+        b.i64(52);
+        b.op(Op::I64Shl);
+        b.get(mant);
+        b.i64(1 << 52);
+        b.op(Op::I64Sub);
+        b.op(Op::I64Add);
+        b.set(bits);
+        b.i32(1);
+        b.set(ok);
+        b.get(bits);
+        b.i64(0x7ff0_0000_0000_0000);
+        b.op(Op::I64GeU);
+        b.if_(|b| {
+            b.i32(0);
+            b.set(ok);
+            b.i64(0);
+            b.set(bits);
+        });
+        b.get(bits);
+        b.op(Op::F64ReinterpretI64);
+        b.set(result);
+        b.get(result);
+        b.get(ok);
+        b.finish("rt_float_exact", None)
+    }
+
+    /// `parse_float(s) -> (value, ok)`: `[-]digits[.digits][e[-]digits]`,
+    /// rounded to the nearest double (D155). Up to 15 significant digits and
+    /// a power of ten up to 22 take the fast exact path (one multiplication or
+    /// division of two exact doubles); anything else goes through
+    /// `float_exact`. A number too large for a double is not a number (`ok`
+    /// is 0); one too small is zero.
     fn parse_float_fn(&self) -> Func {
-        // ponytail: digit-by-digit in f64, so the last bit can be off for
-        // long inputs; a correctly rounded parser when that matters.
         let mut b = FuncBuilder::new(&[I32], &[F64, I32]);
-        let (i, n, d, neg, digits, exp, eneg) = (
+        let (i, n, d, neg, digits, exp, eneg, sig, fracd, ee, top, kept) = (
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
             b.local(I32),
             b.local(I32),
             b.local(I32),
@@ -713,6 +1561,7 @@ impl Rt {
             b.local(I32),
         );
         let (v, scale) = (b.local(F64), b.local(F64));
+        let acc = b.local(I64);
         let fail = |b: &mut FuncBuilder| {
             b.f64(0.0);
             b.i32(0);
@@ -729,8 +1578,6 @@ impl Rt {
         };
         Self::str_len(&mut b, 0);
         b.set(n);
-        b.f64(1.0);
-        b.set(scale);
         at_end(&mut b);
         b.if_(fail);
         byte(&mut b);
@@ -773,19 +1620,33 @@ impl Rt {
                     b.i32(9);
                     b.op(Op::I32GtU);
                     b.br_if(done);
-                    b.get(v);
-                    b.f64(10.0);
-                    b.op(Op::F64Mul);
+                    // The first 19 significant digits as an integer.
+                    b.get(sig);
                     b.get(d);
-                    b.op(Op::I64ExtendI32U);
-                    b.op(Op::F64ConvertI64S);
-                    b.op(Op::F64Add);
-                    b.set(v);
+                    b.op(Op::I32Or);
+                    b.if_(|b| {
+                        b.get(sig);
+                        b.i32(19);
+                        b.op(Op::I32LtU);
+                        b.if_(|b| {
+                            b.get(acc);
+                            b.i64(10);
+                            b.op(Op::I64Mul);
+                            b.get(d);
+                            b.op(Op::I64ExtendI32U);
+                            b.op(Op::I64Add);
+                            b.set(acc);
+                        });
+                        b.get(sig);
+                        b.i32(1);
+                        b.op(Op::I32Add);
+                        b.set(sig);
+                    });
                     if fraction {
-                        b.get(scale);
-                        b.f64(10.0);
-                        b.op(Op::F64Mul);
-                        b.set(scale);
+                        b.get(fracd);
+                        b.i32(1);
+                        b.op(Op::I32Add);
+                        b.set(fracd);
                     }
                     b.get(digits);
                     b.i32(1);
@@ -802,10 +1663,6 @@ impl Rt {
         b.get(digits);
         b.op(Op::I32Eqz);
         b.if_(fail);
-        b.get(v);
-        b.get(scale);
-        b.op(Op::F64Div);
-        b.set(v);
         // Exponent.
         at_end(&mut b);
         b.if_else(
@@ -855,10 +1712,10 @@ impl Rt {
                         b.op(Op::I32Add);
                         b.set(exp);
                         b.get(exp);
-                        b.i32(400);
+                        b.i32(100_000);
                         b.op(Op::I32GtU);
                         b.if_(|b| {
-                            b.i32(400);
+                            b.i32(100_000);
                             b.set(exp);
                         });
                         b.get(i);
@@ -868,30 +1725,123 @@ impl Rt {
                         b.br(again);
                     });
                 });
-                b.while_(
-                    |b| b.get(exp),
-                    |b, _, _| {
-                        b.get(v);
-                        b.f64(10.0);
-                        b.op(Op::F64Div);
-                        b.get(v);
-                        b.f64(10.0);
-                        b.op(Op::F64Mul);
-                        b.get(eneg);
-                        b.emit(Instr::Select);
-                        b.set(v);
-                        b.get(exp);
-                        b.i32(1);
-                        b.op(Op::I32Sub);
-                        b.set(exp);
-                    },
-                );
             },
         );
         // Anything left over is not part of a number.
         at_end(&mut b);
         b.op(Op::I32Eqz);
         b.if_(fail);
+        // value = digits * 10^ee, with `kept` of the `sig` significant digits
+        // in the integer; the others are dropped from the exponent.
+        b.get(sig);
+        b.i32(BIG_DIGITS);
+        b.get(sig);
+        b.i32(BIG_DIGITS);
+        b.op(Op::I32LtU);
+        b.emit(Instr::Select);
+        b.set(kept);
+        b.i32(0);
+        b.get(exp);
+        b.op(Op::I32Sub);
+        b.get(exp);
+        b.get(eneg);
+        b.emit(Instr::Select);
+        b.get(fracd);
+        b.op(Op::I32Sub);
+        b.get(sig);
+        b.get(kept);
+        b.op(Op::I32Sub);
+        b.op(Op::I32Add);
+        b.set(ee);
+        b.get(ee);
+        b.get(kept);
+        b.op(Op::I32Add);
+        b.set(top);
+        b.get(sig);
+        b.op(Op::I32Eqz);
+        b.if_else(
+            BlockType::Empty,
+            |_| {},
+            |b| {
+                // Too large for a double: not a number. Too small: zero.
+                b.get(top);
+                b.i32(310);
+                b.op(Op::I32GtS);
+                b.if_(fail);
+                b.get(top);
+                b.i32(-330);
+                b.op(Op::I32GeS);
+                b.if_else(
+                    BlockType::Empty,
+                    |b| {
+                        b.get(sig);
+                        b.i32(15);
+                        b.op(Op::I32LeU);
+                        b.get(ee);
+                        b.i32(22);
+                        b.op(Op::I32Add);
+                        b.i32(44);
+                        b.op(Op::I32LeU);
+                        b.op(Op::I32And);
+                        b.if_else(
+                            BlockType::Empty,
+                            |b| {
+                                // Both are exact doubles: one rounding.
+                                b.get(acc);
+                                b.op(Op::F64ConvertI64S);
+                                b.set(v);
+                                b.f64(1.0);
+                                b.set(scale);
+                                b.i32(0);
+                                b.get(ee);
+                                b.op(Op::I32Sub);
+                                b.get(ee);
+                                b.get(ee);
+                                b.i32(0);
+                                b.op(Op::I32LtS);
+                                b.emit(Instr::Select);
+                                b.set(exp);
+                                b.while_(
+                                    |b| b.get(exp),
+                                    |b, _, _| {
+                                        b.get(scale);
+                                        b.f64(10.0);
+                                        b.op(Op::F64Mul);
+                                        b.set(scale);
+                                        b.get(exp);
+                                        b.i32(1);
+                                        b.op(Op::I32Sub);
+                                        b.set(exp);
+                                    },
+                                );
+                                b.get(v);
+                                b.get(scale);
+                                b.op(Op::F64Div);
+                                b.get(v);
+                                b.get(scale);
+                                b.op(Op::F64Mul);
+                                b.get(ee);
+                                b.i32(0);
+                                b.op(Op::I32LtS);
+                                b.emit(Instr::Select);
+                                b.set(v);
+                            },
+                            |b| {
+                                b.get(0);
+                                b.get(ee);
+                                b.call(self.float_exact);
+                                b.set(d);
+                                b.set(v);
+                                b.get(d);
+                                b.op(Op::I32Eqz);
+                                b.if_(fail);
+                            },
+                        );
+                    },
+                    |_| {},
+                );
+            },
+        );
         b.get(neg);
         b.if_(|b| {
             b.get(v);
@@ -903,8 +1853,6 @@ impl Rt {
         b.finish("rt_parse_float", None)
     }
 
-    /// `arr_alloc(capacity, drop) -> array`, empty. A drop word of -2 is an
-    /// array of one-byte elements (`Bool`, D151); the others have eight.
     fn arr_alloc_fn(&self) -> Func {
         let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
         let a = b.local(I32);

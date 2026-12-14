@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// Stage0 probe B7 (V10.3.0), closed in V11.1 (D155): `Float(String)` is
+// correctly rounded, so it agrees with the literal (which the Rust lexer reads
+// exactly) in every bit, and a text too large for a double is `nil` instead of
+// infinity. The Varde parser does not use it (D88).
+fn main() {
+    let a = Float("0.5")!
+    print("0.5 \(a == 0.5)")
+    let b = Float("1e-10")!
+    print("1e-10 \(b == 1e-10)")
+    let c = Float("1.7976931348623157e308")!
+    print("max \(c == 1.7976931348623157e308)")
+    let d = Float("5.2199351819093e1")!
+    print("52.19 \(d == 5.2199351819093e1)")
+    print("1e309 is not a number \(Float("1e309") == nil)")
+}
