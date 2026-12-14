@@ -96,6 +96,7 @@ pub fn optimize_function(f: &mut Function, target: Target) {
         changed |= fold(f);
         changed |= crate::cse::run(f);
         changed |= invert_compares(f);
+        changed |= simplify_bools(f);
         if target == Target::X86_64 {
             changed |= recognise_inline(f);
             changed |= recognise_mul_branches(f);
@@ -373,11 +374,20 @@ fn is_one(c: &Const) -> bool {
 /// `x << 0` are `x`.
 enum Algebra {
     Zero,
+    One,
     Same(usize),
 }
 
 fn algebra(op: u8, known: &[Option<Const>]) -> Option<Algebra> {
     let (l, r) = (known.first()?.as_ref(), known.get(1)?.as_ref());
+    // Unsigned `x >= 0` is always true and `x < 0` never.
+    if r.is_some_and(is_zero) {
+        match op {
+            0x4F | 0x5A => return Some(Algebra::One),
+            0x49 | 0x54 => return Some(Algebra::Zero),
+            _ => {}
+        }
+    }
     let and = matches!(op, 0x71 | 0x83);
     let mul = matches!(op, 0x6C | 0x7E);
     if (and || mul) && (l.is_some_and(is_zero) || r.is_some_and(is_zero)) {
@@ -499,6 +509,7 @@ fn fold(f: &mut Function) -> bool {
                                     _ => Const::I32(0),
                                 });
                             }
+                            Some(Algebra::One) => result = Some(Const::I32(1)),
                             Some(Algebra::Same(side)) => {
                                 // The other operand is the result.
                                 let other = inst.src[side];
@@ -807,6 +818,46 @@ fn inverse_compare(op: u8) -> Option<u8> {
     // eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
     const INVERSE: [u8; 10] = [1, 0, 8, 9, 6, 7, 4, 5, 2, 3];
     Some(offset + INVERSE[base as usize])
+}
+
+/// `x & 1` where `x` is the result of a comparison (so 0 or 1) is `x`.
+fn simplify_bools(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let defs = definition_counts(f, regs);
+    let global = global_constants(f, regs);
+    let mut boolean = vec![false; regs];
+    for b in &f.blocks {
+        for i in &b.insts {
+            if let (Op::Num(op), [d]) = (&i.op, &i.dst[..])
+                && ((0x45..=0x66).contains(op) || (0xF0..=0xF2).contains(op))
+                && defs[d.index()] == 1
+            {
+                boolean[d.index()] = true;
+            }
+        }
+    }
+    let mut changed = false;
+    for b in &mut f.blocks {
+        for i in &mut b.insts {
+            let (Op::Num(0x71), [x, y]) = (&i.op, &i.src[..]) else {
+                continue;
+            };
+            let one = |r: &Reg| global[r.index()] == Some(Const::I32(1));
+            let keep = if one(y) && boolean[x.index()] {
+                Some(*x)
+            } else if one(x) && boolean[y.index()] {
+                Some(*y)
+            } else {
+                None
+            };
+            if let Some(k) = keep {
+                i.op = Op::Copy;
+                i.src = vec![k];
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 /// `eqz(a < b)` becomes `a >= b` when both are in one block and `a` and `b`
