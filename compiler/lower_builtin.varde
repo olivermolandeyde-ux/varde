@@ -418,8 +418,8 @@ extend Lowerer {
                 xt = known
             }
             let x = f.b.local(xt)
-            self.elem_at(f, a, at)
-            f.b.load(mem_of(self.repr(aelem)), ARR_ELEMS)
+            self.elem_at(f, a, at, compact(aelem))
+            f.b.load(self.elem_load(aelem), ARR_ELEMS)
             f.b.set(x)
             f.b.get(at)
             f.b.i32(1)

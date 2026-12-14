@@ -807,13 +807,18 @@ class Rt {
         b.finish("rt_parse_float", nil)
     }
 
-    // `arr_alloc(capacity, drop) -> array`, empty.
+    // `arr_alloc(capacity, drop) -> array`, empty. A drop word of -2 is an
+    // array of one-byte elements (`Bool`, D151); the others have eight.
     fn arr_alloc_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
         let a = b.local(ValType.i32)
         b.get(0)
-        b.i32(8)
+        b.i32(3)
+        b.get(1)
+        b.i32(-2)
+        b.op(Op.i32Ne)
         b.op(Op.i32Mul)
+        b.op(Op.i32Shl)
         b.i32(8)
         b.op(Op.i32Add)
         b.get(1)
@@ -837,6 +842,7 @@ class Rt {
         let cap = b.local(ValType.i32)
         let c = b.local(ValType.i32)
         let i = b.local(ValType.i32)
+        let shift = b.local(ValType.i32)
         b.get(a)
         b.load(Mem.i32, RC)
         b.set(rc)
@@ -885,6 +891,14 @@ class Rt {
                 })
             },
         )
+        // Bytes per element, as a shift: 0 for the one-byte kind (drop -2).
+        b.i32(3)
+        b.get(a)
+        b.load(Mem.i32, DROP)
+        b.i32(-2)
+        b.op(Op.i32Ne)
+        b.op(Op.i32Mul)
+        b.set(shift)
         b.get(cap)
         b.get(a)
         b.load(Mem.i32, DROP)
@@ -899,8 +913,8 @@ class Rt {
         b.i32(ARR_ELEMS)
         b.op(Op.i32Add)
         b.get(len)
-        b.i32(8)
-        b.op(Op.i32Mul)
+        b.get(shift)
+        b.op(Op.i32Shl)
         b.emit(Instr.memoryCopy)
         b.get(rc)
         b.i32(1)
@@ -1592,8 +1606,8 @@ class Rt {
                         b.get(0)
                         b.load(Mem.i32, DROP)
                         b.tee(d)
-                        b.i32(-1)
-                        b.op(Op.i32Ne)
+                        b.i32(0)
+                        b.op(Op.i32GeS)
                         b.if_({
                             b.get(0)
                             b.get(d)

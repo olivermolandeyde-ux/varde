@@ -122,7 +122,7 @@ extend Lowerer {
                 } else {
                     let _ = self.expr(f, index)
                 }
-                let addr = self.elem_addr(f, arr)
+                let addr = self.elem_addr(f, arr, elem)
                 return Place.elem(addr: addr, ty: elem, repr: self.repr(elem))
             }
             _ => {}
@@ -133,7 +133,7 @@ extend Lowerer {
     // With the index (i64) on the stack: traps unless it is inside the array
     // in local `arr`, and returns a local with the element's address minus
     // `ARR_ELEMS`.
-    mut fn elem_addr(f: Fx, arr: Int) -> Int {
+    mut fn elem_addr(f: Fx, arr: Int, elem: Int) -> Int {
         let i = f.b.local(ValType.i64)
         f.b.tee(i)
         f.b.get(arr)
@@ -145,8 +145,10 @@ extend Lowerer {
         f.b.get(arr)
         f.b.get(i)
         f.b.op(Op.i32WrapI64)
-        f.b.i32(8)
-        f.b.op(Op.i32Mul)
+        if !compact(elem) {
+            f.b.i32(8)
+            f.b.op(Op.i32Mul)
+        }
         f.b.op(Op.i32Add)
         f.b.set(addr)
         addr
@@ -283,9 +285,9 @@ extend Lowerer {
                     self.load_field(f, sl)
                 }
             }
-            .elem(addr, _, repr) => {
+            .elem(addr, ty, _) => {
                 f.b.get(addr)
-                f.b.load(mem_of(repr), ARR_ELEMS)
+                f.b.load(self.elem_load(ty), ARR_ELEMS)
             }
         }
     }
@@ -309,7 +311,7 @@ extend Lowerer {
                 self.store_field(f, sl, !moved)
                 self.mark_dirty(f, sl)
             }
-            .elem(addr, _, repr) => {
+            .elem(addr, ty, repr) => {
                 if release && repr == Repr.ptr {
                     f.b.get(addr)
                     f.b.load(Mem.i32, ARR_ELEMS)
@@ -318,7 +320,7 @@ extend Lowerer {
                 if repr_val(repr) != nil {
                     f.b.get(addr)
                     f.b.get(v)
-                    f.b.store(mem_of(repr), ARR_ELEMS)
+                    f.b.store(self.elem_store(ty), ARR_ELEMS)
                 }
             }
         }
@@ -347,10 +349,10 @@ extend Lowerer {
                 f.b.store(mem_of(sl.repr), sl.offset)
                 self.mark_dirty(f, sl)
             }
-            .elem(addr, _, repr) => {
+            .elem(addr, ty, _) => {
                 f.b.get(addr)
                 f.b.get(v)
-                f.b.store(mem_of(repr), ARR_ELEMS)
+                f.b.store(self.elem_store(ty), ARR_ELEMS)
             }
         }
     }

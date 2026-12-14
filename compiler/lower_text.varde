@@ -48,12 +48,29 @@ extend Lowerer {
 
     // Pushes the address of element `i` (an i32 local) of the array in
     // local `a`, minus `ARR_ELEMS`.
-    mut fn elem_at(f: Fx, a: Int, i: Int) {
+    mut fn elem_at(f: Fx, a: Int, i: Int, compact: Bool) {
         f.b.get(a)
         f.b.get(i)
-        f.b.i32(8)
-        f.b.op(Op.i32Mul)
+        if !compact {
+            f.b.i32(8)
+            f.b.op(Op.i32Mul)
+        }
         f.b.op(Op.i32Add)
+    }
+
+    // The load and the store of an element of an array of `elem`.
+    mut fn elem_load(elem: Int) -> Mem {
+        if compact(elem) {
+            return Mem.i32u8
+        }
+        mem_of(self.repr(elem))
+    }
+
+    mut fn elem_store(elem: Int) -> Mem {
+        if compact(elem) {
+            return Mem.i32store8
+        }
+        mem_of(self.repr(elem))
     }
 
     // The element type of an array; a dictionary is an array of
@@ -215,8 +232,8 @@ extend Lowerer {
                 xt = known
             }
             let x = f.b.local(xt)
-            self.elem_at(f, v, i)
-            f.b.load(mem_of(self.repr(elem)), ARR_ELEMS)
+            self.elem_at(f, v, i, compact(elem))
+            f.b.load(self.elem_load(elem), ARR_ELEMS)
             f.b.set(x)
             if dict {
                 var k = 0

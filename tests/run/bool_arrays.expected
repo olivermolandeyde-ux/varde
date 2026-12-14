@@ -1,0 +1,12 @@
+[true, false, true, false, true] 5 true false true
+[false, true, true, false, false] [true, true, true, false, false]
+2 false false
+false [false, true, true, false] 4
+3000 false true true false 3000
+false true 3000 1000
+false true
+[false, false, true, true, true] true/false/true/true/false [(0, true), (1, false), (2, true), (3, true), (4, false)]
+[1, 0, 1, 1, 0]
+[true, false, true] [1, 2, 3] false
+[[true, false], [true, true]]
+[] 0

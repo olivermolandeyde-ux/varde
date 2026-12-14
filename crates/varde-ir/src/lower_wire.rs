@@ -125,8 +125,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let er = self.repr(elem);
                 self.count_loop(&mut f, n, &mut |this, f, i| {
                     let x = f.b.local(er.val().unwrap_or(I32));
-                    Self::elem_at(f, v, i);
-                    f.b.load(mem(er), ARR_ELEMS);
+                    Self::elem_at(f, v, i, Self::compact(elem));
+                    f.b.load(this.elem_mem(elem).0, ARR_ELEMS);
                     f.b.set(x);
                     if er != Repr::Void {
                         f.b.get(x);

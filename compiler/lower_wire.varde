@@ -169,8 +169,8 @@ extend Lowerer {
         }
         self.count_loop(f, n, { i in
             let x = f.b.local(evt)
-            self.elem_at(f, v, i)
-            f.b.load(mem_of(er), ARR_ELEMS)
+            self.elem_at(f, v, i, compact(elem))
+            f.b.load(self.elem_load(elem), ARR_ELEMS)
             f.b.set(x)
             if er != Repr.void {
                 f.b.get(x)

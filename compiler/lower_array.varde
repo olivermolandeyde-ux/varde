@@ -9,6 +9,9 @@ extend Lowerer {
         if self.repr(elem) == Repr.ptr {
             return self.m.table_index(self.rt.arr_ptr_drop)
         }
+        if compact(elem) {
+            return -2
+        }
         -1
     }
 
@@ -67,7 +70,7 @@ extend Lowerer {
             if repr == Repr.void {
                 f.b.drop_value()
             } else {
-                f.b.store(mem_of(repr), ARR_ELEMS + 8 * i)
+                f.b.store(self.elem_store(elem), ARR_ELEMS + stride(elem) * i)
             }
             if may_fail {
                 f.b.get(a)
@@ -102,14 +105,14 @@ extend Lowerer {
                 }
                 let _ = self.expr(f, index)
                 f.temps = truncate_ints(f.temps, mark)
-                let addr = self.elem_addr(f, a)
+                let addr = self.elem_addr(f, a, elem)
                 var vt = ValType.i32
                 if let known = repr_val(self.repr(elem)) {
                     vt = known
                 }
                 let x = f.b.local(vt)
                 f.b.get(addr)
-                f.b.load(mem_of(self.repr(elem)), ARR_ELEMS)
+                f.b.load(self.elem_load(elem), ARR_ELEMS)
                 f.b.set(x)
                 self.owned_copy(f, x, elem)
                 f.b.get(a)
@@ -141,7 +144,7 @@ extend Lowerer {
                 f.b.op(Op.i32GeS)
                 f.b.open()
                 let p = f.b.local(ValType.i32)
-                self.elem_at(f, d, found)
+                self.elem_at(f, d, found, false)
                 f.b.load(Mem.i32, ARR_ELEMS)
                 f.b.set(p)
                 if all.antall > 1 {
@@ -217,7 +220,7 @@ extend Lowerer {
         f.b.set(n)
         let done = f.b.open()
         self.count_loop(f, n, { i in
-            self.elem_at(f, d, i)
+            self.elem_at(f, d, i, false)
             f.b.load(Mem.i32, ARR_ELEMS)
             f.b.load(mem_of(krepr), HEADER)
             f.b.get(k)
@@ -309,13 +312,13 @@ extend Lowerer {
         f.b.i32(0)
         f.b.op(Op.i32GeS)
         f.b.open()
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.load(Mem.i32, ARR_ELEMS)
         f.b.call(self.rt.release)
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.i32(ARR_ELEMS)
         f.b.op(Op.i32Add)
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.i32(ARR_ELEMS + 8)
         f.b.op(Op.i32Add)
         f.b.get(n)
@@ -362,7 +365,7 @@ extend Lowerer {
         f.b.i32(0)
         f.b.op(Op.i32GeS)
         f.b.open()
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.load(Mem.i32, ARR_ELEMS)
         f.b.tee(pair_ptr)
         f.b.load(Mem.i32, RC)
@@ -407,12 +410,12 @@ extend Lowerer {
         f.b.store(Mem.i32, ARR_LEN)
         let grow = f.b.close()
         f.b.open()
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.load(Mem.i32, ARR_ELEMS)
         f.b.call(self.rt.release)
         let replace = f.b.close()
         f.b.emit(Instr.if_(BlockType.empty, grow, replace))
-        self.elem_at(f, d, found)
+        self.elem_at(f, d, found, false)
         f.b.get(pair_ptr)
         f.b.store(Mem.i32, ARR_ELEMS)
         // A new pair at the end goes into the hash index too.
@@ -460,9 +463,9 @@ extend Lowerer {
         f.b.call(self.rt.arr_reserve)
         f.b.set(a)
         if repr != Repr.void {
-            self.elem_at(f, a, n)
+            self.elem_at(f, a, n, compact(elem))
             f.b.get(v)
-            f.b.store(mem_of(repr), ARR_ELEMS)
+            f.b.store(self.elem_store(elem), ARR_ELEMS)
         }
         f.b.get(a)
         f.b.get(n)
@@ -493,12 +496,14 @@ extend Lowerer {
         f.b.i32(ARR_ELEMS)
         f.b.op(Op.i32Add)
         f.b.get(n)
-        f.b.i32(8)
-        f.b.op(Op.i32Mul)
+        if !compact(elem) {
+            f.b.i32(8)
+            f.b.op(Op.i32Mul)
+        }
         f.b.emit(Instr.memoryCopy)
         if self.repr(elem) == Repr.ptr {
             self.count_loop(f, n, { i in
-                self.elem_at(f, c, i)
+                self.elem_at(f, c, i, false)
                 f.b.load(Mem.i32, ARR_ELEMS)
                 f.b.call(self.rt.retain)
             })
@@ -520,9 +525,12 @@ extend Lowerer {
         f.b.set(n)
         let x = f.b.local(vt)
         let j = f.b.local(ValType.i32)
+        let is_compact = compact(elem)
+        let eload = self.elem_load(elem)
+        let estore = self.elem_store(elem)
         self.count_loop(f, n, { i in
-            self.elem_at(f, c, i)
-            f.b.load(mem_of(repr), ARR_ELEMS)
+            self.elem_at(f, c, i, is_compact)
+            f.b.load(eload, ARR_ELEMS)
             f.b.set(x)
             f.b.get(i)
             f.b.set(j)
@@ -536,25 +544,29 @@ extend Lowerer {
             f.b.get(j)
             f.b.i32(1)
             f.b.op(Op.i32Sub)
-            f.b.i32(8)
-            f.b.op(Op.i32Mul)
+            if !is_compact {
+                f.b.i32(8)
+                f.b.op(Op.i32Mul)
+            }
             f.b.op(Op.i32Add)
-            f.b.load(mem_of(repr), ARR_ELEMS)
+            f.b.load(eload, ARR_ELEMS)
             f.b.get(x)
             f.b.call(cmp)
             f.b.i32(0)
             f.b.op(Op.i32LeS)
             f.b.br_if(exit)
-            self.elem_at(f, c, j)
+            self.elem_at(f, c, j, is_compact)
             f.b.get(c)
             f.b.get(j)
             f.b.i32(1)
             f.b.op(Op.i32Sub)
-            f.b.i32(8)
-            f.b.op(Op.i32Mul)
+            if !is_compact {
+                f.b.i32(8)
+                f.b.op(Op.i32Mul)
+            }
             f.b.op(Op.i32Add)
-            f.b.load(mem_of(repr), ARR_ELEMS)
-            f.b.store(mem_of(repr), ARR_ELEMS)
+            f.b.load(eload, ARR_ELEMS)
+            f.b.store(estore, ARR_ELEMS)
             f.b.get(j)
             f.b.i32(1)
             f.b.op(Op.i32Sub)
@@ -562,9 +574,9 @@ extend Lowerer {
             f.b.br(again)
             f.close_loop()
             f.close_block(BlockType.empty)
-            self.elem_at(f, c, j)
+            self.elem_at(f, c, j, is_compact)
             f.b.get(x)
-            f.b.store(mem_of(repr), ARR_ELEMS)
+            f.b.store(estore, ARR_ELEMS)
         })
     }
 
@@ -766,6 +778,9 @@ extend Lowerer {
             vt = known
         }
         let none = Span(start: 0, end: 0)
+        let is_compact = compact(elem)
+        let eload = self.elem_load(elem)
+        let estore = self.elem_store(elem)
         if name == "antall" || name == "erTom" {
             let a = f.b.local(ValType.i32)
             f.b.set(a)
@@ -791,8 +806,8 @@ extend Lowerer {
             }
             f.b.set(i)
             let x = f.b.local(vt)
-            self.elem_at(f, a, i)
-            f.b.load(mem_of(repr), ARR_ELEMS)
+            self.elem_at(f, a, i, is_compact)
+            f.b.load(eload, ARR_ELEMS)
             f.b.set(x)
             self.owned_copy(f, x, elem)
             self.coerce(f, elem, ret, none)
@@ -820,9 +835,9 @@ extend Lowerer {
             self.arr_len(f, a)
             f.b.set(n)
             if repr != Repr.void {
-                self.elem_at(f, a, n)
+                self.elem_at(f, a, n, is_compact)
                 f.b.get(x)
-                f.b.store(mem_of(repr), ARR_ELEMS)
+                f.b.store(estore, ARR_ELEMS)
             }
             f.b.get(a)
             f.b.get(n)
@@ -851,8 +866,8 @@ extend Lowerer {
             f.b.get(n)
             f.b.store(Mem.i32, ARR_LEN)
             // The element moves out to the caller.
-            self.elem_at(f, a, n)
-            f.b.load(mem_of(repr), ARR_ELEMS)
+            self.elem_at(f, a, n, is_compact)
+            f.b.load(eload, ARR_ELEMS)
             self.coerce(f, elem, ret, none)
             f.b.set(r)
             let then = f.b.close()
@@ -894,15 +909,15 @@ extend Lowerer {
                 f.b.op(Op.i64ExtendI32U)
                 f.b.set(k)
                 let x = f.b.local(vt)
-                self.elem_at(f, a, i)
-                f.b.load(mem_of(repr), ARR_ELEMS)
+                self.elem_at(f, a, i, is_compact)
+                f.b.load(eload, ARR_ELEMS)
                 f.b.set(x)
                 self.owned_copy(f, x, elem)
                 let y = f.b.local(vt)
                 if repr != Repr.void {
                     f.b.set(y)
                 }
-                self.elem_at(f, c, i)
+                self.elem_at(f, c, i, false)
                 var second = -1
                 if repr != Repr.void {
                     second = y
@@ -937,13 +952,13 @@ extend Lowerer {
             f.b.store(Mem.i32, ARR_LEN)
             self.count_loop(f, n, { i in
                 let p = f.b.local(ValType.i32)
-                self.elem_at(f, a, i)
+                self.elem_at(f, a, i, false)
                 f.b.load(Mem.i32, ARR_ELEMS)
                 f.b.set(p)
                 let x = self.field_into(f, p, slot.repr, slot.offset)
-                self.elem_at(f, c, i)
+                self.elem_at(f, c, i, compact(slot.ty))
                 self.owned_copy(f, x, slot.ty)
-                f.b.store(mem_of(slot.repr), ARR_ELEMS)
+                f.b.store(self.elem_store(slot.ty), ARR_ELEMS)
             })
             self.release_local(f, a)
             f.b.get(c)
@@ -993,8 +1008,8 @@ extend Lowerer {
             let done = f.b.open()
             self.count_loop(f, n, { i in
                 let x = f.b.local(vt)
-                self.elem_at(f, a, i)
-                f.b.load(mem_of(repr), ARR_ELEMS)
+                self.elem_at(f, a, i, is_compact)
+                f.b.load(eload, ARR_ELEMS)
                 f.b.set(x)
                 if name == "fold" {
                     // The accumulator moves into the call and back.
@@ -1038,8 +1053,8 @@ extend Lowerer {
                     }
                     self.count_loop(f, m, { k in
                         let y = f.b.local(ot)
-                        self.elem_at(f, r, k)
-                        f.b.load(mem_of(orepr), ARR_ELEMS)
+                        self.elem_at(f, r, k, compact(out_ty))
+                        f.b.load(self.elem_load(out_ty), ARR_ELEMS)
                         f.b.set(y)
                         self.owned_copy(f, y, out_ty)
                         let z = f.b.local(ot)
@@ -1089,8 +1104,8 @@ extend Lowerer {
                 let then = f.b.close()
                 f.b.emit(Instr.if_(BlockType.empty, then, []))
                 let x = f.b.local(vt)
-                self.elem_at(f, a, i)
-                f.b.load(mem_of(repr), ARR_ELEMS)
+                self.elem_at(f, a, i, is_compact)
+                f.b.load(eload, ARR_ELEMS)
                 f.b.set(x)
                 self.append_text(f, acc, x, elem, false)
             })

@@ -84,6 +84,31 @@ fn agree_with(wasm: &[u8], args: &[Value], what: &str, typed: bool) {
 }
 
 #[test]
+fn an_unread_load_is_dropped_only_under_the_typed_memory_assumption() {
+    // The load is out of bounds and nobody reads it: WebAssembly says trap, a
+    // module that keeps its memory typed (the Varde compiler's) has no such
+    // load, and its inlined helpers leave unread header loads behind (D151).
+    let wasm = module(
+        r#"(module (memory 1)
+  (func (export "f") (param i32) (result i32)
+    (drop (i32.load (local.get 0)))
+    (i32.const 7)))"#,
+    );
+    let mut plain = X86::new_with(&wasm, 0, false).expect("compiles");
+    let mut typed = X86::new_with(&wasm, 0, true).expect("compiles");
+    let outside = 1u64 << 20;
+    let seven = |r: Result<Vec<varde_wasm::Value>, String>| bits(r.expect("runs")[0]);
+    assert!(
+        plain.invoke("f", &[outside]).is_err(),
+        "the plain code must trap"
+    );
+    assert_eq!(seven(typed.invoke("f", &[outside])), 7);
+    // Inside the memory both give the same answer.
+    assert_eq!(seven(plain.invoke("f", &[8])), 7);
+    assert_eq!(seven(typed.invoke("f", &[8])), 7);
+}
+
+#[test]
 fn division_and_remainder_by_a_power_of_two_match_the_interpreter() {
     let ops32 = ["div_s", "div_u", "rem_s", "rem_u"];
     for op in ops32 {

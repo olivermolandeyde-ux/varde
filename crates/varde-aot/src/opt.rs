@@ -110,6 +110,9 @@ pub fn optimize_function(f: &mut Function, target: Target) {
     for _ in 0..LOCAL_ROUNDS {
         let mut changed = strength(f);
         changed |= drop_dead_divisions(f);
+        if target == Target::X86_64Typed {
+            changed |= drop_dead_loads(f);
+        }
         changed |= fold(f);
         changed |= crate::cse::run(f, target == Target::X86_64Typed);
         changed |= invert_compares(f);
@@ -1326,6 +1329,26 @@ fn drop_dead_divisions(f: &mut Function) -> bool {
                 Some(Const::I64(v)) if v != 0 && v != -1
             );
             !(safe && uses[i.dst[0].index()] == 0)
+        });
+        changed |= b.insts.len() != before;
+    }
+    changed
+}
+
+/// A load nobody reads goes, in a module that keeps its memory typed (D151):
+/// the Varde compiler's code only loads through pointers it holds, so such a
+/// load cannot trap, and the copy of a helper's fast path that an inlined call
+/// leaves behind has several (`len`, `cap` of an array it only checks the
+/// count of). A plain WebAssembly module keeps them, because there a dead load
+/// may be the out-of-bounds trap the program asks for.
+fn drop_dead_loads(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let uses = use_counts(f, regs);
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let before = b.insts.len();
+        b.insts.retain(|i| {
+            !(matches!(i.op, Op::Load(..)) && i.dst.len() == 1 && uses[i.dst[0].index()] == 0)
         });
         changed |= b.insts.len() != before;
     }

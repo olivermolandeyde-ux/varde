@@ -43,3 +43,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 08:40 D146: typet minne i cse (valgfritt, lower_x86_64_typed) + to-adresse flyttall + direkte float load/store: nbody 6,7x -> 4,1x; tester planta/fanget
 - 11:10 D147: resultat overtar første operands register (pinned reservasjon; først feil, fanget av emu-korpus dict_index), mul-overflow via OF, x/2 uten sar: collatz 1,85x, spectral 2,8x
 - 13:00 P4: uavhengig revisor ga 4/4/3/4, samlet 4; mutanter uten fangst (overflow-arm, load_width, flyttall-swap) dekket med tester, døde grener fjernet, dokumenter rettet; milepælen er apen
+- 18:00 D148 dict (8,0 -> 2,6 ms), D149 grensesjekker (nbody 3,1x), D150 deling med konstant (dispatch 1,1x): speilet i Varde, planta feil fanget
+- 22:30 D151: kompakte Bool-tabeller (DROP -2) + ulest innlasting fjernet i typet modus: primes 40 -> 23 ms (2,8x); workspace 109 binærer ok, bootstrap 977 496 byte x3, 0 forskjeller

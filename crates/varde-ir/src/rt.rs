@@ -903,13 +903,18 @@ impl Rt {
         b.finish("rt_parse_float", None)
     }
 
-    /// `arr_alloc(capacity, drop) -> array`, empty.
+    /// `arr_alloc(capacity, drop) -> array`, empty. A drop word of -2 is an
+    /// array of one-byte elements (`Bool`, D151); the others have eight.
     fn arr_alloc_fn(&self) -> Func {
         let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
         let a = b.local(I32);
         b.get(0);
-        b.i32(8);
+        b.i32(3);
+        b.get(1);
+        b.i32(-2);
+        b.op(Op::I32Ne);
         b.op(Op::I32Mul);
+        b.op(Op::I32Shl);
         b.i32(8);
         b.op(Op::I32Add);
         b.get(1);
@@ -933,6 +938,7 @@ impl Rt {
         let cap = b.local(I32);
         let c = b.local(I32);
         let i = b.local(I32);
+        let shift = b.local(I32);
         b.get(a);
         b.load(Mem::I32, RC);
         b.set(rc);
@@ -981,6 +987,14 @@ impl Rt {
                 });
             },
         );
+        // Bytes per element, as a shift: 0 for the one-byte kind (drop -2).
+        b.i32(3);
+        b.get(a);
+        b.load(Mem::I32, DROP);
+        b.i32(-2);
+        b.op(Op::I32Ne);
+        b.op(Op::I32Mul);
+        b.set(shift);
         b.get(cap);
         b.get(a);
         b.load(Mem::I32, DROP);
@@ -995,8 +1009,8 @@ impl Rt {
         b.i32(ARR_ELEMS as i32);
         b.op(Op::I32Add);
         b.get(len);
-        b.i32(8);
-        b.op(Op::I32Mul);
+        b.get(shift);
+        b.op(Op::I32Shl);
         b.emit(Instr::MemoryCopy);
         b.get(rc);
         b.i32(1);
@@ -1688,8 +1702,8 @@ impl Rt {
                         b.get(0);
                         b.load(Mem::I32, DROP);
                         b.tee(d);
-                        b.i32(-1);
-                        b.op(Op::I32Ne);
+                        b.i32(0);
+                        b.op(Op::I32GeS);
                         b.if_(|b| {
                             b.get(0);
                             b.get(d);

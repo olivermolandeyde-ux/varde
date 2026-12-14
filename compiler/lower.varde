@@ -84,6 +84,20 @@ fn mem_of(r: Repr) -> Mem {
     }
 }
 
+// Arrays of `Bool` keep one byte per element, every other array eight (D151).
+// The drop word of the block says which kind it is (-2).
+fn compact(elem: Int) -> Bool {
+    elem == prim_ty(PRIM_BOOL)
+}
+
+// Bytes between two elements of an array of `elem`.
+fn stride(elem: Int) -> Int {
+    if compact(elem) {
+        return 1
+    }
+    8
+}
+
 // Bits in an integer type.
 fn width(p: Int) -> Int {
     if p == PRIM_INT8 || p == PRIM_UINT8 {

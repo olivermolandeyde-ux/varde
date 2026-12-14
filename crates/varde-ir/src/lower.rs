@@ -1842,8 +1842,8 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.op(Op::I32GeU);
                 f.b.br_if(exit);
                 let x = f.b.local(self.repr(elem).val().unwrap_or(ValType::I32));
-                Self::elem_at(f, a, at);
-                f.b.load(mem(self.repr(elem)), ARR_ELEMS);
+                Self::elem_at(f, a, at, Self::compact(elem));
+                f.b.load(self.elem_mem(elem).0, ARR_ELEMS);
                 f.b.set(x);
                 f.b.get(at);
                 f.b.i32(1);
@@ -2215,7 +2215,7 @@ impl<'a> Lowerer<'_, 'a> {
                         self.expr(f, index);
                     }
                 }
-                let addr = self.elem_addr(f, arr);
+                let addr = self.elem_addr(f, arr, elem);
                 Some(Place::Elem {
                     addr,
                     ty: elem,
@@ -2229,7 +2229,7 @@ impl<'a> Lowerer<'_, 'a> {
     /// With the index (i64) on the stack: traps unless it is inside the
     /// array in local `arr`, and returns a local with the element's
     /// address minus `ARR_ELEMS`.
-    fn elem_addr(&mut self, f: &mut Fx<'a>, arr: u32) -> u32 {
+    fn elem_addr(&mut self, f: &mut Fx<'a>, arr: u32, elem: TyId) -> u32 {
         let i = f.b.local(ValType::I64);
         f.b.tee(i);
         f.b.get(arr);
@@ -2241,8 +2241,10 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.get(arr);
         f.b.get(i);
         f.b.op(Op::I32WrapI64);
-        f.b.i32(8);
-        f.b.op(Op::I32Mul);
+        if !Self::compact(elem) {
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+        }
         f.b.op(Op::I32Add);
         f.b.set(addr);
         addr
@@ -2402,9 +2404,9 @@ impl<'a> Lowerer<'_, 'a> {
                     self.load_field(f, slot);
                 }
             }
-            Place::Elem { addr, repr, .. } => {
+            Place::Elem { addr, ty, .. } => {
                 f.b.get(*addr);
-                f.b.load(mem(*repr), ARR_ELEMS);
+                f.b.load(self.elem_mem(*ty).0, ARR_ELEMS);
             }
         }
     }
@@ -2433,7 +2435,7 @@ impl<'a> Lowerer<'_, 'a> {
                 self.store_field(f, slot, !moved);
                 self.mark_dirty(f, slot);
             }
-            Place::Elem { addr, repr, .. } => {
+            Place::Elem { addr, ty, repr } => {
                 if release && *repr == Repr::Ptr {
                     f.b.get(*addr);
                     f.b.load(Mem::I32, ARR_ELEMS);
@@ -2443,7 +2445,7 @@ impl<'a> Lowerer<'_, 'a> {
                     let _ = t;
                     f.b.get(*addr);
                     f.b.get(v);
-                    f.b.store(mem(*repr), ARR_ELEMS);
+                    f.b.store(self.elem_mem(*ty).1, ARR_ELEMS);
                 }
             }
         }
@@ -2474,10 +2476,10 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.store(mem(slot.repr), slot.offset);
                 self.mark_dirty(f, slot);
             }
-            Place::Elem { addr, repr, .. } => {
+            Place::Elem { addr, ty, .. } => {
                 f.b.get(*addr);
                 f.b.get(v);
-                f.b.store(mem(*repr), ARR_ELEMS);
+                f.b.store(self.elem_mem(*ty).1, ARR_ELEMS);
             }
         }
     }
@@ -2908,6 +2910,8 @@ impl<'a> Lowerer<'_, 'a> {
     fn arr_drop(&mut self, elem: TyId) -> i32 {
         if self.repr(elem) == Repr::Ptr {
             self.m.table_index(self.rt.arr_ptr_drop) as i32
+        } else if Self::compact(elem) {
+            -2
         } else {
             -1
         }
@@ -2966,12 +2970,35 @@ impl<'a> Lowerer<'_, 'a> {
 
     /// Pushes the address of element `i` (an i32 local) of the array in
     /// local `a`, minus `ARR_ELEMS`.
-    fn elem_at(f: &mut Fx<'a>, a: u32, i: u32) {
+    fn elem_at(f: &mut Fx<'a>, a: u32, i: u32, compact: bool) {
         f.b.get(a);
         f.b.get(i);
-        f.b.i32(8);
-        f.b.op(Op::I32Mul);
+        if !compact {
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+        }
         f.b.op(Op::I32Add);
+    }
+
+    /// Arrays of `Bool` keep one byte per element, every other array eight
+    /// (D151). The drop word of the block says which kind it is (`-2`).
+    fn compact(elem: TyId) -> bool {
+        elem == Types::prim(Prim::Bool)
+    }
+
+    /// Bytes between two elements of an array of `elem`.
+    fn stride(elem: TyId) -> u32 {
+        if Self::compact(elem) { 1 } else { 8 }
+    }
+
+    /// The load and the store of an element of an array of `elem`.
+    fn elem_mem(&self, elem: TyId) -> (Mem, Mem) {
+        if Self::compact(elem) {
+            (Mem::I32U8, Mem::I32Store8)
+        } else {
+            let m = mem(self.repr(elem));
+            (m, m)
+        }
     }
 
     fn push_str(&mut self, f: &mut Fx<'a>, s: &str) {
@@ -3062,8 +3089,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let then = f.b.close();
                     f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
                     let x = f.b.local(this.repr(elem).val().unwrap_or(ValType::I32));
-                    Self::elem_at(f, v, i);
-                    f.b.load(mem(this.repr(elem)), ARR_ELEMS);
+                    Self::elem_at(f, v, i, Self::compact(elem));
+                    f.b.load(this.elem_mem(elem).0, ARR_ELEMS);
                     f.b.set(x);
                     if dict {
                         for (k, slot) in slots.iter().enumerate() {
@@ -3359,7 +3386,10 @@ impl<'a> Lowerer<'_, 'a> {
             if repr == Repr::Void {
                 f.b.drop_value();
             } else {
-                f.b.store(mem(repr), ARR_ELEMS + 8 * i as u32);
+                f.b.store(
+                    self.elem_mem(elem).1,
+                    ARR_ELEMS + Self::stride(elem) * i as u32,
+                );
             }
             if throws {
                 f.b.get(a);
@@ -3401,10 +3431,10 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 self.expr(f, index);
                 f.temps.truncate(mark);
-                let addr = self.elem_addr(f, a);
+                let addr = self.elem_addr(f, a, elem);
                 let x = f.b.local(self.repr(elem).val().unwrap_or(ValType::I32));
                 f.b.get(addr);
-                f.b.load(mem(self.repr(elem)), ARR_ELEMS);
+                f.b.load(self.elem_mem(elem).0, ARR_ELEMS);
                 f.b.set(x);
                 self.owned_copy(f, x, elem);
                 f.b.get(a);
@@ -3432,7 +3462,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.op(Op::I32GeS);
                 f.b.open();
                 let p = f.b.local(ValType::I32);
-                Self::elem_at(f, d, found);
+                Self::elem_at(f, d, found, false);
                 f.b.load(Mem::I32, ARR_ELEMS);
                 f.b.set(p);
                 if let Some(vs) = slots.get(1) {
@@ -3504,7 +3534,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.set(n);
         let done = f.b.open();
         self.count_loop(f, n, &mut |_, f, i| {
-            Self::elem_at(f, d, i);
+            Self::elem_at(f, d, i, false);
             f.b.load(Mem::I32, ARR_ELEMS);
             f.b.load(mem(krepr), HEADER);
             f.b.get(k);
@@ -3582,13 +3612,13 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.i32(0);
             f.b.op(Op::I32GeS);
             f.b.open();
-            Self::elem_at(f, d, found);
+            Self::elem_at(f, d, found, false);
             f.b.load(Mem::I32, ARR_ELEMS);
             f.b.call(self.rt.release);
-            Self::elem_at(f, d, found);
+            Self::elem_at(f, d, found, false);
             f.b.i32(ARR_ELEMS as i32);
             f.b.op(Op::I32Add);
-            Self::elem_at(f, d, found);
+            Self::elem_at(f, d, found, false);
             f.b.i32(ARR_ELEMS as i32 + 8);
             f.b.op(Op::I32Add);
             f.b.get(n);
@@ -3634,7 +3664,7 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.i32(0);
         f.b.op(Op::I32GeS);
         f.b.open();
-        Self::elem_at(f, d, found);
+        Self::elem_at(f, d, found, false);
         f.b.load(Mem::I32, ARR_ELEMS);
         f.b.tee(pair_ptr);
         f.b.load(Mem::I32, RC);
@@ -3679,12 +3709,12 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.store(Mem::I32, ARR_LEN);
         let then = f.b.close();
         f.b.open();
-        Self::elem_at(f, d, found);
+        Self::elem_at(f, d, found, false);
         f.b.load(Mem::I32, ARR_ELEMS);
         f.b.call(self.rt.release);
         let els = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, els));
-        Self::elem_at(f, d, found);
+        Self::elem_at(f, d, found, false);
         f.b.get(pair_ptr);
         f.b.store(Mem::I32, ARR_ELEMS);
         // A new pair at the end goes into the hash index too.
@@ -3728,6 +3758,8 @@ impl<'a> Lowerer<'_, 'a> {
         let repr = self.repr(elem);
         let ptrs = i32::from(repr == Repr::Ptr);
         let vt = repr.val().unwrap_or(ValType::I32);
+        let compact = Self::compact(elem);
+        let (eload, estore) = self.elem_mem(elem);
         let len = |f: &mut Fx<'a>, a: u32| {
             f.b.get(a);
             f.b.load(Mem::I32, ARR_LEN);
@@ -3764,8 +3796,8 @@ impl<'a> Lowerer<'_, 'a> {
                 }
                 f.b.set(i);
                 let x = f.b.local(vt);
-                Self::elem_at(f, a, i);
-                f.b.load(mem(repr), ARR_ELEMS);
+                Self::elem_at(f, a, i, compact);
+                f.b.load(eload, ARR_ELEMS);
                 f.b.set(x);
                 self.owned_copy(f, x, elem);
                 self.coerce(f, elem, ret, Span { start: 0, end: 0 });
@@ -3793,9 +3825,9 @@ impl<'a> Lowerer<'_, 'a> {
                 len(f, a);
                 f.b.set(n);
                 if repr != Repr::Void {
-                    Self::elem_at(f, a, n);
+                    Self::elem_at(f, a, n, compact);
                     f.b.get(x);
-                    f.b.store(mem(repr), ARR_ELEMS);
+                    f.b.store(estore, ARR_ELEMS);
                 }
                 f.b.get(a);
                 f.b.get(n);
@@ -3825,8 +3857,8 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.get(n);
                 f.b.store(Mem::I32, ARR_LEN);
                 // The element moves out to the caller.
-                Self::elem_at(f, a, n);
-                f.b.load(mem(repr), ARR_ELEMS);
+                Self::elem_at(f, a, n, compact);
+                f.b.load(eload, ARR_ELEMS);
                 self.coerce(f, elem, ret, Span { start: 0, end: 0 });
                 f.b.set(r);
                 let then = f.b.close();
@@ -3871,15 +3903,15 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.op(Op::I64ExtendI32U);
                     f.b.set(k);
                     let x = f.b.local(vt);
-                    Self::elem_at(f, a, i);
-                    f.b.load(mem(repr), ARR_ELEMS);
+                    Self::elem_at(f, a, i, compact);
+                    f.b.load(eload, ARR_ELEMS);
                     f.b.set(x);
                     this.owned_copy(f, x, elem);
                     let y = f.b.local(vt);
                     if repr != Repr::Void {
                         f.b.set(y);
                     }
-                    Self::elem_at(f, c, i);
+                    Self::elem_at(f, c, i, false);
                     this.alloc_instance(f, pair, &slots, vec![Some(k), repr.val().map(|_| y)]);
                     f.b.store(Mem::I32, ARR_ELEMS);
                 });
@@ -3906,13 +3938,13 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.store(Mem::I32, ARR_LEN);
                 self.count_loop(f, n, &mut |this, f, i| {
                     let p = f.b.local(ValType::I32);
-                    Self::elem_at(f, a, i);
+                    Self::elem_at(f, a, i, false);
                     f.b.load(Mem::I32, ARR_ELEMS);
                     f.b.set(p);
                     let x = this.field_into(f, p, slot.repr, slot.offset);
-                    Self::elem_at(f, c, i);
+                    Self::elem_at(f, c, i, Self::compact(slot.ty));
                     this.owned_copy(f, x, slot.ty);
-                    f.b.store(mem(slot.repr), ARR_ELEMS);
+                    f.b.store(this.elem_mem(slot.ty).1, ARR_ELEMS);
                 });
                 drop_a(f, a);
                 f.b.get(c);
@@ -3970,8 +4002,8 @@ impl<'a> Lowerer<'_, 'a> {
                 let done = f.b.open();
                 self.count_loop(f, n, &mut |this, f, i| {
                     let x = f.b.local(vt);
-                    Self::elem_at(f, a, i);
-                    f.b.load(mem(repr), ARR_ELEMS);
+                    Self::elem_at(f, a, i, compact);
+                    f.b.load(eload, ARR_ELEMS);
                     f.b.set(x);
                     if name == "fold" {
                         // The accumulator moves into the call and back.
@@ -4010,8 +4042,8 @@ impl<'a> Lowerer<'_, 'a> {
                             let orepr = this.repr(out_ty);
                             this.count_loop(f, m, &mut |this, f, k| {
                                 let y = f.b.local(orepr.val().unwrap_or(ValType::I32));
-                                Self::elem_at(f, r, k);
-                                f.b.load(mem(orepr), ARR_ELEMS);
+                                Self::elem_at(f, r, k, Self::compact(out_ty));
+                                f.b.load(this.elem_mem(out_ty).0, ARR_ELEMS);
                                 f.b.set(y);
                                 this.owned_copy(f, y, out_ty);
                                 let z = f.b.local(orepr.val().unwrap_or(ValType::I32));
@@ -4071,8 +4103,8 @@ impl<'a> Lowerer<'_, 'a> {
                     let then = f.b.close();
                     f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
                     let x = f.b.local(vt);
-                    Self::elem_at(f, a, i);
-                    f.b.load(mem(repr), ARR_ELEMS);
+                    Self::elem_at(f, a, i, compact);
+                    f.b.load(eload, ARR_ELEMS);
                     f.b.set(x);
                     this.append_text(f, acc, x, elem, false);
                 });
@@ -4128,9 +4160,9 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.call(self.rt.arr_reserve);
         f.b.set(a);
         if repr != Repr::Void {
-            Self::elem_at(f, a, n);
+            Self::elem_at(f, a, n, Self::compact(elem));
             f.b.get(v);
-            f.b.store(mem(repr), ARR_ELEMS);
+            f.b.store(self.elem_mem(elem).1, ARR_ELEMS);
         }
         f.b.get(a);
         f.b.get(n);
@@ -4161,12 +4193,14 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.i32(ARR_ELEMS as i32);
         f.b.op(Op::I32Add);
         f.b.get(n);
-        f.b.i32(8);
-        f.b.op(Op::I32Mul);
+        if !Self::compact(elem) {
+            f.b.i32(8);
+            f.b.op(Op::I32Mul);
+        }
         f.b.emit(Instr::MemoryCopy);
         if self.repr(elem) == Repr::Ptr {
             self.count_loop(f, n, &mut |this, f, i| {
-                Self::elem_at(f, c, i);
+                Self::elem_at(f, c, i, false);
                 f.b.load(Mem::I32, ARR_ELEMS);
                 f.b.call(this.rt.retain);
             });
@@ -4185,9 +4219,11 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.load(Mem::I32, ARR_LEN);
         f.b.set(n);
         let (x, j) = (f.b.local(vt), f.b.local(ValType::I32));
+        let compact = Self::compact(elem);
+        let (eload, estore) = self.elem_mem(elem);
         self.count_loop(f, n, &mut |_, f, i| {
-            Self::elem_at(f, c, i);
-            f.b.load(mem(repr), ARR_ELEMS);
+            Self::elem_at(f, c, i, compact);
+            f.b.load(eload, ARR_ELEMS);
             f.b.set(x);
             f.b.get(i);
             f.b.set(j);
@@ -4201,25 +4237,29 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.get(j);
             f.b.i32(1);
             f.b.op(Op::I32Sub);
-            f.b.i32(8);
-            f.b.op(Op::I32Mul);
+            if !compact {
+                f.b.i32(8);
+                f.b.op(Op::I32Mul);
+            }
             f.b.op(Op::I32Add);
-            f.b.load(mem(repr), ARR_ELEMS);
+            f.b.load(eload, ARR_ELEMS);
             f.b.get(x);
             f.b.call(cmp);
             f.b.i32(0);
             f.b.op(Op::I32LeS);
             f.b.br_if(exit);
-            Self::elem_at(f, c, j);
+            Self::elem_at(f, c, j, compact);
             f.b.get(c);
             f.b.get(j);
             f.b.i32(1);
             f.b.op(Op::I32Sub);
-            f.b.i32(8);
-            f.b.op(Op::I32Mul);
+            if !compact {
+                f.b.i32(8);
+                f.b.op(Op::I32Mul);
+            }
             f.b.op(Op::I32Add);
-            f.b.load(mem(repr), ARR_ELEMS);
-            f.b.store(mem(repr), ARR_ELEMS);
+            f.b.load(eload, ARR_ELEMS);
+            f.b.store(estore, ARR_ELEMS);
             f.b.get(j);
             f.b.i32(1);
             f.b.op(Op::I32Sub);
@@ -4227,9 +4267,9 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.br(again);
             f.close_loop();
             f.close_block(BlockType::Empty);
-            Self::elem_at(f, c, j);
+            Self::elem_at(f, c, j, compact);
             f.b.get(x);
-            f.b.store(mem(repr), ARR_ELEMS);
+            f.b.store(estore, ARR_ELEMS);
         });
     }
 

@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// Arrays of Bool keep one byte per element (D151). Every way of reading and
+// writing them has to agree on that: literals, indexing, appending, copying,
+// iteration, the array methods, and values that come out of a dictionary.
+fn main() {
+    var a = [true, false, true]
+    a.leggTil(false)
+    a.leggTil(true)
+    print("\(a) \(a.antall) \(a[0]) \(a[1]) \(a[4])")
+    a[1] = true
+    a[4] = false
+    let kopi = a
+    a[0] = false
+    print("\(a) \(kopi)")
+    var telt = 0
+    for b in a {
+        if b {
+            telt += 1
+        }
+    }
+    print("\(telt) \(a.første ?? false) \(a.siste ?? true)")
+    let sist = a.fjernSiste()
+    print("\(sist ?? true) \(a) \(a.antall)")
+    // Enough elements to move the block several times, then read them back.
+    var sil: [Bool] = []
+    var i = 0
+    while i < 3000 {
+        sil.leggTil(i % 3 == 0)
+        i += 1
+    }
+    i = 0
+    var ok = 0
+    while i < 3000 {
+        if sil[i] == (i % 3 == 0) {
+            ok += 1
+        }
+        i += 1
+    }
+    let delt = sil
+    sil[2999] = true
+    sil[0] = false
+    print("\(ok) \(sil[0]) \(delt[0]) \(sil[2999]) \(delt[2999]) \(sil.antall)")
+    let nye = delt.map { x in !x }
+    let sant = delt.filter { x in x }
+    print("\(nye[0]) \(nye[1]) \(nye.antall) \(sant.antall)")
+    print("\(delt.alle { x in x }) \(sant.alle { x in x })")
+    let flagg = [true, false, true, true, false]
+    print("\(flagg.sortert()) \(flagg.sammen("/")) \(flagg.nummerert())")
+    let tall = flagg.map { x in if x { 1 } else { 0 } }
+    print("\(tall)")
+    var lager: [Int: Bool] = [:]
+    lager[1] = true
+    lager[2] = false
+    lager[3] = true
+    print("\(lager.verdier) \(lager.nøkler) \(lager[2] ?? true)")
+    var nøstet: [[Bool]] = [[true], [false, true]]
+    nøstet[1][0] = true
+    nøstet[0].leggTil(false)
+    print("\(nøstet)")
+    let tom: [Bool] = []
+    print("\(tom) \(tom.antall)")
+}
