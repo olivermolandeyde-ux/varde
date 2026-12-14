@@ -84,6 +84,8 @@ struct Emu<'a> {
     rip: usize,
     /// The last `cmp a, b` (and `sub`, which sets the same flags).
     flags: (u64, u64, bool),
+    /// OF from the last `add`, `sub`, `cmp` or `imul`.
+    of: bool,
     /// The sixteen SSE registers, as raw bits.
     xmm: [u64; 16],
     /// CF, ZF and PF from the last `ucomisd`; `None` means integer flags.
@@ -325,9 +327,39 @@ impl Emu<'_> {
     fn set_flags(&mut self, a: u64, b: u64, w: bool) {
         self.fcmp = None;
         self.flags = (a, b, w);
+        self.of = Self::sub_overflows(a, b, w);
+    }
+
+    fn sub_overflows(a: u64, b: u64, w: bool) -> bool {
+        if w {
+            (a as i64).checked_sub(b as i64).is_none()
+        } else {
+            (a as u32 as i32).checked_sub(b as u32 as i32).is_none()
+        }
+    }
+
+    fn mul_overflows(a: u64, b: u64, w: bool) -> bool {
+        if w {
+            (a as i64).checked_mul(b as i64).is_none()
+        } else {
+            (a as u32 as i32).checked_mul(b as u32 as i32).is_none()
+        }
+    }
+
+    fn add_overflows(a: u64, b: u64, w: bool) -> bool {
+        if w {
+            (a as i64).checked_add(b as i64).is_none()
+        } else {
+            (a as u32 as i32).checked_add(b as u32 as i32).is_none()
+        }
     }
 
     fn condition(&self, cc: u8) -> bool {
+        match cc {
+            0x0 => return self.of,
+            0x1 => return !self.of,
+            _ => {}
+        }
         if let Some((cf, zf, pf)) = self.fcmp {
             return match cc {
                 0x4 => zf,
@@ -366,6 +398,11 @@ impl Emu<'_> {
     fn alu(&mut self, op: u8, a: u64, b: u64, w: bool) -> u64 {
         let m = Self::mask(w);
         let (a, b) = (a & m, b & m);
+        self.of = match op {
+            0x01 => Self::add_overflows(a, b, w),
+            0x29 | 0x39 => Self::sub_overflows(a, b, w),
+            _ => false,
+        };
         match op {
             0x01 => a.wrapping_add(b) & m,
             0x29 | 0x39 => a.wrapping_sub(b) & m,
@@ -436,6 +473,7 @@ impl Emu<'_> {
                     let (reg, rm) = self.modrm(&rex);
                     let v = self.read(rm, rex.w);
                     let a = self.r[reg as usize];
+                    self.of = Self::mul_overflows(a, v, rex.w);
                     self.set(reg, a.wrapping_mul(v), rex.w);
                     return Ok(Step::Next);
                 }
@@ -505,7 +543,8 @@ impl Emu<'_> {
                     self.r[0] = self.condition(0xC) as u64;
                     return Ok(Step::Next);
                 }
-                0x95 | 0x9D | 0x9E | 0x9F | 0x92 | 0x93 | 0x96 | 0x97 | 0x9A | 0x9B => {
+                0x90 | 0x91 | 0x95 | 0x9D | 0x9E | 0x9F | 0x92 | 0x93 | 0x96 | 0x97 | 0x9A
+                | 0x9B => {
                     let cc = second & 0xF;
                     let (reg, rm) = self.modrm(&Rex::default());
                     assert!(reg == 0 && matches!(rm, Operand::Reg(0)), "setcc al");
@@ -865,6 +904,7 @@ impl Emu<'_> {
                 let (reg, rm) = self.modrm(&rex);
                 let v = self.read(rm, rex.w);
                 let imm = self.word() as i32 as i64 as u64;
+                self.of = Self::mul_overflows(v, imm, rex.w);
                 self.set(reg, v.wrapping_mul(imm), rex.w);
             }
             0x63 => {
@@ -1127,6 +1167,7 @@ fn run_entry_with(
         text: code.text.clone(),
         rip: 0,
         flags: (0, 0, true),
+        of: false,
         xmm: [0; 16],
         fcmp: None,
         hosts,

@@ -22,3 +22,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - x86_64.rs: immediates, shift-imm, fused cmp+jcc, two-address ALU, bounds trap out of line, lea-address. hash_xs 1.68→1.01, memory_xs 1.66→1.09, recursion 2.7→3.4 (undersøkes). emu.rs lært imul-imm/xor-imm; x86.rs byte-test oppdatert (imm i stedet for mov).
 - x86: direct pass_args, single-result call/return, jmp-next elimination, cmp+jcc across moves, stack trap out-of-line. recursion 3.4→1.74, memory_xs 1.03, hash_xs 1.01. cargo test -p varde-aot grønn, clippy ren.
 - opt.rs: inline små løv, const/copy-prop, thread, merge, layout. just perf: fib 3.3x, collatz 6.8x, primes 9.7x, mandelbrot 4.1x (Varde-programmer vs Rust). Neste: se IR/asm for collatz/primes.
+- opt: in-body overflow recognition (add/sub/mul), regalloc gives no home to undefined numbers (fib 3.4x→2.6x)

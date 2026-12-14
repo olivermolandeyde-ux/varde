@@ -40,31 +40,55 @@ const INLINE_ROUNDS: usize = 3;
 /// Rounds of the local passes on one function.
 const LOCAL_ROUNDS: usize = 8;
 
+/// What the optimised code is for. The machine-specific operations of
+/// `Target::X86_64` (below) are produced only for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Portable,
+    X86_64,
+}
+
+/// Internal numeric opcodes, outside WebAssembly's range: whether the signed
+/// `i64` addition, subtraction or multiplication of the two operands overflows
+/// (an `i32` flag). The x86-64 backend turns the test and the branch on it into
+/// `add`/`sub`/`imul` and `jo`.
+pub const I64_ADD_OVERFLOWS: u8 = 0xF0;
+pub const I64_SUB_OVERFLOWS: u8 = 0xF1;
+pub const I64_MUL_OVERFLOWS: u8 = 0xF2;
+
 /// Optimises every function of the program.
-pub fn optimize(program: &mut Program) {
+pub fn optimize(program: &mut Program, target: Target) {
+    if target == Target::X86_64 {
+        for f in &mut program.functions {
+            recognise_checked(f);
+        }
+    }
     for _ in 0..INLINE_ROUNDS {
         if !inline(program) {
             break;
         }
     }
     for f in &mut program.functions {
-        optimize_function(f);
+        optimize_function(f, target);
     }
     // The fast paths of the bigger helpers (release, array stores) go in last,
     // from the bodies as they now are, in one pass: the slow side of each copy
     // still calls the helper, and that call is not inlined again.
     if inline_fast_paths(program) {
         for f in &mut program.functions {
-            optimize_function(f);
+            optimize_function(f, target);
         }
     }
 }
 
 /// The local passes, repeated until nothing changes.
-pub fn optimize_function(f: &mut Function) {
+pub fn optimize_function(f: &mut Function, target: Target) {
     for _ in 0..LOCAL_ROUNDS {
         let mut changed = strength(f);
         changed |= fold(f);
+        if target == Target::X86_64 {
+            changed |= recognise_inline(f);
+        }
         changed |= thread(f);
         changed |= merge(f);
         if dce_changed(f) {
@@ -561,6 +585,359 @@ fn fold(f: &mut Function) -> bool {
         // definitions.
         for i in touched {
             local[i] = global[i];
+        }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Checked arithmetic.
+
+/// The values the recognition runs a function on: around zero, the powers of
+/// two and the edges where a 64-bit sum, difference or product starts to wrap.
+const PROBES: [i64; 27] = [
+    0,
+    1,
+    -1,
+    2,
+    -2,
+    3,
+    -3,
+    10,
+    -10,
+    1 << 31,
+    -(1 << 31),
+    1 << 32,
+    -(1 << 32),
+    3_037_000_499,
+    3_037_000_500,
+    -3_037_000_500,
+    i64::MAX,
+    i64::MIN,
+    i64::MAX - 1,
+    i64::MIN + 1,
+    i64::MAX / 2,
+    i64::MIN / 2,
+    1 << 62,
+    -(1 << 62),
+    (1 << 62) + 1,
+    4_611_686_018_427_387_903,
+    -4_611_686_018_427_387_905,
+];
+
+/// Runs `f` on two `i64` arguments with a tiny interpreter: `Some(Ok(v))` for a
+/// result, `Some(Err(()))` for a trap, `None` when the function does something
+/// the interpreter does not model (memory, calls, floats), in which case it is
+/// not a checked operation.
+fn simulate(f: &Function, a: i64, b: i64) -> Option<Result<i64, ()>> {
+    let mut regs: Vec<Option<Const>> = vec![None; register_count(f).max(2)];
+    let entry = &f.blocks[f.entry as usize];
+    if entry.params.len() != 2 {
+        return None;
+    }
+    regs[entry.params[0].index()] = Some(Const::I64(a));
+    regs[entry.params[1].index()] = Some(Const::I64(b));
+    let mut at = f.entry as usize;
+    for _ in 0..400 {
+        let block = &f.blocks[at];
+        for inst in &block.insts {
+            let value = match &inst.op {
+                Op::Const(c) => *c,
+                Op::Copy => regs[inst.src[0].index()]?,
+                Op::Num(op) => {
+                    let args: Option<Vec<Const>> =
+                        inst.src.iter().map(|s| regs[s.index()]).collect();
+                    let args = args?;
+                    match eval(*op, &args) {
+                        Some(v) => v,
+                        // A division that cannot be computed is a trap.
+                        None if matches!(op, 0x6D..=0x70 | 0x7F..=0x82) => return Some(Err(())),
+                        None => return None,
+                    }
+                }
+                Op::Unreachable => return Some(Err(())),
+                _ => return None,
+            };
+            regs[inst.dst.first()?.index()] = Some(value);
+        }
+        let go = |target: BlockId, args: &[Reg], regs: &mut Vec<Option<Const>>| {
+            let params = &f.blocks[target as usize].params;
+            let values: Option<Vec<Const>> = args.iter().map(|r| regs[r.index()]).collect();
+            let values = values?;
+            for (p, v) in params.iter().zip(values) {
+                regs[p.index()] = Some(v);
+            }
+            Some(target as usize)
+        };
+        match &block.term {
+            Terminator::Return(vals) => {
+                let [v] = vals[..] else { return None };
+                return match regs[v.index()]? {
+                    Const::I64(x) => Some(Ok(x)),
+                    _ => None,
+                };
+            }
+            Terminator::Unreachable => return Some(Err(())),
+            Terminator::Fall(t) => at = *t as usize,
+            Terminator::Br { target, args } => at = go(*target, args, &mut regs)?,
+            Terminator::BrIf {
+                cond,
+                target,
+                args,
+                other,
+            } => {
+                let taken = !is_zero(&regs[cond.index()]?);
+                at = if taken {
+                    go(*target, args, &mut regs)?
+                } else {
+                    *other as usize
+                };
+            }
+            Terminator::BrTable { .. } => return None,
+        }
+    }
+    None
+}
+
+/// A function of two `i64` that returns their sum, difference or product and
+/// traps exactly when the result does not fit is replaced by a body that says so
+/// in one operation. It is recognised by what it computes, on `PROBES`, not by
+/// how it is written, so a change in how the compiler spells the check does not
+/// matter, and a helper that computes something else is left alone.
+fn recognise_checked(f: &mut Function) {
+    if f.ty.params != [varde_wasm::ValType::I64, varde_wasm::ValType::I64]
+        || f.ty.results != [varde_wasm::ValType::I64]
+    {
+        return;
+    }
+    type Reference = fn(i64, i64) -> Option<i64>;
+    let kinds: [(u8, u8, Reference); 3] = [
+        (0x7C, I64_ADD_OVERFLOWS, i64::checked_add),
+        (0x7D, I64_SUB_OVERFLOWS, i64::checked_sub),
+        (0x7E, I64_MUL_OVERFLOWS, i64::checked_mul),
+    ];
+    for (op, flag_op, reference) in kinds {
+        let all_agree = PROBES.iter().all(|a| {
+            PROBES
+                .iter()
+                .all(|b| match (simulate(f, *a, *b), reference(*a, *b)) {
+                    (Some(Ok(got)), Some(want)) => got == want,
+                    (Some(Err(())), None) => true,
+                    _ => false,
+                })
+        });
+        if !all_agree {
+            continue;
+        }
+        let entry = &f.blocks[f.entry as usize];
+        let (a, b) = (entry.params[0], entry.params[1]);
+        let base = register_count(f) as u32;
+        let (value, flag) = (Reg(base), Reg(base + 1));
+        let params = entry.params.clone();
+        let param_types = entry.param_types.clone();
+        let i64t = varde_wasm::ValType::I64;
+        f.blocks = vec![
+            Block {
+                params,
+                param_types,
+                insts: vec![
+                    Inst {
+                        op: Op::Num(op),
+                        src: vec![a, b],
+                        dst: vec![value],
+                        dst_ty: vec![i64t],
+                    },
+                    Inst {
+                        op: Op::Num(flag_op),
+                        src: vec![a, b],
+                        dst: vec![flag],
+                        dst_ty: vec![varde_wasm::ValType::I32],
+                    },
+                ],
+                term: Terminator::BrIf {
+                    cond: flag,
+                    target: 1,
+                    args: Vec::new(),
+                    other: 2,
+                },
+            },
+            Block {
+                params: Vec::new(),
+                param_types: Vec::new(),
+                insts: vec![Inst {
+                    op: Op::Unreachable,
+                    src: Vec::new(),
+                    dst: Vec::new(),
+                    dst_ty: Vec::new(),
+                }],
+                term: Terminator::Unreachable,
+            },
+            Block {
+                params: Vec::new(),
+                param_types: Vec::new(),
+                insts: Vec::new(),
+                term: Terminator::Return(vec![value]),
+            },
+        ];
+        f.entry = 0;
+        return;
+    }
+}
+
+/// How many times each register is defined (a block parameter counts twice,
+/// so it is never "defined once").
+fn definition_counts(f: &Function, regs: usize) -> Vec<u32> {
+    let mut defs = vec![0u32; regs];
+    for b in &f.blocks {
+        for p in &b.params {
+            defs[p.index()] += 2;
+        }
+        for i in &b.insts {
+            for d in &i.dst {
+                defs[d.index()] += 1;
+            }
+        }
+    }
+    defs
+}
+
+/// Whether any instruction of `insts[from + 1..to]` writes one of `regs`.
+fn written_between(insts: &[Inst], from: usize, to: usize, regs: &[Reg]) -> bool {
+    insts[from + 1..to]
+        .iter()
+        .any(|i| i.dst.iter().any(|d| regs.contains(d)))
+}
+
+/// The closest instruction before `at` that writes `r`.
+fn definition_before(insts: &[Inst], at: usize, r: Reg) -> Option<usize> {
+    (0..at).rev().find(|&i| insts[i].dst.contains(&r))
+}
+
+/// The overflow tests of checked arithmetic where the Varde compiler wrote them
+/// out in place instead of calling the helper (it does so for constant operands):
+///
+/// - `s = a + b; (a ^ s) & (b ^ s) < 0` and `s = a - b; (a ^ b) & (a ^ s) < 0`
+///   become the add and subtract overflow tests of `a` and `b`;
+/// - `p = u * v; p / u != v`, with `u` a constant other than 0 and -1, becomes
+///   the multiply overflow test (the guards for 0 and -1 were folded away or
+///   come before, as branches).
+///
+/// Only the final comparison is replaced; the instructions it read are left for
+/// the dead-store pass, which removes them when nothing else uses them.
+fn recognise_inline(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let defs = definition_counts(f, regs);
+    let single = |r: Reg| defs[r.index()] == 1;
+    let mut changed = false;
+    for b in &mut f.blocks {
+        for ic in 0..b.insts.len() {
+            let Op::Num(op) = b.insts[ic].op else {
+                continue;
+            };
+            let [x, y] = b.insts[ic].src[..] else {
+                continue;
+            };
+            let found: Option<(u8, Reg, Reg)> = match op {
+                // i64.lt_s (and (xor ..) (xor ..)) 0
+                0x53 if global[y.index()] == Some(Const::I64(0)) => (|| {
+                    let and = definition_before(&b.insts, ic, x)?;
+                    let (Op::Num(0x83), [t1, t2]) = (&b.insts[and].op, &b.insts[and].src[..])
+                    else {
+                        return None;
+                    };
+                    if !(single(x) && single(*t1) && single(*t2)) {
+                        return None;
+                    }
+                    let (t1, t2) = (*t1, *t2);
+                    let (i1, i2) = (
+                        definition_before(&b.insts, and, t1)?,
+                        definition_before(&b.insts, and, t2)?,
+                    );
+                    let (Op::Num(0x85), [p, q]) = (&b.insts[i1].op, &b.insts[i1].src[..]) else {
+                        return None;
+                    };
+                    let (Op::Num(0x85), [u, v]) = (&b.insts[i2].op, &b.insts[i2].src[..]) else {
+                        return None;
+                    };
+                    let (p, q, u, v) = (*p, *q, *u, *v);
+                    // The sum or difference both xors have in common.
+                    let first = i1.min(i2);
+                    for (kind, flag) in [(0x7C, I64_ADD_OVERFLOWS), (0x7D, I64_SUB_OVERFLOWS)] {
+                        for s in [p, q, u, v] {
+                            let Some(is) = definition_before(&b.insts, first, s) else {
+                                continue;
+                            };
+                            let (Op::Num(k), [a, bb]) = (&b.insts[is].op, &b.insts[is].src[..])
+                            else {
+                                continue;
+                            };
+                            if *k != kind {
+                                continue;
+                            }
+                            let (a, bb) = (*a, *bb);
+                            let pair = |m: Reg, n: Reg, e: Reg, g: Reg| {
+                                (m == e && n == g) || (m == g && n == e)
+                            };
+                            let shapes_match = if kind == 0x7C {
+                                // (a ^ s) & (b ^ s)
+                                (pair(p, q, a, s) && pair(u, v, bb, s))
+                                    || (pair(p, q, bb, s) && pair(u, v, a, s))
+                            } else {
+                                // (a ^ b) & (a ^ s)
+                                (pair(p, q, a, bb) && pair(u, v, a, s))
+                                    || (pair(p, q, a, s) && pair(u, v, a, bb))
+                            };
+                            if shapes_match && !written_between(&b.insts, is, ic, &[a, bb, s]) {
+                                return Some((flag, a, bb));
+                            }
+                        }
+                    }
+                    None
+                })(),
+                // i64.ne (i64.div_s (i64.mul u v) u') v
+                0x52 => (|| {
+                    let div = definition_before(&b.insts, ic, x)?;
+                    let (Op::Num(0x7F), [pr, d]) = (&b.insts[div].op, &b.insts[div].src[..]) else {
+                        return None;
+                    };
+                    let (pr, d) = (*pr, *d);
+                    let divisor = global[d.index()]?;
+                    let Const::I64(dv) = divisor else { return None };
+                    if dv == 0 || dv == -1 {
+                        return None;
+                    }
+                    let mul = definition_before(&b.insts, div, pr)?;
+                    let (Op::Num(0x7E), [u, v]) = (&b.insts[mul].op, &b.insts[mul].src[..]) else {
+                        return None;
+                    };
+                    let (u, v) = (*u, *v);
+                    // Which operand is the divisor's constant, and which is `y`.
+                    let (constant, other) = if global[u.index()] == Some(divisor) && v == y {
+                        (u, v)
+                    } else if global[v.index()] == Some(divisor) && u == y {
+                        (v, u)
+                    } else {
+                        return None;
+                    };
+                    (single(pr)
+                        && single(x)
+                        && !written_between(&b.insts, mul, ic, &[other, constant]))
+                    .then_some((I64_MUL_OVERFLOWS, constant, other))
+                })(),
+                _ => None,
+            };
+            if let Some((flag, a, bb)) = found {
+                let dst = b.insts[ic].dst.clone();
+                let dst_ty = b.insts[ic].dst_ty.clone();
+                b.insts[ic] = Inst {
+                    op: Op::Num(flag),
+                    src: vec![a, bb],
+                    dst,
+                    dst_ty,
+                };
+                changed = true;
+            }
         }
     }
     changed
@@ -1327,7 +1704,7 @@ mod tests {
             ],
             Terminator::Return(vec![Reg(3)]),
         )]);
-        optimize_function(&mut f);
+        optimize_function(&mut f, Target::Portable);
         assert_eq!(f.blocks.len(), 1);
         assert_eq!(f.blocks[0].insts.len(), 1);
         assert_eq!(f.blocks[0].insts[0].op, Op::Const(Const::I32(42)));
@@ -1348,7 +1725,7 @@ mod tests {
             block(vec![], Terminator::Unreachable),
             block(vec![konst(7, 1)], Terminator::Return(vec![Reg(1)])),
         ]);
-        optimize_function(&mut f);
+        optimize_function(&mut f, Target::Portable);
         assert_eq!(f.blocks.len(), 1);
         assert!(matches!(f.blocks[0].term, Terminator::Return(_)));
     }
@@ -1359,7 +1736,7 @@ mod tests {
             vec![konst(1, 0), konst(0, 1), inst(Op::Num(0x6D), &[0, 1], 2)],
             Terminator::Return(vec![Reg(2)]),
         )]);
-        optimize_function(&mut f);
+        optimize_function(&mut f, Target::Portable);
         assert!(
             f.blocks[0]
                 .insts
@@ -1389,7 +1766,7 @@ mod tests {
                 Terminator::Return(vec![Reg(2)]),
             ),
         ]);
-        optimize_function(&mut f);
+        optimize_function(&mut f, Target::Portable);
         let returns_constant = f
             .blocks
             .iter()
@@ -1414,7 +1791,7 @@ mod tests {
                 Terminator::Return(vec![Reg(1)]),
             ),
         ]);
-        optimize_function(&mut f);
+        optimize_function(&mut f, Target::Portable);
         assert_eq!(f.blocks.len(), 1);
     }
 
@@ -1457,7 +1834,7 @@ mod tests {
         let mut p = Program {
             functions: vec![callee, caller],
         };
-        optimize(&mut p);
+        optimize(&mut p, Target::Portable);
         let f = &p.functions[1];
         let calls = f
             .blocks

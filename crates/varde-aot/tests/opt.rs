@@ -175,3 +175,126 @@ fn a_loop_with_an_empty_header_and_a_constant_step_matches_the_interpreter() {
         agree(&wasm, &[Value::I32(x)], "loop");
     }
 }
+
+const PROBES: [i64; 17] = [
+    0,
+    1,
+    -1,
+    2,
+    -2,
+    10,
+    -10,
+    3_037_000_499,
+    3_037_000_500,
+    -3_037_000_500,
+    1 << 31,
+    1 << 32,
+    i64::MAX,
+    i64::MIN,
+    i64::MAX - 1,
+    i64::MIN + 1,
+    1 << 62,
+];
+
+/// The checked arithmetic of the Varde runtime (`rt_add_ovf` and friends), as
+/// WebAssembly, with a caller that is not itself a helper.
+const CHECKED: &str = r#"(module
+  (func $add (param i64 i64) (result i64) (local $r i64)
+    (local.set $r (i64.add (local.get 0) (local.get 1)))
+    (if (i64.lt_s (i64.and (i64.xor (local.get 0) (local.get $r))
+                           (i64.xor (local.get 1) (local.get $r))) (i64.const 0))
+      (then unreachable))
+    (local.get $r))
+  (func $sub (param i64 i64) (result i64) (local $r i64)
+    (local.set $r (i64.sub (local.get 0) (local.get 1)))
+    (if (i64.lt_s (i64.and (i64.xor (local.get 0) (local.get 1))
+                           (i64.xor (local.get 0) (local.get $r))) (i64.const 0))
+      (then unreachable))
+    (local.get $r))
+  (func $mul (param i64 i64) (result i64) (local $r i64)
+    (local.set $r (i64.mul (local.get 0) (local.get 1)))
+    (if (i32.eqz (i64.eqz (local.get 0)))
+      (then
+        (if (i32.and (i64.eq (local.get 0) (i64.const -1))
+                     (i64.eq (local.get 1) (i64.const -9223372036854775808)))
+          (then unreachable))
+        (if (i64.ne (i64.div_s (local.get $r) (local.get 0)) (local.get 1))
+          (then unreachable))))
+    (local.get $r))
+  (func (export "add") (param i64 i64) (result i64) (call $add (local.get 0) (local.get 1)))
+  (func (export "sub") (param i64 i64) (result i64) (call $sub (local.get 0) (local.get 1)))
+  (func (export "mul") (param i64 i64) (result i64) (call $mul (local.get 0) (local.get 1)))
+  (func (export "f") (param i64 i64) (result i64)
+    (call $add (call $mul (local.get 0) (i64.const 3)) (call $sub (local.get 1) (i64.const 7)))))"#;
+
+fn agree_named(wasm: &[u8], name: &str, args: &[Value]) {
+    let mut interp = Instance::load(wasm, 1_000_000).expect("loads");
+    let mut aot = X86::new(wasm, 0).expect("compiles");
+    let want = interp.invoke(&mut NoHost, name, args);
+    let raw: Vec<u64> = args.iter().map(|v| bits(*v)).collect();
+    let got = aot.invoke(name, &raw);
+    match (want, got) {
+        (Ok(w), Ok(g)) => assert_eq!(bits(w[0]), bits(g[0]), "{name} {args:?}"),
+        (Err(_), Err(e)) => assert!(e.starts_with("trap "), "{name} {args:?}: {e}"),
+        (w, g) => panic!("{name} {args:?}: the interpreter {w:?}, the code {g:?}"),
+    }
+}
+
+fn overflow_ops(wasm: &[u8]) -> usize {
+    let bytes: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
+    let module = varde_wasm::decode(bytes).expect("decodes");
+    let program = varde_aot::lower_x86_64(&module).expect("lowers");
+    program
+        .functions
+        .iter()
+        .flat_map(|f| &f.blocks)
+        .flat_map(|b| &b.insts)
+        .filter(|i| {
+            matches!(
+                i.op,
+                varde_aot::Op::Num(
+                    varde_aot::I64_ADD_OVERFLOWS
+                        | varde_aot::I64_SUB_OVERFLOWS
+                        | varde_aot::I64_MUL_OVERFLOWS
+                )
+            )
+        })
+        .count()
+}
+
+#[test]
+fn the_checked_arithmetic_helpers_are_recognised_and_answer_like_the_interpreter() {
+    let wasm = module(CHECKED);
+    // Three helpers, each inlined into its export and into `f`: at least one
+    // overflow test per helper survives.
+    assert!(overflow_ops(&wasm) >= 3, "the helpers were not recognised");
+    for a in PROBES {
+        for b in PROBES {
+            for name in ["add", "sub", "mul", "f"] {
+                agree_named(&wasm, name, &[Value::I64(a), Value::I64(b)]);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_helper_that_misses_one_kind_of_overflow_is_not_taken_for_checked_addition() {
+    // Traps only on a positive overflow: the negative one wraps silently.
+    let wasm = module(
+        r#"(module
+  (func $bad (param i64 i64) (result i64) (local $r i64)
+    (local.set $r (i64.add (local.get 0) (local.get 1)))
+    (if (i32.and (i64.gt_s (local.get 0) (i64.const 0))
+                 (i32.and (i64.gt_s (local.get 1) (i64.const 0))
+                          (i64.lt_s (local.get $r) (i64.const 0))))
+      (then unreachable))
+    (local.get $r))
+  (func (export "add") (param i64 i64) (result i64) (call $bad (local.get 0) (local.get 1))))"#,
+    );
+    assert_eq!(overflow_ops(&wasm), 0, "a wrong helper was replaced");
+    for a in PROBES {
+        for b in PROBES {
+            agree_named(&wasm, "add", &[Value::I64(a), Value::I64(b)]);
+        }
+    }
+}

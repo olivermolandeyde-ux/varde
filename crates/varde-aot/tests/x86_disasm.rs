@@ -209,7 +209,7 @@ fn corpus() -> Vec<(String, Program, u32)> {
             let Ok(m) = varde_wasm::decode(bytes) else {
                 continue;
             };
-            let Ok(program) = varde_aot::lower(&m) else {
+            let Ok(program) = varde_aot::lower_x86_64(&m) else {
                 continue;
             };
             let imports = m

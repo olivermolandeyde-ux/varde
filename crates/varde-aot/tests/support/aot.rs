@@ -70,7 +70,7 @@ impl X86 {
                 import.module, import.name
             ));
         }
-        let program = varde_aot::lower(&module).map_err(|e| e.to_string())?;
+        let program = varde_aot::lower_x86_64(&module).map_err(|e| e.to_string())?;
         let code = varde_aot::x86_64::compile(&program, 0).map_err(|e| e.to_string())?;
         let limits = module
             .memories

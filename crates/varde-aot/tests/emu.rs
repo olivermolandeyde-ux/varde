@@ -443,7 +443,7 @@ mod tests {
         fn run_module(wasm: &[u8], hosts: &[HostFn]) -> Result<String, String> {
             let module = varde_wasm::decode(wasm).map_err(|e| format!("decode: {e}"))?;
             varde_wasm::validate(&module).map_err(|e| format!("validate: {e}"))?;
-            let program = varde_aot::lower(&module).map_err(|e| e.to_string())?;
+            let program = varde_aot::lower_x86_64(&module).map_err(|e| e.to_string())?;
             let imports = module
                 .imports
                 .iter()
@@ -1925,7 +1925,8 @@ mod tests {
         for (name, wasm) in fuzz_seeds() {
             let module = varde_wasm::decode(&wasm).unwrap_or_else(|e| panic!("{name}: {e:?}"));
             varde_wasm::validate(&module).unwrap_or_else(|e| panic!("{name}: {e:?}"));
-            let program = varde_aot::lower(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
+            let program =
+                varde_aot::lower_x86_64(&module).unwrap_or_else(|e| panic!("{name}: {e}"));
             let code = compile(&program, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
             varde_aot::aarch64::compile(&program, 0).unwrap_or_else(|e| panic!("{name}: {e}"));
             let fun = program
@@ -1974,7 +1975,7 @@ mod tests {
                 if varde_wasm::validate(&module).is_err() {
                     continue;
                 }
-                let Ok(program) = varde_aot::lower(&module) else {
+                let Ok(program) = varde_aot::lower_x86_64(&module) else {
                     continue;
                 };
                 let Ok(code) = compile(&program, 0) else {

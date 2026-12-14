@@ -18,6 +18,7 @@ extern crate alloc;
 pub mod aarch64;
 mod dce;
 mod opt;
+pub use opt::{I64_ADD_OVERFLOWS, I64_MUL_OVERFLOWS, I64_SUB_OVERFLOWS, Target};
 pub mod regalloc;
 pub mod runtime;
 mod shrink;
@@ -978,8 +979,18 @@ fn lower_function(
 /// Lowers every defined function of a validated module and optimises the
 /// result (`opt.rs`).
 pub fn lower(module: &Module<'_>) -> Result<Program, Unsupported> {
+    lower_for(module, opt::Target::Portable)
+}
+
+/// `lower`, optimised for x86-64: also uses the operations only that backend
+/// has (the overflow tests of checked arithmetic).
+pub fn lower_x86_64(module: &Module<'_>) -> Result<Program, Unsupported> {
+    lower_for(module, opt::Target::X86_64)
+}
+
+fn lower_for(module: &Module<'_>, target: opt::Target) -> Result<Program, Unsupported> {
     let mut program = lower_unoptimized(module)?;
-    opt::optimize(&mut program);
+    opt::optimize(&mut program, target);
     Ok(program)
 }
 

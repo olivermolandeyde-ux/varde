@@ -26,7 +26,7 @@ impl Kernel {
     fn new(src: &str, export: &str) -> Kernel {
         let wasm: &'static [u8] = Box::leak(module(src).into_boxed_slice());
         let m = varde_wasm::decode(wasm).expect("decodes");
-        let program: Program = varde_aot::lower(&m).expect("lowers");
+        let program: Program = varde_aot::lower_x86_64(&m).expect("lowers");
         let func = m
             .exports
             .iter()

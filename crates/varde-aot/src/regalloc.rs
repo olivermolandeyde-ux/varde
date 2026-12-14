@@ -389,6 +389,11 @@ pub fn allocate_pools(
     let mut next_slot = 0u32;
     for r in order {
         let i = r.0 as usize;
+        // A number nothing defines (the optimiser removed its instruction, or
+        // the backend folded the constant into an immediate) needs no home.
+        if !has_def[i] {
+            continue;
+        }
         let class = Class::of(types[i]);
         let (s, e) = (intervals[i].start, intervals[i].end);
         // Expire everything that ended before this interval begins.

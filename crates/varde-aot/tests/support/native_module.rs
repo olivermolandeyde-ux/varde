@@ -58,7 +58,7 @@ impl Program {
         let module = varde_wasm::decode(wasm).expect("decodes");
         varde_wasm::validate(&module).expect("validates");
         assert_eq!(module.imports.len(), 1, "one import: tindr.log_write");
-        let program = varde_aot::lower(&module).expect("lowers");
+        let program = varde_aot::lower_x86_64(&module).expect("lowers");
         let code =
             varde_aot::x86_64::compile(&program, module.imports.len() as u32).expect("encodes");
         let exec = Exec::new(&code);
@@ -125,7 +125,7 @@ impl Program {
 pub fn ir_text(wasm: &[u8]) -> String {
     use std::fmt::Write;
     let module = varde_wasm::decode(wasm).expect("decodes");
-    let program = varde_aot::lower(&module).expect("lowers");
+    let program = varde_aot::lower_x86_64(&module).expect("lowers");
     let mut out = String::new();
     for f in &program.functions {
         let _ = writeln!(out, "fn {} {:?}", f.index, f.ty);

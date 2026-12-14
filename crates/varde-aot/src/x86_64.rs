@@ -740,6 +740,7 @@ struct Plan {
 /// The integer opcodes whose second operand can be an immediate.
 fn takes_imm(op: u8) -> bool {
     compare(op).is_some()
+        || (crate::I64_ADD_OVERFLOWS..=crate::I64_MUL_OVERFLOWS).contains(&op)
         || matches!(
             op,
             0x6A | 0x6B | 0x6C | 0x71 | 0x72 | 0x73 | 0x7C | 0x7D | 0x7E | 0x83 | 0x84 | 0x85
@@ -753,7 +754,10 @@ fn is_shift(op: u8) -> bool {
 }
 
 fn is_cmp_or_eqz(op: u8) -> bool {
-    compare(op).is_some() || op == 0x45 || op == 0x50
+    compare(op).is_some()
+        || op == 0x45
+        || op == 0x50
+        || (crate::I64_ADD_OVERFLOWS..=crate::I64_MUL_OVERFLOWS).contains(&op)
 }
 
 /// The immediate `inst`'s operand `idx` may be encoded as, if any.
@@ -2011,10 +2015,33 @@ fn emit_compare(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> u8 {
         unreachable!("a comparison is a numeric operation")
     };
     let wide = match op {
-        0x50..=0x5A => true,
+        0x50..=0x5A | 0xF0..=0xF2 => true,
         _ => ctx.wide(inst.src[0]),
     };
     let a = ctx.read(asm, inst.src[0], RAX);
+    if (crate::I64_ADD_OVERFLOWS..=crate::I64_MUL_OVERFLOWS).contains(&op) {
+        // Do the operation on a scratch copy and read OF: the value itself is
+        // an ordinary instruction of its own.
+        if a != RAX {
+            asm.mov_rr(RAX, a, true);
+        }
+        let imm = imm_of(&ctx.plan.konst, inst, 1);
+        match (op, imm) {
+            (0xF0, Some(i)) => asm.alu_imm(0, RAX, i, true),
+            (0xF1, Some(i)) => asm.alu_imm(5, RAX, i, true),
+            (0xF2, Some(i)) => asm.imul_imm(RAX, RAX, i, true),
+            (_, None) => {
+                let b = ctx.read(asm, inst.src[1], R11);
+                match op {
+                    0xF0 => asm.alu(0x01, RAX, b, true),
+                    0xF1 => asm.alu(0x29, RAX, b, true),
+                    _ => asm.imul(RAX, b, true),
+                }
+            }
+            _ => unreachable!("an overflow test"),
+        }
+        return 0x0;
+    }
     if op == 0x45 || op == 0x50 {
         asm.test_rr(a, a, wide);
         return 0x4;

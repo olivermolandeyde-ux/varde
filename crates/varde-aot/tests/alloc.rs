@@ -27,10 +27,30 @@ fn run_sources() -> Vec<PathBuf> {
 /// Every value lives in exactly one place, and two live values never share a
 /// register of the same class.
 fn check(fun: &Function, a: &Allocation) {
+    // A number that nothing defines (the optimiser dropped its instruction, or
+    // the backend folded the constant into an immediate) has no home at all.
+    let mut defined = vec![false; a.regs.len()];
+    for block in &fun.blocks {
+        for r in &block.params {
+            defined[r.index()] = true;
+        }
+        for inst in &block.insts {
+            for r in &inst.dst {
+                defined[r.index()] = true;
+            }
+        }
+    }
     assert_eq!(a.regs.len(), a.intervals.len());
     assert_eq!(a.slots.len(), a.intervals.len());
     assert_eq!(a.types.len(), a.intervals.len());
     for i in 0..a.regs.len() {
+        if !defined[i] {
+            assert!(
+                a.regs[i].is_none() && a.slots[i].is_none(),
+                "register {i} is never defined and must get no home"
+            );
+            continue;
+        }
         assert!(
             a.regs[i].is_some() != a.slots[i].is_some(),
             "register {i} must be in a register or a slot, not both or neither"
