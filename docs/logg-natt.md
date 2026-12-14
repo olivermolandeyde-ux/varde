@@ -29,3 +29,5 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - opt: functions shrunk before inlining, trap blocks not counted, multiply guard branches → one overflow test (spectral 5.3x→2.9x); cse: equal constants share a key
 - docs: perf-baseline.md, D142, v11-ytelse, STATE, journal oppdatert; just perf kjører også perf_varde
 - 02:08 kjørt tests/perf/{dict,dispatch,strings}.varde + perf_varde.rs: dispatch 1,6x, dict ~670x, strings ~340x (datastrukturer, P3)
+- 02:10 rt_str_append (Rust+Varde) + concat_into bruker den; tester kjøres
+- 02:26 strings 340x -> 1,6x med str_append; tests/run/string_append + rt_varde 38 funksjoner

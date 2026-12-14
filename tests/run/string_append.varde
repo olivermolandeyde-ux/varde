@@ -1,0 +1,60 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// `s += t` may grow the text in place; no other owner may ever see that.
+class Boks {
+    var navn: String = ""
+}
+
+fn bygg(n: Int) -> String {
+    var s = ""
+    var i = 0
+    while i < n {
+        s += "x\(i % 10)"
+        i += 1
+    }
+    s
+}
+
+fn main() {
+    // A copy keeps its value when the original grows.
+    var a = ""
+    var i = 0
+    while i < 300 {
+        a += "ab"
+        i += 1
+    }
+    let kopi = a
+    a += "!"
+    print("\(a.antall) \(kopi.antall)")
+    // Growing past a block boundary, again and again, keeps every copy intact.
+    var vekt = ""
+    var kopier: [String] = []
+    i = 0
+    while i < 40 {
+        vekt += "0123456789"
+        kopier.append(vekt)
+        i += 1
+    }
+    var sum = 0
+    for k in kopier { sum += k.antall }
+    print("\(vekt.antall) \(sum) \(kopier[0].antall) \(kopier[39].antall)")
+    // Appending a text to itself.
+    var d = bygg(200)
+    d += d
+    print("\(d.antall)")
+    d = d + d
+    print("\(d.antall)")
+    // A text held by a field and by a local.
+    let boks = Boks()
+    boks.navn = bygg(150)
+    var lokal = boks.navn
+    lokal += "?"
+    boks.navn += "!"
+    print("\(boks.navn.antall) \(lokal.antall)")
+    // A literal is never changed.
+    var l = "hei"
+    l += " du"
+    var m = "hei"
+    m += " deg"
+    print("\(l) \(m) \(bygg(3))")
+    print("\(bygg(2000).antall)")
+}

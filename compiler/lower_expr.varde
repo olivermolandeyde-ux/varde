@@ -382,17 +382,14 @@ extend Lowerer {
         }
     }
 
-    // `acc = acc + top`, releasing both old strings.
+    // `acc = acc + top`, consuming both old strings; `acc` grows in place
+    // when nobody else holds it.
     mut fn concat_into(f: Fx, acc: Int) {
         let piece = f.b.local(ValType.i32)
         f.b.set(piece)
         f.b.get(acc)
         f.b.get(piece)
-        f.b.call(self.rt.str_concat)
-        f.b.get(acc)
-        f.b.call(self.rt.release)
-        f.b.get(piece)
-        f.b.call(self.rt.release)
+        f.b.call(self.rt.str_append)
         f.b.set(acc)
     }
 

@@ -4739,17 +4739,14 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
-    /// `acc = acc + top`, releasing both old strings.
+    /// `acc = acc + top`, consuming both old strings; `acc` grows in place
+    /// when nobody else holds it.
     fn concat_into(&mut self, f: &mut Fx<'a>, acc: u32) {
         let piece = f.b.local(ValType::I32);
         f.b.set(piece);
         f.b.get(acc);
         f.b.get(piece);
-        f.b.call(self.rt.str_concat);
-        f.b.get(acc);
-        f.b.call(self.rt.release);
-        f.b.get(piece);
-        f.b.call(self.rt.release);
+        f.b.call(self.rt.str_append);
         f.b.set(acc);
     }
 

@@ -37,6 +37,7 @@ pub struct Rt {
     pub release: FuncId,
     pub str_new: FuncId,
     pub str_concat: FuncId,
+    pub str_append: FuncId,
     pub str_eq: FuncId,
     pub str_cmp: FuncId,
     pub int_to_str: FuncId,
@@ -144,6 +145,7 @@ impl Rt {
             release: placeholder(m, "rt_release"),
             str_new: placeholder(m, "rt_str_new"),
             str_concat: placeholder(m, "rt_str_concat"),
+            str_append: placeholder(m, "rt_str_append"),
             str_eq: placeholder(m, "rt_str_eq"),
             str_cmp: placeholder(m, "rt_str_cmp"),
             int_to_str: placeholder(m, "rt_int_to_str"),
@@ -202,6 +204,7 @@ impl Rt {
         Self::put(m, self.release, self.release_fn());
         Self::put(m, self.str_new, self.str_new_fn());
         Self::put(m, self.str_concat, self.str_concat_fn());
+        Self::put(m, self.str_append, self.str_append_fn());
         Self::put(m, self.str_eq, self.str_eq_fn());
         Self::put(m, self.str_cmp, self.str_cmp_fn());
         Self::put(m, self.int_to_str, self.int_to_str_fn(true));
@@ -1731,6 +1734,68 @@ impl Rt {
         }
         b.get(p);
         b.finish("rt_str_concat", None)
+    }
+
+    /// `a + c` that consumes both strings. When `a` has no other owner and
+    /// room in its block (a large block is a power of two, so growing by
+    /// appending is amortised constant time), `c` is copied behind it and
+    /// `a` itself is the result.
+    fn str_append_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let (a, c) = (0, 1);
+        let n = b.local(I32);
+        let r = b.local(I32);
+        b.get(a);
+        b.load(Mem::I32, STR_LEN);
+        b.get(c);
+        b.load(Mem::I32, STR_LEN);
+        b.op(Op::I32Add);
+        b.set(n);
+        b.get(a);
+        b.load(Mem::I32, RC);
+        b.i32(1);
+        b.op(Op::I32Eq);
+        b.get(n);
+        b.i32(8);
+        b.op(Op::I32Add);
+        b.get(a);
+        b.load(Mem::I32, SIZE);
+        b.op(Op::I32LeU);
+        b.op(Op::I32And);
+        b.if_else(
+            BlockType::Empty,
+            |b| {
+                b.get(a);
+                b.i32(STR_BYTES as i32);
+                b.op(Op::I32Add);
+                b.get(a);
+                b.load(Mem::I32, STR_LEN);
+                b.op(Op::I32Add);
+                b.get(c);
+                b.i32(STR_BYTES as i32);
+                b.op(Op::I32Add);
+                b.get(c);
+                b.load(Mem::I32, STR_LEN);
+                b.emit(Instr::MemoryCopy);
+                b.get(a);
+                b.get(n);
+                b.store(Mem::I32, STR_LEN);
+                b.get(a);
+                b.set(r);
+            },
+            |b| {
+                b.get(a);
+                b.get(c);
+                b.call(self.str_concat);
+                b.set(r);
+                b.get(a);
+                b.call(self.release);
+            },
+        );
+        b.get(c);
+        b.call(self.release);
+        b.get(r);
+        b.finish("rt_str_append", None)
     }
 
     /// Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.

@@ -95,6 +95,7 @@ class Rt {
     var release: Int = 0
     var str_new: Int = 0
     var str_concat: Int = 0
+    var str_append: Int = 0
     var str_eq: Int = 0
     var str_cmp: Int = 0
     var int_to_str: Int = 0
@@ -150,6 +151,7 @@ class Rt {
         self.put(m, self.release, self.release_fn())
         self.put(m, self.str_new, self.str_new_fn())
         self.put(m, self.str_concat, self.str_concat_fn())
+        self.put(m, self.str_append, self.str_append_fn())
         self.put(m, self.str_eq, self.str_eq_fn())
         self.put(m, self.str_cmp, self.str_cmp_fn())
         self.put(m, self.int_to_str, self.int_to_str_fn(true))
@@ -1643,6 +1645,68 @@ class Rt {
         b.finish("rt_str_concat", nil)
     }
 
+    // `a + c` that consumes both strings. When `a` has no other owner and
+    // room in its block (a large block is a power of two, so growing by
+    // appending is amortised constant time), `c` is copied behind it and
+    // `a` itself is the result.
+    fn str_append_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
+        let (a, c) = (0, 1)
+        let n = b.local(ValType.i32)
+        let r = b.local(ValType.i32)
+        b.get(a)
+        b.load(Mem.i32, STR_LEN)
+        b.get(c)
+        b.load(Mem.i32, STR_LEN)
+        b.op(Op.i32Add)
+        b.set(n)
+        b.get(a)
+        b.load(Mem.i32, RC)
+        b.i32(1)
+        b.op(Op.i32Eq)
+        b.get(n)
+        b.i32(8)
+        b.op(Op.i32Add)
+        b.get(a)
+        b.load(Mem.i32, SIZE)
+        b.op(Op.i32LeU)
+        b.op(Op.i32And)
+        b.if_else(
+            BlockType.empty,
+            {
+                b.get(a)
+                b.i32(STR_BYTES)
+                b.op(Op.i32Add)
+                b.get(a)
+                b.load(Mem.i32, STR_LEN)
+                b.op(Op.i32Add)
+                b.get(c)
+                b.i32(STR_BYTES)
+                b.op(Op.i32Add)
+                b.get(c)
+                b.load(Mem.i32, STR_LEN)
+                b.emit(Instr.memoryCopy)
+                b.get(a)
+                b.get(n)
+                b.store(Mem.i32, STR_LEN)
+                b.get(a)
+                b.set(r)
+            },
+            {
+                b.get(a)
+                b.get(c)
+                b.call(self.str_concat)
+                b.set(r)
+                b.get(a)
+                b.call(self.release)
+            },
+        )
+        b.get(c)
+        b.call(self.release)
+        b.get(r)
+        b.finish("rt_str_append", nil)
+    }
+
     // Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.
     fn str_cmp_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
@@ -2500,6 +2564,7 @@ fn rt_new(m: IrModule) -> Rt {
     rt.release = rt_placeholder(m, "rt_release")
     rt.str_new = rt_placeholder(m, "rt_str_new")
     rt.str_concat = rt_placeholder(m, "rt_str_concat")
+    rt.str_append = rt_placeholder(m, "rt_str_append")
     rt.str_eq = rt_placeholder(m, "rt_str_eq")
     rt.str_cmp = rt_placeholder(m, "rt_str_cmp")
     rt.int_to_str = rt_placeholder(m, "rt_int_to_str")
