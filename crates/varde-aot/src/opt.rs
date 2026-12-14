@@ -55,7 +55,8 @@ pub fn optimize(program: &mut Program) {
 /// The local passes, repeated until nothing changes.
 pub fn optimize_function(f: &mut Function) {
     for _ in 0..LOCAL_ROUNDS {
-        let mut changed = fold(f);
+        let mut changed = strength(f);
+        changed |= fold(f);
         changed |= thread(f);
         changed |= merge(f);
         if dce_changed(f) {
@@ -462,11 +463,11 @@ fn fold(f: &mut Function) -> bool {
                 }
                 _ => {}
             }
-            if let Some(c) = result {
-                if !matches!(inst.op, Op::Const(_)) {
-                    *inst = const_inst(c, inst.dst[0], inst.dst_ty[0]);
-                    changed = true;
-                }
+            if let Some(c) = result
+                && !matches!(inst.op, Op::Const(_))
+            {
+                *inst = const_inst(c, inst.dst[0], inst.dst_ty[0]);
+                changed = true;
             }
             // What the instruction writes is known only if it is a constant.
             let written = match &inst.op {
@@ -524,6 +525,110 @@ fn fold(f: &mut Function) -> bool {
         for i in touched {
             local[i] = global[i];
         }
+    }
+    changed
+}
+
+// ---------------------------------------------------------------------------
+// Division by a power of two.
+
+/// Division and remainder by a constant power of two become shifts and masks:
+/// the hardware divider costs tens of cycles, and the guards that come with
+/// division in the generated code (`x / 2` must trap on a zero divisor) are
+/// already gone once the divisor is a known non-zero constant.
+fn strength(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let mut next = regs as u32;
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let old = core::mem::take(&mut b.insts);
+        let mut out: Vec<Inst> = Vec::with_capacity(old.len());
+        for inst in old {
+            let Op::Num(op @ (0x6D..=0x70 | 0x7F..=0x82)) = inst.op else {
+                out.push(inst);
+                continue;
+            };
+            let wide = op >= 0x7F;
+            let divisor = match global[inst.src[1].index()] {
+                Some(Const::I32(v)) if !wide => i64::from(v),
+                Some(Const::I64(v)) if wide => v,
+                _ => {
+                    out.push(inst);
+                    continue;
+                }
+            };
+            if divisor <= 1 || !(divisor as u64).is_power_of_two() {
+                out.push(inst);
+                continue;
+            }
+            let k = i64::from(divisor.trailing_zeros());
+            let (ty, bits) = if wide {
+                (varde_wasm::ValType::I64, 64)
+            } else {
+                (varde_wasm::ValType::I32, 32)
+            };
+            let c = |v: i64| {
+                if wide {
+                    Const::I64(v)
+                } else {
+                    Const::I32(v as i32)
+                }
+            };
+            // Opcodes of the width: add, sub, and, shr_s, shr_u.
+            let (add, sub, and, shr_s, shr_u) = if wide {
+                (0x7C, 0x7D, 0x83, 0x87, 0x88)
+            } else {
+                (0x6A, 0x6B, 0x71, 0x75, 0x76)
+            };
+            let x = inst.src[0];
+            let dst = inst.dst[0];
+            let mut fresh = |out: &mut Vec<Inst>, op: Op, src: Vec<Reg>| {
+                let r = Reg(next);
+                next += 1;
+                out.push(Inst {
+                    op,
+                    src,
+                    dst: vec![r],
+                    dst_ty: vec![ty],
+                });
+                r
+            };
+            let last = |out: &mut Vec<Inst>, op: Op, src: Vec<Reg>| {
+                out.push(Inst {
+                    op,
+                    src,
+                    dst: vec![dst],
+                    dst_ty: vec![ty],
+                });
+            };
+            let signed = matches!(op, 0x6D | 0x6F | 0x7F | 0x81);
+            let remainder = matches!(op, 0x6F | 0x70 | 0x81 | 0x82);
+            if signed {
+                // Round toward zero: add `2^k - 1` to a negative dividend first.
+                let sixty = fresh(&mut out, Op::Const(c(bits - 1)), vec![]);
+                let sign = fresh(&mut out, Op::Num(shr_s), vec![x, sixty]);
+                let amount = fresh(&mut out, Op::Const(c(bits - k)), vec![]);
+                let bias = fresh(&mut out, Op::Num(shr_u), vec![sign, amount]);
+                let t = fresh(&mut out, Op::Num(add), vec![x, bias]);
+                if remainder {
+                    let mask = fresh(&mut out, Op::Const(c(-divisor)), vec![]);
+                    let m = fresh(&mut out, Op::Num(and), vec![t, mask]);
+                    last(&mut out, Op::Num(sub), vec![x, m]);
+                } else {
+                    let by = fresh(&mut out, Op::Const(c(k)), vec![]);
+                    last(&mut out, Op::Num(shr_s), vec![t, by]);
+                }
+            } else if remainder {
+                let mask = fresh(&mut out, Op::Const(c(divisor - 1)), vec![]);
+                last(&mut out, Op::Num(and), vec![x, mask]);
+            } else {
+                let by = fresh(&mut out, Op::Const(c(k)), vec![]);
+                last(&mut out, Op::Num(shr_u), vec![x, by]);
+            }
+            changed = true;
+        }
+        b.insts = out;
     }
     changed
 }

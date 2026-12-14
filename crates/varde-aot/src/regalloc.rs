@@ -177,6 +177,18 @@ pub fn allocate_pools(
             }
         }
     }
+    // A register that is only read (a constant the backend folds into an
+    // immediate and no longer defines) still needs a place in the tables.
+    for block in &fun.blocks {
+        for inst in &block.insts {
+            for r in &inst.src {
+                n_regs = n_regs.max(r.index() + 1);
+            }
+        }
+    }
+    if types.len() < n_regs {
+        types.resize(n_regs, ValType::I32);
+    }
     let words = n_regs.div_ceil(64).max(1);
     // Instruction positions: a block's instructions then its terminator.
     let mut block_start = vec![0u32; n_blocks];
