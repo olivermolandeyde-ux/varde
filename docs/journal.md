@@ -2447,6 +2447,8 @@ Ingen test er fjernet eller svekket. Terskelen for enhetsfuzzen ble ikke senket 
 Ingen test er fjernet eller svekket.
 **nbody (D146).** `cse` husker lastinger over lagre som ikke kan overlappe (samme basis, ulike byte; alltid) og, for Varde-moduler, over lagre av annen klasse (`lower_x86_64_typed`, bevist med korpustest typet mot vanlig). x86-64 flyttallsaritmetikk er to-adresse og float load/store går direkte til hjemmeregister. nbody 6,7× → 4,1×.
 
+**Registeroverta (D147).** Allokatoren lar resultatet dele register med en døende første operand (liveness per instruksjon, reservert til begge intervallene er slutt). Min første versjon var feil for blokker som ligger etter i oppsettet; korpustesten (`dict_index.varde`) fanget det før commit. Multiplikasjons-overflow bruker OF fra `imul`; `x/2` uten `sar`.
+
 STATUS: CONTINUE
 
 ## 2026-12-13 – V10.8 Herding

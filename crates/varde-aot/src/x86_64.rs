@@ -735,7 +735,7 @@ struct Plan {
     /// and constants follow it (they leave the flags alone), so the `cmp` is
     /// emitted in place and the `jcc` at the end of the block.
     fuse: Vec<Option<usize>>,
-    /// Per block: the fused comparison is an add or subtract overflow test whose
+    /// Per block: the fused comparison is an add, subtract or multiply overflow test whose
     /// value instruction comes right before it, so the flag is already set.
     flag_free: Vec<bool>,
 }
@@ -857,7 +857,7 @@ fn plan_function(fun: &Function, regs: usize) -> Plan {
                 .then_some(at)
         })
         .collect();
-    // An add or subtract overflow test right behind the instruction it tests
+    // An add, subtract or multiply overflow test right behind the instruction it tests
     // (nothing but skipped constants between them) reads the flag that
     // instruction left, so it needs no code of its own.
     let flag_free = fuse
@@ -865,15 +865,18 @@ fn plan_function(fun: &Function, regs: usize) -> Plan {
         .zip(&fun.blocks)
         .map(|(at, b)| {
             let Some(at) = *at else { return false };
-            let Op::Num(op @ (crate::I64_ADD_OVERFLOWS | crate::I64_SUB_OVERFLOWS)) =
-                b.insts[at].op
+            let Op::Num(
+                op @ (crate::I64_ADD_OVERFLOWS
+                | crate::I64_SUB_OVERFLOWS
+                | crate::I64_MUL_OVERFLOWS),
+            ) = b.insts[at].op
             else {
                 return false;
             };
-            let wanted = if op == crate::I64_ADD_OVERFLOWS {
-                0x7C
-            } else {
-                0x7D
+            let wanted = match op {
+                crate::I64_ADD_OVERFLOWS => 0x7C,
+                crate::I64_SUB_OVERFLOWS => 0x7D,
+                _ => 0x7E,
             };
             let before = b.insts[..at]
                 .iter()
@@ -1123,18 +1126,39 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
     })
 }
 
+/// Whether the encoder of `inst` reads every operand before it writes the
+/// result, so the result may share a register with the first operand: the
+/// integer arithmetic and shifts (in place, or through `rax`) and the float
+/// arithmetic (`float_arithmetic` handles a destination that is an operand).
+fn reads_before_writing(inst: &crate::Inst) -> bool {
+    matches!(inst.op, Op::Num(op) if (0x6A..=0x8A).contains(&op) || (0xA0..=0xA3).contains(&op))
+}
+
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
     // No SSE register is allocatable: a float value lives in its frame slot
     // and passes through the scratch registers (D50).
     let plan = plan_function(fun, register_count(fun));
     // A constant that is only ever an immediate needs no register and no `mov`.
     let mut pruned = fun.clone();
-    for block in &mut pruned.blocks {
+    for (b, block) in pruned.blocks.iter_mut().enumerate() {
+        // An overflow test that reads the flag its value instruction left
+        // emits no code, so it does not read its operands either: the value
+        // instruction may overwrite them.
+        if let (true, Some(at)) = (plan.flag_free[b], plan.fuse[b]) {
+            block.insts[at].src.clear();
+        }
         block
             .insts
             .retain(|i| !(matches!(i.op, Op::Const(_)) && plan.skip[i.dst[0].index()]));
     }
-    let alloc = regalloc::allocate_classes(&pruned, CALLEE_SAVED, 0, VOLATILE, FLOAT_VOLATILE);
+    let alloc = regalloc::allocate_reusing(
+        &pruned,
+        CALLEE_SAVED,
+        0,
+        VOLATILE,
+        FLOAT_VOLATILE,
+        &reads_before_writing,
+    );
     let mut saved: Vec<u8> = Vec::new();
     for (i, p) in alloc.regs.iter().enumerate() {
         let Some(p) = p else { continue };

@@ -1422,8 +1422,14 @@ fn strength(f: &mut Function) -> bool {
                 last(&mut out, Op::Num(and), vec![x, mask]);
             } else if signed {
                 // Round toward zero: add `2^k - 1` to a negative dividend first.
-                let sixty = fresh(&mut out, Op::Const(c(bits - 1)), vec![]);
-                let sign = fresh(&mut out, Op::Num(shr_s), vec![x, sixty]);
+                // For `2^1` the bias is the sign bit itself, `x >>u (bits-1)`;
+                // the arithmetic shift that spreads it first is not needed.
+                let sign = if k == 1 {
+                    x
+                } else {
+                    let sixty = fresh(&mut out, Op::Const(c(bits - 1)), vec![]);
+                    fresh(&mut out, Op::Num(shr_s), vec![x, sixty])
+                };
                 let amount = fresh(&mut out, Op::Const(c(bits - k)), vec![]);
                 let bias = fresh(&mut out, Op::Num(shr_u), vec![sign, amount]);
                 let t = fresh(&mut out, Op::Num(add), vec![x, bias]);

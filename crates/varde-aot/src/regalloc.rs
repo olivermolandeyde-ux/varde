@@ -177,6 +177,29 @@ pub fn allocate_classes(
     volatile: usize,
     float_volatile: usize,
 ) -> Allocation {
+    allocate_reusing(
+        fun,
+        int_registers,
+        float_registers,
+        volatile,
+        float_volatile,
+        &|_| false,
+    )
+}
+
+/// The same, where `reuse(inst)` says an instruction reads all its operands
+/// before it writes its result and so may give its result the register of its
+/// first operand when that operand is not needed afterwards (`add x, y` in
+/// place instead of `mov x', x; add x', y`). The default allocator never does
+/// this: it counts an operand as live through the instruction that reads it.
+pub fn allocate_reusing(
+    fun: &Function,
+    int_registers: usize,
+    float_registers: usize,
+    volatile: usize,
+    float_volatile: usize,
+    reuse: &dyn Fn(&crate::Inst) -> bool,
+) -> Allocation {
     let n_blocks = fun.blocks.len();
     let mut n_regs = 0usize;
     let mut types: Vec<ValType> = Vec::new();
@@ -432,6 +455,64 @@ pub fn allocate_classes(
         }
     }
 
+    // The first operand a register's single defining instruction may take
+    // over (see `allocate_reusing`).
+    let mut takes_over: Vec<Option<(Reg, u32)>> = vec![None; n_regs];
+    {
+        let mut defs = vec![0u32; n_regs];
+        for block in &fun.blocks {
+            for r in &block.params {
+                defs[r.index()] += 1;
+            }
+            for inst in &block.insts {
+                for r in &inst.dst {
+                    defs[r.index()] += 1;
+                }
+            }
+        }
+        for (b, block) in fun.blocks.iter().enumerate() {
+            // Walk the block backwards with the set of registers live after
+            // the current instruction.
+            let mut live = live_out[b].clone();
+            let mut later = |r: &Reg| set(&mut live, *r);
+            match &block.term {
+                Terminator::Fall(_) | Terminator::Unreachable => {}
+                Terminator::Br { args, .. } | Terminator::Return(args) => {
+                    args.iter().for_each(&mut later);
+                }
+                Terminator::BrIf { cond, args, .. } => {
+                    later(cond);
+                    args.iter().for_each(&mut later);
+                }
+                Terminator::BrTable { index, args, .. } => {
+                    later(index);
+                    args.iter().for_each(&mut later);
+                }
+            }
+            for (k, inst) in block.insts.iter().enumerate().rev() {
+                if inst.dst.len() == 1 && !inst.src.is_empty() && reuse(inst) {
+                    let (d, a) = (inst.dst[0], inst.src[0]);
+                    // The operand is read here and never again, on any path.
+                    if d != a
+                        && defs[d.index()] == 1
+                        && defs[a.index()] == 1
+                        && !get(&live, a.index())
+                        && !inst.src[1..].contains(&d)
+                        && Class::of(types[d.index()]) == Class::of(types[a.index()])
+                    {
+                        takes_over[d.index()] = Some((a, block_start[b] + k as u32));
+                    }
+                }
+                for r in &inst.dst {
+                    live[r.index() / 64] &= !(1u64 << (r.index() % 64));
+                }
+                for r in &inst.src {
+                    set(&mut live, *r);
+                }
+            }
+        }
+    }
+
     // The instructions that call out, for the pool rule: where they are and
     // which registers they define.
     let mut calls: Vec<(u32, Vec<Reg>)> = Vec::new();
@@ -481,6 +562,9 @@ pub fn allocate_classes(
         class: Class,
         /// Whether `phys` is one of the caller-saved registers.
         volatile: bool,
+        /// The register is also the (dead, but still reserved) home of a
+        /// first operand this value took over, so it cannot be given up.
+        pinned: bool,
     }
     let mut active: Vec<Active> = Vec::new();
     let mut next_slot = 0u32;
@@ -511,6 +595,34 @@ pub fn allocate_classes(
         // A value that lives over a call may only use a register the callee
         // preserves.
         let may_use_volatile = !crosses_call(r, &intervals[i]);
+        // The first operand of the instruction that defines this value dies
+        // there: hand its register over (it stays out of `active`, so it is
+        // freed once, when this value expires).
+        let mut inherited = None;
+        if let Some((a, at)) = takes_over[i]
+            && intervals[i].start == at
+            && let Some(k) = active.iter().position(|x| x.reg == a)
+            && (may_use_volatile || !active[k].volatile)
+            && active[k].class == class
+        {
+            let a = active.remove(k);
+            inherited = Some(a);
+        }
+        if let Some(a) = inherited {
+            regs[i] = Some(a.phys);
+            // The operand's interval may reach past this instruction (a block
+            // laid out later that the operand flows through before it gets
+            // here), so the register stays reserved until both are over.
+            active.push(Active {
+                end: e.max(a.end),
+                reg: r,
+                phys: a.phys,
+                class,
+                volatile: a.volatile,
+                pinned: true,
+            });
+            continue;
+        }
         let (free_volatile, free_plain, base) = match class {
             Class::Int => (&mut free_volatile, &mut free_int, int_registers),
             Class::Float => (&mut free_fvolatile, &mut free_float, float_registers),
@@ -543,6 +655,7 @@ pub fn allocate_classes(
                 phys: PhysReg(p),
                 class,
                 volatile,
+                pinned: false,
             });
             continue;
         }
@@ -554,6 +667,7 @@ pub fn allocate_classes(
                 phys: PhysReg(phys),
                 class,
                 volatile: true,
+                pinned: false,
             });
             continue;
         }
@@ -565,6 +679,7 @@ pub fn allocate_classes(
                 phys: PhysReg(phys),
                 class,
                 volatile: false,
+                pinned: false,
             });
             continue;
         }
@@ -573,7 +688,7 @@ pub fn allocate_classes(
         let worst = active
             .iter()
             .enumerate()
-            .filter(|(_, a)| a.class == class && (may_use_volatile || !a.volatile))
+            .filter(|(_, a)| a.class == class && !a.pinned && (may_use_volatile || !a.volatile))
             .min_by_key(|(_, a)| (weight[a.reg.index()], core::cmp::Reverse(a.end)))
             .map(|(k, a)| (k, weight[a.reg.index()], a.reg, a.phys, a.volatile));
         match worst {
@@ -591,6 +706,7 @@ pub fn allocate_classes(
                     phys: worst_phys,
                     class,
                     volatile: worst_volatile,
+                    pinned: false,
                 });
             }
             _ => {
