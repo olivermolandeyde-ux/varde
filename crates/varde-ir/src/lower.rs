@@ -3450,10 +3450,33 @@ impl<'a> Lowerer<'_, 'a> {
         }
     }
 
+    /// Whether keys of type `key` have a hash index: `Some(true)` for a
+    /// `String`, `Some(false)` for an integer, `None` for the rest.
+    fn hashed_key(&mut self, key: TyId) -> Option<bool> {
+        match (self.env.types.get(key).clone(), self.repr(key)) {
+            (Ty::Prim(Prim::String), _) => Some(true),
+            (Ty::Prim(_), Repr::I64) => Some(false),
+            _ => None,
+        }
+    }
+
     /// The position (i32 local) of key `k` (borrowed, local) in the
     /// dictionary in local `d`, or -1.
     fn dict_find(&mut self, f: &mut Fx<'a>, d: u32, k: u32, key: TyId) -> u32 {
-        // ponytail: linear search; a hash table when dictionaries grow.
+        // An `Int` or `String` key goes through the dictionary's hash index
+        // (D145); other keys are searched one by one.
+        if let Some(string) = self.hashed_key(key) {
+            let found = f.b.local(ValType::I32);
+            f.b.get(d);
+            f.b.get(k);
+            f.b.call(if string {
+                self.rt.dict_find_str
+            } else {
+                self.rt.dict_find_int
+            });
+            f.b.set(found);
+            return found;
+        }
         let cmp = self.cmp_fn(key);
         let krepr = self.repr(key);
         let found = f.b.local(ValType::I32);
@@ -3550,6 +3573,9 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.i32(1);
         f.b.op(Op::I32Sub);
         f.b.store(Mem::I32, ARR_LEN);
+        // The pairs moved down: the hash index no longer matches.
+        f.b.get(d);
+        f.b.call(self.rt.dict_forget);
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         if self.repr(key) == Repr::Ptr {
@@ -3597,6 +3623,18 @@ impl<'a> Lowerer<'_, 'a> {
         Self::elem_at(f, d, found);
         f.b.get(pair_ptr);
         f.b.store(Mem::I32, ARR_ELEMS);
+        // A new pair at the end goes into the hash index too.
+        if let Some(string) = self.hashed_key(key) {
+            f.b.get(found);
+            f.b.get(n);
+            f.b.op(Op::I32Eq);
+            f.b.open();
+            f.b.get(d);
+            f.b.i32(i32::from(string));
+            f.b.call(self.rt.dict_added);
+            let then = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        }
         let adding = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, removing, adding));
         // The block may have moved: store it back where it lives, without

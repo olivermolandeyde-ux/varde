@@ -354,6 +354,8 @@ mod tests {
 
         thread_local! {
             static LOG: RefCell<String> = const { RefCell::new(String::new()) };
+            /// Where the call table starts: the heap may grow up to here.
+            static HEAP_LIMIT: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
         }
 
         // The two host functions a `fn main` program can reach: the log and the
@@ -383,7 +385,8 @@ mod tests {
 
         fn grow(instance: &mut [u64], memory: &mut Vec<u8>, args: &[u64]) -> u64 {
             let old = instance[1] / 65_536;
-            if old + args[0] > 4096 {
+            if old + args[0] > 4096 || instance[1] + args[0] * 65_536 > HEAP_LIMIT.with(|l| l.get())
+            {
                 return u64::MAX;
             }
             instance[1] += args[0] * 65_536;
@@ -456,10 +459,13 @@ mod tests {
                 .copied()
                 .unwrap_or(varde_wasm::Limits { min: 1, max: None });
             let pages = limits.min.max(1) as usize;
-            // One extra page holds the indirect-call table, which the emulator
-            // reads through the same linear memory.
-            let mut memory = vec![0u8; (pages + 1) * 65_536];
-            let table_at = (pages * 65_536) as u64;
+            // The indirect-call table, which the emulator reads through the
+            // same linear memory, sits after room for the heap to grow into
+            // (`memory.grow` stops at the table).
+            const GROWTH: usize = 64;
+            let mut memory = vec![0u8; (pages + GROWTH + 1) * 65_536];
+            let table_at = ((pages + GROWTH) * 65_536) as u64;
+            HEAP_LIMIT.with(|l| l.set(table_at));
             let mut layout = {
                 let mut view = memory[..pages * 65_536].to_vec();
                 let layout = varde_aot::runtime::layout(&module, &code.entries, 0, 1, 0, &mut view)

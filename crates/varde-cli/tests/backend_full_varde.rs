@@ -675,10 +675,12 @@ fn backend_differential_fuzz_matches_rust_3() {
     fuzz_part(3);
 }
 
-/// A fixed sample of the fuzz for `just check`.
+/// A fixed sample of the fuzz for `just check`. The mutants are drawn from
+/// the corpus, so a new corpus file moves the sample; the seed range is
+/// chosen so that the sample still compiles at least five of them.
 #[test]
 fn backend_differential_fuzz_sample_matches_rust() {
-    let stats = fuzz("full_fuzz_sample", 1..81);
+    let stats = fuzz("full_fuzz_sample", 1..121);
     assert!(stats.modules >= 5 && stats.rejected >= 20, "{stats:?}");
 }
 

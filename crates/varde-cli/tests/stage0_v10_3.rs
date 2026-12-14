@@ -284,10 +284,11 @@ fn stage0_has_no_float_bit_conversion() {
     );
 }
 
-/// B10: `Dictionary` lookup is linear (`docs/STUBS.md`). Four times the
-/// entries cost clearly more than twice the instructions per lookup.
+/// B10 (closed by D145): a `Dictionary` with `Int` or `String` keys has a
+/// hash index, so a lookup costs about the same with four times the entries
+/// (it used to cost more than twice as much: a linear search).
 #[test]
-fn stage0_known_gap_dictionary_lookup_is_linear() {
+fn stage0_dictionary_lookup_is_hashed() {
     let program = |size: usize| {
         format!(
             "fn main() {{\n    var d: [String: Int] = [:]\n    var i = 0\n    while i < {size} {{\n        d[\"k\\(i)\"] = i\n        i += 1\n    }}\n    var sum = 0\n    var j = 0\n    while j < 400 {{\n        sum += d[\"k\\(j % {size})\"] ?? 0\n        j += 1\n    }}\n    print(\"\\(sum)\")\n}}\n"
@@ -311,8 +312,8 @@ fn stage0_known_gap_dictionary_lookup_is_linear() {
         "dictionary: 400 lookups cost {small} (100 entries) and {large} (400 entries), ratio {ratio:.2}"
     );
     assert!(
-        ratio > 2.0,
-        "lookups no longer grow linearly (ratio {ratio:.2}); update docs/STUBS.md and this probe"
+        ratio < 1.5,
+        "lookups grow with the dictionary again (ratio {ratio:.2})"
     );
 }
 

@@ -73,6 +73,13 @@ pub struct Rt {
     pub str_case: FuncId,
     pub parse_int: FuncId,
     pub parse_float: FuncId,
+    pub hash_int: FuncId,
+    pub hash_str: FuncId,
+    pub dict_index: FuncId,
+    pub dict_find_int: FuncId,
+    pub dict_find_str: FuncId,
+    pub dict_added: FuncId,
+    pub dict_forget: FuncId,
 
     true_str: u32,
     false_str: u32,
@@ -177,6 +184,13 @@ impl Rt {
             str_case: placeholder(m, "rt_str_case"),
             parse_int: placeholder(m, "rt_parse_int"),
             parse_float: placeholder(m, "rt_parse_float"),
+            hash_int: placeholder(m, "rt_hash_int"),
+            hash_str: placeholder(m, "rt_hash_str"),
+            dict_index: placeholder(m, "rt_dict_index"),
+            dict_find_int: placeholder(m, "rt_dict_find_int"),
+            dict_find_str: placeholder(m, "rt_dict_find_str"),
+            dict_added: placeholder(m, "rt_dict_added"),
+            dict_forget: placeholder(m, "rt_dict_forget"),
 
             true_str,
             false_str,
@@ -237,6 +251,13 @@ impl Rt {
         Self::put(m, self.str_case, self.str_case_fn());
         Self::put(m, self.parse_int, self.parse_int_fn());
         Self::put(m, self.parse_float, self.parse_float_fn());
+        Self::put(m, self.hash_int, self.hash_int_fn());
+        Self::put(m, self.hash_str, self.hash_str_fn());
+        Self::put(m, self.dict_index, self.dict_index_fn());
+        Self::put(m, self.dict_find_int, self.dict_find_fn(false));
+        Self::put(m, self.dict_find_str, self.dict_find_fn(true));
+        Self::put(m, self.dict_added, self.dict_added_fn());
+        Self::put(m, self.dict_forget, self.dict_forget_fn());
         let mut b = FuncBuilder::new(&[], &[I32]);
         b.global_get(self.live);
         Self::put(
@@ -1796,6 +1817,385 @@ impl Rt {
         b.call(self.release);
         b.get(r);
         b.finish("rt_str_append", None)
+    }
+
+    // ----- dictionary index (D145) -----
+    //
+    // A dictionary is an array of (key, value) pairs in insertion order. For
+    // an `Int` or `String` key it also gets a hash index, built on the first
+    // lookup and kept in the array block's `WEAK` word (arrays are never weak
+    // targets, so the word is free; `free` releases it with the array). The
+    // index block holds `count` (the pairs it covers), `mask` and `mask + 1`
+    // slots of `position + 1`, 0 for empty, with linear probing.
+
+    /// Hash of an i64 key.
+    fn hash_int_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I64], &[I32]);
+        b.get(0);
+        b.i64(0x9E37_79B9_7F4A_7C15_u64 as i64);
+        b.op(Op::I64Mul);
+        b.i64(32);
+        b.op(Op::I64ShrU);
+        b.op(Op::I32WrapI64);
+        b.finish("rt_hash_int", None)
+    }
+
+    /// FNV-1a over the bytes of a string.
+    fn hash_str_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[I32]);
+        let h = b.local(I32);
+        let i = b.local(I32);
+        let n = b.local(I32);
+        b.get(0);
+        b.load(Mem::I32, STR_LEN);
+        b.set(n);
+        b.i32(0x811C_9DC5_u32 as i32);
+        b.set(h);
+        b.while_(
+            |b| {
+                b.get(i);
+                b.get(n);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(h);
+                b.get(0);
+                b.get(i);
+                b.op(Op::I32Add);
+                b.load(Mem::I32U8, STR_BYTES);
+                b.op(Op::I32Xor);
+                b.i32(0x0100_0193);
+                b.op(Op::I32Mul);
+                b.set(h);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+            },
+        );
+        b.get(h);
+        b.get(h);
+        b.i32(15);
+        b.op(Op::I32ShrU);
+        b.op(Op::I32Xor);
+        b.finish("rt_hash_str", None)
+    }
+
+    /// The hash of the key of pair `pair` (a local): `is_str` is a local.
+    fn pair_hash(&self, b: &mut FuncBuilder, pair: u32, is_str: u32) {
+        b.get(is_str);
+        b.if_else(
+            BlockType::Value(I32),
+            |b| {
+                b.get(pair);
+                b.load(Mem::I32, HEADER);
+                b.call(self.hash_str);
+            },
+            |b| {
+                b.get(pair);
+                b.load(Mem::I64, HEADER);
+                b.call(self.hash_int);
+            },
+        );
+    }
+
+    /// Stores `position + 1` (local `value`) in the first free slot, probing
+    /// from `hash` (a local), into index block `idx` (a local).
+    fn index_insert(&self, b: &mut FuncBuilder, idx: u32, hash: u32, value: u32, slot: u32) {
+        b.get(hash);
+        b.get(idx);
+        b.load(Mem::I32, HEADER + 4);
+        b.op(Op::I32And);
+        b.set(slot);
+        b.while_(
+            |b| {
+                b.get(idx);
+                b.get(slot);
+                b.i32(4);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, HEADER + 8);
+            },
+            |b, _, _| {
+                b.get(slot);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.get(idx);
+                b.load(Mem::I32, HEADER + 4);
+                b.op(Op::I32And);
+                b.set(slot);
+            },
+        );
+        b.get(idx);
+        b.get(slot);
+        b.i32(4);
+        b.op(Op::I32Mul);
+        b.op(Op::I32Add);
+        b.get(value);
+        b.store(Mem::I32, HEADER + 8);
+    }
+
+    /// `dict_index(dict, is_str) -> index block`: the dictionary's index,
+    /// built if it has none or if it does not cover exactly its pairs.
+    fn dict_index_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
+        let (d, is_str) = (0, 1);
+        let idx = b.local(I32);
+        let len = b.local(I32);
+        let slots = b.local(I32);
+        let i = b.local(I32);
+        let pair = b.local(I32);
+        let hash = b.local(I32);
+        let slot = b.local(I32);
+        let value = b.local(I32);
+        b.get(d);
+        b.load(Mem::I32, ARR_LEN);
+        b.set(len);
+        b.get(d);
+        b.load(Mem::I32, WEAK);
+        b.tee(idx);
+        b.if_(|b| {
+            b.get(idx);
+            b.load(Mem::I32, HEADER);
+            b.get(len);
+            b.op(Op::I32Eq);
+            b.if_(|b| {
+                b.get(idx);
+                b.emit(crate::ir::Instr::Return);
+            });
+            b.get(idx);
+            b.call(self.release);
+            b.get(d);
+            b.i32(0);
+            b.store(Mem::I32, WEAK);
+        });
+        // At least four slots per pair, a power of two.
+        b.i32(8);
+        b.set(slots);
+        b.while_(
+            |b| {
+                b.get(slots);
+                b.get(len);
+                b.i32(4);
+                b.op(Op::I32Mul);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(slots);
+                b.i32(1);
+                b.op(Op::I32Shl);
+                b.set(slots);
+            },
+        );
+        b.get(slots);
+        b.i32(4);
+        b.op(Op::I32Mul);
+        b.i32(8);
+        b.op(Op::I32Add);
+        b.i32(-1);
+        b.call(self.alloc);
+        b.set(idx);
+        b.get(idx);
+        b.get(len);
+        b.store(Mem::I32, HEADER);
+        b.get(idx);
+        b.get(slots);
+        b.i32(1);
+        b.op(Op::I32Sub);
+        b.store(Mem::I32, HEADER + 4);
+        b.while_(
+            |b| {
+                b.get(i);
+                b.get(len);
+                b.op(Op::I32LtU);
+            },
+            |b, _, _| {
+                b.get(d);
+                b.get(i);
+                b.i32(8);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, ARR_ELEMS);
+                b.set(pair);
+                self.pair_hash(b, pair, is_str);
+                b.set(hash);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(value);
+                self.index_insert(b, idx, hash, value, slot);
+                b.get(i);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.set(i);
+            },
+        );
+        b.get(d);
+        b.get(idx);
+        b.store(Mem::I32, WEAK);
+        b.get(idx);
+        b.finish("rt_dict_index", None)
+    }
+
+    /// `dict_find_int(dict, key) -> position or -1` and `dict_find_str`.
+    fn dict_find_fn(&self, string: bool) -> Func {
+        let mut b = FuncBuilder::new(&[I32, if string { I32 } else { I64 }], &[I32]);
+        let (d, k) = (0, 1);
+        let idx = b.local(I32);
+        let slot = b.local(I32);
+        let e = b.local(I32);
+        let r = b.local(I32);
+        b.i32(-1);
+        b.set(r);
+        b.get(d);
+        b.i32(i32::from(string));
+        b.call(self.dict_index);
+        b.set(idx);
+        b.get(k);
+        if string {
+            b.call(self.hash_str);
+        } else {
+            b.call(self.hash_int);
+        }
+        b.get(idx);
+        b.load(Mem::I32, HEADER + 4);
+        b.op(Op::I32And);
+        b.set(slot);
+        b.block(BlockType::Empty, |b, done| {
+            b.loop_(BlockType::Empty, |b, again| {
+                b.get(idx);
+                b.get(slot);
+                b.i32(4);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, HEADER + 8);
+                b.tee(e);
+                b.op(Op::I32Eqz);
+                b.br_if(done);
+                // The pair at position `e - 1`.
+                b.get(d);
+                b.get(e);
+                b.i32(1);
+                b.op(Op::I32Sub);
+                b.i32(8);
+                b.op(Op::I32Mul);
+                b.op(Op::I32Add);
+                b.load(Mem::I32, ARR_ELEMS);
+                if string {
+                    b.load(Mem::I32, HEADER);
+                    b.get(k);
+                    b.call(self.str_eq);
+                } else {
+                    b.load(Mem::I64, HEADER);
+                    b.get(k);
+                    b.op(Op::I64Eq);
+                }
+                b.if_(|b| {
+                    b.get(e);
+                    b.i32(1);
+                    b.op(Op::I32Sub);
+                    b.set(r);
+                    b.br(done);
+                });
+                b.get(slot);
+                b.i32(1);
+                b.op(Op::I32Add);
+                b.get(idx);
+                b.load(Mem::I32, HEADER + 4);
+                b.op(Op::I32And);
+                b.set(slot);
+                b.br(again);
+            });
+        });
+        b.get(r);
+        b.finish(
+            if string {
+                "rt_dict_find_str"
+            } else {
+                "rt_dict_find_int"
+            },
+            None,
+        )
+    }
+
+    /// `dict_added(dict, is_str)`: the last pair was just appended. An index
+    /// that covered the others takes it too (or goes, when it gets full).
+    fn dict_added_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32, I32], &[]);
+        let (d, is_str) = (0, 1);
+        let idx = b.local(I32);
+        let len = b.local(I32);
+        let pair = b.local(I32);
+        let hash = b.local(I32);
+        let slot = b.local(I32);
+        let value = b.local(I32);
+        b.get(d);
+        b.load(Mem::I32, WEAK);
+        b.tee(idx);
+        b.if_(|b| {
+            b.get(d);
+            b.load(Mem::I32, ARR_LEN);
+            b.set(len);
+            // Covers the other pairs, and stays at most half full?
+            b.get(idx);
+            b.load(Mem::I32, HEADER);
+            b.i32(1);
+            b.op(Op::I32Add);
+            b.get(len);
+            b.op(Op::I32Eq);
+            b.get(len);
+            b.i32(2);
+            b.op(Op::I32Mul);
+            b.get(idx);
+            b.load(Mem::I32, HEADER + 4);
+            b.i32(1);
+            b.op(Op::I32Add);
+            b.op(Op::I32LeU);
+            b.op(Op::I32And);
+            b.if_else(
+                BlockType::Empty,
+                |b| {
+                    b.get(d);
+                    b.get(len);
+                    b.i32(1);
+                    b.op(Op::I32Sub);
+                    b.i32(8);
+                    b.op(Op::I32Mul);
+                    b.op(Op::I32Add);
+                    b.load(Mem::I32, ARR_ELEMS);
+                    b.set(pair);
+                    self.pair_hash(b, pair, is_str);
+                    b.set(hash);
+                    b.get(len);
+                    b.set(value);
+                    self.index_insert(b, idx, hash, value, slot);
+                    b.get(idx);
+                    b.get(len);
+                    b.store(Mem::I32, HEADER);
+                },
+                |b| {
+                    b.get(d);
+                    b.call(self.dict_forget);
+                },
+            );
+        });
+        b.finish("rt_dict_added", None)
+    }
+
+    /// `dict_forget(dict)`: drops the index (the pairs moved or went).
+    fn dict_forget_fn(&self) -> Func {
+        let mut b = FuncBuilder::new(&[I32], &[]);
+        b.get(0);
+        b.load(Mem::I32, WEAK);
+        b.if_(|b| {
+            b.get(0);
+            b.load(Mem::I32, WEAK);
+            b.call(self.release);
+            b.get(0);
+            b.i32(0);
+            b.store(Mem::I32, WEAK);
+        });
+        b.finish("rt_dict_forget", None)
     }
 
     /// Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.

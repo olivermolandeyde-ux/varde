@@ -38,3 +38,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 03:05 STATE/journal oppdatert (D143, forkastede forsøk)
 - 03:12 D144: memory.copy/fill via rep movsb/stosb + memmove-feil funnet (overlapp, dst>src) og testet emu+native; primes uendret (sidefeil/8 B Bool)
 - 03:13 aarch64 memory.copy: samme overlappfeil rettet (bakoverløkke); disassemblert, ikke kjørt
+- 06:20 D145: hash-indeks for Int/String-ordbok (rt_dict_*, WEAK-ordet), dict 650x -> 5x; Rust+Varde likt (rt_varde 45 funksjoner)

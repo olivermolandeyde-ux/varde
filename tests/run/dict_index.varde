@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// Dictionaries with Int and String keys use a hash index: lookups, updates,
+// removals and copies must agree with a plain search.
+fn main() {
+    var d: [Int: Int] = [:]
+    var i = 0
+    while i < 3000 {
+        d[i * 7 % 1000] = i
+        i += 1
+    }
+    print("\(d.antall) \(d[0] ?? -1) \(d[993] ?? -1) \(d[5] ?? -1) \(d[1001] ?? -1)")
+    d[7] = nil
+    d[14] = nil
+    print("\(d.antall) \(d[7] ?? -1) \(d[21] ?? -1) \(d[14] ?? -1)")
+    var s: [String: Int] = [:]
+    var j = 0
+    while j < 2000 {
+        s["k\(j % 300)"] = j
+        j += 1
+    }
+    let t = s
+    s["k5"] = nil
+    s["ny"] = 1
+    print("\(s.antall) \(t.antall) \(s["k5"] ?? -1) \(t["k5"] ?? -1) \(s["ny"] ?? -1) \(t["ny"] ?? -1) \(s["k299"] ?? -1)")
+}

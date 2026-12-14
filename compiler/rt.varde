@@ -127,6 +127,13 @@ class Rt {
     var str_case: Int = 0
     var parse_int: Int = 0
     var parse_float: Int = 0
+    var hash_int: Int = 0
+    var hash_str: Int = 0
+    var dict_index: Int = 0
+    var dict_find_int: Int = 0
+    var dict_find_str: Int = 0
+    var dict_added: Int = 0
+    var dict_forget: Int = 0
     var true_str: Int = 0
     var false_str: Int = 0
     var empty_str: Int = 0
@@ -182,6 +189,13 @@ class Rt {
         self.put(m, self.str_case, self.str_case_fn())
         self.put(m, self.parse_int, self.parse_int_fn())
         self.put(m, self.parse_float, self.parse_float_fn())
+        self.put(m, self.hash_int, self.hash_int_fn())
+        self.put(m, self.hash_str, self.hash_str_fn())
+        self.put(m, self.dict_index, self.dict_index_fn())
+        self.put(m, self.dict_find_int, self.dict_find_fn(false))
+        self.put(m, self.dict_find_str, self.dict_find_fn(true))
+        self.put(m, self.dict_added, self.dict_added_fn())
+        self.put(m, self.dict_forget, self.dict_forget_fn())
         let b = new_builder([], [ValType.i32])
         b.global_get(self.live)
         self.put(m, self.live_count, b.finish("rt_live", RT_LIVE_EXPORT))
@@ -1707,6 +1721,388 @@ class Rt {
         b.finish("rt_str_append", nil)
     }
 
+    // ----- dictionary index (D145) -----
+    //
+    // A dictionary is an array of (key, value) pairs in insertion order. For
+    // an `Int` or `String` key it also gets a hash index, built on the first
+    // lookup and kept in the array block's `WEAK` word (arrays are never weak
+    // targets, so the word is free; `free` releases it with the array). The
+    // index block holds `count` (the pairs it covers), `mask` and `mask + 1`
+    // slots of `position + 1`, 0 for empty, with linear probing.
+
+    // Hash of an i64 key.
+    fn hash_int_fn() -> IrFunc {
+        let b = new_builder([ValType.i64], [ValType.i32])
+        b.get(0)
+        b.i64(-7046029254386353131)
+        b.op(Op.i64Mul)
+        b.i64(32)
+        b.op(Op.i64ShrU)
+        b.op(Op.i32WrapI64)
+        b.finish("rt_hash_int", nil)
+    }
+
+    // FNV-1a over the bytes of a string.
+    fn hash_str_fn() -> IrFunc {
+        let b = new_builder([ValType.i32], [ValType.i32])
+        let h = b.local(ValType.i32)
+        let i = b.local(ValType.i32)
+        let n = b.local(ValType.i32)
+        b.get(0)
+        b.load(Mem.i32, STR_LEN)
+        b.set(n)
+        b.i32(-2128831035)
+        b.set(h)
+        b.while_(
+            {
+                b.get(i)
+                b.get(n)
+                b.op(Op.i32LtU)
+            },
+            { un0, un1 in
+                b.get(h)
+                b.get(0)
+                b.get(i)
+                b.op(Op.i32Add)
+                b.load(Mem.i32u8, STR_BYTES)
+                b.op(Op.i32Xor)
+                b.i32(16777619)
+                b.op(Op.i32Mul)
+                b.set(h)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(i)
+            },
+        )
+        b.get(h)
+        b.get(h)
+        b.i32(15)
+        b.op(Op.i32ShrU)
+        b.op(Op.i32Xor)
+        b.finish("rt_hash_str", nil)
+    }
+
+    // The hash of the key of pair `pair` (a local): `is_str` is a local.
+    fn pair_hash(b: FuncBuilder, pair: Int, is_str: Int) {
+        b.get(is_str)
+        b.if_else(
+            BlockType.value(ValType.i32),
+            {
+                b.get(pair)
+                b.load(Mem.i32, HEADER)
+                b.call(self.hash_str)
+            },
+            {
+                b.get(pair)
+                b.load(Mem.i64, HEADER)
+                b.call(self.hash_int)
+            },
+        )
+    }
+
+    // Stores `position + 1` (local `value`) in the first free slot, probing
+    // from `hash` (a local), into index block `idx` (a local).
+    fn index_insert(b: FuncBuilder, idx: Int, hash: Int, value: Int, slot: Int) {
+        b.get(hash)
+        b.get(idx)
+        b.load(Mem.i32, HEADER + 4)
+        b.op(Op.i32And)
+        b.set(slot)
+        b.while_(
+            {
+                b.get(idx)
+                b.get(slot)
+                b.i32(4)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, HEADER + 8)
+            },
+            { un0, un1 in
+                b.get(slot)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.get(idx)
+                b.load(Mem.i32, HEADER + 4)
+                b.op(Op.i32And)
+                b.set(slot)
+            },
+        )
+        b.get(idx)
+        b.get(slot)
+        b.i32(4)
+        b.op(Op.i32Mul)
+        b.op(Op.i32Add)
+        b.get(value)
+        b.store(Mem.i32, HEADER + 8)
+    }
+
+    // `dict_index(dict, is_str) -> index block`: the dictionary's index,
+    // built if it has none or if it does not cover exactly its pairs.
+    fn dict_index_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
+        let (d, is_str) = (0, 1)
+        let idx = b.local(ValType.i32)
+        let len = b.local(ValType.i32)
+        let slots = b.local(ValType.i32)
+        let i = b.local(ValType.i32)
+        let pair = b.local(ValType.i32)
+        let hash = b.local(ValType.i32)
+        let slot = b.local(ValType.i32)
+        let value = b.local(ValType.i32)
+        b.get(d)
+        b.load(Mem.i32, ARR_LEN)
+        b.set(len)
+        b.get(d)
+        b.load(Mem.i32, WEAK)
+        b.tee(idx)
+        b.if_({
+            b.get(idx)
+            b.load(Mem.i32, HEADER)
+            b.get(len)
+            b.op(Op.i32Eq)
+            b.if_({
+                b.get(idx)
+                b.emit(Instr.return_)
+            })
+            b.get(idx)
+            b.call(self.release)
+            b.get(d)
+            b.i32(0)
+            b.store(Mem.i32, WEAK)
+        })
+        // At least four slots per pair, a power of two.
+        b.i32(8)
+        b.set(slots)
+        b.while_(
+            {
+                b.get(slots)
+                b.get(len)
+                b.i32(4)
+                b.op(Op.i32Mul)
+                b.op(Op.i32LtU)
+            },
+            { un0, un1 in
+                b.get(slots)
+                b.i32(1)
+                b.op(Op.i32Shl)
+                b.set(slots)
+            },
+        )
+        b.get(slots)
+        b.i32(4)
+        b.op(Op.i32Mul)
+        b.i32(8)
+        b.op(Op.i32Add)
+        b.i32(-1)
+        b.call(self.alloc)
+        b.set(idx)
+        b.get(idx)
+        b.get(len)
+        b.store(Mem.i32, HEADER)
+        b.get(idx)
+        b.get(slots)
+        b.i32(1)
+        b.op(Op.i32Sub)
+        b.store(Mem.i32, HEADER + 4)
+        b.while_(
+            {
+                b.get(i)
+                b.get(len)
+                b.op(Op.i32LtU)
+            },
+            { un2, un3 in
+                b.get(d)
+                b.get(i)
+                b.i32(8)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, ARR_ELEMS)
+                b.set(pair)
+                self.pair_hash(b, pair, is_str)
+                b.set(hash)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(value)
+                self.index_insert(b, idx, hash, value, slot)
+                b.get(i)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.set(i)
+            },
+        )
+        b.get(d)
+        b.get(idx)
+        b.store(Mem.i32, WEAK)
+        b.get(idx)
+        b.finish("rt_dict_index", nil)
+    }
+
+    // `dict_find_int(dict, key) -> position or -1` and `dict_find_str`.
+    fn dict_find_fn(string: Bool) -> IrFunc {
+        var kt = ValType.i64
+        var name = "rt_dict_find_int"
+        if string {
+            kt = ValType.i32
+            name = "rt_dict_find_str"
+        }
+        let b = new_builder([ValType.i32, kt], [ValType.i32])
+        let (d, k) = (0, 1)
+        let idx = b.local(ValType.i32)
+        let slot = b.local(ValType.i32)
+        let e = b.local(ValType.i32)
+        let r = b.local(ValType.i32)
+        b.i32(-1)
+        b.set(r)
+        b.get(d)
+        if string {
+            b.i32(1)
+        } else {
+            b.i32(0)
+        }
+        b.call(self.dict_index)
+        b.set(idx)
+        b.get(k)
+        if string {
+            b.call(self.hash_str)
+        } else {
+            b.call(self.hash_int)
+        }
+        b.get(idx)
+        b.load(Mem.i32, HEADER + 4)
+        b.op(Op.i32And)
+        b.set(slot)
+        b.block(BlockType.empty, { done in
+            b.loop_(BlockType.empty, { again in
+                b.get(idx)
+                b.get(slot)
+                b.i32(4)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, HEADER + 8)
+                b.tee(e)
+                b.op(Op.i32Eqz)
+                b.br_if(done)
+                // The pair at position `e - 1`.
+                b.get(d)
+                b.get(e)
+                b.i32(1)
+                b.op(Op.i32Sub)
+                b.i32(8)
+                b.op(Op.i32Mul)
+                b.op(Op.i32Add)
+                b.load(Mem.i32, ARR_ELEMS)
+                if string {
+                    b.load(Mem.i32, HEADER)
+                    b.get(k)
+                    b.call(self.str_eq)
+                } else {
+                    b.load(Mem.i64, HEADER)
+                    b.get(k)
+                    b.op(Op.i64Eq)
+                }
+                b.if_({
+                    b.get(e)
+                    b.i32(1)
+                    b.op(Op.i32Sub)
+                    b.set(r)
+                    b.br(done)
+                })
+                b.get(slot)
+                b.i32(1)
+                b.op(Op.i32Add)
+                b.get(idx)
+                b.load(Mem.i32, HEADER + 4)
+                b.op(Op.i32And)
+                b.set(slot)
+                b.br(again)
+            })
+        })
+        b.get(r)
+        b.finish(name, nil)
+    }
+
+    // `dict_added(dict, is_str)`: the last pair was just appended. An index
+    // that covered the others takes it too (or goes, when it gets full).
+    fn dict_added_fn() -> IrFunc {
+        let b = new_builder([ValType.i32, ValType.i32], [])
+        let (d, is_str) = (0, 1)
+        let idx = b.local(ValType.i32)
+        let len = b.local(ValType.i32)
+        let pair = b.local(ValType.i32)
+        let hash = b.local(ValType.i32)
+        let slot = b.local(ValType.i32)
+        let value = b.local(ValType.i32)
+        b.get(d)
+        b.load(Mem.i32, WEAK)
+        b.tee(idx)
+        b.if_({
+            b.get(d)
+            b.load(Mem.i32, ARR_LEN)
+            b.set(len)
+            // Covers the other pairs, and stays at most half full?
+            b.get(idx)
+            b.load(Mem.i32, HEADER)
+            b.i32(1)
+            b.op(Op.i32Add)
+            b.get(len)
+            b.op(Op.i32Eq)
+            b.get(len)
+            b.i32(2)
+            b.op(Op.i32Mul)
+            b.get(idx)
+            b.load(Mem.i32, HEADER + 4)
+            b.i32(1)
+            b.op(Op.i32Add)
+            b.op(Op.i32LeU)
+            b.op(Op.i32And)
+            b.if_else(
+                BlockType.empty,
+                {
+                    b.get(d)
+                    b.get(len)
+                    b.i32(1)
+                    b.op(Op.i32Sub)
+                    b.i32(8)
+                    b.op(Op.i32Mul)
+                    b.op(Op.i32Add)
+                    b.load(Mem.i32, ARR_ELEMS)
+                    b.set(pair)
+                    self.pair_hash(b, pair, is_str)
+                    b.set(hash)
+                    b.get(len)
+                    b.set(value)
+                    self.index_insert(b, idx, hash, value, slot)
+                    b.get(idx)
+                    b.get(len)
+                    b.store(Mem.i32, HEADER)
+                },
+                {
+                    b.get(d)
+                    b.call(self.dict_forget)
+                },
+            )
+        })
+        b.finish("rt_dict_added", nil)
+    }
+
+    // `dict_forget(dict)`: drops the index (the pairs moved or went).
+    fn dict_forget_fn() -> IrFunc {
+        let b = new_builder([ValType.i32], [])
+        b.get(0)
+        b.load(Mem.i32, WEAK)
+        b.if_({
+            b.get(0)
+            b.load(Mem.i32, WEAK)
+            b.call(self.release)
+            b.get(0)
+            b.i32(0)
+            b.store(Mem.i32, WEAK)
+        })
+        b.finish("rt_dict_forget", nil)
+    }
+
     // Byte-wise comparison: -1, 0 or 1. UTF-8 byte order is code point order.
     fn str_cmp_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
@@ -2596,6 +2992,13 @@ fn rt_new(m: IrModule) -> Rt {
     rt.str_case = rt_placeholder(m, "rt_str_case")
     rt.parse_int = rt_placeholder(m, "rt_parse_int")
     rt.parse_float = rt_placeholder(m, "rt_parse_float")
+    rt.hash_int = rt_placeholder(m, "rt_hash_int")
+    rt.hash_str = rt_placeholder(m, "rt_hash_str")
+    rt.dict_index = rt_placeholder(m, "rt_dict_index")
+    rt.dict_find_int = rt_placeholder(m, "rt_dict_find_int")
+    rt.dict_find_str = rt_placeholder(m, "rt_dict_find_str")
+    rt.dict_added = rt_placeholder(m, "rt_dict_added")
+    rt.dict_forget = rt_placeholder(m, "rt_dict_forget")
     rt.build(m)
     rt
 }
