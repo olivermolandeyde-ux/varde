@@ -299,6 +299,15 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D146 – Typet minne i `cse` (valgfritt for Varde-moduler) og to-adresse flyttallskode på x86-64 (V11-ytelse, nbody)
+**Problem.** I `nbody` slo hvert `Float`-lager ut alle husket lastinger (array-lengde, objektpeker) i `cse`, så de ble tatt på nytt for hvert felt; flyttallsoperasjonene gikk via to scratch-registre (fire instruksjoner per `addsd`). nbody var 6,7× Rust.
+
+**Valg.** (1) `cse` beholder en husket lasting over et lager når begge bruker samme (kanoniske) basisregister og bytene ikke overlapper. Det gjelder for all WASM og er alltid på. (2) Ny `Target::X86_64Typed` / `lower_x86_64_typed`: i tillegg beholdes husket heltallslasting over `Float`-lager og omvendt. Det er **bare** gyldig for moduler der ingen adresse leses og skrives som både heltall og flyttall; Varde-kompilatorens moduler følger det (felt har én type, `Float`-felt og `Int`/peker-felt er ulike bytes). `lower_x86_64` (vanlig) er uendret og trygg for vilkårlig WASM. Beviset er en test: `every_run_test_matches_the_interpreter_on_x86` kjører hele `tests/run`-korpuset to ganger, vanlig og typet, og krever lik utskrift. Ingen driver i produksjon bruker den typede varianten ennå (AOT er ikke koblet til CLI); målerigget gjør. (3) Flyttallsaritmetikk er to-adresse (`movaps dst,a; op dst,b`, ingen flytt når `dst`=`a`; byttet operandrekkefølge for `+` og `*` når `dst`=`b`; scratch bare for `-` og `/` når `dst`=`b`), og flyttallslasting/-lagring går rett til/fra hjemmeregisteret.
+
+**Tester.** `a_store_only_keeps_a_remembered_load_when_the_bytes_cannot_overlap` (vanlig og typet, overlapp med offset 2, annen bredde, annen base) og `without_the_typed_assumption_a_float_store_still_invalidates_an_integer_load`. Plantet feil (overlappsjekken fjernet; `typed &&` fjernet) ble fanget av hver sin test og rullet tilbake. Den første versjonen av to-adresse-koden skrev resultatet to ganger (ABI-testene `abi.rs` feilet på F64, fanget før commit).
+
+**Resultat.** nbody 6,7× → ca. 4,1× (34,5 ms mot 8,3 ms; maskinen er støyende, ±10 %). Gjenstår: grensesjekk + basis-lasting per minnetilgang.
+
 ## D145 – Ordbøker med `Int`- eller `String`-nøkkel får hash-indeks (V11-ytelse P3)
 **Problem.** En ordbok er en array av (nøkkel, verdi)-par i innsettingsrekkefølge, og `dict_find` søkte lineært: `dict`-benchmarken var ca. 650 ganger langsommere enn Rust.
 

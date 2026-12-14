@@ -64,8 +64,22 @@ impl State {
         self.facts.retain(|(r, _)| *r != d);
     }
 
-    fn forget_memory(&mut self) {
-        self.exprs.retain(|(k, _)| !matches!(k, Key::Load(..)));
+    /// A write to memory: every remembered load is out of date, except those
+    /// the write provably leaves alone: when the module keeps memory typed
+    /// (`typed`) the loads of the other class (float or integer) than a
+    /// store's, and in any module the loads through the same address register
+    /// whose bytes do not overlap the store's.
+    fn forget_memory(&mut self, store: Option<Written>, typed: bool) {
+        self.exprs.retain(|(k, _)| match (k, &store) {
+            (Key::Load(kind, offset, base), Some(w)) => {
+                (typed && w.float != is_float_load(*kind))
+                    || (*base == w.base
+                        && (u64::from(*offset) + load_width(*kind) <= w.start
+                            || w.end <= u64::from(*offset)))
+            }
+            (Key::Load(..), None) => false,
+            _ => true,
+        });
     }
 
     /// Whether `r` was computed by a comparison in this chain, so it is 0 or 1.
@@ -96,6 +110,43 @@ fn key_of(inst: &Inst, canon: &[Reg]) -> Option<Key> {
     }
 }
 
+/// A store as far as the remembered loads are concerned.
+struct Written {
+    float: bool,
+    /// The (canonical) register holding its address, and the byte range it
+    /// writes relative to that register.
+    base: Reg,
+    start: u64,
+    end: u64,
+}
+
+fn load_width(kind: varde_wasm::instr::LoadOp) -> u64 {
+    use varde_wasm::instr::LoadOp::*;
+    match kind {
+        I32S8 | I32U8 | I64S8 | I64U8 => 1,
+        I32S16 | I32U16 | I64S16 | I64U16 => 2,
+        I32 | F32 | I64S32 | I64U32 => 4,
+        I64 | F64 => 8,
+    }
+}
+
+fn store_width(kind: varde_wasm::instr::StoreOp) -> u64 {
+    use varde_wasm::instr::StoreOp::*;
+    match kind {
+        I32_8 | I64_8 => 1,
+        I32_16 | I64_16 => 2,
+        I32 | F32 | I64_32 => 4,
+        I64 | F64 => 8,
+    }
+}
+
+fn is_float_load(kind: varde_wasm::instr::LoadOp) -> bool {
+    matches!(
+        kind,
+        varde_wasm::instr::LoadOp::F32 | varde_wasm::instr::LoadOp::F64
+    )
+}
+
 fn writes_memory(op: &Op) -> bool {
     matches!(
         op,
@@ -109,7 +160,10 @@ fn writes_memory(op: &Op) -> bool {
 }
 
 /// Runs the pass over one function; true if it changed anything.
-pub fn run(f: &mut Function) -> bool {
+///
+/// With `typed`, the module keeps its memory typed (`Target::X86_64Typed`): a
+/// float store leaves remembered integer loads valid and the other way round.
+pub fn run(f: &mut Function, typed: bool) -> bool {
     let n = f.blocks.len();
     let mut preds = vec![0u32; n];
     let mut parent: Vec<Option<BlockId>> = vec![None; n];
@@ -232,7 +286,23 @@ pub fn run(f: &mut Function) -> bool {
                         st.forget(*d);
                     }
                     if writes_memory(&inst.op) {
-                        st.forget_memory();
+                        let written = match &inst.op {
+                            Op::Store(kind, m) => Some(Written {
+                                float: matches!(
+                                    kind,
+                                    varde_wasm::instr::StoreOp::F32
+                                        | varde_wasm::instr::StoreOp::F64
+                                ),
+                                base: canon
+                                    .get(inst.src[0].index())
+                                    .copied()
+                                    .unwrap_or(inst.src[0]),
+                                start: u64::from(m.offset),
+                                end: u64::from(m.offset) + store_width(*kind),
+                            }),
+                            _ => None,
+                        };
+                        st.forget_memory(written, typed);
                     }
                 }
             }

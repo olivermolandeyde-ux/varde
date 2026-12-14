@@ -1982,13 +1982,8 @@ fn encode_float_num(
                 0xA2 => 0x59,
                 _ => 0x5E,
             };
-            ctx.read_float(asm, inst.src[0], XMM_A);
-            ctx.read_float(asm, inst.src[1], XMM_B);
-            if single {
-                asm.ss(opcode, XMM_A, XMM_B);
-            } else {
-                asm.sd(opcode, XMM_A, XMM_B);
-            }
+            float_arithmetic(asm, ctx, inst, opcode, single, op <= 0xA2 && op != 0xA1);
+            return Ok(());
         }
         0xA4 | 0xA5 => {
             ctx.read_float(asm, inst.src[0], XMM_A);
@@ -2313,6 +2308,61 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32
     if small { offset as i32 } else { 0 }
 }
 
+/// `dst = a op b` for add, subtract, multiply and divide: two-address, with the
+/// result going straight into its home when it has one (`movaps dst, a` then
+/// `op dst, b`, or just `op dst, b` when `dst` already holds `a`). `swap` says
+/// the operation is commutative.
+fn float_arithmetic(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    opcode: u8,
+    single: bool,
+    swap: bool,
+) {
+    let emit = |asm: &mut Asm, d: u8, s: u8| {
+        if single {
+            asm.ss(opcode, d, s);
+        } else {
+            asm.sd(opcode, d, s);
+        }
+    };
+    let (a, b, d) = (inst.src[0], inst.src[1], inst.dst[0]);
+    if let Some(hd) = ctx.float_home(d) {
+        let hb = ctx.float_home(b);
+        if hb != Some(hd) || a == b {
+            // `dst` is not `b`'s register (or both operands are the same
+            // value): put `a` in `dst`, then combine with `b`.
+            let rb = match hb {
+                Some(h) => h,
+                None => {
+                    ctx.read_float(asm, b, XMM_B);
+                    XMM_B
+                }
+            };
+            ctx.read_float(asm, a, hd);
+            emit(asm, hd, if a == b { hd } else { rb });
+            return;
+        }
+        if swap {
+            // `dst` holds `b` and the operation commutes: `dst = dst op a`.
+            let ra = match ctx.float_home(a) {
+                Some(h) => h,
+                None => {
+                    ctx.read_float(asm, a, XMM_A);
+                    XMM_A
+                }
+            };
+            emit(asm, hd, ra);
+            return;
+        }
+    }
+    ctx.read_float(asm, a, XMM_A);
+    ctx.read_float(asm, b, XMM_B);
+    emit(asm, XMM_A, XMM_B);
+    ctx.write_float(asm, d, XMM_A);
+}
+
 fn encode_load(
     asm: &mut Asm,
     ctx: &Ctx,
@@ -2335,14 +2385,16 @@ fn encode_load(
         LoadOp::I64U32 => (4, false, true),
         LoadOp::F32 => {
             let d = address(asm, ctx, inst.src[0], mem.offset, 4);
-            asm.movss_load(XMM_A, R11, d);
-            ctx.write_float(asm, inst.dst[0], XMM_A);
+            let to = ctx.float_home(inst.dst[0]).unwrap_or(XMM_A);
+            asm.movss_load(to, R11, d);
+            ctx.write_float(asm, inst.dst[0], to);
             return Ok(());
         }
         LoadOp::F64 => {
             let d = address(asm, ctx, inst.src[0], mem.offset, 8);
-            asm.movsd_load(XMM_A, R11, d);
-            ctx.write_float(asm, inst.dst[0], XMM_A);
+            let to = ctx.float_home(inst.dst[0]).unwrap_or(XMM_A);
+            asm.movsd_load(to, R11, d);
+            ctx.write_float(asm, inst.dst[0], to);
             return Ok(());
         }
     };
@@ -2373,14 +2425,16 @@ fn encode_store(
         StoreOp::I32_16 | StoreOp::I64_16 => 2,
         StoreOp::F32 => {
             let d = address(asm, ctx, inst.src[0], mem.offset, 4);
-            ctx.read_float(asm, inst.src[1], XMM_A);
-            asm.movss_store(XMM_A, R11, d);
+            let from = ctx.float_home(inst.src[1]).unwrap_or(XMM_A);
+            ctx.read_float(asm, inst.src[1], from);
+            asm.movss_store(from, R11, d);
             return Ok(());
         }
         StoreOp::F64 => {
             let d = address(asm, ctx, inst.src[0], mem.offset, 8);
-            ctx.read_float(asm, inst.src[1], XMM_A);
-            asm.movsd_store(XMM_A, R11, d);
+            let from = ctx.float_home(inst.src[1]).unwrap_or(XMM_A);
+            ctx.read_float(asm, inst.src[1], from);
+            asm.movsd_store(from, R11, d);
             return Ok(());
         }
     };

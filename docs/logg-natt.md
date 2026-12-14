@@ -40,3 +40,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 03:13 aarch64 memory.copy: samme overlappfeil rettet (bakoverløkke); disassemblert, ikke kjørt
 - 06:20 D145: hash-indeks for Int/String-ordbok (rt_dict_*, WEAK-ordet), dict 650x -> 5x; Rust+Varde likt (rt_varde 45 funksjoner)
 - 07:34 D145 verifisert: workspace-tester grønne, just bootstrap ok (82 moduler, 0 forskjeller). Neste: nbody
+- 08:40 D146: typet minne i cse (valgfritt, lower_x86_64_typed) + to-adresse flyttall + direkte float load/store: nbody 6,7x -> 4,1x; tester planta/fanget

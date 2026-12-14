@@ -990,6 +990,12 @@ pub fn lower_x86_64(module: &Module<'_>) -> Result<Program, Unsupported> {
     lower_for(module, opt::Target::X86_64)
 }
 
+/// `lower_x86_64` for a module that keeps its memory typed, as the modules of
+/// the Varde compiler do (see `opt::Target::X86_64Typed`).
+pub fn lower_x86_64_typed(module: &Module<'_>) -> Result<Program, Unsupported> {
+    lower_for(module, opt::Target::X86_64Typed)
+}
+
 fn lower_for(module: &Module<'_>, target: opt::Target) -> Result<Program, Unsupported> {
     let mut program = lower_unoptimized(module)?;
     opt::optimize(&mut program, target);

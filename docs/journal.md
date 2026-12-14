@@ -2445,6 +2445,8 @@ Ingen test er fjernet eller svekket. Terskelen for enhetsfuzzen ble ikke senket 
 - Revisoren (karakter 4, dokumentasjon 3) fant at `varde bootstrap` ga exit 0 selv om stage1 ≠ stage2, at tellelinjen i korpustesten sa «equal to Rust» før feilene var sjekket, at terskelene var løse (300 mot 599/630 målt), at «`varde_live` er 0» ikke var testet slik planen sa, at fartsfeil i `bootstrap()` ikke hadde raske tester, og at journal og flere dokumenter var utdaterte. Alt rettet: `Report::judge` feiler på stage1 ≠ stage2 og sier første avvikende byte, nye raske tester (avvist kilde, for stor kilde, kjeden stopper, tre stadier), `live` sjekkes etter hver kompilering (D141), importene til enheten sjekkes, terskler på målte tall, opprydding av arbeidsmappen, utdaterte dokumenter rettet.
 
 Ingen test er fjernet eller svekket.
+**nbody (D146).** `cse` husker lastinger over lagre som ikke kan overlappe (samme basis, ulike byte; alltid) og, for Varde-moduler, over lagre av annen klasse (`lower_x86_64_typed`, bevist med korpustest typet mot vanlig). x86-64 flyttallsaritmetikk er to-adresse og float load/store går direkte til hjemmeregister. nbody 6,7× → 4,1×.
+
 STATUS: CONTINUE
 
 ## 2026-12-13 – V10.8 Herding

@@ -427,7 +427,16 @@ mod tests {
                 }
             };
             let expected = varde_host_mock::run(&wasm).map(|o| o.log);
-            let got = run_module(&wasm, &hosts);
+            // Both ways of lowering: for any module, and for one that keeps
+            // its memory typed (the Varde compiler's modules do).
+            let got = run_module(&wasm, &hosts, false).and_then(|plain| {
+                let typed = run_module(&wasm, &hosts, true)?;
+                if typed == plain {
+                    Ok(plain)
+                } else {
+                    Err(format!("typed lowering {typed:?}, plain {plain:?}"))
+                }
+            });
             match (&expected, &got) {
                 (Ok(a), Ok(b)) if a == b => {}
                 (Ok(a), Ok(b)) => {
@@ -443,10 +452,15 @@ mod tests {
         assert!(failures.is_empty(), "{}", failures.join("\n"));
 
         /// Compiles for x86-64 and runs `main` (and `varde_live`) here.
-        fn run_module(wasm: &[u8], hosts: &[HostFn]) -> Result<String, String> {
+        fn run_module(wasm: &[u8], hosts: &[HostFn], typed: bool) -> Result<String, String> {
             let module = varde_wasm::decode(wasm).map_err(|e| format!("decode: {e}"))?;
             varde_wasm::validate(&module).map_err(|e| format!("validate: {e}"))?;
-            let program = varde_aot::lower_x86_64(&module).map_err(|e| e.to_string())?;
+            let program = if typed {
+                varde_aot::lower_x86_64_typed(&module)
+            } else {
+                varde_aot::lower_x86_64(&module)
+            }
+            .map_err(|e| e.to_string())?;
             let imports = module
                 .imports
                 .iter()

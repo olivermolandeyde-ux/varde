@@ -58,6 +58,12 @@ impl X86 {
     /// `MAX_PAGES` lets `memory.grow` reach the corpus's limits, zero gives a
     /// runner that can never grow.
     pub fn new(wasm: &[u8], reserve: usize) -> Result<X86, String> {
+        X86::new_with(wasm, reserve, false)
+    }
+
+    /// As `new`; `typed` compiles with the typed-memory assumption
+    /// (`lower_x86_64_typed`).
+    pub fn new_with(wasm: &[u8], reserve: usize, typed: bool) -> Result<X86, String> {
         // The module borrows its bytes, and it outlives this call.
         let wasm: &'static [u8] = Box::leak(wasm.to_vec().into_boxed_slice());
         let module = varde_wasm::decode(wasm).map_err(|e| format!("decode: {e}"))?;
@@ -70,7 +76,12 @@ impl X86 {
                 import.module, import.name
             ));
         }
-        let program = varde_aot::lower_x86_64(&module).map_err(|e| e.to_string())?;
+        let program = if typed {
+            varde_aot::lower_x86_64_typed(&module)
+        } else {
+            varde_aot::lower_x86_64(&module)
+        }
+        .map_err(|e| e.to_string())?;
         let code = varde_aot::x86_64::compile(&program, 0).map_err(|e| e.to_string())?;
         let limits = module
             .memories

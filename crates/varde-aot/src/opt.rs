@@ -46,6 +46,20 @@ const LOCAL_ROUNDS: usize = 8;
 pub enum Target {
     Portable,
     X86_64,
+    /// `X86_64` for a module that keeps its memory typed: nothing written as a
+    /// float is read back as an integer, or the other way round, without a
+    /// call or a block copy in between, so a float store cannot change a
+    /// remembered integer load and the reverse. True of the modules the Varde
+    /// compiler makes (every field, element and header word has one type for
+    /// as long as the block lives), not of WebAssembly in general.
+    X86_64Typed,
+}
+
+impl Target {
+    /// Whether the x86-64-only operations may be used.
+    pub fn x86(self) -> bool {
+        matches!(self, Target::X86_64 | Target::X86_64Typed)
+    }
 }
 
 /// Internal numeric opcodes, outside WebAssembly's range: whether the signed
@@ -59,7 +73,7 @@ pub const I64_MUL_OVERFLOWS: u8 = 0xF2;
 /// Optimises every function of the program.
 pub fn optimize(program: &mut Program, target: Target) {
     crate::rc::cancel_pairs(program);
-    if target == Target::X86_64 {
+    if target.x86() {
         for f in &mut program.functions {
             recognise_checked(f);
         }
@@ -94,10 +108,10 @@ pub fn optimize_function(f: &mut Function, target: Target) {
         let mut changed = strength(f);
         changed |= drop_dead_divisions(f);
         changed |= fold(f);
-        changed |= crate::cse::run(f);
+        changed |= crate::cse::run(f, target == Target::X86_64Typed);
         changed |= invert_compares(f);
         changed |= simplify_bools(f);
-        if target == Target::X86_64 {
+        if target.x86() {
             changed |= recognise_inline(f);
             changed |= recognise_mul_branches(f);
             changed |= pair_flags(f);

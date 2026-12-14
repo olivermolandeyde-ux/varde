@@ -61,8 +61,13 @@ const I64S: [i64; 14] = [
 
 /// Calls `f` on both engines with `args` and compares the answers.
 fn agree(wasm: &[u8], args: &[Value], what: &str) {
+    agree_with(wasm, args, what, false);
+}
+
+/// As `agree`; `typed` compiles with the typed-memory assumption.
+fn agree_with(wasm: &[u8], args: &[Value], what: &str, typed: bool) {
     let mut interp = Instance::load(wasm, 1_000_000).expect("loads");
-    let mut aot = X86::new(wasm, 0).expect("compiles");
+    let mut aot = X86::new_with(wasm, 0, typed).expect("compiles");
     let want = interp.invoke(&mut NoHost, "f", args);
     let raw: Vec<u64> = args.iter().map(|v| bits(*v)).collect();
     let got = aot.invoke("f", &raw);
@@ -438,6 +443,72 @@ fn repeated_loads_and_tests_are_shared_only_when_nothing_changed_in_between() {
                     "shared loads",
                 );
             }
+        }
+    }
+}
+
+#[test]
+fn a_store_only_keeps_a_remembered_load_when_the_bytes_cannot_overlap() {
+    // Same base register, different offsets: a store at +4 leaves a load of
+    // +0 alone, but a store at +2 (overlapping its bytes), a store of another
+    // width at +0, and a store through a different base do not. The answer
+    // has to match the interpreter for every address pair, including bases
+    // that make the "different" base land on the loaded bytes.
+    let wasm = module(
+        r#"(module (memory 1)
+          (func (export "f") (param i32 i32) (result i32)
+            (local i32 i32 i32 i32 i32)
+            (local.set 0 (i32.and (local.get 0) (i32.const 1020)))
+            (local.set 1 (i32.and (local.get 1) (i32.const 1020)))
+            (i32.store (local.get 0) (i32.const 11))
+            (local.set 2 (i32.load (local.get 0)))
+            (i32.store offset=4 (local.get 0) (i32.const 22))
+            (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+            (i32.store offset=2 (local.get 0) (i32.const 33))
+            (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+            (i32.store8 (local.get 0) (i32.const 44))
+            (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+            (i32.store (local.get 1) (i32.const 55))
+            (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+            (i64.store offset=1 (local.get 0) (i64.const 77))
+            (local.set 2 (i32.add (local.get 2) (i32.load (local.get 0))))
+            (local.get 2)))"#,
+    );
+    for typed in [false, true] {
+        for a in [0, 4, 8, 100, 1020] {
+            for b in [0, 1, 2, 3, 4, 5, 6, 8, 100, 1020] {
+                agree_with(
+                    &wasm,
+                    &[Value::I32(a), Value::I32(b)],
+                    "store against remembered load",
+                    typed,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn without_the_typed_assumption_a_float_store_still_invalidates_an_integer_load() {
+    // The typed lowering may keep integer loads across float stores; the
+    // ordinary one must not (the same bytes can be read as either).
+    let wasm = module(
+        r#"(module (memory 1)
+          (func (export "f") (param i32 f64) (result i32)
+            (local i32)
+            (local.set 0 (i32.and (local.get 0) (i32.const 1016)))
+            (i32.store (local.get 0) (i32.const 5))
+            (local.set 2 (i32.load (local.get 0)))
+            (f64.store (local.get 0) (local.get 1))
+            (i32.add (local.get 2) (i32.load (local.get 0)))))"#,
+    );
+    for a in [0, 8, 1016] {
+        for x in [0.0, 1.5, -3.25e300] {
+            agree(
+                &wasm,
+                &[Value::I32(a), Value::F64(f64::to_bits(x))],
+                "float store over integer load",
+            );
         }
     }
 }
