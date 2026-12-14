@@ -22,7 +22,7 @@
 | nbody (klasser med `Float`-felt, array) | 45,5 | 4,1 | 200 000 steg, fem legemer |
 | spectral-norm (`Float`, funksjonskall, array) | 7,4 | 3,0 | n = 400, ti runder |
 | dispatch (enum, `match`, metodekall) | 1,6 | 1,6 | ti millioner kall |
-| dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 4,9 | rettet i D145: hash-indeks for `Int`/`String`-nøkler |
+| dict (`[Int: Int]`, 100 000 innsettinger, 5 003 nøkler) | 670 | 1,8 (1,3 mot Rust med overflow-sjekk) | D145: hash-indeks; D148: ingen valgfri-boks, oppdatering på stedet |
 | strings (`s += …` 16 000 ganger, `splitt`, `inneholder`) | 340 | 1,7 | rettet i D143: `+=` utvider på stedet når ingen andre eier teksten |
 
 «Første måling» for fib, collatz, primes og mandelbrot er før noen forbedring (`opt.rs` fantes ikke). For bintrees, nbody og spectral kom programmene til senere, så tallet er fra første kjøring etter at de var skrevet (etter de første forbedringsrundene); nbody var da 45× fordi hvert `k[i].x` telte referanser opp og ned to ganger.

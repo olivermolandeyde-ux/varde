@@ -2449,6 +2449,8 @@ Ingen test er fjernet eller svekket.
 
 **Registeroverta (D147).** Allokatoren lar resultatet dele register med en døende første operand (liveness per instruksjon, reservert til begge intervallene er slutt). Min første versjon var feil for blokker som ligger etter i oppsettet; korpustesten (`dict_index.varde`) fanget det før commit. Multiplikasjons-overflow bruker OF fra `imul`; `x/2` uten `sar`.
 
+**D148 (dict).** `d[k] ?? x` og `d[k] = v` uten valgfri-boks, og oppdatering av par på stedet når RC = 1; speilet i Varde-kompilatoren. `dict` 8,0 → 2,6 ms (ca. 1,3× mot Rust med overflow-sjekk). To nye kjøretester (`dict_coalesce`, `dict_update`); plantede feil (ignorer RC, glemt nøkkelfrigjøring) fanges. Hele arbeidsområdet (109 testbinærer) og bootstrap ok: stage1 = stage2 = stage3 = 976 373 byte. Gjenstår: nbody, primes, strings, dispatch; ny uavhengig vurdering (mål ≥ 5).
+
 STATUS: CONTINUE
 
 ## 2026-12-13 – V10.8 Herding
@@ -2469,5 +2471,7 @@ Ingen test er fjernet eller svekket.
 **Ikke gjort.** ARM64-måling; mål 1,5× er ikke nådd for primes, nbody og fib (årsaker i rapporten).
 
 **Senere samme natt (P3).** Tre nye programmer (dispatch 1,6×, dict ≈ 650×, strings ≈ 340×). `strings` rettet med `rt_str_append` (D143, likt i Rust og Varde; `rt_varde` krever 38 funksjoner, korpus-vaktene 50 filer; ny `tests/run/string_append.varde`): nå 1,6×, bootstrap stage2 = stage3 (963 858 byte), 0 forskjeller. `dict` ble rettet etterpå med hash-indeks i `WEAK`-ordet (D145, ≈ 650× → 5×; bootstrap stage2 = stage3 igjen, 82 moduler, 0 forskjeller). Forkastet: typet minne i `cse` (nbody −35 %, men usant for vilkårlig WASM) og sjekkeliminering av grenser innen blokk (ingen målbar effekt).
+
+**D148 (dict).** `d[k] ?? x` og `d[k] = v` uten valgfri-boks, og oppdatering av par på stedet når RC = 1; speilet i Varde-kompilatoren. `dict` 8,0 → 2,6 ms (ca. 1,3× mot Rust med overflow-sjekk). To nye kjøretester (`dict_coalesce`, `dict_update`); plantede feil (ignorer RC, glemt nøkkelfrigjøring) fanges. Hele arbeidsområdet (109 testbinærer) og bootstrap ok: stage1 = stage2 = stage3 = 976 373 byte. Gjenstår: nbody, primes, strings, dispatch; ny uavhengig vurdering (mål ≥ 5).
 
 STATUS: CONTINUE
