@@ -96,5 +96,11 @@ x86-native:
     @if [ "$(uname -m)" != "x86_64" ]; then echo "x86-native: this host is $(uname -m), not x86-64. The native tests are IGNORED; nothing ran natively."; fi
     {{t}} $(({{scale}} * 300)) cargo test -p varde-aot --test native_x86 -- --nocapture
 
+# The ARM64 backend's tests on an x86-64 host, under qemu user-mode emulation
+# (needs qemu-user, gcc-aarch64-linux-gnu and the aarch64-unknown-linux-gnu std).
+# Checks behaviour only; the timings of an emulator say nothing about ARM64.
+arm64-qemu:
+    CARGO_TARGET_DIR=target/arm64-qemu CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER=aarch64-linux-gnu-gcc CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUNNER="qemu-aarch64 -L /usr/aarch64-linux-gnu" {{t}} $(({{scale}} * 900)) cargo test -q --release --target aarch64-unknown-linux-gnu -p varde-aot
+
 # everything + fuzz smoke test + benchmarks + slow tests + self-hosting
 ci: test fuzz bench slow parser-slow types-slow ir-slow backend-slow bootstrap selfhost x86-static

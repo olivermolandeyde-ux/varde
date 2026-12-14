@@ -113,3 +113,4 @@ STATUS: CONTINUE
 
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
   - **Ekstern vurdering av ytelsesbenchmarken:** bestått med karakter 5 (meldt av Oliver, ikke skrevet i repoet). Lekse til senere: de gjenstående punktene i `docs/reports/full-benchmark.md` §8, inntil Oliver presiserer.
+  - **ARM64 (D154):** kjøres nå i skyen under qemu (`just arm64-qemu`) og på GitHub (`arm64-native.yml`). Fant og rettet en ekte feil i `memory.copy`/`memory.fill` (spilte operander). Ikke målt for fart på ekte ARM64 ennå.

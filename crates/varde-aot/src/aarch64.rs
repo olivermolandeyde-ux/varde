@@ -1869,12 +1869,15 @@ fn encode_store(
 
 fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
     // x9 = destination index, x10 = source index, x13 = length.
-    let dst = ctx.read(asm, inst.src[0], SCRATCH);
-    asm.mov_reg(SCRATCH, dst, false);
+    // Reading a value that lives in the frame computes its address in x9
+    // (`Ctx::address_of`), so x9 must be loaded last: a destination put there
+    // first would be overwritten by the read of a spilled source or length.
     let src = ctx.read(asm, inst.src[1], SCRATCH2);
     asm.mov_reg(SCRATCH2, src, false);
     let len = ctx.read(asm, inst.src[2], SCRATCH5);
     asm.mov_reg(SCRATCH5, len, false);
+    let dst = ctx.read(asm, inst.src[0], SCRATCH);
+    asm.mov_reg(SCRATCH, dst, false);
     for reg in [SCRATCH, SCRATCH2] {
         asm.add_reg(SCRATCH3, reg, SCRATCH5, false, true);
         asm.ldr(SCRATCH4, INSTANCE, 8, 8);
@@ -1922,13 +1925,14 @@ fn encode_memory_copy(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<()
 }
 
 fn encode_memory_fill(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> Result<(), Unsupported> {
-    // x9 = destination index, x10 = value, x13 = length.
-    let dst = ctx.read(asm, inst.src[0], SCRATCH);
-    asm.mov_reg(SCRATCH, dst, false);
+    // x9 = destination index, x10 = value, x13 = length; x9 is loaded last
+    // (see `encode_memory_copy`).
     let val = ctx.read(asm, inst.src[1], SCRATCH2);
     asm.mov_reg(SCRATCH2, val, false);
     let len = ctx.read(asm, inst.src[2], SCRATCH5);
     asm.mov_reg(SCRATCH5, len, false);
+    let dst = ctx.read(asm, inst.src[0], SCRATCH);
+    asm.mov_reg(SCRATCH, dst, false);
     asm.add_reg(SCRATCH3, SCRATCH, SCRATCH5, false, true);
     asm.ldr(SCRATCH4, INSTANCE, 8, 8);
     asm.cmp_reg(SCRATCH3, SCRATCH4, true);

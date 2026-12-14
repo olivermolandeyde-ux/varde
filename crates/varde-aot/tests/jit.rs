@@ -500,6 +500,77 @@ mod arm64 {
         assert_eq!(call_with(&one(insts, 7), &[], &mut memory), 0x41);
     }
 
+    /// A function that keeps more values alive than there are registers, so
+    /// the operands of `memory.fill` and `memory.copy` (defined first, used
+    /// once) live in the frame. Reading a value from the frame computes its
+    /// address in `x9`; the operand sequences must not hold anything there
+    /// while they read the next operand (they used to, and trapped).
+    fn spilled_memory_operands() -> Program {
+        let mut insts = vec![
+            konst(0, 0),    // fill: destination
+            konst(0x41, 1), // fill: value
+            konst(16, 2),   // fill: length
+            konst(32, 3),   // copy: destination
+            konst(0, 4),    // copy: source
+            konst(16, 5),   // copy: length
+            konst(47, 6),   // the byte read back
+        ];
+        let fillers: Vec<u32> = (10..50).collect();
+        for (i, f) in fillers.iter().enumerate() {
+            insts.push(konst(i as i32 + 1, *f));
+        }
+        insts.push(Inst {
+            op: Op::MemoryFill,
+            src: vec![Reg(0), Reg(1), Reg(2)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        });
+        insts.push(Inst {
+            op: Op::MemoryCopy,
+            src: vec![Reg(3), Reg(4), Reg(5)],
+            dst: Vec::new(),
+            dst_ty: Vec::new(),
+        });
+        insts.push(Inst {
+            op: Op::Load(
+                LoadOp::I32U8,
+                MemArg {
+                    align: 0,
+                    offset: 0,
+                },
+            ),
+            src: vec![Reg(6)],
+            dst: vec![Reg(7)],
+            dst_ty: vec![ValType::I32],
+        });
+        // Use every filler three times after the memory operations, so each
+        // is worth a register more than the operands above.
+        let mut acc = 7;
+        let mut next = 100;
+        for f in &fillers {
+            for _ in 0..3 {
+                insts.push(num(0x6A, acc, *f, next));
+                acc = next;
+                next += 1;
+            }
+        }
+        // acc - acc is zero whatever the sum is; add it to the byte.
+        insts.push(num(0x6B, acc, acc, next));
+        insts.push(num(0x6A, 7, next, next + 1));
+        one(insts, next + 1)
+    }
+
+    #[test]
+    fn memory_fill_and_copy_read_operands_that_live_in_the_frame() {
+        let mut memory = vec![0u8; 4096];
+        assert_eq!(
+            call_with(&spilled_memory_operands(), &[], &mut memory),
+            0x41
+        );
+        assert!(memory[..16].iter().all(|b| *b == 0x41), "fill");
+        assert!(memory[32..48].iter().all(|b| *b == 0x41), "copy");
+    }
+
     #[test]
     fn bounds_checks_trap_into_the_instance() {
         // A four-byte load at 4095 runs past the end of 4096 bytes.
