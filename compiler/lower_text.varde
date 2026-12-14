@@ -465,6 +465,8 @@ extend Lowerer {
         var is_opt = false
         var inner = 0
         var comparable = false
+        var is_arr = false
+        var elem = 0
         match self.env.types.get(ty) {
             .named(d, _) => {
                 comparable = true
@@ -474,6 +476,10 @@ extend Lowerer {
             }
             .tuple(_) => {
                 comparable = true
+            }
+            .array(x) => {
+                is_arr = true
+                elem = x
             }
             .optional(i) => {
                 is_opt = true
@@ -563,6 +569,47 @@ extend Lowerer {
                 }
                 i += 1
             }
+            f.b.i32(1)
+        } else if is_arr {
+            // The same length, then every element equal (D158).
+            f.b.get(0)
+            f.b.load(Mem.i32, ARR_LEN)
+            f.b.get(1)
+            f.b.load(Mem.i32, ARR_LEN)
+            f.b.op(Op.i32Ne)
+            f.b.if_({
+                f.b.i32(0)
+                f.b.emit(Instr.return_)
+            })
+            let n = f.b.local(ValType.i32)
+            f.b.get(0)
+            f.b.load(Mem.i32, ARR_LEN)
+            f.b.set(n)
+            let eq = self.eq_fn(elem)
+            let packed = compact(elem)
+            let load = self.elem_load(elem)
+            var evt = ValType.i32
+            if let t = repr_val(self.repr(elem)) {
+                evt = t
+            }
+            self.count_loop(f, n, { i in
+                let x = f.b.local(evt)
+                let y = f.b.local(evt)
+                self.elem_at(f, 0, i, packed)
+                f.b.load(load, ARR_ELEMS)
+                f.b.set(x)
+                self.elem_at(f, 1, i, packed)
+                f.b.load(load, ARR_ELEMS)
+                f.b.set(y)
+                f.b.get(x)
+                f.b.get(y)
+                f.b.call(eq)
+                f.b.op(Op.i32Eqz)
+                f.b.if_({
+                    f.b.i32(0)
+                    f.b.emit(Instr.return_)
+                })
+            })
             f.b.i32(1)
         } else if comparable {
             let all = self.slots(ty) ?? []

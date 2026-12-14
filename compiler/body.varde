@@ -656,26 +656,36 @@ class Body {
                 }
             }
         }
-        // Optionals, arrays and dictionaries of text are text.
+        // Optionals, arrays and dictionaries of text are text, and optionals,
+        // arrays and tuples of things that compare are comparable (D158).
+        var wide = false
         if let text = self.env.known.get("Tekstbar") {
             if text == p {
-                match self.env.types.get(t) {
-                    .optional(x) => {
-                        return self.conforms(x, p)
-                    }
-                    .array(x) => {
-                        return self.conforms(x, p)
-                    }
-                    .tuple(items) => {
-                        for x in items {
-                            if !self.conforms(x, p) {
-                                return false
-                            }
-                        }
-                        return true
-                    }
-                    _ => {}
+                wide = true
+            }
+        }
+        if let eq = self.env.known.get("Equatable") {
+            if eq == p {
+                wide = true
+            }
+        }
+        if wide {
+            match self.env.types.get(t) {
+                .optional(x) => {
+                    return self.conforms(x, p)
                 }
+                .array(x) => {
+                    return self.conforms(x, p)
+                }
+                .tuple(items) => {
+                    for x in items {
+                        if !self.conforms(x, p) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+                _ => {}
             }
         }
         for c in direct {

@@ -588,8 +588,8 @@ extend Lowerer {
             }
             f.b.i32(0)
             f.b.op(self.pick_op(op, [Op.i32Eq, Op.i32Ne, Op.i32LtS, Op.i32LeS, Op.i32GtS, Op.i32GeS]))
-        } else if self.is_named_or_tuple(t) {
-            // Structs, tuples and enums with data (D28).
+        } else if self.is_named_or_tuple_or_array(t) {
+            // Structs, tuples, arrays and enums with data (D28, D158).
             let x = f.b.local(ValType.i32)
             let y = f.b.local(ValType.i32)
             f.b.set(y)
@@ -620,10 +620,11 @@ extend Lowerer {
         }
     }
 
-    fn is_named_or_tuple(t: Int) -> Bool {
+    fn is_named_or_tuple_or_array(t: Int) -> Bool {
         match self.env.types.get(t) {
             .named(_, _) => true,
             .tuple(_) => true,
+            .array(_) => true,
             _ => false,
         }
     }

@@ -5469,8 +5469,12 @@ impl<'a> Lowerer<'_, 'a> {
                     Op::I32GeS,
                 ]));
             }
-            _ if matches!(self.env.types.get(t), Ty::Named(..) | Ty::Tuple(_)) => {
-                // Structs, tuples and enums with data (D28).
+            _ if matches!(
+                self.env.types.get(t),
+                Ty::Named(..) | Ty::Tuple(_) | Ty::Array(_)
+            ) =>
+            {
+                // Structs, tuples, arrays and enums with data (D28, D158).
                 let (x, y) = (f.b.local(ValType::I32), f.b.local(ValType::I32));
                 f.b.set(y);
                 f.b.set(x);
@@ -5621,6 +5625,37 @@ impl<'a> Lowerer<'_, 'a> {
                     f.b.op(Op::I32Eqz);
                     f.b.if_(ret0);
                 }
+                f.b.i32(1);
+            }
+            Ty::Array(elem) => {
+                // The same length, then every element equal (D158).
+                f.b.get(0);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.get(1);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.op(Op::I32Ne);
+                f.b.if_(ret0);
+                let n = f.b.local(ValType::I32);
+                f.b.get(0);
+                f.b.load(Mem::I32, ARR_LEN);
+                f.b.set(n);
+                let eq = self.eq_fn(elem);
+                let compact = Self::compact(elem);
+                let load = self.elem_mem(elem).0;
+                let evt = self.repr(elem).val().unwrap_or(ValType::I32);
+                self.count_loop(&mut f, n, &mut |_, f, i| {
+                    let (x, y) = (f.b.local(evt), f.b.local(evt));
+                    for (a, v) in [(0, x), (1, y)] {
+                        Self::elem_at(f, a, i, compact);
+                        f.b.load(load, ARR_ELEMS);
+                        f.b.set(v);
+                    }
+                    f.b.get(x);
+                    f.b.get(y);
+                    f.b.call(eq);
+                    f.b.op(Op::I32Eqz);
+                    f.b.if_(ret0);
+                });
                 f.b.i32(1);
             }
             _ => {

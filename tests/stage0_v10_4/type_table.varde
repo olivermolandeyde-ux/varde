@@ -89,7 +89,7 @@ class Types {
 
 fn main() {
     // Types are compared through their keys (stage0 cannot compare values
-    // that hold arrays with `==`; see stage0_known_gap_equality_with_arrays).
+    // that hold arrays with `==`; see D158).
     let a: Ty = .named(3, [1, 2])
     let b: Ty = .named(3, [1, 2])
     let c: Ty = .named(3, [2, 1])

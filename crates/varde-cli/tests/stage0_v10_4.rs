@@ -137,20 +137,16 @@ fn stage0_type_table() {
     probe("type_table");
 }
 
-/// Known gap: `==` on a struct or enum that holds an array type-checks
-/// but cannot be lowered (E0294), and arrays themselves are not
-/// `Equatable`. The type checker compares types through their key strings
-/// instead (D110). This probe changes only together with a D decision.
+/// `==` on a struct or enum that holds an array, and on arrays and tuples
+/// themselves, compiles and compares by value (D158; it was a known gap,
+/// E0294, before V11.4). The type checker still compares types through their
+/// key strings (D110).
 #[test]
-fn stage0_known_gap_equality_with_arrays() {
-    let src = "struct S: Equatable {\n    var xs: [Int]\n}\n\nfn main() {\n    print(\"\\(S(xs: [1]) == S(xs: [1]))\")\n}\n";
-    let errors = varde_cli::compile(src).expect_err("equality with arrays now compiles");
-    let messages: Vec<String> = errors.iter().map(|d| d.message.clone()).collect();
-    assert_eq!(
-        messages,
-        ["this is valid Varde, but the compiler cannot generate code for it yet"],
-        "{messages:?}"
-    );
+fn stage0_equality_with_arrays() {
+    let src = "struct S: Equatable {\n    var xs: [Int]\n}\n\nfn main() {\n    print(\"\\(S(xs: [1]) == S(xs: [1])) \\(S(xs: [1]) == S(xs: [2])) \\([1, 2] == [1, 2]) \\((1, \"a\") == (1, \"b\"))\")\n}\n";
+    let wasm = varde_cli::compile(src).expect("equality with arrays compiles");
+    let out = varde_host_mock::run(&wasm).expect("runs");
+    assert_eq!(out.log, "true false true false\n");
 }
 
 const RECURSION: &str = "enum Fel: Error {

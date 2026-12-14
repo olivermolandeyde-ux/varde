@@ -2491,4 +2491,6 @@ Ingen test er fjernet eller svekket.
 
 **V11.3 verifisert.** Workspace-tester (--no-fail-fast) grønne og `just bootstrap` ok: stage1 = stage2 = stage3 = 1 007 860 byte, 86 moduler, 0 forskjeller. (Commit `27aff43` har bokstavelige `\n` i meldingen fordi kommandoen måtte kjøres som én streng; den er pushet og kan ikke endres uten force-push.)
 
+**D158 (V11.4).** `==`/`!=` på tupler og tabeller (og struct/enum med tabeller): `Equatable` for `[T]`, `T?` og tupler når delene er det, `eq_fn` for tabeller. Test først (feilet), speilet i Varde (body, lower_text, lower_call), planta feil fanget, to nye feilfiler i `tests/check/err`.
+
 STATUS: CONTINUE

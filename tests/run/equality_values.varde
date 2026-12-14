@@ -1,0 +1,45 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V11.4 (D158): `==` and `!=` on tuples and arrays, and on structs and enums
+// that hold them.
+struct Liste: Equatable {
+    var xs: [Int]
+    var navn: String
+}
+
+enum Form: Equatable {
+    punkter([Int])
+    par((Int, String))
+    tom
+}
+
+fn like<T: Equatable>(a: T, b: T) -> Bool {
+    a == b
+}
+
+fn main() {
+    let t = (1, "a")
+    print("\(t == (1, "a")) \(t == (2, "a")) \(t != (1, "b"))")
+    let a = [1, 2, 3]
+    print("\(a == [1, 2, 3]) \(a == [1, 2]) \(a == [1, 2, 4]) \(a != [3, 2, 1])")
+    let tom: [Int] = []
+    print("\(tom == []) \(tom == a) \(a == tom)")
+    let s = ["x", "yy"]
+    print("\(s == ["x", "yy"]) \(s == ["x", "y"])")
+    let f = [1.5, 2.5]
+    print("\(f == [1.5, 2.5]) \(f == [1.5, 2.0])")
+    let b = [true, false, true]
+    print("\(b == [true, false, true]) \(b == [true, true, true])")
+    let n = [[1, 2], [3]]
+    print("\(n == [[1, 2], [3]]) \(n == [[1, 2], [4]]) \(n == [[1, 2]])")
+    let p = [(1, "a"), (2, "b")]
+    print("\(p == [(1, "a"), (2, "b")]) \(p == [(1, "a"), (2, "c")])")
+    let o: [Int?] = [1, nil, 3]
+    print("\(o == [1, nil, 3]) \(o == [1, 2, 3])")
+    print("\(Liste(xs: [1], navn: "a") == Liste(xs: [1], navn: "a")) \(Liste(xs: [1], navn: "a") == Liste(xs: [2], navn: "a"))")
+    print("\(Form.punkter([1, 2]) == Form.punkter([1, 2])) \(Form.punkter([1]) == Form.punkter([2])) \(Form.par((1, "a")) == Form.par((1, "a"))) \(Form.tom == Form.tom) \(Form.tom == Form.punkter([]))")
+    print("\(like(a: [1, 2], b: [1, 2])) \(like(a: (1, 2), b: (1, 3)))")
+    var m = [1, 2, 3]
+    let c = m
+    m.append(4)
+    print("\(m == c) \(c == [1, 2, 3])")
+}

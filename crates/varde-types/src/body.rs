@@ -456,8 +456,10 @@ impl<'e, 'a> Body<'e, 'a> {
                 None => vec![],
             },
         };
-        // Optionals, arrays and dictionaries of text are text.
-        if self.env.known.get("Tekstbar") == Some(&p) {
+        // Optionals, arrays and dictionaries of text are text, and optionals,
+        // arrays and tuples of things that compare are comparable (D158).
+        if self.env.known.get("Tekstbar") == Some(&p) || self.env.known.get("Equatable") == Some(&p)
+        {
             match self.env.types.get(ty).clone() {
                 Ty::Optional(t) | Ty::Array(t) => return self.conforms(t, p),
                 Ty::Tuple(items) => return items.iter().all(|t| self.conforms(*t, p)),
