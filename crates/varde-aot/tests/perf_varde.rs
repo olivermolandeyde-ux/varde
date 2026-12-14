@@ -273,6 +273,157 @@ fn rust_strings() -> String {
     )
 }
 
+// ---------------------------------------------------------------------------
+// The same programs with the overflow checks Varde's `Int` has. Release-mode
+// Rust wraps silently, so the plain baselines above do less work than a Varde
+// program does by definition; these variants trap (panic) on overflow in the
+// same places Varde does, which is the fair comparison for integer-heavy code.
+
+#[cold]
+#[inline(never)]
+fn overflow() -> ! {
+    panic!("overflow")
+}
+
+#[inline(always)]
+fn ck(v: Option<i64>) -> i64 {
+    v.unwrap_or_else(|| overflow())
+}
+
+fn fib_checked(n: i64) -> i64 {
+    if n < 2 {
+        n
+    } else {
+        ck(fib_checked(ck(n.checked_sub(1))).checked_add(fib_checked(ck(n.checked_sub(2)))))
+    }
+}
+
+fn rust_fib_checked() -> String {
+    format!("{}", fib_checked(std::hint::black_box(32)))
+}
+
+fn rust_collatz_checked() -> String {
+    let (mut best, mut beste) = (0i64, 0i64);
+    for i in 1..=std::hint::black_box(300_000i64) {
+        let (mut n, mut steg) = (i, 0i64);
+        while n != 1 {
+            n = if n % 2 == 0 {
+                n / 2
+            } else {
+                ck(ck(3i64.checked_mul(n)).checked_add(1))
+            };
+            steg = ck(steg.checked_add(1));
+        }
+        if steg > best {
+            best = steg;
+            beste = i;
+        }
+    }
+    format!("{beste} {best}")
+}
+
+fn rust_primes_checked() -> String {
+    let grense = std::hint::black_box(2_000_000i64);
+    let mut sil: Vec<bool> = Vec::new();
+    let mut i = 0i64;
+    while i <= grense {
+        sil.push(true);
+        i = ck(i.checked_add(1));
+    }
+    let mut antall = 0i64;
+    let mut p = 2i64;
+    while p <= grense {
+        if sil[p as usize] {
+            antall = ck(antall.checked_add(1));
+            let mut m = ck(p.checked_mul(p));
+            while m <= grense {
+                sil[m as usize] = false;
+                m = ck(m.checked_add(p));
+            }
+        }
+        p = ck(p.checked_add(1));
+    }
+    format!("{antall}")
+}
+
+fn rust_spectral_checked() -> String {
+    fn a(i: i64, j: i64) -> f64 {
+        let s = ck(i.checked_add(j));
+        let m = ck(s.checked_mul(ck(s.checked_add(1)))) / 2;
+        let t = ck(ck(m.checked_add(i)).checked_add(1));
+        1.0 / (t as f64)
+    }
+    fn mult(v: &[f64], n: i64, t: bool) -> Vec<f64> {
+        let mut u = Vec::new();
+        let mut i = 0i64;
+        while i < n {
+            let mut s = 0.0;
+            let mut j = 0i64;
+            while j < n {
+                s += if t { a(j, i) } else { a(i, j) } * v[j as usize];
+                j = ck(j.checked_add(1));
+            }
+            u.push(s);
+            i = ck(i.checked_add(1));
+        }
+        u
+    }
+    let n = std::hint::black_box(400i64);
+    let mut u = vec![1.0f64; n as usize];
+    let mut v = vec![0.0f64; n as usize];
+    for _ in 0..10 {
+        v = mult(&mult(&u, n, false), n, true);
+        u = mult(&mult(&v, n, false), n, true);
+    }
+    let (mut vbv, mut vv) = (0.0, 0.0);
+    for i in 0..n as usize {
+        vbv += u[i] * v[i];
+        vv += v[i] * v[i];
+    }
+    format!("{}", ((vbv / vv).sqrt() * 1000000.0) as i64)
+}
+
+fn rust_dispatch_checked() -> String {
+    #[derive(Clone, Copy)]
+    enum Op {
+        Pluss,
+        Minus,
+        Gange,
+        Ingen,
+    }
+    impl Op {
+        fn bruk(self, a: i64, b: i64) -> i64 {
+            match self {
+                Op::Pluss => ck(a.checked_add(b)),
+                Op::Minus => ck(a.checked_sub(b)),
+                Op::Gange => ck(a.checked_mul(b)) % 1000,
+                Op::Ingen => a,
+            }
+        }
+    }
+    let ops = std::hint::black_box([Op::Pluss, Op::Gange, Op::Minus, Op::Ingen]);
+    let (mut acc, mut i) = (1i64, 0i64);
+    while i < std::hint::black_box(10_000_000) {
+        acc = ops[(i % 4) as usize].bruk(acc, i) % 1000003;
+        i = ck(i.checked_add(1));
+    }
+    format!("{acc}")
+}
+
+fn rust_dict_checked() -> String {
+    let mut d: std::collections::HashMap<i64, i64> = std::collections::HashMap::new();
+    for i in 0..std::hint::black_box(100_000i64) {
+        let k = ck(i.checked_mul(7919)) % 5003;
+        let e = d.entry(k).or_insert(0);
+        *e = ck(e.checked_add(1));
+    }
+    let mut sum = 0i64;
+    for k in 0..5003i64 {
+        sum = ck(sum.checked_add(ck(d.get(&k).copied().unwrap_or(0).checked_mul(k))));
+    }
+    format!("{sum} {}", d.len())
+}
+
 fn source(name: &str) -> String {
     let path = format!("{}/tests/perf/{name}.varde", env!("CARGO_MANIFEST_DIR"));
     std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{path}: {e}"))
@@ -300,21 +451,22 @@ fn varde_programs_against_rust_on_x86() {
 
 fn run() {
     type Rust = fn() -> String;
-    let programs: [(&str, Rust); 10] = [
-        ("fib", rust_fib),
-        ("collatz", rust_collatz),
-        ("primes", rust_primes),
-        ("mandelbrot", rust_mandelbrot),
-        ("bintrees", rust_bintrees),
-        ("nbody", rust_nbody),
-        ("spectral", rust_spectral),
-        ("dict", rust_dict),
-        ("dispatch", rust_dispatch),
-        ("strings", rust_strings),
+    // The plain baseline and, where integer overflow checks matter, one with them.
+    let programs: [(&str, Rust, Option<Rust>); 10] = [
+        ("fib", rust_fib, Some(rust_fib_checked)),
+        ("collatz", rust_collatz, Some(rust_collatz_checked)),
+        ("primes", rust_primes, Some(rust_primes_checked)),
+        ("mandelbrot", rust_mandelbrot, None),
+        ("bintrees", rust_bintrees, None),
+        ("nbody", rust_nbody, None),
+        ("spectral", rust_spectral, Some(rust_spectral_checked)),
+        ("dict", rust_dict, Some(rust_dict_checked)),
+        ("dispatch", rust_dispatch, Some(rust_dispatch_checked)),
+        ("strings", rust_strings, None),
     ];
     let only = std::env::var("PERF_ONLY").ok();
-    let mut rows: Vec<(&str, Duration, Duration)> = Vec::new();
-    for (name, rust) in programs {
+    let mut rows: Vec<(&str, Duration, Duration, Option<Duration>)> = Vec::new();
+    for (name, rust, checked) in programs {
         if only.as_deref().is_some_and(|o| o != name) {
             continue;
         }
@@ -339,16 +491,42 @@ fn run() {
             },
             5,
         );
-        rows.push((name, a, r));
+        // The same program against the checked baseline (it must print the same line).
+        let c = checked.map(|checked| {
+            assert_eq!(
+                format!("{}\n", checked()),
+                expected,
+                "{name}: checked differs"
+            );
+            compare(
+                || {
+                    std::hint::black_box(program.run());
+                },
+                || {
+                    std::hint::black_box(checked());
+                },
+                5,
+            )
+            .1
+        });
+        rows.push((name, a, r, c));
     }
     println!(
-        "{:<12} {:>12} {:>12} {:>7}",
-        "program", "Varde AOT", "Rust", "ratio"
+        "{:<12} {:>12} {:>12} {:>7} {:>12} {:>9}",
+        "program", "Varde AOT", "Rust", "ratio", "Rust checked", "vs checked"
     );
-    for (name, a, r) in rows {
+    for (name, a, r, c) in rows {
+        let checked = c.map_or(("-".to_string(), "-".to_string()), |c| {
+            (
+                format!("{c:.2?}"),
+                format!("{:.2}", a.as_secs_f64() / c.as_secs_f64()),
+            )
+        });
         println!(
-            "{name:<12} {a:>12.2?} {r:>12.2?} {:>7.2}",
-            a.as_secs_f64() / r.as_secs_f64()
+            "{name:<12} {a:>12.2?} {r:>12.2?} {:>7.2} {:>12} {:>9}",
+            a.as_secs_f64() / r.as_secs_f64(),
+            checked.0,
+            checked.1
         );
     }
 }
