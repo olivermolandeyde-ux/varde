@@ -1,0 +1,24 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn main() {
+    let grense = 2000000
+    var sil: [Bool] = []
+    var i = 0
+    while i <= grense {
+        sil.leggTil(true)
+        i += 1
+    }
+    var antall = 0
+    var p = 2
+    while p <= grense {
+        if sil[p] {
+            antall += 1
+            var m = p * p
+            while m <= grense {
+                sil[m] = false
+                m += p
+            }
+        }
+        p += 1
+    }
+    print("\(antall)")
+}

@@ -1,0 +1,23 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn lengde(start: Int) -> Int {
+    var n = start
+    var steg = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        steg += 1
+    }
+    steg
+}
+
+fn main() {
+    var best = 0
+    var beste = 0
+    for i in 1...300000 {
+        let l = lengde(i)
+        if l > best {
+            best = l
+            beste = i
+        }
+    }
+    print("\(beste) \(best)")
+}
