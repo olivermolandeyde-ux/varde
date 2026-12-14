@@ -67,6 +67,13 @@ pub const VOLATILE: usize = 4;
 /// them across a call. A unit test checks this list against `INT_MAP`.
 pub const SYSV_CLOBBERED_CALLEE_SAVED: [u8; 1] = [R10];
 
+/// Allocatable float registers, all volatile: `xmm6`..`xmm13`. No value that
+/// lives across a call may use one (D66's rule for the volatile integer
+/// registers, now for floats too). The argument and result registers
+/// `xmm0`..`xmm5` and the scratch pair `xmm14`/`xmm15` stay out of the pool.
+pub const FLOAT_VOLATILE: usize = 8;
+pub const FLOAT_MAP: [u8; FLOAT_VOLATILE] = [6, 7, 8, 9, 10, 11, 12, 13];
+
 /// Allocatable integer registers, in `PhysReg` order: the callee-saved ones
 /// first, then the volatile ones. The rest of the file is scratch or fixed:
 /// instance pointer, frame pointer and stack pointer.
@@ -454,6 +461,11 @@ impl Asm {
         self.modrm_rr(reg, rm);
     }
 
+    /// Whole-register copy: no dependency on the old value of `dst`.
+    fn movaps(&mut self, dst: u8, src: u8) {
+        self.sse_np(0x28, dst, src);
+    }
+
     fn movsd_rr(&mut self, dst: u8, src: u8) {
         self.sse_rr(0xF2, 0x10, dst, src);
     }
@@ -735,6 +747,9 @@ struct Plan {
     /// and constants follow it (they leave the flags alone), so the `cmp` is
     /// emitted in place and the `jcc` at the end of the block.
     fuse: Vec<Option<usize>>,
+    /// Per block: the fused comparison is an add or subtract overflow test whose
+    /// value instruction comes right before it, so the flag is already set.
+    flag_free: Vec<bool>,
 }
 
 /// The integer opcodes whose second operand can be an immediate.
@@ -833,10 +848,10 @@ fn plan_function(fun: &Function, regs: usize) -> Plan {
             }
         }
     }
-    let skip = (0..regs)
+    let skip: Vec<bool> = (0..regs)
         .map(|r| konst[r].is_some() && folded[r] == uses[r])
         .collect();
-    let fuse = fun
+    let fuse: Vec<Option<usize>> = fun
         .blocks
         .iter()
         .map(|b| {
@@ -854,7 +869,39 @@ fn plan_function(fun: &Function, regs: usize) -> Plan {
                 .then_some(at)
         })
         .collect();
-    Plan { konst, skip, fuse }
+    // An add or subtract overflow test right behind the instruction it tests
+    // (nothing but skipped constants between them) reads the flag that
+    // instruction left, so it needs no code of its own.
+    let flag_free = fuse
+        .iter()
+        .zip(&fun.blocks)
+        .map(|(at, b)| {
+            let Some(at) = *at else { return false };
+            let Op::Num(op @ (crate::I64_ADD_OVERFLOWS | crate::I64_SUB_OVERFLOWS)) =
+                b.insts[at].op
+            else {
+                return false;
+            };
+            let wanted = if op == crate::I64_ADD_OVERFLOWS {
+                0x7C
+            } else {
+                0x7D
+            };
+            let before = b.insts[..at]
+                .iter()
+                .rev()
+                .find(|i| !(matches!(i.op, Op::Const(_)) && skip[i.dst[0].index()]));
+            before.is_some_and(|v| {
+                matches!(v.op, Op::Num(k) if k == wanted) && v.src == b.insts[at].src
+            })
+        })
+        .collect();
+    Plan {
+        konst,
+        skip,
+        fuse,
+        flag_free,
+    }
 }
 
 /// Writes a trap code to the instance and leaves through the trap stub, which
@@ -874,6 +921,7 @@ fn trap_check(asm: &mut Asm, target: u32) {
 impl Ctx<'_> {
     fn loc(&self, r: Reg) -> Loc {
         match (self.alloc.reg(r), self.alloc.slot(r)) {
+            (Some(phys), _) if self.is_float(r) => Loc::Reg(FLOAT_MAP[phys.0 as usize]),
             (Some(phys), _) => Loc::Reg(INT_MAP[phys.0 as usize]),
             (None, Some(slot)) => Loc::Slot(-((self.saved.len() * 8) as i32 + slot as i32 + 8)),
             (None, None) => unreachable!("a register with no home"),
@@ -895,6 +943,12 @@ impl Ctx<'_> {
     /// Loads a float into `xmm`. Float values always live in the frame, so
     /// they are never in an integer register.
     fn read_float(&self, asm: &mut Asm, r: Reg, xmm: u8) {
+        if let Some(home) = self.float_home(r) {
+            if home != xmm {
+                asm.movaps(xmm, home);
+            }
+            return;
+        }
         match self.loc(r) {
             Loc::Slot(off) => asm.movsd_load(xmm, RBP, off),
             Loc::Reg(_) => unreachable!("a float in an integer register"),
@@ -902,10 +956,24 @@ impl Ctx<'_> {
     }
 
     fn write_float(&self, asm: &mut Asm, r: Reg, xmm: u8) {
+        if let Some(home) = self.float_home(r) {
+            if home != xmm {
+                asm.movaps(home, xmm);
+            }
+            return;
+        }
         match self.loc(r) {
             Loc::Slot(off) => asm.movsd_store(xmm, RBP, off),
             Loc::Reg(_) => unreachable!("a float in an integer register"),
         }
+    }
+
+    /// The SSE register a float value lives in, if it has one.
+    fn float_home(&self, r: Reg) -> Option<u8> {
+        if !self.is_float(r) {
+            return None;
+        }
+        self.alloc.reg(r).map(|p| FLOAT_MAP[p.0 as usize])
     }
 
     /// Loads a value into `scratch`, returning the register to read it from.
@@ -1078,7 +1146,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
             .insts
             .retain(|i| !(matches!(i.op, Op::Const(_)) && plan.skip[i.dst[0].index()]));
     }
-    let alloc = regalloc::allocate_pools(&pruned, CALLEE_SAVED, 0, VOLATILE);
+    let alloc = regalloc::allocate_classes(&pruned, CALLEE_SAVED, 0, VOLATILE, FLOAT_VOLATILE);
     let mut saved: Vec<u8> = Vec::new();
     for (i, p) in alloc.regs.iter().enumerate() {
         let Some(p) = p else { continue };
@@ -1164,7 +1232,11 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
                 continue;
             }
             if ctx.plan.fuse[b] == Some(k) {
-                fused = Some(emit_compare(asm, &ctx, inst));
+                fused = Some(if ctx.plan.flag_free[b] {
+                    0x0
+                } else {
+                    emit_compare(asm, &ctx, inst)
+                });
                 continue;
             }
             encode_inst(asm, &ctx, inst, imports)?;

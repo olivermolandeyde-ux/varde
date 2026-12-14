@@ -85,9 +85,12 @@ pub fn optimize(program: &mut Program, target: Target) {
 pub fn optimize_function(f: &mut Function, target: Target) {
     for _ in 0..LOCAL_ROUNDS {
         let mut changed = strength(f);
+        changed |= drop_dead_divisions(f);
         changed |= fold(f);
+        changed |= invert_compares(f);
         if target == Target::X86_64 {
             changed |= recognise_inline(f);
+            changed |= pair_flags(f);
         }
         changed |= thread(f);
         changed |= merge(f);
@@ -784,6 +787,85 @@ fn recognise_checked(f: &mut Function) {
     }
 }
 
+/// The comparison that is true exactly when `op` is false (integers only: with
+/// floats a comparison and its inverse can both be false).
+fn inverse_compare(op: u8) -> Option<u8> {
+    let (base, offset) = match op {
+        0x46..=0x4F => (op - 0x46, 0x46),
+        0x51..=0x5A => (op - 0x51, 0x51),
+        _ => return None,
+    };
+    // eq ne lt_s lt_u gt_s gt_u le_s le_u ge_s ge_u
+    const INVERSE: [u8; 10] = [1, 0, 8, 9, 6, 7, 4, 5, 2, 3];
+    Some(offset + INVERSE[base as usize])
+}
+
+/// `eqz(a < b)` becomes `a >= b` when both are in one block and `a` and `b`
+/// keep their values in between, so a branch on it is one compare and jump
+/// instead of a compare, a boolean and a test.
+fn invert_compares(f: &mut Function) -> bool {
+    let mut changed = false;
+    for b in &mut f.blocks {
+        for k in 0..b.insts.len() {
+            let (Op::Num(0x45 | 0x50), [t]) = (&b.insts[k].op, &b.insts[k].src[..]) else {
+                continue;
+            };
+            let t = *t;
+            let Some(i) = definition_before(&b.insts, k, t) else {
+                continue;
+            };
+            let Op::Num(op) = b.insts[i].op else { continue };
+            let Some(inverse) = inverse_compare(op) else {
+                continue;
+            };
+            let srcs = b.insts[i].src.clone();
+            if written_between(&b.insts, i, k, &srcs) {
+                continue;
+            }
+            b.insts[k].op = Op::Num(inverse);
+            b.insts[k].src = srcs;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Moves an overflow test directly behind the add or subtract it tests, so the
+/// backend can read the processor's overflow flag after that one instruction
+/// instead of computing the sum a second time.
+fn pair_flags(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let defs = definition_counts(f, regs);
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let mut i = 0;
+        while i < b.insts.len() {
+            let wanted = match b.insts[i].op {
+                Op::Num(I64_ADD_OVERFLOWS) => 0x7C,
+                Op::Num(I64_SUB_OVERFLOWS) => 0x7D,
+                _ => 0,
+            };
+            if wanted != 0 && defs[b.insts[i].dst[0].index()] == 1 {
+                let srcs = b.insts[i].src.clone();
+                let found = (0..i).rev().find(|&j| {
+                    matches!(b.insts[j].op, Op::Num(k) if k == wanted) && b.insts[j].src == srcs
+                });
+                if let Some(j) = found
+                    && j + 1 < i
+                    && !written_between(&b.insts, j, i, &srcs)
+                    && !written_between(&b.insts, j, i, &b.insts[j].dst)
+                {
+                    let flag = b.insts.remove(i);
+                    b.insts.insert(j + 1, flag);
+                    changed = true;
+                }
+            }
+            i += 1;
+        }
+    }
+    changed
+}
+
 /// How many times each register is defined (a block parameter counts twice,
 /// so it is never "defined once").
 fn definition_counts(f: &Function, regs: usize) -> Vec<u32> {
@@ -950,9 +1032,81 @@ fn recognise_inline(f: &mut Function) -> bool {
 /// the hardware divider costs tens of cycles, and the guards that come with
 /// division in the generated code (`x / 2` must trap on a zero divisor) are
 /// already gone once the divisor is a known non-zero constant.
+/// How many times each register is read.
+fn use_counts(f: &Function, regs: usize) -> Vec<u32> {
+    let mut uses = vec![0u32; regs];
+    for b in &f.blocks {
+        for i in &b.insts {
+            for r in &i.src {
+                uses[r.index()] += 1;
+            }
+        }
+        for r in term_regs(&b.term) {
+            uses[r.index()] += 1;
+        }
+    }
+    uses
+}
+
+/// A division or remainder by a constant that is neither 0 nor -1 cannot trap,
+/// so when nobody reads its result it can go. (The generic dead-code pass keeps
+/// every division, because a general one may trap.) The checked multiply of the
+/// Varde compiler leaves such a division behind once the overflow test has been
+/// recognised.
+fn drop_dead_divisions(f: &mut Function) -> bool {
+    let regs = register_count(f);
+    let global = global_constants(f, regs);
+    let uses = use_counts(f, regs);
+    let mut changed = false;
+    for b in &mut f.blocks {
+        let before = b.insts.len();
+        b.insts.retain(|i| {
+            let Op::Num(0x6D..=0x70 | 0x7F..=0x82) = i.op else {
+                return true;
+            };
+            let safe = matches!(
+                global[i.src[1].index()],
+                Some(Const::I32(v)) if v != 0 && v != -1
+            ) || matches!(
+                global[i.src[1].index()],
+                Some(Const::I64(v)) if v != 0 && v != -1
+            );
+            !(safe && uses[i.dst[0].index()] == 0)
+        });
+        changed |= b.insts.len() != before;
+    }
+    changed
+}
+
 fn strength(f: &mut Function) -> bool {
     let regs = register_count(f);
     let global = global_constants(f, regs);
+    // Registers read only by tests against zero: a remainder by a power of two
+    // that is only compared with zero needs no sign correction, because
+    // `x % 2^k == 0` exactly when the low k bits of `x` are clear.
+    let zero_only = {
+        let mut ok = vec![true; regs];
+        for b in &f.blocks {
+            for i in &b.insts {
+                let against_zero = match i.op {
+                    Op::Num(0x45 | 0x50) => true,
+                    Op::Num(0x46 | 0x47 | 0x51 | 0x52) => {
+                        global[i.src[1].index()].as_ref().is_some_and(is_zero)
+                    }
+                    _ => false,
+                };
+                for (n, r) in i.src.iter().enumerate() {
+                    if !(against_zero && n == 0) {
+                        ok[r.index()] = false;
+                    }
+                }
+            }
+            for r in term_regs(&b.term) {
+                ok[r.index()] = false;
+            }
+        }
+        ok
+    };
     let mut next = regs as u32;
     let mut changed = false;
     for b in &mut f.blocks {
@@ -1018,7 +1172,10 @@ fn strength(f: &mut Function) -> bool {
             };
             let signed = matches!(op, 0x6D | 0x6F | 0x7F | 0x81);
             let remainder = matches!(op, 0x6F | 0x70 | 0x81 | 0x82);
-            if signed {
+            if remainder && zero_only[dst.index()] {
+                let mask = fresh(&mut out, Op::Const(c(divisor - 1)), vec![]);
+                last(&mut out, Op::Num(and), vec![x, mask]);
+            } else if signed {
                 // Round toward zero: add `2^k - 1` to a negative dividend first.
                 let sixty = fresh(&mut out, Op::Const(c(bits - 1)), vec![]);
                 let sign = fresh(&mut out, Op::Num(shr_s), vec![x, sixty]);

@@ -164,6 +164,19 @@ pub fn allocate_pools(
     float_registers: usize,
     volatile: usize,
 ) -> Allocation {
+    allocate_classes(fun, int_registers, float_registers, volatile, 0)
+}
+
+/// The same, with `float_volatile` float registers a call destroys, numbered
+/// after the `float_registers` preserved ones and given, like the integer ones,
+/// only to values no call can destroy.
+pub fn allocate_classes(
+    fun: &Function,
+    int_registers: usize,
+    float_registers: usize,
+    volatile: usize,
+    float_volatile: usize,
+) -> Allocation {
     let n_blocks = fun.blocks.len();
     let mut n_regs = 0usize;
     let mut types: Vec<ValType> = Vec::new();
@@ -339,6 +352,86 @@ pub fn allocate_pools(
         });
     }
 
+    // How much a value is worth keeping in a register: every definition and
+    // use counts 8^depth, where depth is the number of loops (a jump back to
+    // an earlier block in the layout) around the block. When registers run
+    // out, the value with the least weight goes to the frame.
+    let mut depth = vec![0u32; n_blocks];
+    for s in 0..n_blocks {
+        for t in succs(fun, s as BlockId) {
+            if (t as usize) <= s {
+                for d in &mut depth[t as usize..=s] {
+                    *d += 1;
+                }
+            }
+        }
+    }
+    let mut weight = vec![0u64; n_regs];
+    for (b, block) in fun.blocks.iter().enumerate() {
+        let w = 8u64.pow(depth[b].min(6));
+        for r in &block.params {
+            weight[r.index()] += w;
+        }
+        for inst in &block.insts {
+            for r in inst.src.iter().chain(&inst.dst) {
+                weight[r.index()] += w;
+            }
+        }
+        match &block.term {
+            Terminator::Br { args, .. } | Terminator::Return(args) => {
+                for r in args {
+                    weight[r.index()] += w;
+                }
+            }
+            Terminator::BrIf { cond, args, .. } => {
+                weight[cond.index()] += w;
+                for r in args {
+                    weight[r.index()] += w;
+                }
+            }
+            Terminator::BrTable { index, args, .. } => {
+                weight[index.index()] += w;
+                for r in args {
+                    weight[r.index()] += w;
+                }
+            }
+            Terminator::Fall(_) | Terminator::Unreachable => {}
+        }
+    }
+
+    // Values a move connects: the destination of a `Copy` and its source, a
+    // block parameter and the argument a branch passes for it. Giving both
+    // the same register turns the move into nothing.
+    let mut partners: Vec<Vec<Reg>> = vec![Vec::new(); n_regs];
+    {
+        let mut pair = |a: Reg, b: Reg| {
+            partners[a.index()].push(b);
+            partners[b.index()].push(a);
+        };
+        for block in &fun.blocks {
+            for inst in &block.insts {
+                if matches!(inst.op, crate::Op::Copy) {
+                    pair(inst.dst[0], inst.src[0]);
+                }
+            }
+            let jumps: Vec<(BlockId, &Vec<Reg>)> = match &block.term {
+                Terminator::Br { target, args } => vec![(*target, args)],
+                Terminator::BrIf {
+                    target,
+                    args,
+                    other,
+                    ..
+                } => vec![(*target, args), (*other, args)],
+                _ => Vec::new(),
+            };
+            for (target, args) in jumps {
+                for (p, a) in fun.blocks[target as usize].params.iter().zip(args) {
+                    pair(*p, *a);
+                }
+            }
+        }
+    }
+
     // The instructions that call out, for the pool rule: where they are and
     // which registers they define.
     let mut calls: Vec<(u32, Vec<Reg>)> = Vec::new();
@@ -377,6 +470,10 @@ pub fn allocate_pools(
     let mut free_volatile: Vec<u8> = (int_registers as u8..(int_registers + volatile) as u8)
         .rev()
         .collect();
+    let mut free_fvolatile: Vec<u8> = (float_registers as u8
+        ..(float_registers + float_volatile) as u8)
+        .rev()
+        .collect();
     struct Active {
         end: u32,
         reg: Reg,
@@ -401,10 +498,11 @@ pub fn allocate_pools(
         while k < active.len() {
             if active[k].end < s {
                 let a = active.remove(k);
-                match a.class {
-                    Class::Int if a.volatile => free_volatile.push(a.phys.0),
-                    Class::Int => free_int.push(a.phys.0),
-                    Class::Float => free_float.push(a.phys.0),
+                match (a.class, a.volatile) {
+                    (Class::Int, true) => free_volatile.push(a.phys.0),
+                    (Class::Int, false) => free_int.push(a.phys.0),
+                    (Class::Float, true) => free_fvolatile.push(a.phys.0),
+                    (Class::Float, false) => free_float.push(a.phys.0),
                 }
             } else {
                 k += 1;
@@ -412,7 +510,42 @@ pub fn allocate_pools(
         }
         // A value that lives over a call may only use a register the callee
         // preserves.
-        let may_use_volatile = class == Class::Int && !crosses_call(r, &intervals[i]);
+        let may_use_volatile = !crosses_call(r, &intervals[i]);
+        let (free_volatile, free_plain, base) = match class {
+            Class::Int => (&mut free_volatile, &mut free_int, int_registers),
+            Class::Float => (&mut free_fvolatile, &mut free_float, float_registers),
+        };
+        // Prefer the register of a partner that has already given it up.
+        let wanted = partners[i].iter().find_map(|h| {
+            if Class::of(types[h.index()]) != class {
+                return None;
+            }
+            let p = regs[h.index()]?.0;
+            let free = if p as usize >= base {
+                may_use_volatile && free_volatile.contains(&p)
+            } else {
+                free_plain.contains(&p)
+            };
+            free.then_some(p)
+        });
+        if let Some(p) = wanted {
+            let volatile = p as usize >= base;
+            let list = if volatile {
+                &mut *free_volatile
+            } else {
+                &mut *free_plain
+            };
+            list.retain(|x| *x != p);
+            regs[i] = Some(PhysReg(p));
+            active.push(Active {
+                end: e,
+                reg: r,
+                phys: PhysReg(p),
+                class,
+                volatile,
+            });
+            continue;
+        }
         if may_use_volatile && let Some(phys) = free_volatile.pop() {
             regs[i] = Some(PhysReg(phys));
             active.push(Active {
@@ -424,11 +557,7 @@ pub fn allocate_pools(
             });
             continue;
         }
-        let pool = match class {
-            Class::Int => &mut free_int,
-            Class::Float => &mut free_float,
-        };
-        if let Some(phys) = pool.pop() {
+        if let Some(phys) = free_plain.pop() {
             regs[i] = Some(PhysReg(phys));
             active.push(Active {
                 end: e,
@@ -445,10 +574,12 @@ pub fn allocate_pools(
             .iter()
             .enumerate()
             .filter(|(_, a)| a.class == class && (may_use_volatile || !a.volatile))
-            .max_by_key(|(_, a)| a.end)
-            .map(|(k, a)| (k, a.end, a.reg, a.phys, a.volatile));
+            .min_by_key(|(_, a)| (weight[a.reg.index()], core::cmp::Reverse(a.end)))
+            .map(|(k, a)| (k, weight[a.reg.index()], a.reg, a.phys, a.volatile));
         match worst {
-            Some((k, worst_end, worst_reg, worst_phys, worst_volatile)) if worst_end > e => {
+            Some((k, worst_weight, worst_reg, worst_phys, worst_volatile))
+                if worst_weight < weight[i] =>
+            {
                 slots[worst_reg.0 as usize] = Some(next_slot * 8);
                 next_slot += 1;
                 regs[worst_reg.0 as usize] = None;

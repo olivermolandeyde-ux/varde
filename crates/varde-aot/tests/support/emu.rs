@@ -666,6 +666,12 @@ impl Emu<'_> {
                     self.xmm[reg as usize] = (a as f32).to_bits() as u64;
                     return Ok(Step::Next);
                 }
+                0x28 if !f2 && !f3 => {
+                    // movaps xmm, xmm/m128: only the low 64 bits are modelled.
+                    let (reg, rm) = self.modrm(&rex);
+                    self.xmm[reg as usize] = self.xmm_bits(rm);
+                    return Ok(Step::Next);
+                }
                 0x54 | 0x56 | 0x57 => {
                     let (reg, rm) = self.modrm(&rex);
                     let a = self.xmm[reg as usize];

@@ -23,3 +23,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - x86: direct pass_args, single-result call/return, jmp-next elimination, cmp+jcc across moves, stack trap out-of-line. recursion 3.4→1.74, memory_xs 1.03, hash_xs 1.01. cargo test -p varde-aot grønn, clippy ren.
 - opt.rs: inline små løv, const/copy-prop, thread, merge, layout. just perf: fib 3.3x, collatz 6.8x, primes 9.7x, mandelbrot 4.1x (Varde-programmer vs Rust). Neste: se IR/asm for collatz/primes.
 - opt: in-body overflow recognition (add/sub/mul), regalloc gives no home to undefined numbers (fib 3.4x→2.6x)
+- opt: eqz-of-compare inversion, rem==0 as mask, dead const divisions, flag fusion; regalloc: loop-weighted spills, copy hints, xmm6-13 homes for floats (mandelbrot 4.2x→1.6x, collatz 3.1x→1.8x)

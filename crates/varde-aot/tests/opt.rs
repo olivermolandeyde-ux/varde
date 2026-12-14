@@ -298,3 +298,101 @@ fn a_helper_that_misses_one_kind_of_overflow_is_not_taken_for_checked_addition()
         }
     }
 }
+
+#[test]
+fn remainder_compared_with_zero_and_dead_divisions_match_the_interpreter() {
+    // `x % 2^k == 0` becomes a mask; the quotient nobody reads goes away, but a
+    // division that can trap (by 0, or MIN / -1) must still trap.
+    for d in [1i64, 2, 4, 8, 1 << 20, 3, 10, 0, -1] {
+        for (op, cmp) in [("rem_s", "eqz"), ("rem_s", "ne"), ("rem_u", "eqz")] {
+            let test = if cmp == "eqz" {
+                format!("(i64.eqz (i64.{op} (local.get 0) (i64.const {d})))")
+            } else {
+                format!("(i64.ne (i64.{op} (local.get 0) (i64.const {d})) (i64.const 0))")
+            };
+            let wasm = module(&format!(
+                r#"(module (func (export "f") (param i64) (result i32) {test}))"#
+            ));
+            for x in I64S {
+                agree(&wasm, &[Value::I64(x)], &format!("{op} {cmp} by {d}"));
+            }
+        }
+        let wasm = module(&format!(
+            r#"(module (func (export "f") (param i64) (result i64)
+                 (drop (i64.div_s (local.get 0) (i64.const {d})))
+                 (local.get 0)))"#
+        ));
+        for x in I64S {
+            agree(&wasm, &[Value::I64(x)], &format!("dead div_s by {d}"));
+        }
+    }
+}
+
+#[test]
+fn negated_comparisons_are_inverted_for_every_comparison() {
+    for (ty, ops) in [
+        (
+            "i32",
+            [
+                "eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u",
+            ],
+        ),
+        (
+            "i64",
+            [
+                "eq", "ne", "lt_s", "lt_u", "gt_s", "gt_u", "le_s", "le_u", "ge_s", "ge_u",
+            ],
+        ),
+    ] {
+        for op in ops {
+            let wasm = module(&format!(
+                r#"(module (func (export "f") (param {ty} {ty}) (result i32)
+                     (if (result i32) (i32.eqz ({ty}.{op} (local.get 0) (local.get 1)))
+                       (then (i32.const 10)) (else (i32.const 20)))))"#
+            ));
+            let a: &[i64] = &[0, 1, -1, 5, i64::from(i32::MIN), i64::from(i32::MAX)];
+            for &x in a {
+                for &y in a {
+                    let (vx, vy) = if ty == "i32" {
+                        (Value::I32(x as i32), Value::I32(y as i32))
+                    } else {
+                        (Value::I64(x), Value::I64(y))
+                    };
+                    agree(&wasm, &[vx, vy], &format!("not {ty}.{op}"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn floats_in_registers_survive_calls_and_loops() {
+    // A float that lives across a call must not sit in a register the callee
+    // may overwrite; one that does not may.
+    let wasm = module(
+        r#"(module
+          (func $g (param f64) (result f64)
+            (f64.add (f64.mul (local.get 0) (f64.const 1.5)) (f64.const 0.25)))
+          (func (export "f") (param f64 i32) (result f64)
+            (local f64 f64 f64)
+            (local.set 2 (f64.const 1.0))
+            (local.set 3 (local.get 0))
+            (block $done (loop $again
+              (br_if $done (i32.eqz (local.get 1)))
+              (local.set 4 (call $g (local.get 3)))
+              (local.set 3 (f64.sub (f64.mul (local.get 4) (local.get 2)) (local.get 0)))
+              (local.set 2 (f64.add (local.get 2) (f64.const 0.5)))
+              (local.set 1 (i32.sub (local.get 1) (i32.const 1)))
+              (br $again)))
+            (f64.add (local.get 3) (local.get 2))))"#,
+    );
+    for x in [0.0, 1.0, -2.5, 1e10, f64::NAN, f64::INFINITY] {
+        for n in [0, 1, 2, 7, 30] {
+            agree(
+                &wasm,
+                &[Value::F64(x.to_bits()), Value::I32(n)],
+                "float loop",
+            );
+        }
+    }
+}
