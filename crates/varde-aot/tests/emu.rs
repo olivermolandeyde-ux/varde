@@ -1551,6 +1551,76 @@ mod tests {
         assert_eq!(run_memory(&program, &mut memory), Ok(0));
     }
 
+    // One check may cover the later accesses of a run of loads (the largest
+    // extent first), but never reach past a store: a trap that comes after a
+    // store must leave the store done, as WebAssembly says.
+    #[test]
+    fn a_hoisted_bounds_check_stops_at_a_store() {
+        let build = |store_first: bool| {
+            let mut insts = vec![address_inst(4000, 1), konst(7, 5)];
+            if store_first {
+                insts.push(store_at(StoreOp::I32, 5, 1));
+            } else {
+                insts.push(load_with_offset(1, 0, 6));
+            }
+            insts.push(load_with_offset(1, 100, 2));
+            one_block(insts, 2)
+        };
+        // The store is the first access: it happens, then the load traps.
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&build(true), &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        assert_eq!(
+            &memory[4000..4004],
+            &7u32.to_le_bytes(),
+            "the store was done"
+        );
+        // Two loads: the first check already reaches the second, same trap.
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&build(false), &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        // A store in the middle of the run is the last access the check covers.
+        let program = one_block(
+            vec![
+                address_inst(4000, 1),
+                konst(9, 5),
+                load_with_offset(1, 0, 6),
+                store_at(StoreOp::I32, 5, 1),
+                load_with_offset(1, 100, 2),
+            ],
+            2,
+        );
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        assert_eq!(
+            &memory[4000..4004],
+            &9u32.to_le_bytes(),
+            "the store was done"
+        );
+    }
+
+    // The first trap in program order is the one reported: a division by zero
+    // between two loads is not overtaken by the bounds check the later load
+    // would have raised.
+    #[test]
+    fn a_hoisted_bounds_check_does_not_overtake_another_trap() {
+        let program = one_block(
+            vec![
+                address_inst(4000, 1),
+                konst(1, 5),
+                konst(0, 6),
+                load_with_offset(1, 0, 7),
+                num(0x6D, [5, 6], 8),
+                load_with_offset(1, 100, 2),
+            ],
+            2,
+        );
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 3"), "the division traps first: {err}");
+    }
+
     // A register that is defined again has not passed any check.
     #[test]
     fn a_redefined_register_is_checked_again() {

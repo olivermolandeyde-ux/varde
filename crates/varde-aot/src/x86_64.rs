@@ -738,6 +738,10 @@ struct Ctx<'a> {
     /// later access with the same register and an extent no larger needs no
     /// check (D149).
     checked: core::cell::RefCell<Vec<(usize, u64)>>,
+    /// For the access being encoded: the largest extent that accesses through
+    /// the same register reach before anything observable happens (see
+    /// `lookahead_extent`). One check then covers all of them.
+    ahead: core::cell::Cell<u64>,
 }
 
 /// What the function's shape lets the encoder do better than instruction by
@@ -1000,6 +1004,16 @@ impl Ctx<'_> {
     }
 
     /// Stores `src` into the value's home.
+    /// The register a result may be computed in: its own when it lives in one,
+    /// else `scratch`. Only for instructions that have read every operand
+    /// before they write.
+    fn target(&self, r: Reg, scratch: u8) -> u8 {
+        match self.loc(r) {
+            Loc::Reg(x) => x,
+            Loc::Slot(_) => scratch,
+        }
+    }
+
     fn write(&self, asm: &mut Asm, r: Reg, src: u8) {
         assert!(!self.is_float(r), "a float written on the integer path");
         match self.loc(r) {
@@ -1171,7 +1185,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
             .insts
             .retain(|i| !(matches!(i.op, Op::Const(_)) && plan.skip[i.dst[0].index()]));
     }
-    let alloc = regalloc::allocate_reusing(
+    let alloc = regalloc::allocate_coalescing(
         &pruned,
         CALLEE_SAVED,
         0,
@@ -1207,6 +1221,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         bounds: bounds_label,
         plan: &plan,
         checked: core::cell::RefCell::new(Vec::new()),
+        ahead: core::cell::Cell::new(0),
     };
 
     // Prologue: frame pointer, saved registers, spill area, arguments.
@@ -1269,6 +1284,32 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         }
     }
     let mut exits: Vec<Vec<(usize, u64)>> = vec![Vec::new(); fun.blocks.len()];
+    // A block that holds nothing but a jump whose arguments already sit where
+    // the target's parameters are (nothing to move) is jumped over.
+    let fwd: Vec<u32> = (0..fun.blocks.len() as u32)
+        .map(|b| {
+            let mut at = b;
+            for _ in 0..8 {
+                let block = &fun.blocks[at as usize];
+                let Terminator::Br { target, args } = &block.term else {
+                    break;
+                };
+                let params = &fun.blocks[*target as usize].params;
+                let free = block.insts.is_empty()
+                    && *target != at
+                    && args.iter().chain(params).all(|r| ctx.is_int(*r))
+                    && params
+                        .iter()
+                        .zip(args)
+                        .all(|(p, a)| ctx.loc(*p) == ctx.loc(*a));
+                if !free {
+                    break;
+                }
+                at = *target;
+            }
+            at
+        })
+        .collect();
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
         {
@@ -1295,11 +1336,13 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
                 forget_checks(&ctx, inst);
                 continue;
             }
+            ctx.ahead.set(lookahead_extent(&block.insts[k..]));
             encode_inst(asm, &ctx, inst, imports)?;
+            ctx.ahead.set(0);
             forget_checks(&ctx, inst);
         }
         exits[b] = ctx.checked.borrow().clone();
-        encode_term(asm, &ctx, fun, &block.term, &labels, (b, fused))?;
+        encode_term(asm, &ctx, fun, &block.term, (&labels, &fwd), (b, fused))?;
     }
     asm.place(bounds_label);
     asm.mov_imm(R11, TRAP_BOUNDS as i64, false);
@@ -1524,8 +1567,9 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
     if is_cmp_or_eqz(op) {
         let cc = emit_compare(asm, ctx, inst);
         asm.setcc(cc);
-        asm.movzx_al(RAX);
-        ctx.write(asm, dst, RAX);
+        let to = ctx.target(dst, RAX);
+        asm.movzx_al(to);
+        ctx.write(asm, dst, to);
         return Ok(());
     }
     match op {
@@ -1556,20 +1600,23 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         // i32.wrap_i64
         0xA7 => {
             let a = ctx.read(asm, inst.src[0], RAX);
-            asm.mov_rr(RAX, a, false);
-            ctx.write(asm, dst, RAX);
+            let to = ctx.target(dst, RAX);
+            asm.mov_rr(to, a, false);
+            ctx.write(asm, dst, to);
         }
         // i64.extend_i32_s
         0xAC => {
             let a = ctx.read(asm, inst.src[0], RAX);
-            asm.movsxd(RAX, a);
-            ctx.write(asm, dst, RAX);
+            let to = ctx.target(dst, RAX);
+            asm.movsxd(to, a);
+            ctx.write(asm, dst, to);
         }
         // i64.extend_i32_u
         0xAD => {
             let a = ctx.read(asm, inst.src[0], RAX);
-            asm.mov_rr(RAX, a, false);
-            ctx.write(asm, dst, RAX);
+            let to = ctx.target(dst, RAX);
+            asm.mov_rr(to, a, false);
+            ctx.write(asm, dst, to);
         }
         // The sign extensions: 8 and 16 bits sign-extend into the target
         // width, and 32 into 64 with `movsxd`.
@@ -2375,13 +2422,88 @@ fn forget_checks(ctx: &Ctx, inst: &crate::Inst) {
 /// on the offset: the base is a real pointer at run time, so comparing the
 /// address to the size would trap on every access. A failed check jumps to the
 /// function's one out-of-line bounds trap.
+/// The largest extent (`offset + width`) any access through the first
+/// instruction's address register reaches in the instructions that follow it
+/// in the block, as far as nothing observable lies between: a bounds check
+/// for that extent can then stand in for the later ones (`nbody` reads the
+/// seven fields of one object in a row). A trap raised earlier than before is
+/// the same trap and no store or call comes in between. The run ends at a
+/// store (which counts, being the access that comes last), a call, a write to
+/// the register, and every operation that may trap another way.
+fn lookahead_extent(insts: &[crate::Inst]) -> u64 {
+    let access = |i: &crate::Inst| -> Option<(u64, bool)> {
+        match &i.op {
+            Op::Load(op, mem) => Some((u64::from(mem.offset) + load_bytes(*op), false)),
+            Op::Store(op, mem) => Some((u64::from(mem.offset) + store_bytes(*op), true)),
+            _ => None,
+        }
+    };
+    let first = &insts[0];
+    let Some((mut extent, mut is_store)) = access(first) else {
+        return 0;
+    };
+    let reg = first.src[0];
+    for inst in &insts[1..] {
+        if is_store {
+            break;
+        }
+        if inst.dst.contains(&reg) {
+            break;
+        }
+        match &inst.op {
+            Op::Load(..) | Op::Store(..) => {
+                if inst.src[0] == reg {
+                    let (e, store) = access(inst).expect("a memory access");
+                    extent = extent.max(e);
+                    is_store = store;
+                } else if matches!(inst.op, Op::Store(..)) {
+                    break;
+                }
+            }
+            Op::Const(_) | Op::Copy | Op::Select | Op::GlobalGet(_) | Op::MemorySize => {}
+            Op::Num(op) if !may_trap(*op) => {}
+            _ => break,
+        }
+    }
+    extent
+}
+
+/// True for the numeric operations that can trap (division, remainder, and
+/// the float-to-integer truncations).
+fn may_trap(op: u8) -> bool {
+    matches!(op, 0x6D..=0x70 | 0x7F..=0x82 | 0xA8..=0xB1)
+}
+
+fn load_bytes(op: LoadOp) -> u64 {
+    match op {
+        LoadOp::I32 | LoadOp::F32 | LoadOp::I64S32 | LoadOp::I64U32 => 4,
+        LoadOp::I64 | LoadOp::F64 => 8,
+        LoadOp::I32S8 | LoadOp::I32U8 | LoadOp::I64S8 | LoadOp::I64U8 => 1,
+        LoadOp::I32S16 | LoadOp::I32U16 | LoadOp::I64S16 | LoadOp::I64U16 => 2,
+    }
+}
+
+fn store_bytes(op: StoreOp) -> u64 {
+    match op {
+        StoreOp::I32 | StoreOp::I64_32 | StoreOp::F32 => 4,
+        StoreOp::I64 | StoreOp::F64 => 8,
+        StoreOp::I32_8 | StoreOp::I64_8 => 1,
+        StoreOp::I32_16 | StoreOp::I64_16 => 2,
+    }
+}
+
 fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32 {
     // `r11` is the index as an unsigned 32-bit value; the memory base is added
     // last, straight from the context, after the check.
     let r = ctx.read(asm, index, RAX);
     asm.mov_rr(R11, r, false);
-    let extent = u64::from(offset) + width as u64;
-    let small = extent <= i32::MAX as u64;
+    let own = u64::from(offset) + width as u64;
+    let small = own <= i32::MAX as u64;
+    let extent = if small {
+        own.max(ctx.ahead.get()).min(i32::MAX as u64)
+    } else {
+        own
+    };
     let passed = small
         && ctx
             .checked
@@ -2397,7 +2519,7 @@ fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32
             None => checked.push((index.index(), extent)),
         }
         drop(checked);
-        asm.lea(RDX, R11, offset as i32 + width);
+        asm.lea(RDX, R11, extent as i32);
         asm.cmp_reg_mem(RDX, R15, 8, true);
         asm.jcc_label(0x7, ctx.bounds);
     } else {
@@ -2486,15 +2608,21 @@ fn encode_load(
         }
     };
     let d = address(asm, ctx, inst.src[0], mem.offset, bytes);
+    // The address is built in R11, so the result may go straight into its own
+    // register, also when that is the register the address came from.
+    let to = match ctx.loc(inst.dst[0]) {
+        Loc::Reg(x) => x,
+        Loc::Slot(_) => RAX,
+    };
     match (bytes, signed) {
-        (1, true) => asm.movsx_mem(RAX, R11, d, 1, wide),
-        (1, false) => asm.movzx_mem(RAX, R11, d, 1, wide),
-        (2, true) => asm.movsx_mem(RAX, R11, d, 2, wide),
-        (2, false) => asm.movzx_mem(RAX, R11, d, 2, wide),
-        (4, true) if wide => asm.movsxd_mem(RAX, R11, d),
-        _ => asm.load_mem(RAX, R11, d, bytes == 8),
+        (1, true) => asm.movsx_mem(to, R11, d, 1, wide),
+        (1, false) => asm.movzx_mem(to, R11, d, 1, wide),
+        (2, true) => asm.movsx_mem(to, R11, d, 2, wide),
+        (2, false) => asm.movzx_mem(to, R11, d, 2, wide),
+        (4, true) if wide => asm.movsxd_mem(to, R11, d),
+        _ => asm.load_mem(to, R11, d, bytes == 8),
     }
-    ctx.write(asm, inst.dst[0], RAX);
+    ctx.write(asm, inst.dst[0], to);
     Ok(())
 }
 
@@ -2870,21 +2998,21 @@ fn encode_term(
     ctx: &Ctx,
     fun: &Function,
     term: &Terminator,
-    labels: &[u32],
+    (labels, fwd): (&[u32], &[u32]),
     (this, fused): (usize, Option<u8>),
 ) -> Result<(), Unsupported> {
     // A jump to the block that follows is not emitted.
     let next = this as u32 + 1;
     match term {
         Terminator::Fall(target) => {
-            if *target != next {
-                asm.jmp_label(labels[*target as usize]);
+            if *target != next && fwd[*target as usize] != next {
+                asm.jmp_label(labels[fwd[*target as usize] as usize]);
             }
         }
         Terminator::Br { target, args } => {
             pass_args(asm, ctx, fun, args, *target)?;
-            if *target != next {
-                asm.jmp_label(labels[*target as usize]);
+            if *target != next && fwd[*target as usize] != next {
+                asm.jmp_label(labels[fwd[*target as usize] as usize]);
             }
         }
         Terminator::BrIf {
@@ -2902,14 +3030,14 @@ fn encode_term(
                     0x5
                 }
             };
-            if args.is_empty() && *other == next {
+            if args.is_empty() && (*other == next || fwd[*other as usize] == next) {
                 // The false side falls through.
-                asm.jcc_label(cc, labels[*target as usize]);
+                asm.jcc_label(cc, labels[fwd[*target as usize] as usize]);
             } else {
-                asm.jcc_label(cc ^ 1, labels[*other as usize]);
+                asm.jcc_label(cc ^ 1, labels[fwd[*other as usize] as usize]);
                 pass_args(asm, ctx, fun, args, *target)?;
-                if *target != next {
-                    asm.jmp_label(labels[*target as usize]);
+                if *target != next && fwd[*target as usize] != next {
+                    asm.jmp_label(labels[fwd[*target as usize] as usize]);
                 }
             }
         }
@@ -2935,11 +3063,11 @@ fn encode_term(
             for (i, target) in targets.iter().enumerate() {
                 asm.place(arms[i]);
                 pass_args(asm, ctx, fun, args, *target)?;
-                asm.jmp_label(labels[*target as usize]);
+                asm.jmp_label(labels[fwd[*target as usize] as usize]);
             }
             asm.place(fallback);
             pass_args(asm, ctx, fun, args, *default)?;
-            asm.jmp_label(labels[*default as usize]);
+            asm.jmp_label(labels[fwd[*default as usize] as usize]);
         }
         Terminator::Return(args) => {
             if args.len() > RESULT_REGS.len() {

@@ -200,6 +200,49 @@ pub fn allocate_reusing(
     float_volatile: usize,
     reuse: &dyn Fn(&crate::Inst) -> bool,
 ) -> Allocation {
+    allocate_inner(
+        fun,
+        int_registers,
+        float_registers,
+        volatile,
+        float_volatile,
+        reuse,
+        false,
+    )
+}
+
+/// The same, and a block parameter also takes over the register of an argument
+/// that no longer lives after the jump passes it (a loop variable that the
+/// block redefines at once: the jump and the copy back become nothing). Only
+/// x86-64 uses this.
+pub fn allocate_coalescing(
+    fun: &Function,
+    int_registers: usize,
+    float_registers: usize,
+    volatile: usize,
+    float_volatile: usize,
+    reuse: &dyn Fn(&crate::Inst) -> bool,
+) -> Allocation {
+    allocate_inner(
+        fun,
+        int_registers,
+        float_registers,
+        volatile,
+        float_volatile,
+        reuse,
+        true,
+    )
+}
+
+fn allocate_inner(
+    fun: &Function,
+    int_registers: usize,
+    float_registers: usize,
+    volatile: usize,
+    float_volatile: usize,
+    reuse: &dyn Fn(&crate::Inst) -> bool,
+    coalesce_params: bool,
+) -> Allocation {
     let n_blocks = fun.blocks.len();
     let mut n_regs = 0usize;
     let mut types: Vec<ValType> = Vec::new();
@@ -458,7 +501,13 @@ pub fn allocate_reusing(
     // The first operand a register's single defining instruction may take
     // over (see `allocate_reusing`).
     let mut takes_over: Vec<Option<(Reg, u32)>> = vec![None; n_regs];
+    // Which of them are block parameters (they may follow another heir).
+    let mut chained = vec![false; n_regs];
     {
+        // Candidates whose operand has several definitions (a loop variable):
+        // the register is shared only if no definition of the operand falls
+        // where the result is live (checked after the walk).
+        let mut multi: Vec<(Reg, Reg)> = Vec::new();
         let mut defs = vec![0u32; n_regs];
         for block in &fun.blocks {
             for r in &block.params {
@@ -495,12 +544,14 @@ pub fn allocate_reusing(
                     // The operand is read here and never again, on any path.
                     if d != a
                         && defs[d.index()] == 1
-                        && defs[a.index()] == 1
                         && !get(&live, a.index())
                         && !inst.src[1..].contains(&d)
                         && Class::of(types[d.index()]) == Class::of(types[a.index()])
                     {
                         takes_over[d.index()] = Some((a, block_start[b] + k as u32));
+                        if defs[a.index()] != 1 {
+                            multi.push((d, a));
+                        }
                     }
                 }
                 for r in &inst.dst {
@@ -508,6 +559,130 @@ pub fn allocate_reusing(
                 }
                 for r in &inst.src {
                     set(&mut live, *r);
+                }
+            }
+        }
+        if coalesce_params {
+            // A block parameter takes the register of an argument that is dead
+            // once the jump has passed it; of several jumps, the one from a
+            // block without a call (the call path is the slow one).
+            let mut best: Vec<Option<(Reg, bool, usize)>> = vec![None; n_regs];
+            for xb in &fun.blocks {
+                let has_call = xb.insts.iter().any(|i| i.op.is_call());
+                let jumps: Vec<(BlockId, &Vec<Reg>)> = match &xb.term {
+                    Terminator::Br { target, args } => vec![(*target, args)],
+                    Terminator::BrIf {
+                        target,
+                        args,
+                        other,
+                        ..
+                    } => vec![(*target, args), (*other, args)],
+                    _ => Vec::new(),
+                };
+                for (target, args) in jumps {
+                    let t = target as usize;
+                    for (p, a) in fun.blocks[t].params.iter().zip(args) {
+                        if p == a
+                            || defs[p.index()] != 1
+                            || Class::of(types[p.index()]) != Class::of(types[a.index()])
+                            || get(&live_in[t], a.index())
+                        {
+                            continue;
+                        }
+                        if best[p.index()].is_none_or(|(_, call, _)| call && !has_call) {
+                            best[p.index()] = Some((*a, has_call, t));
+                        }
+                    }
+                }
+            }
+            for (p, choice) in best.iter().enumerate() {
+                if let Some((a, _, t)) = *choice
+                    && takes_over[p].is_none()
+                {
+                    takes_over[p] = Some((a, block_start[t]));
+                    chained[p] = true;
+                    multi.push((Reg(p as u32), a));
+                }
+            }
+        }
+        // A value that took over from a value that itself took over from a
+        // variable holds the variable's register too: it is checked against
+        // the variable as well.
+        for d in 0..n_regs {
+            let Some((a, _)) = takes_over[d] else {
+                continue;
+            };
+            let mut root = a;
+            let mut steps = 0;
+            while let Some((up, _)) = takes_over[root.index()] {
+                root = up;
+                steps += 1;
+                if steps > n_regs {
+                    break;
+                }
+            }
+            if root != a && root.index() != d && defs[root.index()] != 1 {
+                multi.push((Reg(d as u32), root));
+            }
+        }
+        if !multi.is_empty() {
+            let mut ruled_out = vec![false; multi.len()];
+            for (b, block) in fun.blocks.iter().enumerate() {
+                // A block parameter is defined at the block's start.
+                for (m, (d, a)) in multi.iter().enumerate() {
+                    if block.params.contains(a) && get(&live_in[b], d.index()) {
+                        ruled_out[m] = true;
+                    }
+                    // The variable must be dead where the value is born.
+                    if block.params.contains(d) && get(&live_in[b], a.index()) {
+                        ruled_out[m] = true;
+                    }
+                }
+                let mut live = live_out[b].clone();
+                let mut later = |r: &Reg| set(&mut live, *r);
+                match &block.term {
+                    Terminator::Fall(_) | Terminator::Unreachable => {}
+                    Terminator::Br { args, .. } | Terminator::Return(args) => {
+                        args.iter().for_each(&mut later);
+                    }
+                    Terminator::BrIf { cond, args, .. } => {
+                        later(cond);
+                        args.iter().for_each(&mut later);
+                    }
+                    Terminator::BrTable { index, args, .. } => {
+                        later(index);
+                        args.iter().for_each(&mut later);
+                    }
+                }
+                for inst in block.insts.iter().rev() {
+                    for (m, (d, a)) in multi.iter().enumerate() {
+                        // `d` is defined by the instruction that took over, which
+                        // is not a conflict; any other write to `a` while `d`
+                        // is live after it is.
+                        // A copy of `d` itself leaves both holding one value.
+                        let copy_of_d = matches!(inst.op, crate::Op::Copy) && inst.src[0] == *d;
+                        if inst.dst.contains(a)
+                            && !inst.dst.contains(d)
+                            && !copy_of_d
+                            && get(&live, d.index())
+                        {
+                            ruled_out[m] = true;
+                        }
+                        if inst.dst.contains(d) && get(&live, a.index()) {
+                            ruled_out[m] = true;
+                        }
+                    }
+                    for r in &inst.dst {
+                        live[r.index() / 64] &= !(1u64 << (r.index() % 64));
+                    }
+                    for r in &inst.src {
+                        set(&mut live, *r);
+                    }
+                }
+            }
+            for (m, (d, _)) in multi.iter().enumerate() {
+                if ruled_out[m] {
+                    takes_over[d.index()] = None;
                 }
             }
         }
@@ -565,6 +740,11 @@ pub fn allocate_reusing(
         /// The register is also the (dead, but still reserved) home of a
         /// first operand this value took over, so it cannot be given up.
         pinned: bool,
+        /// Every value that shares `phys`: the value the register was given to
+        /// and those that took it over from it, one after the other.
+        members: Vec<Reg>,
+        /// Where the latest of those ended (`None` before any took over).
+        own_end: Option<u32>,
     }
     let mut active: Vec<Active> = Vec::new();
     let mut next_slot = 0u32;
@@ -598,29 +778,27 @@ pub fn allocate_reusing(
         // The first operand of the instruction that defines this value dies
         // there: hand its register over (it stays out of `active`, so it is
         // freed once, when this value expires).
-        let mut inherited = None;
+        // A register that an earlier value took over may be taken over again
+        // once that value has ended (several loop-carried parameters of one
+        // variable, each in its own stretch of the code).
         if let Some((a, at)) = takes_over[i]
             && intervals[i].start == at
-            && let Some(k) = active.iter().position(|x| x.reg == a)
+            && let Some(k) = active.iter().position(|x| {
+                x.members.last() == Some(&a)
+                    || (chained[i] && x.members.contains(&a) && x.own_end.is_none_or(|end| end < s))
+            })
             && (may_use_volatile || !active[k].volatile)
             && active[k].class == class
         {
-            let a = active.remove(k);
-            inherited = Some(a);
-        }
-        if let Some(a) = inherited {
-            regs[i] = Some(a.phys);
             // The operand's interval may reach past this instruction (a block
             // laid out later that the operand flows through before it gets
             // here), so the register stays reserved until both are over.
-            active.push(Active {
-                end: e.max(a.end),
-                reg: r,
-                phys: a.phys,
-                class,
-                volatile: a.volatile,
-                pinned: true,
-            });
+            let entry = &mut active[k];
+            regs[i] = Some(entry.phys);
+            entry.end = entry.end.max(e);
+            entry.own_end = Some(e);
+            entry.pinned = true;
+            entry.members.push(r);
             continue;
         }
         let (free_volatile, free_plain, base) = match class {
@@ -656,6 +834,8 @@ pub fn allocate_reusing(
                 class,
                 volatile,
                 pinned: false,
+                members: vec![r],
+                own_end: None,
             });
             continue;
         }
@@ -668,6 +848,8 @@ pub fn allocate_reusing(
                 class,
                 volatile: true,
                 pinned: false,
+                members: vec![r],
+                own_end: None,
             });
             continue;
         }
@@ -680,6 +862,8 @@ pub fn allocate_reusing(
                 class,
                 volatile: false,
                 pinned: false,
+                members: vec![r],
+                own_end: None,
             });
             continue;
         }
@@ -707,6 +891,8 @@ pub fn allocate_reusing(
                     class,
                     volatile: worst_volatile,
                     pinned: false,
+                    members: vec![r],
+                    own_end: None,
                 });
             }
             _ => {

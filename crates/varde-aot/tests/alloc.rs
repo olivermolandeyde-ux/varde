@@ -192,3 +192,192 @@ fn spilled_values_get_distinct_slots() {
         check(fun, &a);
     }
 }
+
+/// A loop variable with several definitions may give its register to the
+/// result of the instruction that last reads it (`x = x + 1` in place), but
+/// only when nothing writes the variable while that result is live (D152).
+mod loop_variable_reuse {
+    use varde_aot::regalloc::{allocate_coalescing, allocate_reusing};
+    use varde_aot::{Block, Const, Function, Inst, Op, Reg, Terminator};
+    use varde_wasm::{FuncType, ValType};
+
+    fn konst(v: i32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Const(Const::I32(v)),
+            src: Vec::new(),
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    fn add(a: u32, b: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Num(0x6A),
+            src: vec![Reg(a), Reg(b)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    fn copy(src: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Copy,
+            src: vec![Reg(src)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    fn function(insts: Vec<Inst>, result: u32) -> Function {
+        Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![Block {
+                params: vec![],
+                param_types: vec![],
+                insts,
+                term: Terminator::Return(vec![Reg(result)]),
+            }],
+        }
+    }
+
+    fn shares(f: &Function, a: u32, b: u32) -> bool {
+        let alloc = allocate_reusing(f, 4, 0, 0, 0, &|i| matches!(i.op, Op::Num(0x6A)));
+        let (x, y) = (alloc.regs[a as usize], alloc.regs[b as usize]);
+        assert!(x.is_some() && y.is_some(), "both live in registers");
+        x == y
+    }
+
+    #[test]
+    fn the_result_takes_the_register_of_a_variable_that_is_written_again_after_it() {
+        // r1 = 5; r2 = r1 + r3 (r1 dies here); r1 = r2; return r1. r1 has two
+        // definitions, r2 one.
+        let f = function(vec![konst(5, 1), konst(1, 3), add(1, 3, 2), copy(2, 1)], 1);
+        assert!(shares(&f, 1, 2), "r2 reuses r1's register");
+    }
+
+    #[test]
+    fn a_write_to_the_variable_while_the_result_is_live_blocks_the_reuse() {
+        // r2 = r1 + r3; r1 = 100 (while r2 is live); return r2 + r1.
+        let f = function(
+            vec![
+                konst(5, 1),
+                konst(1, 3),
+                add(1, 3, 2),
+                konst(100, 1),
+                add(2, 1, 4),
+            ],
+            4,
+        );
+        assert!(!shares(&f, 1, 2), "r2 and r1 are live together");
+    }
+    #[test]
+    fn a_block_parameter_that_is_the_variable_blocks_the_reuse_too() {
+        // b0: r1 = 5; r3 = 1; r2 = r1 + r3; jump b1(r3). b1(r1): return r2 + r1.
+        // r2 is live into b1, where r1 is defined again as a parameter.
+        let b0 = Block {
+            params: vec![],
+            param_types: vec![],
+            insts: vec![konst(5, 1), konst(1, 3), add(1, 3, 2)],
+            term: Terminator::Br {
+                target: 1,
+                args: vec![Reg(3)],
+            },
+        };
+        let b1 = Block {
+            params: vec![Reg(1)],
+            param_types: vec![ValType::I32],
+            insts: vec![add(2, 1, 4)],
+            term: Terminator::Return(vec![Reg(4)]),
+        };
+        let f = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![b0, b1],
+        };
+        assert!(!shares(&f, 1, 2), "r2 is live where r1 is written again");
+    }
+    #[test]
+    fn a_block_parameter_takes_the_register_of_the_argument_the_fast_path_passes() {
+        // b0: r1 = 5; r9 = 1; branch to b1 (fast) or b2 (slow, a call result).
+        // b1: jump b3(r1). b2: r2 = r1 + r1; jump b3(r2).
+        // b3(r4): r5 = r4 + r4; r1 = r4; return r5 + r4. r1 is written again
+        // in b3, so the parameter may share its register.
+        let b0 = Block {
+            params: vec![],
+            param_types: vec![],
+            insts: vec![konst(5, 1), konst(1, 9)],
+            term: Terminator::BrIf {
+                cond: Reg(9),
+                target: 1,
+                args: vec![],
+                other: 2,
+            },
+        };
+        let b1 = Block {
+            params: vec![],
+            param_types: vec![],
+            insts: vec![],
+            term: Terminator::Br {
+                target: 3,
+                args: vec![Reg(1)],
+            },
+        };
+        let b2 = Block {
+            params: vec![],
+            param_types: vec![],
+            insts: vec![konst(7, 2)],
+            term: Terminator::Br {
+                target: 3,
+                args: vec![Reg(2)],
+            },
+        };
+        let b3 = Block {
+            params: vec![Reg(4)],
+            param_types: vec![ValType::I32],
+            insts: vec![add(4, 4, 5), copy(4, 1), add(5, 4, 6)],
+            term: Terminator::Return(vec![Reg(6)]),
+        };
+        let f = Function {
+            index: 0,
+            ty: FuncType {
+                params: vec![],
+                results: vec![ValType::I32],
+            },
+            entry: 0,
+            blocks: vec![b0, b1, b2, b3],
+        };
+        let alloc = allocate_coalescing(&f, 4, 0, 0, 0, &|i| matches!(i.op, Op::Num(0x6A)));
+        assert_eq!(alloc.regs[4], alloc.regs[1], "r4 shares r1's register");
+        // Without the parameter rule they stay apart.
+        let alloc = allocate_reusing(&f, 4, 0, 0, 0, &|i| matches!(i.op, Op::Num(0x6A)));
+        assert_ne!(alloc.regs[4], alloc.regs[1]);
+    }
+    #[test]
+    fn a_value_computed_from_a_copy_of_the_variable_does_not_overwrite_it() {
+        // r4 = r1 + r3 may share r1's register (r1 is written again from r4
+        // right after); r5 = r4 + r3 must not, because r1 (a copy of r4) is
+        // still needed when r5 is born.
+        let f = function(
+            vec![
+                konst(5, 1),
+                konst(1, 3),
+                add(1, 3, 4),
+                copy(4, 1),
+                add(4, 3, 5),
+                add(1, 5, 6),
+            ],
+            6,
+        );
+        assert!(shares(&f, 1, 4), "r4 shares r1's register");
+        assert!(!shares(&f, 1, 5), "r5 does not overwrite r1");
+    }
+}
