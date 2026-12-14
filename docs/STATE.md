@@ -116,3 +116,4 @@ STATUS: CONTINUE
   - **ARM64 (D154):** kjøres nå i skyen under qemu (`just arm64-qemu`) og på GitHub (`arm64-native.yml`). Fant og rettet en ekte feil i `memory.copy`/`memory.fill` (spilte operander). Ikke målt for fart på ekte ARM64 ennå.
   - **V11.1 (D155):** `Float("...")` er riktig avrundet og `nil` ved overløp; feil i `coalesce_locals` rettet. Neste: V11.2 (`UInt64("...")` over hele området, Float→UInt64 ≥ 2^63), se `docs/milestones/v11.md`.
   - **V11.2 (D156):** `UInt64("...")` over hele området og `Float` fra 2^63 til `UInt64`. Neste: V11.3 (kortest mulig skriving av `Float` og `Float32`).
+  - **V11.3 (D157):** `Float32` skrives kortest mulig, `-0.0` med fortegn. Neste: V11.4 (`==` på tupler og tabeller).

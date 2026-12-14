@@ -4902,7 +4902,8 @@ impl<'a> Lowerer<'_, 'a> {
             Some(Prim::String) => {}
             Some(Prim::Bool) => f.b.call(self.rt.bool_to_str),
             Some(Prim::Char) => f.b.call(self.rt.char_to_str),
-            Some(Prim::Float | Prim::Float32) => f.b.call(self.rt.float_to_str),
+            Some(Prim::Float) => f.b.call(self.rt.float_to_str),
+            Some(Prim::Float32) => f.b.call(self.rt.float32_to_str),
             Some(Prim::UInt64) => f.b.call(self.rt.uint_to_str),
             Some(_) => f.b.call(self.rt.int_to_str),
             None if matches!(self.env.types.get(t), Ty::Fn(_) | Ty::Error | Ty::Never) => {

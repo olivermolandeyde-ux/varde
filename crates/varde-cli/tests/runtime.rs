@@ -45,7 +45,8 @@ fn d24(x: f64) -> String {
         return if x > 0.0 { "inf" } else { "-inf" }.into();
     }
     if x == 0.0 {
-        return "0.0".into();
+        // D157: `-0.0` keeps its sign.
+        return if x.is_sign_negative() { "-0.0" } else { "0.0" }.into();
     }
     let mut a = x.abs();
     let mut e: i32 = 0;

@@ -403,8 +403,10 @@ extend Lowerer {
                 f.b.call(self.rt.bool_to_str)
             } else if p == PRIM_CHAR {
                 f.b.call(self.rt.char_to_str)
-            } else if p == PRIM_FLOAT || p == PRIM_FLOAT32 {
+            } else if p == PRIM_FLOAT {
                 f.b.call(self.rt.float_to_str)
+            } else if p == PRIM_FLOAT32 {
+                f.b.call(self.rt.float32_to_str)
             } else if p == PRIM_UINT64 {
                 f.b.call(self.rt.uint_to_str)
             } else {

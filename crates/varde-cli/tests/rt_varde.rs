@@ -107,8 +107,8 @@ fn first_difference(actual: &str, expected: &str) -> Option<String> {
 fn varde_runtime_matches_rust() {
     let m = rust_module();
     assert!(
-        m.funcs.len() == 52,
-        "the runtime has {} functions, expected 52",
+        m.funcs.len() == 53,
+        "the runtime has {} functions, expected 53",
         m.funcs.len()
     );
     let want = expected(&m);

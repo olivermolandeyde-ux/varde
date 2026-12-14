@@ -1,5 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-// Text form of floats (D24).
+// Text form of floats (D24), `Float32` with the fewest digits that read back
+// and `-0.0` with its sign (D157).
 fn main() {
     print("\(1.5) \(100.0) \(0.1) \(1e16) \(1e15) \(0.00001) \(0.000001) \(-2.5)")
+    let z = 0.0
+    let f: Float32 = 0.1
+    let g: Float32 = 16777216.0
+    let h: Float32 = 3.4028235e38
+    let s: Float32 = 1.5e-45
+    print("\(-z) \(z) \(f) \(f + f) \(g) \(h) \(s) \(-f)")
 }

@@ -106,6 +106,7 @@ class Rt {
     var int_to_str: Int = 0
     var uint_to_str: Int = 0
     var float_to_str: Int = 0
+    var float32_to_str: Int = 0
     var bool_to_str: Int = 0
     var char_to_str: Int = 0
     var print: Int = 0
@@ -175,7 +176,8 @@ class Rt {
         self.put(m, self.str_cmp, self.str_cmp_fn())
         self.put(m, self.int_to_str, self.int_to_str_fn(true))
         self.put(m, self.uint_to_str, self.int_to_str_fn(false))
-        self.put(m, self.float_to_str, self.float_to_str_fn(m))
+        self.put(m, self.float_to_str, self.float_to_str_fn(m, false))
+        self.put(m, self.float32_to_str, self.float_to_str_fn(m, true))
         self.put(m, self.bool_to_str, self.bool_to_str_fn())
         self.put(m, self.char_to_str, self.char_to_str_fn())
         self.put(m, self.print, self.print_fn())
@@ -3332,17 +3334,28 @@ class Rt {
 
     // Text of a Float by D24: up to 15 significant digits, at least one
     // decimal, exponent form outside 1e-5..1e16.
-    fn float_to_str_fn(m: IrModule) -> IrFunc {
+    fn float_to_str_fn(m: IrModule, short: Bool) -> IrFunc {
         let nan = rt_static_str(m, "nan")
         let inf = rt_static_str(m, "inf")
         let minus_inf = rt_static_str(m, "-inf")
         let zero = rt_static_str(m, "0.0")
+        let minus_zero = rt_static_str(m, "-0.0")
         let b = new_builder([ValType.f64], [ValType.i32])
         let x = 0
         let a = b.local(ValType.f64)
         let e = b.local(ValType.i32)
         let d = b.local(ValType.i64)
         let n = b.local(ValType.i32)
+        let (pw, c, ec, ee, k, up, t) = (
+            b.local(ValType.f64),
+            b.local(ValType.f64),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+            b.local(ValType.i32),
+        )
+        let (d0, alt) = (b.local(ValType.i64), b.local(ValType.i64))
         let p = b.local(ValType.i32)
         let o = b.local(ValType.i32)
         let i = b.local(ValType.i32)
@@ -3382,7 +3395,17 @@ class Rt {
                 }
                 b.op(test)
                 b.if_({
-                    b.i32(s)
+                    if s == zero {
+                        // +0.0 and -0.0 differ in the sign bit.
+                        b.i32(zero)
+                        b.i32(minus_zero)
+                        b.get(x)
+                        b.op(Op.i64ReinterpretF64)
+                        b.op(Op.i64Eqz)
+                        b.emit(Instr.select)
+                    } else {
+                        b.i32(s)
+                    }
                     b.set(p)
                     b.br(done)
                 })
@@ -3424,27 +3447,220 @@ class Rt {
                     b.set(e)
                 },
             )
-            b.get(a)
-            b.f64("42d6bcc41e900000")
-            b.op(Op.f64Mul)
-            b.op(Op.f64Nearest)
-            b.op(Op.i64TruncF64S)
-            b.tee(d)
-            b.i64(1000000000000000)
-            b.op(Op.i64GeS)
-            b.if_({
-                b.get(d)
-                b.i64(10)
-                b.op(Op.i64DivS)
-                b.set(d)
-                b.get(e)
+            // `pw = 10^count`, by repeated multiplication (exact up to 1e22).
+            let pow10: (Int) -> Void = { count in
+                b.f64("3ff0000000000000")
+                b.set(pw)
+                b.i32(0)
+                b.set(k)
+                b.while_(
+                    {
+                        b.get(k)
+                        b.get(count)
+                        b.op(Op.i32LtS)
+                    },
+                    { un401, un402 in
+                        b.get(pw)
+                        b.f64("4024000000000000")
+                        b.op(Op.f64Mul)
+                        b.set(pw)
+                        b.get(k)
+                        b.i32(1)
+                        b.op(Op.i32Add)
+                        b.set(k)
+                    },
+                )
+            }
+            if short {
+                // The fewest digits, 1 to 9, that read back as the same
+                // `Float32`: tried for n = 1, 2, ...
                 b.i32(1)
-                b.op(Op.i32Add)
-                b.set(e)
-            })
+                b.set(n)
+                b.block(BlockType.empty, { found in
+                    b.loop_(BlockType.empty, { again in
+                        // v = |x| * 10^(n - 1 - e), scaled straight from `x`: the
+                        // product is exact for the usual sizes, so ties are too.
+                        b.get(n)
+                        b.i32(1)
+                        b.op(Op.i32Sub)
+                        b.get(e)
+                        b.op(Op.i32Sub)
+                        b.set(ee)
+                        b.get(ee)
+                        b.i32(0)
+                        b.op(Op.i32GeS)
+                        b.if_else(
+                            BlockType.empty,
+                            {
+                                pow10(ee)
+                                b.get(x)
+                                b.op(Op.f64Abs)
+                                b.get(pw)
+                                b.op(Op.f64Mul)
+                                b.set(c)
+                            },
+                            {
+                                b.i32(0)
+                                b.get(ee)
+                                b.op(Op.i32Sub)
+                                b.set(ee)
+                                pow10(ee)
+                                b.get(x)
+                                b.op(Op.f64Abs)
+                                b.get(pw)
+                                b.op(Op.f64Div)
+                                b.set(c)
+                            },
+                        )
+                        // Round half up: the whole part, one more if the rest is half or more.
+                        b.get(c)
+                        b.op(Op.i64TruncF64S)
+                        b.set(d)
+                        b.get(c)
+                        b.get(d)
+                        b.op(Op.f64ConvertI64S)
+                        b.op(Op.f64Sub)
+                        b.f64("3fe0000000000000")
+                        b.op(Op.f64Ge)
+                        b.set(up)
+                        // d0: the nearer of the two whole numbers around v (half up),
+                        // alt: the other one; the shorter text may be the farther
+                        // one when the interval below `x` is the narrower.
+                        b.get(d)
+                        b.get(up)
+                        b.op(Op.i64ExtendI32U)
+                        b.op(Op.i64Add)
+                        b.set(d0)
+                        b.get(d0)
+                        b.i64(1)
+                        b.op(Op.i64Add)
+                        b.get(up)
+                        b.op(Op.i64ExtendI32U)
+                        b.i64(1)
+                        b.op(Op.i64Shl)
+                        b.op(Op.i64Sub)
+                        b.set(alt)
+                        b.i32(0)
+                        b.set(t)
+                        b.loop_(BlockType.empty, { next in
+                            b.get(d0)
+                            b.get(alt)
+                            b.get(t)
+                            b.op(Op.i32Eqz)
+                            b.emit(Instr.select)
+                            b.set(d)
+                            b.get(n)
+                            b.i32(1)
+                            b.op(Op.i32Sub)
+                            b.set(ee)
+                            pow10(ee)
+                            b.get(e)
+                            b.set(ec)
+                            // Rounding up to the next power of ten.
+                            b.get(d)
+                            b.get(pw)
+                            b.f64("4024000000000000")
+                            b.op(Op.f64Mul)
+                            b.op(Op.i64TruncF64S)
+                            b.op(Op.i64GeS)
+                            b.if_({
+                                b.get(d)
+                                b.i64(10)
+                                b.op(Op.i64DivS)
+                                b.set(d)
+                                b.get(e)
+                                b.i32(1)
+                                b.op(Op.i32Add)
+                                b.set(ec)
+                            })
+                            // The value of those digits: d * 10^(ec - n + 1).
+                            b.get(ec)
+                            b.get(n)
+                            b.op(Op.i32Sub)
+                            b.i32(1)
+                            b.op(Op.i32Add)
+                            b.set(ee)
+                            b.get(ee)
+                            b.i32(0)
+                            b.op(Op.i32GeS)
+                            b.if_else(
+                                BlockType.empty,
+                                {
+                                    pow10(ee)
+                                    b.get(d)
+                                    b.op(Op.f64ConvertI64S)
+                                    b.get(pw)
+                                    b.op(Op.f64Mul)
+                                    b.set(c)
+                                },
+                                {
+                                    b.i32(0)
+                                    b.get(ee)
+                                    b.op(Op.i32Sub)
+                                    b.set(ee)
+                                    pow10(ee)
+                                    b.get(d)
+                                    b.op(Op.f64ConvertI64S)
+                                    b.get(pw)
+                                    b.op(Op.f64Div)
+                                    b.set(c)
+                                },
+                            )
+                            b.get(c)
+                            b.op(Op.f32DemoteF64)
+                            b.op(Op.f64PromoteF32)
+                            b.get(x)
+                            b.op(Op.f64Abs)
+                            b.op(Op.f64Eq)
+                            b.get(n)
+                            b.i32(9)
+                            b.op(Op.i32GeU)
+                            b.op(Op.i32Or)
+                            b.if_({
+                                b.get(ec)
+                                b.set(e)
+                                b.br(found)
+                            })
+                            b.get(t)
+                            b.i32(1)
+                            b.op(Op.i32Add)
+                            b.tee(t)
+                            b.i32(2)
+                            b.op(Op.i32LtU)
+                            b.br_if(next)
+                        })
+                        b.get(n)
+                        b.i32(1)
+                        b.op(Op.i32Add)
+                        b.set(n)
+                        b.br(again)
+                    })
+                })
+            } else {
+                b.get(a)
+                b.f64("42d6bcc41e900000")
+                b.op(Op.f64Mul)
+                b.op(Op.f64Nearest)
+                b.op(Op.i64TruncF64S)
+                b.tee(d)
+                b.i64(1000000000000000)
+                b.op(Op.i64GeS)
+                b.if_({
+                    b.get(d)
+                    b.i64(10)
+                    b.op(Op.i64DivS)
+                    b.set(d)
+                    b.get(e)
+                    b.i32(1)
+                    b.op(Op.i32Add)
+                    b.set(e)
+                })
+            }
             // Drop trailing zeros: d keeps n significant digits.
-            b.i32(15)
-            b.set(n)
+            if !short {
+                b.i32(15)
+                b.set(n)
+            }
             b.while_(
                 {
                     b.get(n)
@@ -3677,7 +3893,7 @@ class Rt {
             b.store(Mem.i32, STR_LEN)
         })
         b.get(p)
-        b.finish("rt_float_to_str", nil)
+        b.finish(if short { "rt_float32_to_str" } else { "rt_float_to_str" }, nil)
     }
 
     fn bool_to_str_fn() -> IrFunc {
@@ -4022,6 +4238,7 @@ fn rt_new(m: IrModule) -> Rt {
     rt.int_to_str = rt_placeholder(m, "rt_int_to_str")
     rt.uint_to_str = rt_placeholder(m, "rt_uint_to_str")
     rt.float_to_str = rt_placeholder(m, "rt_float_to_str")
+    rt.float32_to_str = rt_placeholder(m, "rt_float32_to_str")
     rt.bool_to_str = rt_placeholder(m, "rt_bool_to_str")
     rt.char_to_str = rt_placeholder(m, "rt_char_to_str")
     rt.print = rt_placeholder(m, "rt_print")

@@ -48,6 +48,7 @@ pub struct Rt {
     pub int_to_str: FuncId,
     pub uint_to_str: FuncId,
     pub float_to_str: FuncId,
+    pub float32_to_str: FuncId,
     pub bool_to_str: FuncId,
     pub char_to_str: FuncId,
     pub print: FuncId,
@@ -170,6 +171,7 @@ impl Rt {
             int_to_str: placeholder(m, "rt_int_to_str"),
             uint_to_str: placeholder(m, "rt_uint_to_str"),
             float_to_str: placeholder(m, "rt_float_to_str"),
+            float32_to_str: placeholder(m, "rt_float32_to_str"),
             bool_to_str: placeholder(m, "rt_bool_to_str"),
             char_to_str: placeholder(m, "rt_char_to_str"),
             print: placeholder(m, "rt_print"),
@@ -242,8 +244,10 @@ impl Rt {
         Self::put(m, self.str_cmp, self.str_cmp_fn());
         Self::put(m, self.int_to_str, self.int_to_str_fn(true));
         Self::put(m, self.uint_to_str, self.int_to_str_fn(false));
-        let float_to_str = self.float_to_str_fn(m);
+        let float_to_str = self.float_to_str_fn(m, false);
         Self::put(m, self.float_to_str, float_to_str);
+        let float32_to_str = self.float_to_str_fn(m, true);
+        Self::put(m, self.float32_to_str, float32_to_str);
         Self::put(m, self.bool_to_str, self.bool_to_str_fn());
         Self::put(m, self.char_to_str, self.char_to_str_fn());
         Self::put(m, self.print, self.print_fn());
@@ -3434,18 +3438,31 @@ impl Rt {
     }
 
     /// Text of a Float by D24: up to 15 significant digits, at least one
-    /// decimal, exponent form outside 1e-5..1e16.
-    fn float_to_str_fn(&self, m: &mut Module) -> Func {
+    /// decimal, exponent form outside 1e-5..1e16. With `short` (a `Float32`,
+    /// D157) the fewest digits, at most 9, that read back as the same
+    /// `Float32`. `-0.0` keeps its sign.
+    fn float_to_str_fn(&self, m: &mut Module, short: bool) -> Func {
         let nan = static_str(m, "nan");
         let inf = static_str(m, "inf");
         let minus_inf = static_str(m, "-inf");
         let zero = static_str(m, "0.0");
+        let minus_zero = static_str(m, "-0.0");
         let mut b = FuncBuilder::new(&[F64], &[I32]);
         let x = 0;
         let a = b.local(F64);
         let e = b.local(I32);
         let d = b.local(I64);
         let n = b.local(I32);
+        let (pw, c, ec, ee, k, up, t) = (
+            b.local(F64),
+            b.local(F64),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+            b.local(I32),
+        );
+        let (d0, alt) = (b.local(I64), b.local(I64));
         let p = b.local(I32);
         let o = b.local(I32);
         let i = b.local(I32);
@@ -3485,7 +3502,17 @@ impl Rt {
                 }
                 b.op(test);
                 b.if_(|b| {
-                    b.i32(s as i32);
+                    if s == zero {
+                        // +0.0 and -0.0 differ in the sign bit.
+                        b.i32(zero as i32);
+                        b.i32(minus_zero as i32);
+                        b.get(x);
+                        b.op(Op::I64ReinterpretF64);
+                        b.op(Op::I64Eqz);
+                        b.emit(Instr::Select);
+                    } else {
+                        b.i32(s as i32);
+                    }
                     b.set(p);
                     b.br(done);
                 });
@@ -3527,27 +3554,220 @@ impl Rt {
                     b.set(e);
                 },
             );
-            b.get(a);
-            b.f64(1e14);
-            b.op(Op::F64Mul);
-            b.op(Op::F64Nearest);
-            b.op(Op::I64TruncF64S);
-            b.tee(d);
-            b.i64(1_000_000_000_000_000);
-            b.op(Op::I64GeS);
-            b.if_(|b| {
-                b.get(d);
-                b.i64(10);
-                b.op(Op::I64DivS);
-                b.set(d);
-                b.get(e);
+            // `pw = 10^count`, by repeated multiplication (exact up to 1e22).
+            let pow10 = |b: &mut FuncBuilder, count: u32| {
+                b.f64(1.0);
+                b.set(pw);
+                b.i32(0);
+                b.set(k);
+                b.while_(
+                    |b| {
+                        b.get(k);
+                        b.get(count);
+                        b.op(Op::I32LtS);
+                    },
+                    |b, _, _| {
+                        b.get(pw);
+                        b.f64(10.0);
+                        b.op(Op::F64Mul);
+                        b.set(pw);
+                        b.get(k);
+                        b.i32(1);
+                        b.op(Op::I32Add);
+                        b.set(k);
+                    },
+                );
+            };
+            if short {
+                // The fewest digits, 1 to 9, that read back as the same
+                // `Float32`: tried for n = 1, 2, ...
                 b.i32(1);
-                b.op(Op::I32Add);
-                b.set(e);
-            });
+                b.set(n);
+                b.block(BlockType::Empty, |b, found| {
+                    b.loop_(BlockType::Empty, |b, again| {
+                        // v = |x| * 10^(n - 1 - e), scaled straight from `x`: the
+                        // product is exact for the usual sizes, so ties are too.
+                        b.get(n);
+                        b.i32(1);
+                        b.op(Op::I32Sub);
+                        b.get(e);
+                        b.op(Op::I32Sub);
+                        b.set(ee);
+                        b.get(ee);
+                        b.i32(0);
+                        b.op(Op::I32GeS);
+                        b.if_else(
+                            BlockType::Empty,
+                            |b| {
+                                pow10(b, ee);
+                                b.get(x);
+                                b.op(Op::F64Abs);
+                                b.get(pw);
+                                b.op(Op::F64Mul);
+                                b.set(c);
+                            },
+                            |b| {
+                                b.i32(0);
+                                b.get(ee);
+                                b.op(Op::I32Sub);
+                                b.set(ee);
+                                pow10(b, ee);
+                                b.get(x);
+                                b.op(Op::F64Abs);
+                                b.get(pw);
+                                b.op(Op::F64Div);
+                                b.set(c);
+                            },
+                        );
+                        // Round half up: the whole part, one more if the rest is half or more.
+                        b.get(c);
+                        b.op(Op::I64TruncF64S);
+                        b.set(d);
+                        b.get(c);
+                        b.get(d);
+                        b.op(Op::F64ConvertI64S);
+                        b.op(Op::F64Sub);
+                        b.f64(0.5);
+                        b.op(Op::F64Ge);
+                        b.set(up);
+                        // d0: the nearer of the two whole numbers around v (half up),
+                        // alt: the other one; the shorter text may be the farther
+                        // one when the interval below `x` is the narrower.
+                        b.get(d);
+                        b.get(up);
+                        b.op(Op::I64ExtendI32U);
+                        b.op(Op::I64Add);
+                        b.set(d0);
+                        b.get(d0);
+                        b.i64(1);
+                        b.op(Op::I64Add);
+                        b.get(up);
+                        b.op(Op::I64ExtendI32U);
+                        b.i64(1);
+                        b.op(Op::I64Shl);
+                        b.op(Op::I64Sub);
+                        b.set(alt);
+                        b.i32(0);
+                        b.set(t);
+                        b.loop_(BlockType::Empty, |b, next| {
+                            b.get(d0);
+                            b.get(alt);
+                            b.get(t);
+                            b.op(Op::I32Eqz);
+                            b.emit(Instr::Select);
+                            b.set(d);
+                            b.get(n);
+                            b.i32(1);
+                            b.op(Op::I32Sub);
+                            b.set(ee);
+                            pow10(b, ee);
+                            b.get(e);
+                            b.set(ec);
+                            // Rounding up to the next power of ten.
+                            b.get(d);
+                            b.get(pw);
+                            b.f64(10.0);
+                            b.op(Op::F64Mul);
+                            b.op(Op::I64TruncF64S);
+                            b.op(Op::I64GeS);
+                            b.if_(|b| {
+                                b.get(d);
+                                b.i64(10);
+                                b.op(Op::I64DivS);
+                                b.set(d);
+                                b.get(e);
+                                b.i32(1);
+                                b.op(Op::I32Add);
+                                b.set(ec);
+                            });
+                            // The value of those digits: d * 10^(ec - n + 1).
+                            b.get(ec);
+                            b.get(n);
+                            b.op(Op::I32Sub);
+                            b.i32(1);
+                            b.op(Op::I32Add);
+                            b.set(ee);
+                            b.get(ee);
+                            b.i32(0);
+                            b.op(Op::I32GeS);
+                            b.if_else(
+                                BlockType::Empty,
+                                |b| {
+                                    pow10(b, ee);
+                                    b.get(d);
+                                    b.op(Op::F64ConvertI64S);
+                                    b.get(pw);
+                                    b.op(Op::F64Mul);
+                                    b.set(c);
+                                },
+                                |b| {
+                                    b.i32(0);
+                                    b.get(ee);
+                                    b.op(Op::I32Sub);
+                                    b.set(ee);
+                                    pow10(b, ee);
+                                    b.get(d);
+                                    b.op(Op::F64ConvertI64S);
+                                    b.get(pw);
+                                    b.op(Op::F64Div);
+                                    b.set(c);
+                                },
+                            );
+                            b.get(c);
+                            b.op(Op::F32DemoteF64);
+                            b.op(Op::F64PromoteF32);
+                            b.get(x);
+                            b.op(Op::F64Abs);
+                            b.op(Op::F64Eq);
+                            b.get(n);
+                            b.i32(9);
+                            b.op(Op::I32GeU);
+                            b.op(Op::I32Or);
+                            b.if_(|b| {
+                                b.get(ec);
+                                b.set(e);
+                                b.br(found);
+                            });
+                            b.get(t);
+                            b.i32(1);
+                            b.op(Op::I32Add);
+                            b.tee(t);
+                            b.i32(2);
+                            b.op(Op::I32LtU);
+                            b.br_if(next);
+                        });
+                        b.get(n);
+                        b.i32(1);
+                        b.op(Op::I32Add);
+                        b.set(n);
+                        b.br(again);
+                    });
+                });
+            } else {
+                b.get(a);
+                b.f64(1e14);
+                b.op(Op::F64Mul);
+                b.op(Op::F64Nearest);
+                b.op(Op::I64TruncF64S);
+                b.tee(d);
+                b.i64(1_000_000_000_000_000);
+                b.op(Op::I64GeS);
+                b.if_(|b| {
+                    b.get(d);
+                    b.i64(10);
+                    b.op(Op::I64DivS);
+                    b.set(d);
+                    b.get(e);
+                    b.i32(1);
+                    b.op(Op::I32Add);
+                    b.set(e);
+                });
+            }
             // Drop trailing zeros: d keeps n significant digits.
-            b.i32(15);
-            b.set(n);
+            if !short {
+                b.i32(15);
+                b.set(n);
+            }
             b.while_(
                 |b| {
                     b.get(n);
@@ -3780,7 +4000,14 @@ impl Rt {
             b.store(Mem::I32, STR_LEN);
         });
         b.get(p);
-        b.finish("rt_float_to_str", None)
+        b.finish(
+            if short {
+                "rt_float32_to_str"
+            } else {
+                "rt_float_to_str"
+            },
+            None,
+        )
     }
 
     fn bool_to_str_fn(&self) -> Func {

@@ -2487,4 +2487,6 @@ Ingen test er fjernet eller svekket.
 
 **D156 (V11.2).** `UInt64("...")` leser hele området (`rt_parse_uint`), og `UInt64(x)` på en `Float` fra 2^63 til like under 2^64 virker (trunc av x − 2^63, øverste bit satt). Test først (feilet), planta feil fanget, speilet i `compiler/rt.varde` og `compiler/lower_call.varde`, nytt korpusprogram `tests/run/uint64_numbers.varde` (55 filer). Stage0-proben er blitt `uint64_parse_full_range`.
 
+**D157 (V11.3).** `Float32` skrives med færrest sifre (1–9) som leses tilbake likt, `-0.0` med fortegn; `Float` er uendret (D24). 3000 verdier mot Rusts korteste sifre; fant at toerpotenser trenger den andre kandidaten. Speilet i Varde (rt og lower_expr), planta feil fanget. `structural_eq.expected` endret (`0.1`).
+
 STATUS: CONTINUE
