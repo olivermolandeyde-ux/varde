@@ -14,7 +14,7 @@ on:
 jobs:
   native-x86:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 330
     defaults:
       run:
         shell: bash
@@ -56,7 +56,10 @@ jobs:
           just --version
           test "$(uname -m)" = "x86_64"
           test "$(uname -s)" = "Linux"
-          rustc -vV | grep -q '^host: x86_64-unknown-linux-gnu$'
+          # Not `rustc -vV | grep -q`: grep exits early and pipefail then
+          # reports rustc's SIGPIPE (exit 141) as a failure.
+          rustc -vV > rustc.txt
+          grep -q '^host: x86_64-unknown-linux-gnu$' rustc.txt
 
       - name: Run native x86-64 tests
         run: |
@@ -69,8 +72,12 @@ jobs:
         run: cargo test --release -p varde-aot
 
       # check (fmt, clippy, workspace tests), nostd builds, fuzz, bench, slow,
-      # selfhost and x86-static.
+      # selfhost and x86-static. It takes hours (a bootstrap alone is about
+      # 25 minutes). The timeouts in the justfile were measured on a fast
+      # laptop; the hosted runner needs them scaled (D134).
       - name: just ci
+        env:
+          VARDE_TIME_SCALE: "4"
         run: just ci
 
       - name: Summary
