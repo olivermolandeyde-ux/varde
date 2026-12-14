@@ -373,6 +373,11 @@ fn const_inst(c: Const, dst: Reg, ty: varde_wasm::ValType) -> Inst {
     }
 }
 
+/// A copy keeps its type, so reading the source instead is always the same value.
+fn same_class(inst: &Inst) -> bool {
+    inst.dst.len() == 1 && inst.src.len() == 1
+}
+
 /// The value a register holds everywhere, when it has exactly one definition
 /// and that is a constant (found by propagating through copies and folds).
 fn global_constants(f: &Function, regs: usize) -> Vec<Option<Const>> {
@@ -430,7 +435,17 @@ fn fold(f: &mut Function) -> bool {
     let mut changed = false;
     for b in &mut f.blocks {
         let mut touched: Vec<usize> = Vec::new();
+        // `d = Copy s` pairs that still hold: neither side has been written
+        // since. A later read of `d` reads `s` instead, which leaves the copy
+        // dead when that was its last use.
+        let mut copies: Vec<(Reg, Reg)> = Vec::new();
         for inst in &mut b.insts {
+            for s in inst.src.iter_mut() {
+                if let Some((_, from)) = copies.iter().find(|(d, _)| d == s) {
+                    *s = *from;
+                    changed = true;
+                }
+            }
             let known: Vec<Option<Const>> = inst.src.iter().map(|s| local[s.index()]).collect();
             let mut result: Option<Const> = None;
             match &inst.op {
@@ -488,8 +503,22 @@ fn fold(f: &mut Function) -> bool {
                 if global[i].is_none() {
                     local[i] = written;
                 }
+                copies.retain(|(a, b)| a != d && b != d);
+            }
+            if matches!(inst.op, Op::Copy) && inst.dst[0] != inst.src[0] && same_class(inst) {
+                copies.push((inst.dst[0], inst.src[0]));
             }
         }
+        // Reads in the terminator see the same copies.
+        map_term_regs(&mut b.term, |r| {
+            match copies.iter().find(|(d, _)| *d == r) {
+                Some((_, from)) => {
+                    changed = true;
+                    *from
+                }
+                None => r,
+            }
+        });
         // A branch on a known condition is a jump.
         let new_term = match &b.term {
             Terminator::BrIf {
