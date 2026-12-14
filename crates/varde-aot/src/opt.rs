@@ -58,6 +58,7 @@ pub const I64_MUL_OVERFLOWS: u8 = 0xF2;
 
 /// Optimises every function of the program.
 pub fn optimize(program: &mut Program, target: Target) {
+    crate::rc::cancel_pairs(program);
     if target == Target::X86_64 {
         for f in &mut program.functions {
             recognise_checked(f);
@@ -139,7 +140,7 @@ fn term_regs(term: &Terminator) -> Vec<Reg> {
     }
 }
 
-fn successors(term: &Terminator) -> Vec<BlockId> {
+pub(crate) fn successors(term: &Terminator) -> Vec<BlockId> {
     match term {
         Terminator::Fall(t) => vec![*t],
         Terminator::Br { target, .. } => vec![*target],
@@ -200,7 +201,7 @@ fn map_term_regs(term: &mut Terminator, mut f: impl FnMut(Reg) -> Reg) {
     }
 }
 
-fn register_count(f: &Function) -> usize {
+pub(crate) fn register_count(f: &Function) -> usize {
     let mut n = 0;
     let mut see = |r: &Reg| n = n.max(r.index() + 1);
     for b in &f.blocks {
@@ -217,7 +218,7 @@ fn register_count(f: &Function) -> usize {
 // ---------------------------------------------------------------------------
 // Constant and copy propagation.
 
-fn eval(op: u8, a: &[Const]) -> Option<Const> {
+pub(crate) fn eval(op: u8, a: &[Const]) -> Option<Const> {
     use Const::{I32, I64};
     let b = |c: bool| I32(c as i32);
     Some(match (op, a) {

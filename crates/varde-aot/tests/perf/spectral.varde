@@ -1,0 +1,63 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+fn a(i: Int, j: Int) -> Float {
+    1.0 / (((i + j) * (i + j + 1) / 2 + i + 1) as Float)
+}
+
+fn multA(v: [Float], n: Int) -> [Float] {
+    var u: [Float] = []
+    var i = 0
+    while i < n {
+        var s = 0.0
+        var j = 0
+        while j < n {
+            s += a(i: i, j: j) * v[j]
+            j += 1
+        }
+        u.leggTil(s)
+        i += 1
+    }
+    u
+}
+
+fn multAt(v: [Float], n: Int) -> [Float] {
+    var u: [Float] = []
+    var i = 0
+    while i < n {
+        var s = 0.0
+        var j = 0
+        while j < n {
+            s += a(i: j, j: i) * v[j]
+            j += 1
+        }
+        u.leggTil(s)
+        i += 1
+    }
+    u
+}
+
+fn main() {
+    let n = 400
+    var u: [Float] = []
+    var v: [Float] = []
+    var i = 0
+    while i < n {
+        u.leggTil(1.0)
+        v.leggTil(0.0)
+        i += 1
+    }
+    var r = 0
+    while r < 10 {
+        v = multAt(v: multA(v: u, n: n), n: n)
+        u = multAt(v: multA(v: v, n: n), n: n)
+        r += 1
+    }
+    var vbv = 0.0
+    var vv = 0.0
+    i = 0
+    while i < n {
+        vbv += u[i] * v[i]
+        vv += v[i] * v[i]
+        i += 1
+    }
+    print("\(Int((vbv / vv).sqrt() * 1000000.0))")
+}

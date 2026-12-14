@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+class Kropp {
+    var x: Float
+    var y: Float
+    var z: Float
+    var vx: Float
+    var vy: Float
+    var vz: Float
+    var m: Float
+}
+
+fn framover(k: [Kropp], dt: Float) {
+    var i = 0
+    while i < 5 {
+        var j = i + 1
+        while j < 5 {
+            let dx = k[i].x - k[j].x
+            let dy = k[i].y - k[j].y
+            let dz = k[i].z - k[j].z
+            let d2 = dx * dx + dy * dy + dz * dz
+            let mag = dt / (d2 * d2.sqrt())
+            k[i].vx -= dx * k[j].m * mag
+            k[i].vy -= dy * k[j].m * mag
+            k[i].vz -= dz * k[j].m * mag
+            k[j].vx += dx * k[i].m * mag
+            k[j].vy += dy * k[i].m * mag
+            k[j].vz += dz * k[i].m * mag
+            j += 1
+        }
+        i += 1
+    }
+    i = 0
+    while i < 5 {
+        k[i].x += dt * k[i].vx
+        k[i].y += dt * k[i].vy
+        k[i].z += dt * k[i].vz
+        i += 1
+    }
+}
+
+fn energi(k: [Kropp]) -> Float {
+    var e = 0.0
+    var i = 0
+    while i < 5 {
+        e += 0.5 * k[i].m * (k[i].vx * k[i].vx + k[i].vy * k[i].vy + k[i].vz * k[i].vz)
+        var j = i + 1
+        while j < 5 {
+            let dx = k[i].x - k[j].x
+            let dy = k[i].y - k[j].y
+            let dz = k[i].z - k[j].z
+            e -= k[i].m * k[j].m / (dx * dx + dy * dy + dz * dz).sqrt()
+            j += 1
+        }
+        i += 1
+    }
+    e
+}
+
+fn main() {
+    let k = [
+        Kropp(x: 0.0, y: 0.0, z: 0.0, vx: 0.0, vy: 0.0, vz: 0.0, m: 39.47841760435743),
+        Kropp(x: 4.84, y: -1.16, z: -0.10, vx: 0.606, vy: 2.81, vz: -0.02, m: 0.037),
+        Kropp(x: 8.34, y: 4.12, z: -0.4, vx: -1.01, vy: 1.82, vz: 0.008, m: 0.011),
+        Kropp(x: 12.89, y: -15.11, z: -0.22, vx: 1.08, vy: 0.868, vz: -0.01, m: 0.0017),
+        Kropp(x: 15.37, y: -25.9, z: 0.179, vx: 0.979, vy: 0.594, vz: -0.034, m: 0.002)
+    ]
+    var s = 0
+    while s < 200000 {
+        framover(k: k, dt: 0.01)
+        s += 1
+    }
+    print("\(Int(energi(k: k) * 1000000.0))")
+}

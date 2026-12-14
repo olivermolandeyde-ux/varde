@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+class Node {
+    var venstre: Node?
+    var høyre: Node?
+}
+
+fn lag(dybde: Int) -> Node {
+    let n = Node()
+    if dybde > 0 {
+        n.venstre = lag(dybde: dybde - 1)
+        n.høyre = lag(dybde: dybde - 1)
+    }
+    n
+}
+
+fn sjekk(n: Node) -> Int {
+    var s = 1
+    if let v = n.venstre { s += sjekk(n: v) }
+    if let h = n.høyre { s += sjekk(n: h) }
+    s
+}
+
+fn main() {
+    var sum = 0
+    for _ in 0..<20 {
+        sum += sjekk(n: lag(dybde: 16))
+    }
+    print("\(sum)")
+}
