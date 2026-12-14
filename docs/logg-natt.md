@@ -33,3 +33,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 02:26 strings 340x -> 1,6x med str_append; tests/run/string_append + rt_varde 38 funksjoner
 - 02:44 D143 skrevet, bootstrap kjører i bakgrunnen
 - 03:02 kjørt just bootstrap: stage2==stage3 963 858 B, 0 forskjeller (D143 trygt); strings 1,6x; dict ~650x gjenstår (P3)
+- 03:03 forsøk: typet minne i cse gir nbody 6,7x->4,7x; rullet tilbake (usant for generell WASM), notert i rapporten
