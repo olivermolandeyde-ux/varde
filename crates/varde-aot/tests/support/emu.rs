@@ -838,12 +838,13 @@ impl Emu<'_> {
                 let a = self.read(rm, rex.w);
                 match ext {
                     7 => self.set_flags(a, imm, rex.w),
-                    0 | 1 | 4 | 5 => {
+                    0 | 1 | 4 | 5 | 6 => {
                         let b = match ext {
                             0 => 0x01,
                             1 => 0x09,
                             4 => 0x21,
                             5 => 0x29,
+                            6 => 0x31,
                             _ => unreachable!(),
                         };
                         let r = self.alu(b, a, imm, rex.w);
@@ -858,6 +859,13 @@ impl Emu<'_> {
                 let n = (self.r[1] & 0x3F) as u32;
                 let r = self.shift(ext, a, n, rex.w)?;
                 self.write(rm, r, rex.w);
+            }
+            // imul r, r/m, imm32
+            0x69 => {
+                let (reg, rm) = self.modrm(&rex);
+                let v = self.read(rm, rex.w);
+                let imm = self.word() as i32 as i64 as u64;
+                self.set(reg, v.wrapping_mul(imm), rex.w);
             }
             0x63 => {
                 let (reg, rm) = self.modrm(&rex);

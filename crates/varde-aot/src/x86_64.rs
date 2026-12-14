@@ -228,6 +228,31 @@ impl Asm {
         self.modrm_mem(src, base, disp);
     }
 
+    /// `op dst, imm`: `ext` is the /digit (add 0, or 1, and 4, sub 5, xor 6,
+    /// cmp 7); the short form is used when the immediate fits a byte.
+    fn alu_imm(&mut self, ext: u8, dst: u8, imm: i32, w: bool) {
+        if (-128..=127).contains(&imm) {
+            self.alu_imm8(ext, dst, imm as i8, w);
+        } else {
+            self.alu_imm32(ext, dst, imm, w);
+        }
+    }
+
+    /// `imul dst, src, imm32`.
+    fn imul_imm(&mut self, dst: u8, src: u8, imm: i32, w: bool) {
+        self.rex(w, dst, src);
+        self.emit(0x69);
+        self.modrm_rr(dst, src);
+        self.emit_u32(imm as u32);
+    }
+
+    /// `lea dst, [base + disp]`.
+    fn lea(&mut self, dst: u8, base: u8, disp: i32) {
+        self.rex(true, dst, base);
+        self.emit(0x8D);
+        self.modrm_mem(dst, base, disp);
+    }
+
     fn imul(&mut self, dst: u8, src: u8, w: bool) {
         self.rex(w, dst, src);
         self.emit(0x0F);
@@ -689,6 +714,135 @@ struct Ctx<'a> {
     saved: &'a [u8],
     /// The trap stub at the end of the function.
     trap: u32,
+    /// Where an out-of-bounds access goes: it records the trap code once,
+    /// out of line, and then leaves through `trap`.
+    bounds: u32,
+    plan: &'a Plan,
+}
+
+/// What the function's shape lets the encoder do better than instruction by
+/// instruction (the first rung of the V11 performance work):
+///
+/// - a register with one definition, a constant, is an immediate operand of
+///   the instructions that have an immediate form, and when every use is such
+///   an operand its `mov` is not emitted at all;
+/// - a comparison that is the last instruction of a block and whose result
+///   only the block's `br_if` reads is fused with it into `cmp` + `jcc`.
+struct Plan {
+    konst: Vec<Option<i64>>,
+    skip: Vec<bool>,
+    /// Per block: the last instruction is fused with the `br_if`.
+    fuse: Vec<bool>,
+}
+
+/// The integer opcodes whose second operand can be an immediate.
+fn takes_imm(op: u8) -> bool {
+    compare(op).is_some()
+        || matches!(
+            op,
+            0x6A | 0x6B | 0x6C | 0x71 | 0x72 | 0x73 | 0x7C | 0x7D | 0x7E | 0x83 | 0x84 | 0x85
+        )
+        || (0x74..=0x78).contains(&op)
+        || (0x86..=0x8A).contains(&op)
+}
+
+fn is_shift(op: u8) -> bool {
+    (0x74..=0x78).contains(&op) || (0x86..=0x8A).contains(&op)
+}
+
+fn is_cmp_or_eqz(op: u8) -> bool {
+    compare(op).is_some() || op == 0x45 || op == 0x50
+}
+
+/// The immediate `inst`'s operand `idx` may be encoded as, if any.
+fn imm_of(konst: &[Option<i64>], inst: &crate::Inst, idx: usize) -> Option<i32> {
+    let Op::Num(op) = inst.op else { return None };
+    if idx != 1 || !takes_imm(op) || inst.src.len() != 2 {
+        return None;
+    }
+    let v = konst[inst.src[1].index()]?;
+    if is_shift(op) {
+        let wide = (0x86..=0x8A).contains(&op);
+        return Some((v & if wide { 63 } else { 31 }) as i32);
+    }
+    i32::try_from(v).ok()
+}
+
+fn plan_function(fun: &Function, regs: usize) -> Plan {
+    let mut defs = vec![0u32; regs];
+    let mut uses = vec![0u32; regs];
+    let mut konst: Vec<Option<i64>> = vec![None; regs];
+    for block in &fun.blocks {
+        for p in &block.params {
+            defs[p.index()] += 1;
+        }
+        for inst in &block.insts {
+            for d in &inst.dst {
+                defs[d.index()] += 1;
+            }
+            for s in &inst.src {
+                uses[s.index()] += 1;
+            }
+        }
+        match &block.term {
+            Terminator::Fall(_) | Terminator::Unreachable => {}
+            Terminator::Br { args, .. } | Terminator::Return(args) => {
+                for a in args {
+                    uses[a.index()] += 1;
+                }
+            }
+            Terminator::BrIf { cond, args, .. } => {
+                uses[cond.index()] += 1;
+                for a in args {
+                    uses[a.index()] += 1;
+                }
+            }
+            Terminator::BrTable { index, args, .. } => {
+                uses[index.index()] += 1;
+                for a in args {
+                    uses[a.index()] += 1;
+                }
+            }
+        }
+    }
+    for block in &fun.blocks {
+        for inst in &block.insts {
+            if let Op::Const(c) = &inst.op {
+                let d = inst.dst[0].index();
+                if defs[d] == 1 {
+                    konst[d] = match c {
+                        Const::I32(v) => Some(*v as i64),
+                        Const::I64(v) => Some(*v),
+                        _ => None,
+                    };
+                }
+            }
+        }
+    }
+    let mut folded = vec![0u32; regs];
+    for block in &fun.blocks {
+        for inst in &block.insts {
+            if imm_of(&konst, inst, 1).is_some() {
+                folded[inst.src[1].index()] += 1;
+            }
+        }
+    }
+    let skip = (0..regs)
+        .map(|r| konst[r].is_some() && folded[r] == uses[r])
+        .collect();
+    let fuse = fun
+        .blocks
+        .iter()
+        .map(|b| {
+            let (Terminator::BrIf { cond, .. }, Some(last)) = (&b.term, b.insts.last()) else {
+                return false;
+            };
+            matches!(last.op, Op::Num(op) if is_cmp_or_eqz(op))
+                && last.dst[0] == *cond
+                && uses[cond.index()] == 1
+        })
+        .collect();
+    Plan { konst, skip, fuse }
 }
 
 /// Writes a trap code to the instance and leaves through the trap stub, which
@@ -907,7 +1061,15 @@ pub fn compile(program: &Program, imports: u32) -> Result<Code, Unsupported> {
 fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Unsupported> {
     // No SSE register is allocatable: a float value lives in its frame slot
     // and passes through the scratch registers (D50).
-    let alloc = regalloc::allocate_pools(fun, CALLEE_SAVED, 0, VOLATILE);
+    let plan = plan_function(fun, register_count(fun));
+    // A constant that is only ever an immediate needs no register and no `mov`.
+    let mut pruned = fun.clone();
+    for block in &mut pruned.blocks {
+        block
+            .insts
+            .retain(|i| !(matches!(i.op, Op::Const(_)) && plan.skip[i.dst[0].index()]));
+    }
+    let alloc = regalloc::allocate_pools(&pruned, CALLEE_SAVED, 0, VOLATILE);
     let mut saved: Vec<u8> = Vec::new();
     for (i, p) in alloc.regs.iter().enumerate() {
         let Some(p) = p else { continue };
@@ -927,10 +1089,13 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         ));
     }
     let trap_label = asm.label();
+    let bounds_label = asm.label();
     let ctx = Ctx {
         alloc: &alloc,
         saved: &saved,
         trap: trap_label,
+        bounds: bounds_label,
+        plan: &plan,
     };
 
     // Prologue: frame pointer, saved registers, spill area, arguments.
@@ -986,16 +1151,52 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     }
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
-        for inst in &block.insts {
+        let fused = ctx.plan.fuse[b];
+        let n = block.insts.len() - usize::from(fused);
+        for inst in &block.insts[..n] {
+            if matches!(inst.op, Op::Const(_)) && ctx.plan.skip[inst.dst[0].index()] {
+                continue;
+            }
             encode_inst(asm, &ctx, inst, imports)?;
         }
-        encode_term(asm, &ctx, fun, &block.term, &labels)?;
+        let compare = if fused { block.insts.last() } else { None };
+        encode_term(asm, &ctx, fun, &block.term, &labels, compare)?;
     }
+    asm.place(bounds_label);
+    asm.mov_imm(R11, TRAP_BOUNDS as i64, false);
+    asm.store_mem(R11, R15, TRAP_SLOT, false);
     // The one exit every trap uses. The frame is intact at every trap site, so
     // the ordinary epilogue unwinds correctly from anywhere.
     asm.place(trap_label);
     epilogue(asm, &ctx);
     Ok(())
+}
+
+fn register_count(fun: &Function) -> usize {
+    let mut n = 0;
+    let mut see = |r: &Reg| n = n.max(r.index() + 1);
+    for block in &fun.blocks {
+        block.params.iter().for_each(&mut see);
+        for inst in &block.insts {
+            inst.src.iter().for_each(&mut see);
+            inst.dst.iter().for_each(&mut see);
+        }
+        match &block.term {
+            Terminator::Fall(_) | Terminator::Unreachable => {}
+            Terminator::Br { args, .. } | Terminator::Return(args) => {
+                args.iter().for_each(&mut see)
+            }
+            Terminator::BrIf { cond, args, .. } => {
+                see(cond);
+                args.iter().for_each(&mut see);
+            }
+            Terminator::BrTable { index, args, .. } => {
+                see(index);
+                args.iter().for_each(&mut see);
+            }
+        }
+    }
+    n
 }
 
 fn is_integer(ty: ValType) -> bool {
@@ -1021,12 +1222,26 @@ fn encode_inst(
                 ctx.write_float(asm, inst.dst[0], XMM_A);
             }
             Const::I32(v) => {
-                asm.mov_imm(RAX, *v as i64, false);
-                ctx.write(asm, inst.dst[0], RAX);
+                let at = match ctx.loc(inst.dst[0]) {
+                    Loc::Reg(x) => x,
+                    Loc::Slot(_) => RAX,
+                };
+                asm.mov_imm(at, *v as i64, false);
+                ctx.write(asm, inst.dst[0], at);
             }
             Const::I64(v) => {
-                asm.mov_imm(RAX, *v, true);
-                ctx.write(asm, inst.dst[0], RAX);
+                let at = match ctx.loc(inst.dst[0]) {
+                    Loc::Reg(x) => x,
+                    Loc::Slot(_) => RAX,
+                };
+                // A value that fits 32 bits unsigned zero-extends through the
+                // shorter `mov r32, imm32`.
+                if (0..=u32::MAX as i64).contains(v) {
+                    asm.mov_imm(at, *v, false);
+                } else {
+                    asm.mov_imm(at, *v, true);
+                }
+                ctx.write(asm, inst.dst[0], at);
             }
         },
         Op::Copy => {
@@ -1163,32 +1378,17 @@ fn encode_num(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, op: u8) -> Result<()
         0x50..=0x5A | 0x79..=0x8A => true,
         _ => ctx.wide(inst.src[0]),
     };
-    if let Some(cc) = compare(op) {
-        let a = ctx.read(asm, inst.src[0], RAX);
-        let b = ctx.read(asm, inst.src[1], R11);
-        asm.alu(0x39, a, b, wide);
+    if is_cmp_or_eqz(op) {
+        let cc = emit_compare(asm, ctx, inst);
         asm.setcc(cc);
         asm.movzx_al(RAX);
         ctx.write(asm, dst, RAX);
         return Ok(());
     }
     match op {
-        0x45 | 0x50 => {
-            let a = ctx.read(asm, inst.src[0], RAX);
-            asm.alu_imm8(7, a, 0, wide);
-            asm.setcc(0x4);
-            asm.movzx_al(RAX);
-            ctx.write(asm, dst, RAX);
-        }
         0x6A | 0x7C => bin(asm, ctx, inst, 0x01, wide),
         0x6B | 0x7D => bin(asm, ctx, inst, 0x29, wide),
-        0x6C | 0x7E => {
-            let a = ctx.read(asm, inst.src[0], RAX);
-            asm.mov_rr(RAX, a, wide);
-            let b = ctx.read(asm, inst.src[1], R11);
-            asm.imul(RAX, b, wide);
-            ctx.write(asm, dst, RAX);
-        }
+        0x6C | 0x7E => multiply(asm, ctx, inst, wide),
         0x71 | 0x83 => bin(asm, ctx, inst, 0x21, wide),
         0x72 | 0x84 => bin(asm, ctx, inst, 0x09, wide),
         0x73 | 0x85 => bin(asm, ctx, inst, 0x31, wide),
@@ -1795,11 +1995,127 @@ fn encode_float_num(
     Ok(())
 }
 
+/// Emits the comparison (or `eqz`) of `inst` and returns the condition code
+/// that is true when the result is 1. A constant right operand is an immediate.
+fn emit_compare(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst) -> u8 {
+    let Op::Num(op) = inst.op else {
+        unreachable!("a comparison is a numeric operation")
+    };
+    let wide = match op {
+        0x50..=0x5A => true,
+        _ => ctx.wide(inst.src[0]),
+    };
+    let a = ctx.read(asm, inst.src[0], RAX);
+    if op == 0x45 || op == 0x50 {
+        asm.test_rr(a, a, wide);
+        return 0x4;
+    }
+    let cc = compare(op).expect("a comparison");
+    if let Some(imm) = imm_of(&ctx.plan.konst, inst, 1) {
+        if imm == 0 && (cc == 0x4 || cc == 0x5) {
+            asm.test_rr(a, a, wide);
+        } else {
+            asm.alu_imm(7, a, imm, wide);
+        }
+    } else {
+        let b = ctx.read(asm, inst.src[1], R11);
+        asm.alu(0x39, a, b, wide);
+    }
+    cc
+}
+
+/// `dst = a op b` with the result built in the destination's own register when
+/// it has one, so a value in a register costs one instruction, not three.
+/// Returns false if the shape needs the general path through `rax`.
+fn two_address(
+    asm: &mut Asm,
+    ctx: &Ctx,
+    inst: &crate::Inst,
+    wide: bool,
+    (commutative, imm_ok): (bool, bool),
+    op_rr: impl Fn(&mut Asm, u8, u8),
+    op_imm: impl Fn(&mut Asm, u8, i32),
+) -> bool {
+    let Loc::Reg(x) = ctx.loc(inst.dst[0]) else {
+        return false;
+    };
+    let imm = if imm_ok {
+        imm_of(&ctx.plan.konst, inst, 1)
+    } else {
+        None
+    };
+    let a = ctx.read(asm, inst.src[0], RAX);
+    if let Some(i) = imm {
+        if x != a {
+            asm.mov_rr(x, a, wide);
+        }
+        op_imm(asm, x, i);
+        return true;
+    }
+    let b = ctx.read(asm, inst.src[1], R11);
+    if x == a {
+        op_rr(asm, x, b);
+    } else if x == b {
+        if !commutative {
+            return false;
+        }
+        op_rr(asm, x, a);
+    } else {
+        asm.mov_rr(x, a, wide);
+        op_rr(asm, x, b);
+    }
+    true
+}
+
 fn bin(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, opcode: u8, wide: bool) {
+    let commutative = matches!(opcode, 0x01 | 0x09 | 0x21 | 0x31);
+    if two_address(
+        asm,
+        ctx,
+        inst,
+        wide,
+        (commutative, true),
+        |asm, x, b| asm.alu(opcode, x, b, wide),
+        |asm, x, i| asm.alu_imm(opcode >> 3, x, i, wide),
+    ) {
+        return;
+    }
     let a = ctx.read(asm, inst.src[0], RAX);
     asm.mov_rr(RAX, a, wide);
-    let b = ctx.read(asm, inst.src[1], R11);
-    asm.alu(opcode, RAX, b, wide);
+    if let Some(i) = imm_of(&ctx.plan.konst, inst, 1) {
+        asm.alu_imm(opcode >> 3, RAX, i, wide);
+    } else {
+        let b = ctx.read(asm, inst.src[1], R11);
+        asm.alu(opcode, RAX, b, wide);
+    }
+    ctx.write(asm, inst.dst[0], RAX);
+}
+
+fn multiply(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, wide: bool) {
+    if let (Loc::Reg(x), Some(i)) = (ctx.loc(inst.dst[0]), imm_of(&ctx.plan.konst, inst, 1)) {
+        let a = ctx.read(asm, inst.src[0], RAX);
+        asm.imul_imm(x, a, i, wide);
+        return;
+    }
+    if two_address(
+        asm,
+        ctx,
+        inst,
+        wide,
+        (true, false),
+        |asm, x, b| asm.imul(x, b, wide),
+        |_, _, _| {},
+    ) {
+        return;
+    }
+    let a = ctx.read(asm, inst.src[0], RAX);
+    if let Some(i) = imm_of(&ctx.plan.konst, inst, 1) {
+        asm.imul_imm(RAX, a, i, wide);
+    } else {
+        asm.mov_rr(RAX, a, wide);
+        let b = ctx.read(asm, inst.src[1], R11);
+        asm.imul(RAX, b, wide);
+    }
     ctx.write(asm, inst.dst[0], RAX);
 }
 
@@ -1841,6 +2157,24 @@ fn divmod(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, signed: bool, quotient: 
 }
 
 fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
+    if let Some(count) = imm_of(&ctx.plan.konst, inst, 1) {
+        // A constant count is part of the instruction.
+        let (to, scratch) = match ctx.loc(inst.dst[0]) {
+            Loc::Reg(x) => (x, false),
+            Loc::Slot(_) => (RAX, true),
+        };
+        let a = ctx.read(asm, inst.src[0], RAX);
+        if a != to {
+            asm.mov_rr(to, a, wide);
+        }
+        if count != 0 {
+            asm.shift_imm(ext, to, count as u8, wide);
+        }
+        if scratch {
+            ctx.write(asm, inst.dst[0], RAX);
+        }
+        return;
+    }
     // The count goes first: the shift reads it from `cl`, and moving the value
     // into `rax` afterwards would overwrite a count that lived there.
     let count = ctx.read(asm, inst.src[1], RCX);
@@ -1856,28 +2190,31 @@ fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
 }
 
 /// Checks `index + offset + width <= memory size`, then leaves
-/// `r11 = memory base + index + offset`. The check is on the offset: the base
-/// is a real pointer at run time, so comparing the address to the size would
-/// trap on every access.
-fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) {
+/// `r11 = memory base + index` and returns the displacement the access adds
+/// (the offset, when it is small enough for the addressing mode). The check is
+/// on the offset: the base is a real pointer at run time, so comparing the
+/// address to the size would trap on every access. A failed check jumps to the
+/// function's one out-of-line bounds trap.
+fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32 {
     let r = ctx.read(asm, index, RAX);
     asm.mov_rr(RAX, r, false);
-    if offset != 0 {
+    let small = u64::from(offset) + width as u64 <= i32::MAX as u64;
+    if small {
+        asm.lea(RDX, RAX, offset as i32 + width);
+    } else {
         // The offset is an unsigned 32-bit constant. Loading it through a
         // 32-bit register zero-extends it; a sign-extended immediate would
         // make `offset + width` wrap and slip past the bounds check below.
         asm.mov_imm(RDX, offset as i64, false);
         asm.alu(0x01, RAX, RDX, true);
+        asm.mov_rr(RDX, RAX, true);
+        asm.alu_imm32(0, RDX, width, true);
     }
-    asm.mov_rr(RDX, RAX, true);
-    asm.alu_imm32(0, RDX, width, true);
     asm.cmp_reg_mem(RDX, R15, 8, true);
-    let ok = asm.label();
-    asm.jcc_label(0x6, ok);
-    trap(asm, TRAP_BOUNDS, ctx.trap);
-    asm.place(ok);
+    asm.jcc_label(0x7, ctx.bounds);
     asm.load_mem(R11, R15, 0, true);
     asm.alu(0x01, R11, RAX, true);
+    if small { offset as i32 } else { 0 }
 }
 
 fn encode_load(
@@ -1901,26 +2238,26 @@ fn encode_load(
         LoadOp::I64S32 => (4, true, true),
         LoadOp::I64U32 => (4, false, true),
         LoadOp::F32 => {
-            address(asm, ctx, inst.src[0], mem.offset, 4);
-            asm.movss_load(XMM_A, R11, 0);
+            let d = address(asm, ctx, inst.src[0], mem.offset, 4);
+            asm.movss_load(XMM_A, R11, d);
             ctx.write_float(asm, inst.dst[0], XMM_A);
             return Ok(());
         }
         LoadOp::F64 => {
-            address(asm, ctx, inst.src[0], mem.offset, 8);
-            asm.movsd_load(XMM_A, R11, 0);
+            let d = address(asm, ctx, inst.src[0], mem.offset, 8);
+            asm.movsd_load(XMM_A, R11, d);
             ctx.write_float(asm, inst.dst[0], XMM_A);
             return Ok(());
         }
     };
-    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    let d = address(asm, ctx, inst.src[0], mem.offset, bytes);
     match (bytes, signed) {
-        (1, true) => asm.movsx_mem(RAX, R11, 0, 1, wide),
-        (1, false) => asm.movzx_mem(RAX, R11, 0, 1, wide),
-        (2, true) => asm.movsx_mem(RAX, R11, 0, 2, wide),
-        (2, false) => asm.movzx_mem(RAX, R11, 0, 2, wide),
-        (4, true) if wide => asm.movsxd_mem(RAX, R11, 0),
-        _ => asm.load_mem(RAX, R11, 0, bytes == 8),
+        (1, true) => asm.movsx_mem(RAX, R11, d, 1, wide),
+        (1, false) => asm.movzx_mem(RAX, R11, d, 1, wide),
+        (2, true) => asm.movsx_mem(RAX, R11, d, 2, wide),
+        (2, false) => asm.movzx_mem(RAX, R11, d, 2, wide),
+        (4, true) if wide => asm.movsxd_mem(RAX, R11, d),
+        _ => asm.load_mem(RAX, R11, d, bytes == 8),
     }
     ctx.write(asm, inst.dst[0], RAX);
     Ok(())
@@ -1939,26 +2276,26 @@ fn encode_store(
         StoreOp::I32_8 | StoreOp::I64_8 => 1,
         StoreOp::I32_16 | StoreOp::I64_16 => 2,
         StoreOp::F32 => {
-            address(asm, ctx, inst.src[0], mem.offset, 4);
+            let d = address(asm, ctx, inst.src[0], mem.offset, 4);
             ctx.read_float(asm, inst.src[1], XMM_A);
-            asm.movss_store(XMM_A, R11, 0);
+            asm.movss_store(XMM_A, R11, d);
             return Ok(());
         }
         StoreOp::F64 => {
-            address(asm, ctx, inst.src[0], mem.offset, 8);
+            let d = address(asm, ctx, inst.src[0], mem.offset, 8);
             ctx.read_float(asm, inst.src[1], XMM_A);
-            asm.movsd_store(XMM_A, R11, 0);
+            asm.movsd_store(XMM_A, R11, d);
             return Ok(());
         }
     };
     // The address needs the scratch registers, so the value is read after it.
-    address(asm, ctx, inst.src[0], mem.offset, bytes);
+    let d = address(asm, ctx, inst.src[0], mem.offset, bytes);
     let v = ctx.read(asm, inst.src[1], RAX);
     match bytes {
-        1 => asm.mov8_mem_reg(v, R11, 0),
-        2 => asm.store16_mem_reg(v, R11, 0),
-        4 => asm.store_mem(v, R11, 0, false),
-        _ => asm.store_mem(v, R11, 0, true),
+        1 => asm.mov8_mem_reg(v, R11, d),
+        2 => asm.store16_mem_reg(v, R11, d),
+        4 => asm.store_mem(v, R11, d, false),
+        _ => asm.store_mem(v, R11, d, true),
     }
     Ok(())
 }
@@ -2258,6 +2595,7 @@ fn encode_term(
     fun: &Function,
     term: &Terminator,
     labels: &[u32],
+    fused: Option<&crate::Inst>,
 ) -> Result<(), Unsupported> {
     match term {
         Terminator::Fall(target) => asm.jmp_label(labels[*target as usize]),
@@ -2271,9 +2609,16 @@ fn encode_term(
             args,
             other,
         } => {
-            let c = ctx.read(asm, *cond, RAX);
-            asm.alu_imm8(7, c, 0, false);
-            asm.jcc_label(0x4, labels[*other as usize]);
+            if let Some(cmp) = fused {
+                // The comparison and the branch are one `cmp` + `jcc`: leave
+                // for `other` on the opposite condition.
+                let cc = emit_compare(asm, ctx, cmp);
+                asm.jcc_label(cc ^ 1, labels[*other as usize]);
+            } else {
+                let c = ctx.read(asm, *cond, RAX);
+                asm.alu_imm8(7, c, 0, false);
+                asm.jcc_label(0x4, labels[*other as usize]);
+            }
             pass_args(asm, ctx, fun, args, *target)?;
             asm.jmp_label(labels[*target as usize]);
         }

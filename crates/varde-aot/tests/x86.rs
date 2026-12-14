@@ -68,19 +68,28 @@ fn encodes_a_function_that_returns_42() {
     let body = code.internal[0].expect("the body") as usize;
     assert!(body > 0, "the thunk comes first");
     assert_eq!(&code.text[body..body + 4], &[0x55, 0x48, 0x89, 0xE5]);
-    // `mov eax, 40` and `mov eax, 2` are `B8 imm32` in 32-bit form.
-    assert!(code.text.windows(5).any(|w| w == [0xB8, 40, 0, 0, 0]));
-    assert!(code.text.windows(5).any(|w| w == [0xB8, 2, 0, 0, 0]));
-    // `add eax, <operand>` is `01 /r` with `rax` as the destination (ModRM
-    // `11 src 000`), with a REX prefix when the operand is `r8`-`r15`. Which
-    // register holds the operand is the allocator's choice, so any will do; a
-    // spilled one goes through r11 (`44 01 D8`).
-    let add_rr = code
-        .text
-        .windows(2)
-        .any(|w| w[0] == 0x01 && w[1] & 0xC7 == 0xC0);
-    let add_ra = code.text.windows(3).any(|w| w == [0x44, 0x01, 0xD8]);
-    assert!(add_rr || add_ra, "no add instruction: {:02X?}", code.text);
+    // `mov r32, 40` is `B8+r imm32`, in whichever register the allocator chose.
+    assert!(
+        code.text
+            .windows(5)
+            .any(|w| (0xB8..=0xBF).contains(&w[0]) && w[1..] == [40, 0, 0, 0])
+    );
+    // The 2 is only ever the right operand of the add, so it is an immediate:
+    // `add r32, imm8` (`83 /0 ib`) and no `mov` of 2 at all.
+    assert!(
+        code.text
+            .windows(3)
+            .any(|w| w[0] == 0x83 && w[1] & 0xF8 == 0xC0 && w[2] == 2),
+        "no add with an immediate: {:02X?}",
+        code.text
+    );
+    assert!(
+        !code
+            .text
+            .windows(5)
+            .any(|w| (0xB8..=0xBF).contains(&w[0]) && w[1..] == [2, 0, 0, 0]),
+        "the constant 2 was materialised"
+    );
     assert_eq!(*code.text.last().unwrap(), 0xC3);
 }
 
