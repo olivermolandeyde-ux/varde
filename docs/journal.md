@@ -2489,4 +2489,6 @@ Ingen test er fjernet eller svekket.
 
 **D157 (V11.3).** `Float32` skrives med færrest sifre (1–9) som leses tilbake likt, `-0.0` med fortegn; `Float` er uendret (D24). 3000 verdier mot Rusts korteste sifre; fant at toerpotenser trenger den andre kandidaten. Speilet i Varde (rt og lower_expr), planta feil fanget. `structural_eq.expected` endret (`0.1`).
 
+**V11.3 verifisert.** Workspace-tester (--no-fail-fast) grønne og `just bootstrap` ok: stage1 = stage2 = stage3 = 1 007 860 byte, 86 moduler, 0 forskjeller. (Commit `27aff43` har bokstavelige `\n` i meldingen fordi kommandoen måtte kjøres som én streng; den er pushet og kan ikke endres uten force-push.)
+
 STATUS: CONTINUE
