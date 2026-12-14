@@ -3,6 +3,9 @@
 //! as the same `Float32` (`0.1` is `0.1`, not `0.100000001490116`), and
 //! `-0.0` is written `-0.0`. A `Float` keeps D24's 15 significant digits.
 
+// The literals are test values chosen for their digits, not approximations.
+#![allow(clippy::excessive_precision, clippy::approx_constant)]
+
 fn run(src: &str) -> Vec<String> {
     let wasm = varde_cli::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
     let out = varde_host_mock::run(&wasm).unwrap_or_else(|e| panic!("{e}"));

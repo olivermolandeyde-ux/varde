@@ -29,6 +29,37 @@ const BIG_LIMBS: i32 = 128;
 const BIG_BYTES: i32 = BIG_LIMBS * 4;
 const BIG_DIGITS: i32 = 770;
 
+/// Simple Unicode case mapping (D159): runs of `lo, hi, delta, step` for the
+/// one-to-one mappings of Latin-1, Latin Extended-A, Greek and Cyrillic;
+/// `step` 2 means every second code point starting at `lo`. Generated from
+/// the Unicode data and checked against Rust's `char` case mapping by
+/// `crates/varde-cli/tests/unicode_case.rs`.
+#[rustfmt::skip]
+const CASE_UP: [i32; 164] = [
+    181, 181, 743, 1, 224, 246, -32, 1, 248, 254, -32, 1, 255, 255, 121, 1,
+    257, 303, -1, 2, 305, 305, -232, 1, 307, 311, -1, 2, 314, 328, -1, 2,
+    331, 375, -1, 2, 378, 382, -1, 2, 383, 383, -300, 1, 881, 883, -1, 2,
+    887, 887, -1, 1, 891, 893, 130, 1, 940, 940, -38, 1, 941, 943, -37, 1,
+    945, 961, -32, 1, 962, 962, -31, 1, 963, 971, -32, 1, 972, 972, -64, 1,
+    973, 974, -63, 1, 976, 976, -62, 1, 977, 977, -57, 1, 981, 981, -47, 1,
+    982, 982, -54, 1, 983, 983, -8, 1, 985, 1007, -1, 2, 1008, 1008, -86, 1,
+    1009, 1009, -80, 1, 1010, 1010, 7, 1, 1011, 1011, -116, 1, 1013, 1013, -96, 1,
+    1016, 1016, -1, 1, 1019, 1019, -1, 1, 1072, 1103, -32, 1, 1104, 1119, -80, 1,
+    1121, 1153, -1, 2, 1163, 1215, -1, 2, 1218, 1230, -1, 2, 1231, 1231, -15, 1,
+    1233, 1279, -1, 2,
+];
+#[rustfmt::skip]
+const CASE_LOW: [i32; 124] = [
+    192, 214, 32, 1, 216, 222, 32, 1, 256, 302, 1, 2, 306, 310, 1, 2,
+    313, 327, 1, 2, 330, 374, 1, 2, 376, 376, -121, 1, 377, 381, 1, 2,
+    880, 882, 1, 2, 886, 886, 1, 1, 895, 895, 116, 1, 902, 902, 38, 1,
+    904, 906, 37, 1, 908, 908, 64, 1, 910, 911, 63, 1, 913, 929, 32, 1,
+    931, 939, 32, 1, 975, 975, 8, 1, 984, 1006, 1, 2, 1012, 1012, -60, 1,
+    1015, 1015, 1, 1, 1017, 1017, -7, 1, 1018, 1018, 1, 1, 1021, 1023, -130, 1,
+    1024, 1039, 80, 1, 1040, 1071, 32, 1, 1120, 1152, 1, 2, 1162, 1214, 1, 2,
+    1216, 1216, 15, 1, 1217, 1229, 1, 2, 1232, 1278, 1, 2,
+];
+
 #[derive(Clone)]
 pub struct Rt {
     pub log_write: u32,
@@ -541,19 +572,51 @@ impl Rt {
         b.finish("rt_str_repeat", None)
     }
 
-    /// `str_case(s, upper) -> String`: a–z and the Latin-1 letters
-    /// (æ, ø, å, é, ...) change case; everything else stays.
+    /// Applies the case mapping `rules` to the code point in local `orig`,
+    /// leaving the result in `cp`. The runs are disjoint, so at most one
+    /// of them fires.
+    fn case_rules(b: &mut FuncBuilder, orig: u32, cp: u32, rules: &[i32]) {
+        for r in rules.chunks(4) {
+            let (lo, hi, delta, step) = (r[0], r[1], r[2], r[3]);
+            b.get(orig);
+            b.i32(lo);
+            b.op(Op::I32GeU);
+            b.get(orig);
+            b.i32(hi);
+            b.op(Op::I32LeU);
+            b.op(Op::I32And);
+            if step == 2 {
+                b.get(orig);
+                b.i32(lo);
+                b.op(Op::I32Sub);
+                b.i32(1);
+                b.op(Op::I32And);
+                b.op(Op::I32Eqz);
+                b.op(Op::I32And);
+            }
+            b.if_(|b| {
+                b.get(orig);
+                b.i32(delta);
+                b.op(Op::I32Add);
+                b.set(cp);
+            });
+        }
+    }
+
+    /// `str_case(s, upper) -> String`: the letters of Latin-1, Latin
+    /// Extended-A, Greek and Cyrillic that have a one-to-one case mapping
+    /// change case; everything else stays (D159).
     fn str_case_fn(&self) -> Func {
         let mut b = FuncBuilder::new(&[I32, I32], &[I32]);
-        let (acc, at, v, cp, piece, next) = (
+        let (acc, at, v, cp, piece, next, orig) = (
             b.local(I32),
             b.local(I32),
             b.local(I64),
             b.local(I32),
             b.local(I32),
             b.local(I32),
+            b.local(I32),
         );
-        let _ = piece;
         b.i32(0);
         b.call(self.str_new);
         b.set(acc);
@@ -574,37 +637,19 @@ impl Rt {
                 b.i64(32);
                 b.op(Op::I64ShrU);
                 b.op(Op::I32WrapI64);
+                b.tee(orig);
                 b.set(cp);
-                // Lower case letters are 0x20 above their capitals.
-                let shift = |b: &mut FuncBuilder, lo: i32, hi: i32, skip: i32, delta: i32| {
-                    b.get(cp);
-                    b.i32(lo);
-                    b.op(Op::I32GeU);
-                    b.get(cp);
-                    b.i32(hi);
-                    b.op(Op::I32LeU);
-                    b.op(Op::I32And);
-                    b.get(cp);
-                    b.i32(skip);
-                    b.op(Op::I32Ne);
-                    b.op(Op::I32And);
-                    b.if_(|b| {
-                        b.get(cp);
-                        b.i32(delta);
-                        b.op(Op::I32Add);
-                        b.set(cp);
-                    });
-                };
+                // a–z and A–Z, then the table for the rest.
                 b.get(1);
                 b.if_else(
                     BlockType::Empty,
                     |b| {
-                        shift(b, 0x61, 0x7a, -1, -0x20);
-                        shift(b, 0xe0, 0xfe, 0xf7, -0x20);
+                        Self::case_rules(b, orig, cp, &[0x61, 0x7a, -0x20, 1]);
+                        Self::case_rules(b, orig, cp, &CASE_UP);
                     },
                     |b| {
-                        shift(b, 0x41, 0x5a, -1, 0x20);
-                        shift(b, 0xc0, 0xde, 0xd7, 0x20);
+                        Self::case_rules(b, orig, cp, &[0x41, 0x5a, 0x20, 1]);
+                        Self::case_rules(b, orig, cp, &CASE_LOW);
                     },
                 );
                 // acc = acc + char

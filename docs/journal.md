@@ -2493,4 +2493,6 @@ Ingen test er fjernet eller svekket.
 
 **D158 (V11.4).** `==`/`!=` på tupler og tabeller (og struct/enum med tabeller): `Equatable` for `[T]`, `T?` og tupler når delene er det, `eq_fn` for tabeller. Test først (feilet), speilet i Varde (body, lower_text, lower_call), planta feil fanget, to nye feilfiler i `tests/check/err`.
 
+**D159 (V11.5).** `store()`/`små()` følger ett-til-ett-tilordningen for Latin-1, Latin utvidet A, gresk og kyrillisk. Løp (`lo, hi, delta, step`) generert fra Unicode-data i `rt_str_case`, speilet i `compiler/rt.varde`. Test først mot Rusts `char`-tilordning for hvert kodepunkt; planta feil fanget. Bootstrap 1 013 126 byte ×3, 0 forskjeller.
+
 STATUS: CONTINUE

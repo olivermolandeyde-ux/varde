@@ -436,19 +436,87 @@ class Rt {
         b.finish("rt_str_repeat", nil)
     }
 
-    // `str_case(s, upper) -> String`: a–z and the Latin-1 letters
-    // (æ, ø, å, é, ...) change case; everything else stays.
+    // The one-to-one case mappings (D159): runs of `lo, hi, delta, step`.
+    // `step` 2 means every second code point starting at `lo`.
+    fn case_up() -> [Int] {
+        return [
+        181, 181, 743, 1, 224, 246, -32, 1, 248, 254, -32, 1, 255, 255, 121, 1,
+        257, 303, -1, 2, 305, 305, -232, 1, 307, 311, -1, 2, 314, 328, -1, 2,
+        331, 375, -1, 2, 378, 382, -1, 2, 383, 383, -300, 1, 881, 883, -1, 2,
+        887, 887, -1, 1, 891, 893, 130, 1, 940, 940, -38, 1, 941, 943, -37, 1,
+        945, 961, -32, 1, 962, 962, -31, 1, 963, 971, -32, 1, 972, 972, -64, 1,
+        973, 974, -63, 1, 976, 976, -62, 1, 977, 977, -57, 1, 981, 981, -47, 1,
+        982, 982, -54, 1, 983, 983, -8, 1, 985, 1007, -1, 2, 1008, 1008, -86, 1,
+        1009, 1009, -80, 1, 1010, 1010, 7, 1, 1011, 1011, -116, 1, 1013, 1013, -96, 1,
+        1016, 1016, -1, 1, 1019, 1019, -1, 1, 1072, 1103, -32, 1, 1104, 1119, -80, 1,
+        1121, 1153, -1, 2, 1163, 1215, -1, 2, 1218, 1230, -1, 2, 1231, 1231, -15, 1,
+        1233, 1279, -1, 2,
+        ]
+    }
+
+    fn case_low() -> [Int] {
+        return [
+        192, 214, 32, 1, 216, 222, 32, 1, 256, 302, 1, 2, 306, 310, 1, 2,
+        313, 327, 1, 2, 330, 374, 1, 2, 376, 376, -121, 1, 377, 381, 1, 2,
+        880, 882, 1, 2, 886, 886, 1, 1, 895, 895, 116, 1, 902, 902, 38, 1,
+        904, 906, 37, 1, 908, 908, 64, 1, 910, 911, 63, 1, 913, 929, 32, 1,
+        931, 939, 32, 1, 975, 975, 8, 1, 984, 1006, 1, 2, 1012, 1012, -60, 1,
+        1015, 1015, 1, 1, 1017, 1017, -7, 1, 1018, 1018, 1, 1, 1021, 1023, -130, 1,
+        1024, 1039, 80, 1, 1040, 1071, 32, 1, 1120, 1152, 1, 2, 1162, 1214, 1, 2,
+        1216, 1216, 15, 1, 1217, 1229, 1, 2, 1232, 1278, 1, 2,
+        ]
+    }
+
+    // Applies the case mapping `rules` to the code point in local `orig`,
+    // leaving the result in `cp`. The runs are disjoint, so at most one of
+    // them fires.
+    fn case_rules(b: FuncBuilder, orig: Int, cp: Int, rules: [Int]) {
+        var at = 0
+        while at < rules.count {
+            let lo = rules[at]
+            let hi = rules[at + 1]
+            let delta = rules[at + 2]
+            let step = rules[at + 3]
+            b.get(orig)
+            b.i32(lo)
+            b.op(Op.i32GeU)
+            b.get(orig)
+            b.i32(hi)
+            b.op(Op.i32LeU)
+            b.op(Op.i32And)
+            if step == 2 {
+                b.get(orig)
+                b.i32(lo)
+                b.op(Op.i32Sub)
+                b.i32(1)
+                b.op(Op.i32And)
+                b.op(Op.i32Eqz)
+                b.op(Op.i32And)
+            }
+            b.if_({
+                b.get(orig)
+                b.i32(delta)
+                b.op(Op.i32Add)
+                b.set(cp)
+            })
+            at = at + 4
+        }
+    }
+
+    // `str_case(s, upper) -> String`: the letters of Latin-1, Latin
+    // Extended-A, Greek and Cyrillic that have a one-to-one case mapping
+    // change case; everything else stays (D159).
     fn str_case_fn() -> IrFunc {
         let b = new_builder([ValType.i32, ValType.i32], [ValType.i32])
-        let (acc, at, v, cp, piece, next) = (
+        let (acc, at, v, cp, piece, next, orig) = (
             b.local(ValType.i32),
             b.local(ValType.i32),
             b.local(ValType.i64),
             b.local(ValType.i32),
             b.local(ValType.i32),
             b.local(ValType.i32),
+            b.local(ValType.i32),
         )
-        let _ = piece
         b.i32(0)
         b.call(self.str_new)
         b.set(acc)
@@ -469,37 +537,19 @@ class Rt {
                 b.i64(32)
                 b.op(Op.i64ShrU)
                 b.op(Op.i32WrapI64)
+                b.tee(orig)
                 b.set(cp)
-                // Lower case letters are 32 above their capitals.
-                let shift: (Int, Int, Int, Int) -> Void = { lo, hi, skip, delta in
-                    b.get(cp)
-                    b.i32(lo)
-                    b.op(Op.i32GeU)
-                    b.get(cp)
-                    b.i32(hi)
-                    b.op(Op.i32LeU)
-                    b.op(Op.i32And)
-                    b.get(cp)
-                    b.i32(skip)
-                    b.op(Op.i32Ne)
-                    b.op(Op.i32And)
-                    b.if_({
-                        b.get(cp)
-                        b.i32(delta)
-                        b.op(Op.i32Add)
-                        b.set(cp)
-                    })
-                }
+                // a–z and A–Z, then the table for the rest.
                 b.get(1)
                 b.if_else(
                     BlockType.empty,
                     {
-                        shift(97, 122, -1, -32)
-                        shift(224, 254, 247, -32)
+                        self.case_rules(b, orig, cp, [97, 122, -32, 1])
+                        self.case_rules(b, orig, cp, self.case_up())
                     },
                     {
-                        shift(65, 90, -1, 32)
-                        shift(192, 222, 215, 32)
+                        self.case_rules(b, orig, cp, [65, 90, 32, 1])
+                        self.case_rules(b, orig, cp, self.case_low())
                     },
                 )
                 // acc = acc + char
