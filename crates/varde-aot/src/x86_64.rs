@@ -297,6 +297,13 @@ impl Asm {
         self.modrm_mem(reg, base, disp);
     }
 
+    /// `add reg, [base+disp]`.
+    fn add_reg_mem(&mut self, reg: u8, base: u8, disp: i32, w: bool) {
+        self.rex(w, reg, base);
+        self.emit(0x03);
+        self.modrm_mem(reg, base, disp);
+    }
+
     /// `cmp dword [base+disp], imm8`.
     fn cmp_mem_imm8(&mut self, base: u8, disp: i32, imm: i8, w: bool) {
         self.rex(w, 0, base);
@@ -718,6 +725,12 @@ struct Ctx<'a> {
     /// out of line, and then leaves through `trap`.
     bounds: u32,
     plan: &'a Plan,
+    /// Bounds checks already passed on the way to the instruction being
+    /// encoded: (register, extent), meaning `reg + extent <= memory size`
+    /// held when the register was last defined. Memory never shrinks, so a
+    /// later access with the same register and an extent no larger needs no
+    /// check (D149).
+    checked: core::cell::RefCell<Vec<(usize, u64)>>,
 }
 
 /// What the function's shape lets the encoder do better than instruction by
@@ -1186,6 +1199,7 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
         trap: trap_label,
         bounds: bounds_label,
         plan: &plan,
+        checked: core::cell::RefCell::new(Vec::new()),
     };
 
     // Prologue: frame pointer, saved registers, spill area, arguments.
@@ -1236,11 +1250,33 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
     for _ in &fun.blocks {
         labels.push(asm.label());
     }
+    // A block entered by exactly one edge, from a block already encoded,
+    // starts with the bounds checks that block had passed (D149).
+    let mut preds: Vec<(usize, usize)> = vec![(0, 0); fun.blocks.len()];
+    preds[fun.entry as usize].0 += 1;
+    for (b, block) in fun.blocks.iter().enumerate() {
+        for s in crate::dce::successors(&block.term) {
+            let e = &mut preds[s as usize];
+            e.0 += 1;
+            e.1 = b;
+        }
+    }
+    let mut exits: Vec<Vec<(usize, u64)>> = vec![Vec::new(); fun.blocks.len()];
     for (b, block) in fun.blocks.iter().enumerate() {
         asm.place(labels[b]);
+        {
+            let mut checked = ctx.checked.borrow_mut();
+            checked.clear();
+            let (n, from) = preds[b];
+            if n == 1 && from < b {
+                checked.extend(exits[from].iter().copied());
+                checked.retain(|(r, _)| !block.params.iter().any(|p| p.index() == *r));
+            }
+        }
         let mut fused = None;
         for (k, inst) in block.insts.iter().enumerate() {
             if matches!(inst.op, Op::Const(_)) && ctx.plan.skip[inst.dst[0].index()] {
+                forget_checks(&ctx, inst);
                 continue;
             }
             if ctx.plan.fuse[b] == Some(k) {
@@ -1249,10 +1285,13 @@ fn encode_function(asm: &mut Asm, fun: &Function, imports: u32) -> Result<(), Un
                 } else {
                     emit_compare(asm, &ctx, inst)
                 });
+                forget_checks(&ctx, inst);
                 continue;
             }
             encode_inst(asm, &ctx, inst, imports)?;
+            forget_checks(&ctx, inst);
         }
+        exits[b] = ctx.checked.borrow().clone();
         encode_term(asm, &ctx, fun, &block.term, &labels, (b, fused))?;
     }
     asm.place(bounds_label);
@@ -2304,6 +2343,16 @@ fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
     ctx.write(asm, inst.dst[0], RAX);
 }
 
+/// A register that is defined again no longer has the checks it passed.
+fn forget_checks(ctx: &Ctx, inst: &crate::Inst) {
+    if inst.dst.is_empty() {
+        return;
+    }
+    ctx.checked
+        .borrow_mut()
+        .retain(|(r, _)| !inst.dst.iter().any(|d| d.index() == *r));
+}
+
 /// Checks `index + offset + width <= memory size`, then leaves
 /// `r11 = memory base + index` and returns the displacement the access adds
 /// (the offset, when it is small enough for the addressing mode). The check is
@@ -2311,24 +2360,42 @@ fn shift(asm: &mut Asm, ctx: &Ctx, inst: &crate::Inst, ext: u8, wide: bool) {
 /// address to the size would trap on every access. A failed check jumps to the
 /// function's one out-of-line bounds trap.
 fn address(asm: &mut Asm, ctx: &Ctx, index: Reg, offset: u32, width: i32) -> i32 {
+    // `r11` is the index as an unsigned 32-bit value; the memory base is added
+    // last, straight from the context, after the check.
     let r = ctx.read(asm, index, RAX);
-    asm.mov_rr(RAX, r, false);
-    let small = u64::from(offset) + width as u64 <= i32::MAX as u64;
-    if small {
-        asm.lea(RDX, RAX, offset as i32 + width);
+    asm.mov_rr(R11, r, false);
+    let extent = u64::from(offset) + width as u64;
+    let small = extent <= i32::MAX as u64;
+    let passed = small
+        && ctx
+            .checked
+            .borrow()
+            .iter()
+            .any(|&(r, e)| r == index.index() && e >= extent);
+    if passed {
+        // An earlier access with this register already covered these bytes.
+    } else if small {
+        let mut checked = ctx.checked.borrow_mut();
+        match checked.iter_mut().find(|(r, _)| *r == index.index()) {
+            Some(entry) => entry.1 = entry.1.max(extent),
+            None => checked.push((index.index(), extent)),
+        }
+        drop(checked);
+        asm.lea(RDX, R11, offset as i32 + width);
+        asm.cmp_reg_mem(RDX, R15, 8, true);
+        asm.jcc_label(0x7, ctx.bounds);
     } else {
         // The offset is an unsigned 32-bit constant. Loading it through a
         // 32-bit register zero-extends it; a sign-extended immediate would
         // make `offset + width` wrap and slip past the bounds check below.
         asm.mov_imm(RDX, offset as i64, false);
-        asm.alu(0x01, RAX, RDX, true);
-        asm.mov_rr(RDX, RAX, true);
+        asm.alu(0x01, R11, RDX, true);
+        asm.mov_rr(RDX, R11, true);
         asm.alu_imm32(0, RDX, width, true);
+        asm.cmp_reg_mem(RDX, R15, 8, true);
+        asm.jcc_label(0x7, ctx.bounds);
     }
-    asm.cmp_reg_mem(RDX, R15, 8, true);
-    asm.jcc_label(0x7, ctx.bounds);
-    asm.load_mem(R11, R15, 0, true);
-    asm.alu(0x01, R11, RAX, true);
+    asm.add_reg_mem(R11, R15, 0, true);
     if small { offset as i32 } else { 0 }
 }
 

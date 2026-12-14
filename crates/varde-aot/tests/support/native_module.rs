@@ -125,7 +125,7 @@ impl Program {
 pub fn ir_text(wasm: &[u8]) -> String {
     use std::fmt::Write;
     let module = varde_wasm::decode(wasm).expect("decodes");
-    let program = varde_aot::lower_x86_64(&module).expect("lowers");
+    let program = varde_aot::lower_x86_64_typed(&module).expect("lowers");
     let mut out = String::new();
     for f in &program.functions {
         let _ = writeln!(out, "fn {} {:?}", f.index, f.ty);

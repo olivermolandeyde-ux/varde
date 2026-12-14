@@ -299,6 +299,15 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D149 – Færre grensesjekker og kortere adresseberegning på x86-64 (V11-ytelse, nbody)
+**Problem.** Hver minnetilgang var sju instruksjoner (`mov eax,idx; lea rdx,[rax+N]; cmp rdx,[r15+8]; ja; mov r11,[r15]; add r11,rax; op [r11+off]`), også når samme register var sjekket rett før. Indre løkke i `nbody` hadde ca. 250 instruksjoner mot ca. 70 i Rust.
+
+**Valg.** (1) Enkoderen husker per register hvor stor `offset + bredde` som allerede er sjekket (`Ctx.checked`). Minnet krymper aldri, så en senere tilgang med samme register og samme eller mindre utstrekning hopper over sjekken. Fakta glemmes når registeret får ny verdi (`forget_checks` etter hver instruksjon), og et blokk-parameter-register glemmes ved blokkstart. En blokk arver fakta bare når den har nøyaktig én inngang (telt fra alle terminatorer, pluss funksjonens inngang) og den kommer fra en blokk som allerede er kodet; en blokk med to innganger starter tom. Ingen endring i hva som felles trap-kode eller når sjekken slår til: bare sjekker som ikke kan slå til utelates. (2) Adressen bygges i `r11` (`mov r11d,idx` nuller øvre halvdel; sjekken bruker `lea rdx,[r11+N]`; basen legges til sist med `add r11,[r15]`): to instruksjoner mindre per tilgang. Testemulatoren fikk opcode `0x03`.
+
+**Tester.** `a_passed_bounds_check_does_not_cover_a_larger_offset`, `a_redefined_register_is_checked_again` og `bounds_checks_carry_over_one_edge_but_not_a_merge` i `tests/emu.rs`. Plantede feil, alle fanget og rullet tilbake: glem ikke ny definisjon (to tester røde), arv også ved flere innganger (flettetesten), og la `e + 8 >= extent` telle som dekket (utstrekningstesten). Korpus-testen mot tolken (`every_run_test_matches_the_interpreter_on_x86`) går som før.
+
+**Resultat.** nbody 4,0× → ca. 3,1× (34 ms → 26 ms mot 8,5 ms; ±10 %). Uendret Varde-modul, så bootstrap er uberørt. Gjenstår: ca. 36 minnetilganger per indre iterasjon der Rust har ca. 20 (felt lastes på nytt for hver `j`); å løfte lastene ut av løkka krever alias-analyse eller skalar-erstatning.
+
 ## D148 – `d[k] ?? x` og `d[k] = v` på ordbøker uten valgfri-boks, og oppdatering på stedet (V11-ytelse, dict)
 **Problem.** Profil (callgrind) av `dict`-benchmarken: ca. 380 instruksjoner per runde i `rt_alloc` (tre allokeringer: en `Optional`-boks for lesingen, en for verdien som skrives, og et nytt par), ca. 125 i `free`, ca. 220 i `dict_find_int`. 3,7× tregere enn Rust med overflow-sjekk.
 

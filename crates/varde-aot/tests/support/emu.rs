@@ -834,6 +834,14 @@ impl Emu<'_> {
                 let v = self.r[reg as usize] & 0xFF;
                 self.write_bytes(rm, v, 1);
             }
+            0x03 => {
+                // `add reg, r/m`.
+                let (reg, rm) = self.modrm(&rex);
+                let a = self.r[reg as usize];
+                let b = self.read(rm, rex.w);
+                let r = self.alu(0x01, a, b, rex.w);
+                self.set(reg, r, rex.w);
+            }
             0x3B => {
                 let (reg, rm) = self.modrm(&rex);
                 let a = self.r[reg as usize];

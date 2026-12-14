@@ -1494,6 +1494,151 @@ mod tests {
         assert!(run_memory(&program, &mut memory).is_err());
     }
 
+    fn load_with_offset(addr_reg: u32, offset: u32, dst: u32) -> Inst {
+        Inst {
+            op: Op::Load(LoadOp::I32, MemArg { align: 0, offset }),
+            src: vec![Reg(addr_reg)],
+            dst: vec![Reg(dst)],
+            dst_ty: vec![ValType::I32],
+        }
+    }
+
+    fn block(insts: Vec<Inst>, term: Terminator) -> Block {
+        Block {
+            params: vec![],
+            param_types: vec![],
+            insts,
+            term,
+        }
+    }
+
+    fn blocks_program(blocks: Vec<Block>) -> Program {
+        Program {
+            functions: vec![Function {
+                index: 0,
+                ty: FuncType {
+                    params: vec![],
+                    results: vec![ValType::I32],
+                },
+                entry: 0,
+                blocks,
+            }],
+        }
+    }
+
+    // An earlier bounds check only covers the bytes it checked (D149): a later
+    // access through the same register with a larger offset is still checked.
+    #[test]
+    fn a_passed_bounds_check_does_not_cover_a_larger_offset() {
+        let insts = vec![
+            address_inst(4000, 1),
+            load_with_offset(1, 0, 2),
+            load_with_offset(1, 92, 3),
+            load_with_offset(1, 100, 4),
+        ];
+        let program = one_block(insts, 4);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        // The same without the last access: the smaller offsets are inside.
+        let insts = vec![
+            address_inst(4000, 1),
+            load_with_offset(1, 92, 2),
+            load_with_offset(1, 0, 3),
+            load_with_offset(1, 88, 4),
+        ];
+        let program = one_block(insts, 4);
+        assert_eq!(run_memory(&program, &mut memory), Ok(0));
+    }
+
+    // A register that is defined again has not passed any check.
+    #[test]
+    fn a_redefined_register_is_checked_again() {
+        let insts = vec![
+            address_inst(0, 1),
+            load_with_offset(1, 0, 2),
+            address_inst(4094, 1),
+            load_with_offset(1, 0, 3),
+        ];
+        let program = one_block(insts, 3);
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        // A load that defines its own address register: the next access
+        // through the register uses the new value.
+        let insts = vec![
+            address_inst(0, 1),
+            Inst {
+                op: Op::Const(Const::I32(4094)),
+                src: Vec::new(),
+                dst: vec![Reg(5)],
+                dst_ty: vec![ValType::I32],
+            },
+            store_at(StoreOp::I32, 5, 1),
+            load_with_offset(1, 0, 1),
+            load_with_offset(1, 0, 3),
+        ];
+        let program = one_block(insts, 3);
+        let err = run_memory(&program, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+    }
+
+    // The checks passed on one path into a block say nothing when the block
+    // has two ways in; with one way in they carry over.
+    #[test]
+    fn bounds_checks_carry_over_one_edge_but_not_a_merge() {
+        // b0 -(cond)-> b1: r1 = 4094, no access    \
+        //    `-------> b2: r1 = 0, a checked load   -> b3: load [r1]
+        let build = |cond: i32| {
+            blocks_program(vec![
+                block(
+                    vec![konst(cond, 9)],
+                    Terminator::BrIf {
+                        cond: Reg(9),
+                        target: 1,
+                        args: vec![],
+                        other: 2,
+                    },
+                ),
+                block(
+                    vec![address_inst(4094, 1)],
+                    Terminator::Br {
+                        target: 3,
+                        args: vec![],
+                    },
+                ),
+                block(
+                    vec![address_inst(0, 1), load_with_offset(1, 0, 2)],
+                    Terminator::Br {
+                        target: 3,
+                        args: vec![],
+                    },
+                ),
+                block(
+                    vec![load_with_offset(1, 0, 3)],
+                    Terminator::Return(vec![Reg(3)]),
+                ),
+            ])
+        };
+        let mut memory = vec![0u8; 4096];
+        let err = run_memory(&build(1), &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+        assert_eq!(run_memory(&build(0), &mut memory), Ok(0));
+        // One way in: b1 redefines r1 after b0's checked access, b1 -> b2.
+        let chain = blocks_program(vec![
+            block(
+                vec![address_inst(0, 1), load_with_offset(1, 0, 2)],
+                Terminator::Fall(1),
+            ),
+            block(
+                vec![address_inst(4094, 1), load_with_offset(1, 0, 3)],
+                Terminator::Return(vec![Reg(3)]),
+            ),
+        ]);
+        let err = run_memory(&chain, &mut memory).expect_err("must trap");
+        assert!(err.contains("trap 1"), "{err}");
+    }
+
     #[test]
     fn memory_fill_and_copy_stay_inside() {
         // fill 0..16 with 'A', copy it to 32, then read byte 47.
