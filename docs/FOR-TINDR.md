@@ -51,7 +51,7 @@ til `target/bootstrap/`: den samme kompilatoren skrevet i Varde, bygget av seg
 selv, med samme eksporter som over (`varde_input_ptr`, `varde_input_capacity`,
 `varde_compile`, `varde_result_ptr/len`, `varde_error_ptr/len`, `varde_live`).
 Forskjeller fra Rust-modulen: den importerer bare `tindr.log_write` (ingen
-WASI, ingen `random_get`); feiltekstene er én linje per feil
+WASI, ingen `random_get`); feiltekstene er den fulle rapporten
 (Rusts `report`: kode og melding, `<input>:linje:kolonne`, kildelinjen med markør og forslag, engelsk, D165); modulen kompilerer
 filer med én enhet (eller ingen), og en fil med flere enheter gir E0295 siden
 ABI-en ikke har et enhetsnavn. Den er ca. 240 ganger tregere enn Rust-modulen

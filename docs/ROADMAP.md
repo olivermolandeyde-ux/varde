@@ -46,8 +46,8 @@ bestemte krav:
 
 ## Hvor er vi nå?
 
-Kort fortalt: V0–V9 er ferdige, og Varde 1.0 er tagget som `v9`. Nå pågår **V10**, der
-kompilatoren skrives om fra Rust til Varde. Den nøyaktige statusen og den neste
+Kort fortalt: V0–V11 er ferdige. Varde 1.0 er tagget som `v9`, og `v10` (Varde kompilerer
+seg selv) er tagget. Nå begynner **V12**, utviklerverktøy. Den nøyaktige statusen og den neste
 oppgaven står alltid i `docs/STATE.md`. Dette dokumentet oppdateres bare når en
 milepæl er ferdig eller planen endres.
 
@@ -84,9 +84,9 @@ formatterer, pakker og hot reload. Detaljer står i `docs/milestones/v0.md`–`v
 
 ---
 
-## V10 – Varde kompilerer seg selv (pågår)
+## V10 – Varde kompilerer seg selv (ferdig)
 
-**Status: vedtatt og pågår.** Detaljplan: `docs/milestones/v10.md`. Delplaner:
+**Status: ferdig** (tag `v10`, rapport `docs/reports/v10.md`). Detaljplan: `docs/milestones/v10.md`. Delplaner:
 `docs/milestones/v10.2.md` og `docs/milestones/v10.3.md`.
 
 **Hva er dette?** Hele kompilatoren skrives på nytt i Varde. Til slutt skal
@@ -180,14 +180,14 @@ overrasker, slik at programmer skrevet i dag også virker i morgen.
 - Gjennomtenkt minnehåndtering og sikkerhet.
 
 **Hvordan vet vi at det er ferdig?** Kriteriene står i `docs/milestones/v11.md`;
-hver post har automatiske tester, og en fersk underagent har gitt minst 5
-(se `docs/reports/v11.md`).
+hver post har automatiske tester, og fersk underagent har vurdert hver kategori
+(se `docs/reports/v11.md`; der står også hva dokumentasjonsvurderingen ga).
 
 **Hva kommer etterpå?** V12, utviklerverktøy.
 
-**Åpne spørsmål:**
-- Hvilke svakheter fra V10 skal rettes først? Listen bygges opp i `docs/STUBS.md` og
-  `docs/journal.md` under V10.
+**Avklart i V11:**
+- Hvilke svakheter fra V10 som ble rettet, står i `docs/milestones/v11.md` og
+  `docs/reports/v11.md`; resten står i `docs/STUBS.md`.
 - Hvordan endringer i språket skal håndteres uten å ødelegge eksisterende programmer
   (versjonering av språket). Markøren `#versjon N` finnes fra V11.12 (D166); hva en
   eldre versjon betyr avgjøres når et språkbrudd kommer.
@@ -304,8 +304,7 @@ de kan stole på over tid.
 
 | Spørsmål | Må avklares før |
 |---|---|
-| Hvilke V10-svakheter som rettes i V11, og i hvilken rekkefølge | V11 |
-| Versjonering av selve språket | V11 |
+| Hva en eldre språkversjon (`#versjon N`) betyr når et språkbrudd kommer | første språkbrudd |
 | Om verktøyene (LSP, formatterer, pakker) skal skrives om i Varde | V12 |
 | Hvilke editorer som støttes først | V12 |
 | Pakkeregister: hvor, hvem, og sikkerhetsmodell | V13 |

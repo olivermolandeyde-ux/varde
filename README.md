@@ -81,7 +81,7 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | Milestone | Content | State |
 |---|---|---|
 | V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done and tagged `v0`…`v9` (plus `v8.1`–`v8.5`) |
-| V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` made locally but not yet pushed; report in docs/reports/v10.md) |
+| V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` pushed to origin; report in docs/reports/v10.md) |
 | V11 | a mature language: correct number parsing and printing, `==` on tuples and arrays, Unicode case, general dictionary keys, generic protocols, task cancellation, language version marker, `comptime` run by the compiler | done on branch `v10` (report in docs/reports/v11.md) |
 | V12–V15 | developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); V12 is next |
 

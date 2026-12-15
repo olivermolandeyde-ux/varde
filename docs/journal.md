@@ -2507,7 +2507,7 @@ Ingen test er fjernet eller svekket.
 
 **D165 (V11.11).** `diagnostic_report` i Varde er en port av `Diagnostic::report` (vindu, tab og kontrolltegn, markør, forslag), engelsk og norsk. Alle feilfilene (over 600 kilder) gir lik tekst som Rust i begge språk; bootstrap-kjeden sammenligner nå rapportene.
 
-**D166 (V11.12).** Direktivet i første linje kan nå ha språkversjon: `#versjon 11`, `#version 11` eller `#språk norsk versjon 11`. Versjoner 1 til 11 godtas, alt annet i versjonsdelen gir E0015, resten av feil direktiv gir E0004 som før. Bare en markør, ingen oppførsel endres per versjon. Speilet i Varde-leksikaleren og katalogen; 10 nye parse-filer.
+**D166 (V11.12).** Direktivet i første linje kan nå ha språkversjon: `#versjon 11`, `#version 11` eller `#språk norsk versjon 11`. Versjoner 1 til 11 godtas, alt annet i versjonsdelen gir E0015, resten av feil direktiv gir E0004 som før. Bare en markør, ingen oppførsel endres per versjon. Speilet i Varde-leksikaleren og katalogen; 11 parse-filer.
 
 **D167 (V11.13).** `comptime` kjøres nå ved kompilering for tall, `Bool` og `Char`: uttrykket blir en egen IR-funksjon, og når modulen er ferdig kjører en tolk over IR-en (Rust `comptime.rs`, Varde `compiler/comptime.varde`) den på startminnet og bytter kallet med konstanten. Grenser: 10 000 000 instruksjoner og 250 åpne kall. Feil i koden stopper kompileringen: deling på null E0310, for lang kjøring E0311, lokale variabler E0312, overflyt E0313, sjekk som feilet E0314, kastet feil E0315. `String`, lister og strukter er ikke med ennå. Mirror-testen `varde_comptime_matches_rust` (17 programmer) sammenligner IR og feil mellom Rust og Varde; planta feil i begge tolkene ble fanget.
 
