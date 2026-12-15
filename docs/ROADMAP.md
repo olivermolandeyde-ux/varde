@@ -47,7 +47,7 @@ bestemte krav:
 ## Hvor er vi nå?
 
 Kort fortalt: V0–V11 er levert (dokumentasjonen i V11 er ikke vurdert til 5, se `docs/reports/v11.md`). Varde 1.0 er tagget som `v9`, og `v10` (Varde kompilerer
-seg selv) er tagget. V12 (utviklerverktøy) er levert; neste er V13. Den nøyaktige statusen og den neste
+seg selv) er tagget. V12 (utviklerverktøy) og V13 (pakkeøkosystem) er levert; neste er V14. Den nøyaktige statusen og den neste
 oppgaven står alltid i `docs/STATE.md`. Dette dokumentet oppdateres bare når en
 milepæl er ferdig eller planen endres.
 
@@ -218,7 +218,7 @@ gode verktøy tar det lengre tid å finne og rette feil.
 
 **Hvordan vet vi at det er ferdig?** Kriteriene og testene står i `docs/milestones/v12.md`.
 
-**Hva kommer etterpå?** V13, pakkeøkosystem.
+**Hva kommer etterpå?** V13, pakkeøkosystem (levert).
 
 **Avgjort (D172):** verktøyene blir i Rust, og VS Code er første editor.
 
@@ -226,8 +226,7 @@ gode verktøy tar det lengre tid å finne og rette feil.
 
 ## V13 – Pakkeøkosystem
 
-**Status: planlagt mål.** En enkel `varde pkg` med låsefil finnes fra V8, men uten
-avhengigheter.
+**Status: levert på gren `v10` (D179, `docs/reports/v13.md`).** Registeret er en mappe; nettverksregister er ikke bygd (`docs/STUBS.md`).
 
 **Hva er dette?** Et system for å dele kode. En **pakke** er et ferdig stykke kode
 andre kan bruke, for eksempel et bibliotek for datoer. En **pakkebehandler** henter
@@ -242,15 +241,15 @@ pakkene man trenger, i riktig versjon.
 **Hvorfor trenger Varde det?** Uten pakker må alle skrive alt selv. Et økosystem gjør
 at folk kan bygge på hverandres arbeid.
 
-**Hvordan vet vi at det er ferdig?** Ikke bestemt. Skrives i `docs/milestones/v13.md`.
+**Hvordan vet vi at det er ferdig?** Kriteriene står i `docs/milestones/v13.md`.
 
 **Hva kommer etterpå?** V14.
 
-**Åpne spørsmål:**
+**Åpne spørsmål (D179 svarte for en mappe; resten gjelder et nettregister):**
 - Hvor registeret skal ligge, og hvem som driver det.
 - Hvordan pakker sjekkes for sikkerhet, og hvordan Tindrs rettighetsmodell (håndtak)
   gjelder for pakker.
-- Modellen i D65 er beskrevet, men ikke bygd. Den må vurderes på nytt før V13.
+- Modellen i D65 er beskrevet, men ikke bygd. Den ble vurdert på nytt i V13: pakker er kildekode og kan ikke ha `uses`.
 
 ---
 
@@ -306,7 +305,7 @@ de kan stole på over tid.
 | Hva en eldre språkversjon (`#versjon N`) betyr når et språkbrudd kommer | første språkbrudd |
 | Om verktøyene (LSP, formatterer, pakker) skal skrives om i Varde | V12 (D172: nei, Rust) |
 | Hvilke editorer som støttes først | V12 (D172: VS Code) |
-| Pakkeregister: hvor, hvem, og sikkerhetsmodell | V13 |
+| Pakkeregister: hvor, hvem, og sikkerhetsmodell | V13 (D179: en mappe, sjekksummer; et nettregister er ikke bestemt) |
 | Hvilke avanserte språkfunksjoner som kommer i V14 | V14 |
 | Hva IDE-en bygges med, og når IDE 2.0–4.0 kommer (se `docs/IDE-ROADMAP.md`) | V14 |
 | Når `STATUS: DONE` skal settes, når V9 ikke lenger er sluttmålet | Oliver avgjør |

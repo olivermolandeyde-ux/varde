@@ -142,7 +142,23 @@ fn package_names_follow_the_import_rules() {
     for ok in ["a", "dato", "a1", "ny_pakke"] {
         assert!(manifest::valid_name(ok), "{ok}");
     }
-    for bad in ["", "1a", "_a", "Dato", "a-b", "a b", "å", &"a".repeat(65)] {
+    for bad in [
+        "",
+        "1a",
+        "_a",
+        "Dato",
+        "a-b",
+        "a b",
+        "å",
+        "a/b",
+        "a.b",
+        "..",
+        "a\\b",
+        "../x",
+        "tindr",
+        "varde",
+        &"a".repeat(65),
+    ] {
         assert!(!manifest::valid_name(bad), "{bad}");
     }
     let m = Manifest {
@@ -151,4 +167,18 @@ fn package_names_follow_the_import_rules() {
         dependencies: vec![],
     };
     assert_eq!(manifest::write(&m), "navn = \"a\"\nversjon = \"0.0.1\"\n");
+}
+
+#[test]
+fn a_hash_inside_quotes_is_text_and_a_backslash_path_is_refused() {
+    let m = manifest::parse(
+        "navn = \"a\"\nversjon = \"1.0.0\" # kommentar\n[avhengigheter]\nb = { sti = \"../li#b\" }  # også kommentar\n",
+    )
+    .unwrap();
+    assert_eq!(m.dependencies[0].source, Source::Path("../li#b".into()));
+    let e = manifest::parse(
+        "navn = \"a\"\nversjon = \"1.0.0\"\n[avhengigheter]\nb = { sti = \"..\\\\lib\" }\n",
+    )
+    .unwrap_err();
+    assert_eq!(e.line, 4);
 }

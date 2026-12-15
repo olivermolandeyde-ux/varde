@@ -84,7 +84,8 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` pushed to origin; report in docs/reports/v10.md) |
 | V11 | a mature language: correct number parsing and printing, `==` on tuples and arrays, Unicode case, general dictionary keys, generic protocols, task cancellation, language version marker, `comptime` run by the compiler | done on branch `v10` (report in docs/reports/v11.md) |
 | V12 | developer tools: language server (symbols, references, formatting, signature help, semantic tokens, comptime errors), debug info, profiler, debugger, debug adapter, VS Code extension, `check`/`fmt` on folders | done on branch `v10` (report in docs/reports/v12.md; the VS Code extension has not been run in VS Code) |
-| V13–V15 | package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md) |
+| V13 | package manager: `varde.pkg`, dependencies with semantic versions, a directory register with SHA-256 checksums, the lock file `varde.pakker.lock`, `install`/`update`/`add`/`tree`/`publish` | done on branch `v10` (report in docs/reports/v13.md; the register is a folder, there is no network register) |
+| V14–V15 | advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): the
 compiler is written in Varde (`compiler/*.varde`, 52 files, about 38 000 lines):
@@ -341,6 +342,21 @@ CI).
 | `just ci` | `test` + `fuzz` + `bench` + `slow` + `parser-slow` + `types-slow` + `ir-slow` + `backend-slow` + `bootstrap` + `selfhost` + `x86-static`. About 3 to 4 hours on 4 cores with `VARDE_TIME_SCALE=4` (D134; the time limits are scaled; the development machine is faster). | any (see `bench`) | exit code 0 |
 | `cargo test --release -p varde-aot` | all AOT tests in release mode (release can expose bugs that debug hides). The ignored tests (native harness on non-x86, decoding, benchmarks) are listed as `ignored` | any | all `test result:` lines `ok`. On ARM64 expect 13 ignored (8 native, 3 decoding, 2 benchmarks) |
 | `cargo test -p varde-aot --test native_x86 -- --nocapture` | the 9 native tests directly, printing the environment for each | **x86-64 Unix only** | each test prints `arch=x86_64 os=linux native` (or `macos`), then `test result: ok. 9 passed; 0 failed; 0 ignored` |
+
+### Package manager (V13)
+
+A folder with a `varde.pkg` is a package (`navn`, `versjon`, and `[avhengigheter]` with a version requirement such as `"^1.2"` or a path `{ sti = "../lib" }`). The register is a folder (`--register DIR` or `VARDE_REGISTER`), one subfolder per name and version, each with a `SHA256` file.
+
+| Command | What it does |
+|---|---|
+| `varde install [dir]` | resolves the dependencies (highest allowed version, one major version per package), writes `varde.pakker.lock` |
+| `varde update [names]` | like `install`, but may move the named packages (all if none) to newer versions |
+| `varde add NAME [REQ \| --path DIR]` | adds a dependency to `varde.pkg` and installs; the manifest is kept if that fails |
+| `varde tree [dir]` | shows the resolved tree; read-only, never writes the lock file |
+| `varde publish [dir] --register DIR` | copies the package into the register with its checksum; a version is never overwritten |
+| `varde build` / `run` on a folder with `varde.pkg` | builds with the dependencies; `--locked` fails if the lock file is out of date |
+
+`tindr` and `varde` cannot be package names. Messages come in English and Norwegian (`--lang no`). Limits are listed in [docs/STUBS.md](docs/STUBS.md).
 
 Recorded results for these commands, per commit, are in
 [docs/reports/x86-native.md](docs/reports/x86-native.md) and

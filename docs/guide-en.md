@@ -302,7 +302,7 @@ Packages from a register come from a **register**, which is a folder `<register>
 
 `varde install` picks, for every name, the highest version that fits all requirements, and writes `varde.pakker.lock` (name, version, where from, SHA-256 of the files). Later builds keep the locked versions while they fit; `varde update [name]` lets them move; `--locked` makes a build fail when the lock file would change. A package whose files changed under the same version is refused (use `varde update name` when the change is intended). All packages share one namespace, so a name has one version: two requirements that no version satisfies together are an error that names both, and two packages declaring the same top-level name are an error too.
 
-In code, `import kalender` or `import kalender.modul` brings in a declared dependency. A dependency may not declare an `app`, a service or a compiler unit: only the program itself gets rights (handles). `varde add name [requirement | --path dir]` edits `varde.pkg` (comments stay) and resolves; `varde tree` shows who depends on what.
+In code, `import kalender` or `import kalender.modul` brings in a declared dependency. A dependency may not declare an `app`, a service or a compiler unit: only the program itself gets rights (handles). `varde add name [requirement | --path dir]` edits `varde.pkg` (comments stay) and resolves; `varde tree` shows who depends on what (it only looks; it never writes the lock file). `tindr` and `varde` cannot be package names, and a package in a register may not depend on a folder by path.
 
 The register is a plain folder; there is no network registry, and the checksum shows that the content is the same, not who made it.
 

@@ -15,33 +15,12 @@
 
 use std::collections::BTreeMap;
 
+pub use crate::message::Message;
+use crate::message::message;
 use crate::resolve::{Origin, Resolution};
 use crate::semver::Version;
-use varde_syntax::Lang;
 
 pub const FILE: &str = "varde.pakker.lock";
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Message {
-    pub english: String,
-    pub norwegian: String,
-}
-
-impl Message {
-    pub fn text(&self, lang: Lang) -> String {
-        match lang {
-            Lang::English => self.english.clone(),
-            Lang::Norwegian => self.norwegian.clone(),
-        }
-    }
-}
-
-fn message(english: impl Into<String>, norwegian: impl Into<String>) -> Message {
-    Message {
-        english: english.into(),
-        norwegian: norwegian.into(),
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {

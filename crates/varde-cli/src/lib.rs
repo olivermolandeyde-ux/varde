@@ -10,6 +10,7 @@ pub mod json;
 pub mod lockfile;
 pub mod lsp;
 pub mod manifest;
+pub mod message;
 pub mod package;
 pub mod pkg;
 pub mod profile;

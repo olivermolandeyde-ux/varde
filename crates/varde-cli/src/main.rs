@@ -108,8 +108,8 @@ fn main() -> ExitCode {
             lang,
             &opts,
         ),
-        ["publish"] => publish(".", &opts),
-        ["publish", dir] => publish(dir, &opts),
+        ["publish"] => publish(".", lang, &opts),
+        ["publish", dir] => publish(dir, lang, &opts),
         ["check", rest @ ..] if !rest.is_empty() => check(rest, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
         ["pkg", file] if check_only => pkg_check(file, lang, unit),
@@ -316,8 +316,11 @@ fn install(
 }
 
 fn tree(dir: &str, lang: Lang, opts: &varde_cli::deps::Options) -> Result<(), String> {
+    // `tree` only looks: it never writes the lock file.
+    let mut opts = opts.clone();
+    opts.dry = true;
     let (resolution, _) =
-        varde_cli::deps::install(Path::new(dir), opts).map_err(|m| m.text(lang))?;
+        varde_cli::deps::install(Path::new(dir), &opts).map_err(|m| m.text(lang))?;
     print!("{}", varde_cli::deps::tree(&resolution));
     Ok(())
 }
@@ -333,12 +336,14 @@ fn add(
     Ok(())
 }
 
-fn publish(dir: &str, opts: &varde_cli::deps::Options) -> Result<(), String> {
-    let register = opts
-        .register
-        .as_deref()
-        .ok_or("publish needs a register: --register DIR or VARDE_REGISTER")?;
-    let p = varde_cli::registry::publish(register, Path::new(dir))?;
+fn publish(dir: &str, lang: Lang, opts: &varde_cli::deps::Options) -> Result<(), String> {
+    let register = opts.register.as_deref().ok_or_else(|| match lang {
+        Lang::English => "publish needs a register: --register DIR or VARDE_REGISTER".to_string(),
+        Lang::Norwegian => {
+            "publish trenger et register: --register MAPPE eller VARDE_REGISTER".to_string()
+        }
+    })?;
+    let p = varde_cli::registry::publish(register, Path::new(dir)).map_err(|m| m.text(lang))?;
     println!("{} {} {}", p.name, p.version, p.checksum);
     Ok(())
 }

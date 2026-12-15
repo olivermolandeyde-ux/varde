@@ -15,7 +15,8 @@ use std::path::{Path, PathBuf};
 
 use varde_syntax::{ItemKind, Lang};
 
-use crate::lockfile::{self, Lock, Message};
+use crate::lockfile::{self, Lock};
+use crate::message::{Message, message, plain};
 use crate::package::{self, PackageSource};
 use crate::registry;
 use crate::resolve::{self, Origin, Resolution};
@@ -26,6 +27,8 @@ pub struct Options {
     pub register: Option<PathBuf>,
     /// Fail instead of writing a changed lock file.
     pub locked: bool,
+    /// Never write the lock file (`tree` only looks).
+    pub dry: bool,
     /// `Some(names)`: let these move to newer versions (empty: all of them).
     pub update: Option<Vec<String>>,
 }
@@ -47,10 +50,6 @@ pub fn has_manifest(dir: &Path) -> bool {
 
 /// Resolves the packages of `root` and brings its lock file up to date.
 pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Message> {
-    let plain = |e: String| Message {
-        english: e.clone(),
-        norwegian: e,
-    };
     let lock_path = root.join(lockfile::FILE);
     let existing = match std::fs::read_to_string(&lock_path) {
         Ok(text) => Some(Lock::parse(&text)?),
@@ -65,11 +64,7 @@ pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Mes
             known.without(&names)
         }
     };
-    let resolution = resolve::resolve(root, options.register.as_deref(), &keep.preferred())
-        .map_err(|e| Message {
-            english: e.english,
-            norwegian: e.norwegian,
-        })?;
+    let resolution = resolve::resolve(root, options.register.as_deref(), &keep.preferred())?;
     // A package whose files changed under the same version is never accepted
     // silently, unless the person asked for it with `update`.
     keep.check_unchanged(&resolution)?;
@@ -87,7 +82,7 @@ pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Mes
             }
             Some(existing) => existing.check_matches(&resolution)?,
         }
-    } else if existing.as_ref() != Some(&lock) {
+    } else if !options.dry && existing.as_ref() != Some(&lock) {
         if lock.entries.is_empty() && existing.is_none() {
             // Nothing to lock; no file is written for a package without dependencies.
         } else {
@@ -100,7 +95,7 @@ pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Mes
 
 /// The sources of a resolved build as one package source, after the checks
 /// on what a dependency may contain.
-pub fn assemble(resolution: &Resolution) -> Result<PackageSource, Vec<String>> {
+pub fn assemble(resolution: &Resolution, lang: Lang) -> Result<PackageSource, Vec<String>> {
     // The modules each package offers to the ones that depend on it.
     let mut modules: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for p in &resolution.packages {
@@ -143,18 +138,37 @@ pub fn assemble(resolution: &Resolution) -> Result<PackageSource, Vec<String>> {
                     ItemKind::Extend(_) => continue,
                 };
                 if !root && matches!(kind, "app" | "service" | "compiler") {
-                    problems.push(format!(
-                        "{}: the dependency '{}' declares the {kind} '{name}'; only the root package may (it would get rights the program did not ask for)",
-                        file.display(),
-                        p.name
-                    ));
+                    problems.push(
+                        message(
+                            format!(
+                                "{}: the dependency '{}' declares the {kind} '{name}'; only the root package may (it would get rights the program did not ask for)",
+                                file.display(),
+                                p.name
+                            ),
+                            format!(
+                                "{}: avhengigheten '{}' deklarerer {kind} '{name}'; bare rotpakken kan det (ellers fikk den rettigheter programmet ikke ba om)",
+                                file.display(),
+                                p.name
+                            ),
+                        )
+                        .text(lang),
+                    );
                 }
                 if let Some(first) = declared.get(&name) {
                     if *first != p.name {
-                        problems.push(format!(
-                            "'{name}' is declared in both '{first}' and '{}' (all packages share one namespace)",
-                            p.name
-                        ));
+                        problems.push(
+                            message(
+                                format!(
+                                    "'{name}' is declared in both '{first}' and '{}' (all packages share one namespace)",
+                                    p.name
+                                ),
+                                format!(
+                                    "'{name}' er deklarert i både '{first}' og '{}' (alle pakker deler ett navnerom)",
+                                    p.name
+                                ),
+                            )
+                            .text(lang),
+                        );
                     }
                 } else {
                     declared.insert(name, p.name.clone());
@@ -180,7 +194,7 @@ pub fn compile(
     lang: Lang,
 ) -> Result<Vec<u8>, Vec<String>> {
     let (resolution, _) = install(root, options).map_err(|m| vec![m.text(lang)])?;
-    let source = assemble(&resolution)?;
+    let source = assemble(&resolution, lang)?;
     crate::compile_unit(&source.source, unit)
         .map_err(|errors| errors.iter().map(|d| source.render(d)).collect())
 }
@@ -214,10 +228,6 @@ pub enum Add {
 /// manifest as it was when that fails. The text of the file is edited, so
 /// comments stay.
 pub fn add(root: &Path, name: &str, what: &Add, options: &Options) -> Result<String, Message> {
-    let plain = |e: String| Message {
-        english: e.clone(),
-        norwegian: e,
-    };
     let path = root.join("varde.pkg");
     let old =
         std::fs::read_to_string(&path).map_err(|e| plain(format!("{}: {e}", path.display())))?;
@@ -247,7 +257,7 @@ pub fn add(root: &Path, name: &str, what: &Add, options: &Options) -> Result<Str
                     norwegian: "ingen register: oppgi ett med --register eller VARDE_REGISTER, eller et krav".into(),
                 });
             };
-            let all = registry::versions(register, name).map_err(plain)?;
+            let all = registry::versions(register, name)?;
             let Some(best) = all.last() else {
                 return Err(Message {
                     english: format!("the package '{name}' is not in the register"),

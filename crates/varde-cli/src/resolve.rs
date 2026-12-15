@@ -11,30 +11,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::manifest::Source;
+use crate::message::{Message, message};
 use crate::registry::{self, Loaded};
 use crate::semver::{Requirement, Version};
-use varde_syntax::Lang;
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct ResolveError {
-    pub english: String,
-    pub norwegian: String,
-}
-
-impl ResolveError {
-    pub fn text(&self, lang: Lang) -> String {
-        match lang {
-            Lang::English => self.english.clone(),
-            Lang::Norwegian => self.norwegian.clone(),
-        }
-    }
-}
+pub type ResolveError = Message;
 
 fn error(english: impl Into<String>, norwegian: impl Into<String>) -> ResolveError {
-    ResolveError {
-        english: english.into(),
-        norwegian: norwegian.into(),
-    }
+    message(english, norwegian)
 }
 
 /// Where a package in the build came from.
@@ -70,14 +54,13 @@ pub fn resolve(
     register: Option<&Path>,
     prefer: &BTreeMap<String, Version>,
 ) -> Result<Resolution, ResolveError> {
-    let root_package = registry::load(root).map_err(|e| error(e.clone(), e))?;
+    let root_package = registry::load(root)?;
     let mut choice: BTreeMap<String, Version> = BTreeMap::new();
     for _round in 0..64 {
         let graph = Graph::build(&root_package, register, &choice)?;
         let mut changed = false;
         for (name, asks) in &graph.requirements {
-            let all: Vec<Version> = registry::versions(register.expect("checked in build"), name)
-                .map_err(|e| error(e.clone(), e))?;
+            let all: Vec<Version> = registry::versions(register.expect("checked in build"), name)?;
             let fits = |v: &Version| asks.iter().all(|(_, r)| r.matches(*v));
             let kept = prefer.get(name).filter(|v| all.contains(v) && fits(v));
             let best = kept
@@ -162,7 +145,7 @@ impl Graph {
                         let dir = package.dir.join(relative);
                         // The same folder reached by two routes is one package.
                         let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
-                        let loaded = registry::load(&dir).map_err(|e| error(e.clone(), e))?;
+                        let loaded = registry::load(&dir)?;
                         if loaded.manifest.name != dep.name {
                             return Err(error(
                                 format!(
@@ -199,8 +182,7 @@ impl Graph {
                         let Some(version) = choice.get(&dep.name) else {
                             continue;
                         };
-                        let loaded = registry::fetch(register, &dep.name, *version)
-                            .map_err(|e| error(e.clone(), e))?;
+                        let loaded = registry::fetch(register, &dep.name, *version)?;
                         (Origin::Register, loaded)
                     }
                 };

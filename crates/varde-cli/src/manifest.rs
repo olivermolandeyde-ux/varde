@@ -48,6 +48,14 @@ pub struct ManifestError {
 }
 
 impl ManifestError {
+    pub fn english_text(&self) -> String {
+        self.text(Lang::English)
+    }
+
+    pub fn norwegian_text(&self) -> String {
+        self.text(Lang::Norwegian)
+    }
+
     pub fn text(&self, lang: Lang) -> String {
         let message = match lang {
             Lang::English => &self.english,
@@ -78,9 +86,24 @@ fn error(line: usize, english: impl Into<String>, norwegian: impl Into<String>) 
 /// `_`, at most 64 characters. It is also what `import` writes.
 pub fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
+    // `tindr` and `varde` are the standard library's import roots.
     chars.next().is_some_and(|c| c.is_ascii_lowercase())
+        && !matches!(name, "tindr" | "varde")
         && name.len() <= 64
         && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// The line without a `#` comment; a `#` inside quotes is text.
+fn strip_comment(line: &str) -> &str {
+    let mut quoted = false;
+    for (at, c) in line.char_indices() {
+        match c {
+            '"' => quoted = !quoted,
+            '#' if !quoted => return &line[..at],
+            _ => {}
+        }
+    }
+    line
 }
 
 /// A double-quoted string without escapes; the rest of the text after it.
@@ -97,7 +120,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let mut in_dependencies = false;
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
-        let content = raw.split('#').next().unwrap_or("").trim();
+        let content = strip_comment(raw).trim();
         if content.is_empty() {
             continue;
         }
@@ -252,6 +275,7 @@ fn dependency_source(value: &str, line: usize) -> Result<Source, ManifestError> 
         && let Some((path, rest)) = quoted(path.trim())
         && rest.trim().is_empty()
         && !path.is_empty()
+        && !path.contains('\\')
     {
         return Ok(Source::Path(path.to_string()));
     }

@@ -75,7 +75,7 @@ fn versions_are_listed_in_order_and_never_replaced() {
     // Publishing the same version again, even with other content, is refused.
     let again = root.join("again");
     package(&again, "dato", "1.2.0", "fn a() -> Int { 99 }\n");
-    let err = registry::publish(&register, &again).unwrap_err();
+    let err = registry::publish(&register, &again).unwrap_err().english;
     assert!(err.contains("already in the register"), "{err}");
     let kept = registry::fetch(&register, "dato", v("1.2.0")).unwrap();
     assert!(String::from_utf8_lossy(&kept.files[0].1).contains("{ 1 }"));
@@ -91,7 +91,9 @@ fn a_changed_file_in_the_register_is_found_by_the_checksum() {
     registry::publish(&register, &src).unwrap();
     let file = register.join("dato/1.0.0/lib.varde");
     std::fs::write(&file, "fn dag() -> Int { 2 }\n").unwrap();
-    let err = registry::fetch(&register, "dato", v("1.0.0")).unwrap_err();
+    let err = registry::fetch(&register, "dato", v("1.0.0"))
+        .unwrap_err()
+        .english;
     assert!(err.contains("does not match its checksum"), "{err}");
     // An added file is found too.
     std::fs::write(&file, "fn dag() -> Int { 1 }\n").unwrap();
@@ -99,7 +101,9 @@ fn a_changed_file_in_the_register_is_found_by_the_checksum() {
     std::fs::write(register.join("dato/1.0.0/ekstra.varde"), "fn x() {}\n").unwrap();
     assert!(registry::fetch(&register, "dato", v("1.0.0")).is_err());
     // A missing package is said so.
-    let err = registry::fetch(&register, "dato", v("9.9.9")).unwrap_err();
+    let err = registry::fetch(&register, "dato", v("9.9.9"))
+        .unwrap_err()
+        .english;
     assert!(err.contains("is not in the register"), "{err}");
     std::fs::remove_dir_all(&root).ok();
 }
@@ -115,6 +119,7 @@ fn what_cannot_be_published_is_refused() {
     assert!(
         registry::publish(&register, &empty)
             .unwrap_err()
+            .english
             .contains("no varde.pkg")
     );
     // A manifest but no source.
@@ -128,6 +133,7 @@ fn what_cannot_be_published_is_refused() {
     assert!(
         registry::publish(&register, &none)
             .unwrap_err()
+            .english
             .contains("no .varde files")
     );
     // A path dependency.
@@ -142,6 +148,7 @@ fn what_cannot_be_published_is_refused() {
     assert!(
         registry::publish(&register, &by_path)
             .unwrap_err()
+            .english
             .contains("by path")
     );
     // Nothing half-written is left behind.
@@ -171,4 +178,77 @@ fn the_checksum_depends_on_names_content_and_boundaries() {
         }
     }
     assert_eq!(registry::checksum(&a), registry::checksum(&a.clone()));
+}
+
+#[test]
+fn names_cannot_leave_the_register_and_symlinks_and_odd_files_are_not_followed() {
+    let root = temp("escape");
+    let register = root.join("register");
+    let src = root.join("src");
+    package(&src, "dato", "1.0.0", "fn dag() -> Int { 1 }\n");
+    registry::publish(&register, &src).unwrap();
+    // A name with a path in it finds nothing, even if the folder exists.
+    std::fs::create_dir_all(root.join("outside/1.0.0")).unwrap();
+    for name in ["../outside", "a/b", "..", "a.b"] {
+        assert!(
+            registry::versions(&register, name).unwrap().is_empty(),
+            "{name}"
+        );
+        let e = registry::fetch(&register, name, v("1.0.0"))
+            .unwrap_err()
+            .english;
+        assert!(e.contains("is not in the register"), "{name}: {e}");
+    }
+    // A register folder that does not exist is an error, not an empty register.
+    let e = registry::versions(&root.join("nope"), "dato").unwrap_err();
+    assert!(e.english.contains("does not exist") && e.norwegian.contains("finnes ikke"));
+    #[cfg(unix)]
+    {
+        // A link to a file or a folder outside is not part of the package.
+        let hidden = root.join("hidden");
+        std::fs::create_dir_all(&hidden).unwrap();
+        std::fs::write(hidden.join("secret.varde"), "fn hemmelig() {}\n").unwrap();
+        let linked = root.join("linked");
+        package(&linked, "dato", "2.0.0", "fn dag() -> Int { 1 }\n");
+        std::os::unix::fs::symlink(hidden.join("secret.varde"), linked.join("link.varde")).unwrap();
+        std::os::unix::fs::symlink(&hidden, linked.join("linkdir")).unwrap();
+        let files = registry::read_files(&linked).unwrap();
+        assert!(
+            files
+                .iter()
+                .all(|(p, _)| !p.contains("link") && !p.contains("secret")),
+            "{files:?}"
+        );
+        // A file name with a line break would forge the checksum framing.
+        std::fs::write(linked.join("a\nb.varde"), "fn x() {}\n").unwrap();
+        let e = registry::read_files(&linked).unwrap_err();
+        assert!(e.english.contains("line break") && e.norwegian.contains("linjeskift"));
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_register_package_may_not_point_at_a_folder_by_path() {
+    let root = temp("pathdep");
+    let register = root.join("register");
+    let entry = register.join("ond/1.0.0");
+    std::fs::create_dir_all(&entry).unwrap();
+    std::fs::write(
+        entry.join("varde.pkg"),
+        "navn = \"ond\"\nversjon = \"1.0.0\"\n[avhengigheter]\nhemmelig = { sti = \"../../../hemmelig\" }\n",
+    )
+    .unwrap();
+    std::fs::write(entry.join("a.varde"), "fn a() {}\n").unwrap();
+    // A correct checksum file: the check on paths is separate from it.
+    let sum = registry::load(&entry).unwrap().checksum;
+    std::fs::write(entry.join("SHA256"), format!("{sum}\n")).unwrap();
+    let e = registry::fetch(&register, "ond", v("1.0.0")).unwrap_err();
+    assert!(
+        e.english
+            .contains("by path, which a register package may not"),
+        "{}",
+        e.english
+    );
+    assert!(e.norwegian.contains("med sti"), "{}", e.norwegian);
+    std::fs::remove_dir_all(&root).ok();
 }

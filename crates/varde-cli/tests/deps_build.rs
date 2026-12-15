@@ -382,3 +382,98 @@ fn a_path_dependency_edited_in_place_is_noticed_until_update() {
     assert_eq!(out(&varde(&dir, &["run", "."])), "16\n");
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn messages_come_in_norwegian_and_a_misspelt_register_is_an_error() {
+    let root = temp("norsk");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    // The checksum, the rights and the clash.
+    let dir = app(&root, "fn main() {}\n", "tid = \"^1.0\"");
+    std::fs::write(
+        reg.join("tid/1.1.0/tid.varde"),
+        "fn dobbel(x: Int) -> Int { 0 }\n",
+    )
+    .unwrap();
+    let o = varde(&dir, &["--lang", "no", "build", ".", "--register", r]);
+    assert!(
+        err(&o).contains("stemmer ikke med sjekksummen"),
+        "{}",
+        err(&o)
+    );
+    let src = root.join("tid-1.1.0");
+    let o = varde(&src, &["--lang", "no", "publish", "--register", r]);
+    assert!(
+        err(&o).contains("finnes allerede i registeret"),
+        "{}",
+        err(&o)
+    );
+    let o = varde(&src, &["--lang", "no", "publish"]);
+    assert!(
+        err(&o).contains("publish trenger et register"),
+        "{}",
+        err(&o)
+    );
+    // A register folder that is not there.
+    let o = varde(&dir, &["install", "--register", "/finnes/ikke/zz"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("does not exist"), "{}", err(&o));
+    let o = varde(
+        &dir,
+        &["--lang", "no", "install", "--register", "/finnes/ikke/zz"],
+    );
+    assert!(err(&o).contains("finnes ikke"), "{}", err(&o));
+    let rights = root.join("rights-reg");
+    let bad = root.join("ond-src");
+    manifest(&bad, "ond", "1.0.0", "");
+    write(&bad, "a.varde", "app Ond {\n    uses logg: Log\n}\n");
+    publish(&bad, &rights);
+    let dir = app(&root, "fn main() {}\n", "ond = \"^1.0\"");
+    let o = varde(
+        &dir,
+        &[
+            "--lang",
+            "no",
+            "build",
+            ".",
+            "--register",
+            rights.to_str().unwrap(),
+        ],
+    );
+    assert!(err(&o).contains("bare rotpakken kan det"), "{}", err(&o));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn tree_only_looks_and_a_dependency_cannot_take_a_standard_library_name() {
+    let root = temp("tree");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    let dir = app(&root, "fn main() {}\n", "tid = \"^1.0\"");
+    let o = varde(&dir, &["tree", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        !dir.join("varde.pakker.lock").exists(),
+        "tree must not write the lock file"
+    );
+    assert!(varde(&dir, &["install", "--register", r]).status.success());
+    assert!(dir.join("varde.pakker.lock").exists());
+    // `tindr` and `varde` are the standard library's roots.
+    for name in ["tindr", "varde"] {
+        let bad = root.join(format!("{name}-src"));
+        write(
+            &bad,
+            "varde.pkg",
+            &format!("navn = \"{name}\"\nversjon = \"1.0.0\"\n"),
+        );
+        write(&bad, "a.varde", "fn a() {}\n");
+        let o = varde(&bad, &["publish", "--register", r]);
+        assert!(!o.status.success(), "{name}");
+        assert!(
+            err(&o).contains("not a package name"),
+            "{name}: {}",
+            err(&o)
+        );
+    }
+    std::fs::remove_dir_all(&root).ok();
+}

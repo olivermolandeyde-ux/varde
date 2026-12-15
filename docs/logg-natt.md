@@ -71,3 +71,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 14:20 V12.10 VS Code-utvidelse og V12.11 mapper/--json ferdig; neste: full kjøring, så V12-rapport med vurdering.
 - 16:10 V12 vurdert (5/5/5/3/4/6, dokumentasjon 4 i runde 2), dokumentasjon rettet; neste: ytelsesleksen.
 - 18:00 V13.1-V13.7 (pakkebehandler) ferdig i koden; neste: full kjøring, V13.8 dokumentasjon og vurdering.
+- 20:30 V13 vurdering 1 (5/4/4/2/4/4) rettet: stinavn, symlenker, sti-avhengigheter, norske meldinger, tree skriver ikke lås; neste: full kjøring, vurdering 2.

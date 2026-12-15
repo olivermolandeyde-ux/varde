@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::manifest::{self, Manifest, Source};
+use crate::message::{Message, message, plain};
 use crate::semver::Version;
 use crate::sha256;
 
@@ -18,12 +19,12 @@ pub type Files = Vec<(String, Vec<u8>)>;
 /// The checksum file in a register entry.
 pub const CHECKSUM_FILE: &str = "SHA256";
 
-/// Reads `varde.pkg` and every `.varde` file under `dir` (hidden folders and
-/// `target` are skipped).
-pub fn read_files(dir: &Path) -> Result<Files, String> {
-    fn walk(base: &Path, dir: &Path, out: &mut Files) -> Result<(), String> {
+/// Reads `varde.pkg` and every `.varde` file under `dir` (hidden folders,
+/// `target` and symbolic links are skipped).
+pub fn read_files(dir: &Path) -> Result<Files, Message> {
+    fn walk(base: &Path, dir: &Path, out: &mut Files) -> Result<(), Message> {
         let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
-            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .map_err(|e| plain(format!("{}: {e}", dir.display())))?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .collect();
         entries.sort();
@@ -33,7 +34,7 @@ pub fn read_files(dir: &Path) -> Result<Files, String> {
                 .map(|n| n.to_string_lossy().to_string())
                 .unwrap_or_default();
             let kind = std::fs::symlink_metadata(&path)
-                .map_err(|e| format!("{}: {e}", path.display()))?
+                .map_err(|e| plain(format!("{}: {e}", path.display())))?
                 .file_type();
             if kind.is_dir() {
                 if !name.starts_with('.') && name != "target" {
@@ -43,15 +44,28 @@ pub fn read_files(dir: &Path) -> Result<Files, String> {
                 && (name == "varde.pkg" && path.parent() == Some(base)
                     || path.extension().is_some_and(|e| e == "varde"))
             {
-                let rel = path
+                let parts = path
                     .strip_prefix(base)
-                    .map_err(|e| e.to_string())?
+                    .map_err(|e| plain(e.to_string()))?
                     .components()
-                    .map(|c| c.as_os_str().to_string_lossy().to_string())
-                    .collect::<Vec<_>>()
-                    .join("/");
-                let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-                out.push((rel, bytes));
+                    .map(|c| c.as_os_str().to_str().map(str::to_string))
+                    .collect::<Option<Vec<_>>>()
+                    .filter(|parts| parts.iter().all(|p| !p.contains(['\n', '\r'])));
+                let Some(parts) = parts else {
+                    return Err(message(
+                        format!(
+                            "{}: a file name that is not UTF-8 or has a line break is not allowed in a package",
+                            path.display()
+                        ),
+                        format!(
+                            "{}: et filnavn som ikke er UTF-8 eller har linjeskift er ikke tillatt i en pakke",
+                            path.display()
+                        ),
+                    ));
+                };
+                let bytes =
+                    std::fs::read(&path).map_err(|e| plain(format!("{}: {e}", path.display())))?;
+                out.push((parts.join("/"), bytes));
             }
         }
         Ok(())
@@ -83,15 +97,24 @@ pub struct Loaded {
 }
 
 /// Reads a package folder: its manifest and files.
-pub fn load(dir: &Path) -> Result<Loaded, String> {
+pub fn load(dir: &Path) -> Result<Loaded, Message> {
     let files = read_files(dir)?;
-    let text = files
+    let Some(text) = files
         .iter()
         .find(|(p, _)| p == "varde.pkg")
         .map(|(_, b)| String::from_utf8_lossy(b).to_string())
-        .ok_or_else(|| format!("{}: there is no varde.pkg", dir.display()))?;
-    let manifest = manifest::parse(&text)
-        .map_err(|e| format!("{}/varde.pkg: {}", dir.display(), e.english))?;
+    else {
+        return Err(message(
+            format!("{}: there is no varde.pkg", dir.display()),
+            format!("{}: det finnes ingen varde.pkg", dir.display()),
+        ));
+    };
+    let manifest = manifest::parse(&text).map_err(|e| {
+        message(
+            format!("{}/varde.pkg: {}", dir.display(), e.english_text()),
+            format!("{}/varde.pkg: {}", dir.display(), e.norwegian_text()),
+        )
+    })?;
     let checksum = checksum(&files);
     Ok(Loaded {
         dir: dir.to_path_buf(),
@@ -115,13 +138,13 @@ pub struct Published {
 
 /// Copies the package in `dir` into `register`. A version is never replaced,
 /// and a published package may not depend on a folder on someone's disk.
-pub fn publish(register: &Path, dir: &Path) -> Result<Published, String> {
+pub fn publish(register: &Path, dir: &Path) -> Result<Published, Message> {
     let package = load(dir)?;
     let m = &package.manifest;
     if !package.files.iter().any(|(p, _)| p.ends_with(".varde")) {
-        return Err(format!(
-            "{}: the package has no .varde files",
-            dir.display()
+        return Err(message(
+            format!("{}: the package has no .varde files", dir.display()),
+            format!("{}: pakken har ingen .varde-filer", dir.display()),
         ));
     }
     if let Some(d) = m
@@ -129,16 +152,28 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, String> {
         .iter()
         .find(|d| matches!(d.source, Source::Path(_)))
     {
-        return Err(format!(
-            "'{}' depends on '{}' by path; a published package may only depend on packages in a register",
-            m.name, d.name
+        return Err(message(
+            format!(
+                "'{}' depends on '{}' by path; a published package may only depend on packages in a register",
+                m.name, d.name
+            ),
+            format!(
+                "'{}' avhenger av '{}' med sti; en publisert pakke kan bare avhenge av pakker i et register",
+                m.name, d.name
+            ),
         ));
     }
     let target = entry(register, &m.name, m.version);
     if target.exists() {
-        return Err(format!(
-            "{} {} is already in the register; a version is never replaced",
-            m.name, m.version
+        return Err(message(
+            format!(
+                "{} {} is already in the register; a version is never replaced",
+                m.name, m.version
+            ),
+            format!(
+                "{} {} finnes allerede i registeret; en versjon erstattes aldri",
+                m.name, m.version
+            ),
         ));
     }
     // Written beside the target and moved into place, so a failed copy never
@@ -148,12 +183,12 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, String> {
     for (rel, bytes) in &package.files {
         let path = temp.join(rel);
         std::fs::create_dir_all(path.parent().unwrap_or(&temp))
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        std::fs::write(&path, bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+            .map_err(|e| plain(format!("{}: {e}", path.display())))?;
+        std::fs::write(&path, bytes).map_err(|e| plain(format!("{}: {e}", path.display())))?;
     }
     std::fs::write(temp.join(CHECKSUM_FILE), format!("{}\n", package.checksum))
-        .map_err(|e| format!("{}: {e}", temp.display()))?;
-    std::fs::rename(&temp, &target).map_err(|e| format!("{}: {e}", target.display()))?;
+        .map_err(|e| plain(format!("{}: {e}", temp.display())))?;
+    std::fs::rename(&temp, &target).map_err(|e| plain(format!("{}: {e}", target.display())))?;
     Ok(Published {
         name: m.name.clone(),
         version: m.version,
@@ -161,10 +196,21 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, String> {
     })
 }
 
-/// The versions of `name` in the register, sorted (none when it is unknown).
-pub fn versions(register: &Path, name: &str) -> Result<Vec<Version>, String> {
-    let dir = register.join(name);
-    let Ok(read) = std::fs::read_dir(&dir) else {
+/// The versions of `name` in the register, sorted (none when the name is
+/// unknown). A register folder that does not exist is an error, so that a
+/// misspelt path is not taken for an empty register.
+pub fn versions(register: &Path, name: &str) -> Result<Vec<Version>, Message> {
+    if !register.is_dir() {
+        return Err(message(
+            format!("the register folder {} does not exist", register.display()),
+            format!("registermappen {} finnes ikke", register.display()),
+        ));
+    }
+    // Only valid names are looked up, so a name can never leave the register.
+    if !manifest::valid_name(name) {
+        return Ok(Vec::new());
+    }
+    let Ok(read) = std::fs::read_dir(register.join(name)) else {
         return Ok(Vec::new());
     };
     let mut found: Vec<Version> = read
@@ -177,26 +223,60 @@ pub fn versions(register: &Path, name: &str) -> Result<Vec<Version>, String> {
 }
 
 /// Reads one version from the register and checks it against its `SHA256`
-/// file and against its own manifest.
-pub fn fetch(register: &Path, name: &str, version: Version) -> Result<Loaded, String> {
+/// file and against its own manifest. A register package may not depend on
+/// a folder by path.
+pub fn fetch(register: &Path, name: &str, version: Version) -> Result<Loaded, Message> {
     let dir = entry(register, name, version);
-    if !dir.is_dir() {
-        return Err(format!("{name} {version} is not in the register"));
+    if !manifest::valid_name(name) || !dir.is_dir() {
+        return Err(message(
+            format!("{name} {version} is not in the register"),
+            format!("{name} {version} finnes ikke i registeret"),
+        ));
     }
     let package = load(&dir)?;
     let recorded = std::fs::read_to_string(dir.join(CHECKSUM_FILE))
-        .map_err(|e| format!("{}: {e}", dir.join(CHECKSUM_FILE).display()))?;
+        .map_err(|e| plain(format!("{}: {e}", dir.join(CHECKSUM_FILE).display())))?;
     if recorded.trim() != package.checksum {
-        return Err(format!(
-            "{name} {version} in the register does not match its checksum (recorded {}, found {})",
-            recorded.trim(),
-            package.checksum
+        return Err(message(
+            format!(
+                "{name} {version} in the register does not match its checksum (recorded {}, found {})",
+                recorded.trim(),
+                package.checksum
+            ),
+            format!(
+                "{name} {version} i registeret stemmer ikke med sjekksummen (oppgitt {}, funnet {})",
+                recorded.trim(),
+                package.checksum
+            ),
         ));
     }
     if package.manifest.name != name || package.manifest.version != version {
-        return Err(format!(
-            "{name} {version} in the register holds {} {}",
-            package.manifest.name, package.manifest.version
+        return Err(message(
+            format!(
+                "{name} {version} in the register holds {} {}",
+                package.manifest.name, package.manifest.version
+            ),
+            format!(
+                "{name} {version} i registeret inneholder {} {}",
+                package.manifest.name, package.manifest.version
+            ),
+        ));
+    }
+    if let Some(d) = package
+        .manifest
+        .dependencies
+        .iter()
+        .find(|d| matches!(d.source, Source::Path(_)))
+    {
+        return Err(message(
+            format!(
+                "{name} {version} in the register depends on '{}' by path, which a register package may not",
+                d.name
+            ),
+            format!(
+                "{name} {version} i registeret avhenger av '{}' med sti, noe en registerpakke ikke kan",
+                d.name
+            ),
         ));
     }
     Ok(package)
