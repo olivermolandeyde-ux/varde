@@ -143,6 +143,14 @@ impl Server {
                 id.unwrap_or(Json::Null),
                 self.formatting(params),
             )],
+            "textDocument/signatureHelp" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.signature_help(params),
+            )],
+            "textDocument/semanticTokens/full" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.semantic_tokens(params),
+            )],
             "workspace/symbol" => vec![ok_response(
                 id.unwrap_or(Json::Null),
                 self.workspace_symbols(params),
@@ -442,6 +450,126 @@ impl Server {
         }
     }
 
+    /// The signature of the function being called at the cursor and the
+    /// parameter being written. Only functions declared in this file are
+    /// known.
+    fn signature_help(&self, params: Option<&Json>) -> Json {
+        let Some((_, src, offset)) = self.document_and_offset(params) else {
+            return Json::Null;
+        };
+        let Some((name, arguments)) = call_at(src, offset) else {
+            return Json::Null;
+        };
+        let (file, _) = varde_syntax::parse_all(src);
+        let Some(f) = find_fn(&file, &name) else {
+            return Json::Null;
+        };
+        let labels: Vec<String> = f
+            .params
+            .iter()
+            .map(|p| slice_text(src, p.name.span.start, p.ty.span.end).to_string())
+            .collect();
+        let mut active = arguments.len().saturating_sub(1);
+        let labelled = arguments
+            .last()
+            .and_then(|a| argument_label(a))
+            .and_then(|label| f.params.iter().position(|p| p.name.name == label));
+        if let Some(index) = labelled {
+            active = index;
+        }
+        Json::Obj(vec![
+            (
+                "signatures".into(),
+                Json::Arr(vec![Json::Obj(vec![
+                    ("label".into(), Json::from(signature(f, src))),
+                    (
+                        "parameters".into(),
+                        Json::Arr(
+                            labels
+                                .iter()
+                                .map(|l| Json::Obj(vec![("label".into(), Json::from(l.as_str()))]))
+                                .collect(),
+                        ),
+                    ),
+                ])]),
+            ),
+            ("activeSignature".into(), Json::from(0i64)),
+            ("activeParameter".into(), Json::from(active as i64)),
+        ])
+    }
+
+    /// Keywords, names, numbers, text and comments of the whole file, from
+    /// the lexer (the legend is `TOKEN_TYPES`).
+    fn semantic_tokens(&self, params: Option<&Json>) -> Json {
+        let Some(document) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|d| d.get("uri"))
+            .and_then(Json::str)
+            .and_then(|uri| self.documents.get(uri))
+        else {
+            return Json::Null;
+        };
+        let src = &document.text;
+        let (lexed, _) = varde_syntax::lex_all(src);
+        let mut spans: Vec<(usize, usize, u8)> = Vec::new();
+        for (i, token) in lexed.tokens.iter().enumerate() {
+            let kind = match &token.kind {
+                varde_syntax::TokenKind::Sym(text) if text.starts_with(char::is_alphabetic) => {
+                    TT_KEYWORD
+                }
+                varde_syntax::TokenKind::Ident(name) => {
+                    let call = matches!(
+                        lexed.tokens.get(i + 1).map(|t| &t.kind),
+                        Some(varde_syntax::TokenKind::Sym("("))
+                    );
+                    if name.starts_with(char::is_uppercase) {
+                        TT_TYPE
+                    } else if call {
+                        TT_FUNCTION
+                    } else {
+                        TT_VARIABLE
+                    }
+                }
+                varde_syntax::TokenKind::Int(_) | varde_syntax::TokenKind::Float(_) => TT_NUMBER,
+                varde_syntax::TokenKind::Str(_) => TT_STRING,
+                _ => continue,
+            };
+            spans.push((token.span.start, token.span.end, kind));
+        }
+        for comment in &lexed.comments {
+            spans.push((comment.start, comment.end, TT_COMMENT));
+        }
+        spans.sort();
+        // A token that spans lines is cut into one piece per line.
+        let mut data = Vec::new();
+        let (mut last_line, mut last_start) = (0u32, 0u32);
+        for (start, end, kind) in spans {
+            let mut piece_start = start;
+            while piece_start < end {
+                let line_end = src[piece_start..end]
+                    .find('\n')
+                    .map_or(end, |i| piece_start + i);
+                if line_end > piece_start {
+                    let (line, character) = position_at(src, piece_start);
+                    let length = src[piece_start..line_end].encode_utf16().count() as u32;
+                    let delta_line = line - last_line;
+                    let delta_start = if delta_line == 0 {
+                        character - last_start
+                    } else {
+                        character
+                    };
+                    for value in [delta_line, delta_start, length, u32::from(kind), 0] {
+                        data.push(Json::from(i64::from(value)));
+                    }
+                    last_line = line;
+                    last_start = character;
+                }
+                piece_start = line_end + 1;
+            }
+        }
+        Json::Obj(vec![("data".into(), Json::Arr(data))])
+    }
+
     /// The outline of one file: declarations with their members as children.
     fn document_symbols(&self, params: Option<&Json>) -> Json {
         let Some(document) = params
@@ -690,6 +818,29 @@ fn capabilities() -> Json {
                 ("workspaceSymbolProvider".into(), Json::Bool(true)),
                 ("referencesProvider".into(), Json::Bool(true)),
                 ("documentFormattingProvider".into(), Json::Bool(true)),
+                (
+                    "signatureHelpProvider".into(),
+                    Json::Obj(vec![(
+                        "triggerCharacters".into(),
+                        Json::Arr(vec![Json::from("("), Json::from(",")]),
+                    )]),
+                ),
+                (
+                    "semanticTokensProvider".into(),
+                    Json::Obj(vec![
+                        (
+                            "legend".into(),
+                            Json::Obj(vec![
+                                (
+                                    "tokenTypes".into(),
+                                    Json::Arr(TOKEN_TYPES.iter().map(|t| Json::from(*t)).collect()),
+                                ),
+                                ("tokenModifiers".into(), Json::Arr(Vec::new())),
+                            ]),
+                        ),
+                        ("full".into(), Json::Bool(true)),
+                    ]),
+                ),
                 ("documentHighlightProvider".into(), Json::Bool(true)),
                 (
                     "renameProvider".into(),
@@ -1584,4 +1735,129 @@ fn outline(file: &File, _src: &str) -> Vec<Symbol> {
         }
     }
     out
+}
+
+const TOKEN_TYPES: &[&str] = &[
+    "keyword", "type", "function", "variable", "number", "string", "comment",
+];
+const TT_KEYWORD: u8 = 0;
+const TT_TYPE: u8 = 1;
+const TT_FUNCTION: u8 = 2;
+const TT_VARIABLE: u8 = 3;
+const TT_NUMBER: u8 = 4;
+const TT_STRING: u8 = 5;
+const TT_COMMENT: u8 = 6;
+
+/// The name of the call whose argument list holds `offset`, and the
+/// arguments written so far (the last one may be empty).
+fn call_at(src: &str, offset: usize) -> Option<(String, Vec<String>)> {
+    let offset = offset.min(src.len());
+    // The nearest unclosed `(` before the cursor.
+    let mut depth = 0usize;
+    let mut open = None;
+    for (i, c) in src[..offset].char_indices().rev() {
+        match c {
+            ')' | ']' | '}' => depth += 1,
+            '(' | '[' | '{' if depth > 0 => depth -= 1,
+            '(' => {
+                open = Some(i);
+                break;
+            }
+            '[' | '{' => return None,
+            _ => {}
+        }
+    }
+    let open = open?;
+    let before = src[..open].trim_end();
+    let name: String = before
+        .chars()
+        .rev()
+        .take_while(|c| is_word(*c))
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+    if name.is_empty() {
+        return None;
+    }
+    // Split what follows the `(` into arguments, outside nested brackets and
+    // text.
+    let mut arguments = vec![String::new()];
+    let mut depth = 0usize;
+    let mut in_text = false;
+    let mut escaped = false;
+    for c in src[open + 1..offset].chars() {
+        if in_text {
+            arguments.last_mut()?.push(c);
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                in_text = false;
+            }
+            continue;
+        }
+        match c {
+            '"' => in_text = true,
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            ',' if depth == 0 => {
+                arguments.push(String::new());
+                continue;
+            }
+            _ => {}
+        }
+        arguments.last_mut()?.push(c);
+    }
+    Some((name, arguments))
+}
+
+/// `name` when the argument starts `name:`.
+fn argument_label(argument: &str) -> Option<String> {
+    let text = argument.trim_start();
+    let word: String = text.chars().take_while(|c| is_word(*c)).collect();
+    let rest = text[word.len()..].trim_start();
+    (!word.is_empty() && rest.starts_with(':')).then_some(word)
+}
+
+/// A function or method of the file with this name.
+fn find_fn<'a>(file: &'a File, name: &str) -> Option<&'a FnDecl> {
+    for item in &file.items {
+        match &item.kind {
+            ItemKind::Fn(f) if f.name.name == name => return Some(f),
+            ItemKind::Type(t) => {
+                if let Some(f) = member_fn(&t.members, name) {
+                    return Some(f);
+                }
+            }
+            ItemKind::Extend(e) => {
+                if let Some(f) = member_fn(&e.members, name) {
+                    return Some(f);
+                }
+            }
+            ItemKind::Protocol(p) => {
+                if let Some(f) = p.fns.iter().find(|f| f.name.name == name) {
+                    return Some(f);
+                }
+            }
+            ItemKind::App(u)
+            | ItemKind::Component(u)
+            | ItemKind::Service(u)
+            | ItemKind::Compiler(u) => {
+                if let Some(f) = member_fn(&u.members, name) {
+                    return Some(f);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+fn member_fn<'a>(members: &'a [Member], name: &str) -> Option<&'a FnDecl> {
+    members.iter().find_map(|m| match &m.kind {
+        MemberKind::Fn(f) | MemberKind::Message(f) if f.name.name == name => Some(f),
+        _ => None,
+    })
 }

@@ -2527,4 +2527,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.3.** LSP: `textDocument/formatting` gir én redigering over hele filen med samme tekst som `varde fmt` (ingen redigering hvis filen allerede er formatert eller har syntaksfeil). Testen kjører alle 85 filer i `examples/` og `tests/run`. `rangeFormatting` ble ikke laget: formatteren arbeider på hele filer, og en delvis formatering ville gi en annen tekst enn `varde fmt` (planen er rettet). Planta feil (avkortet tekst) fanget.
 
+**V12.4.** LSP: `signatureHelp` (aktiv parameter etter komma og etter navngitt argument; bare funksjoner i samme fil) og `semanticTokens/full` fra lexeren (nøkkelord, typer, funksjoner, variabler, tall, tekst og kommentarer; tokens over flere linjer deles per linje; lengder i UTF-16). Testen sjekker alle 85 programmer for sortering, ingen overlapp og ett tall-token per tallbokstav. Testhjelperen `run` skriver nå til serveren fra en egen tråd (ellers fylles begge rørene og testen henger). Planta feil (byte-lengder, alltid første parameter) fanget.
+
 STATUS: CONTINUE

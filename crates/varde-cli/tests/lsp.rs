@@ -90,15 +90,18 @@ fn run(messages: Vec<String>) -> Vec<Json> {
         .stderr(Stdio::piped())
         .spawn()
         .expect("starts varde lsp");
-    {
-        let mut stdin = child.stdin.take().expect("stdin");
+    // Written from a thread: the replies must be read while the requests
+    // are still going in, or both pipes fill up.
+    let mut stdin = child.stdin.take().expect("stdin");
+    let writer = std::thread::spawn(move || {
         for message in messages {
             stdin
                 .write_all(frame(message).as_bytes())
                 .expect("writes a message");
         }
-    }
+    });
     let output = child.wait_with_output().expect("the server exits");
+    writer.join().expect("the writer finishes");
     assert!(
         output.status.success(),
         "server failed: {}",
@@ -752,4 +755,172 @@ fn formatting_returns_what_varde_fmt_writes() {
     let end = edits[0].get("range").and_then(|r| r.get("end")).unwrap();
     assert_eq!(end.get("line").and_then(Json::int), Some(1));
     assert_eq!(end.get("character").and_then(Json::int), Some(0));
+}
+
+const CALLS: &str = "fn hils(navn: String, alder: Int) -> String {\n    \"x\"\n}\n\nfn main() {\n    hils(\"a\", 3)\n    hils(alder: 3, navn: \"b\")\n    print(\"ø\")\n}\n";
+
+#[test]
+fn signature_help_names_the_active_parameter() {
+    let sig = |id: i64, line: i64, character: i64| {
+        request(id, "textDocument/signatureHelp", at(line, character))
+    };
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(CALLS),
+        sig(2, 5, 9),  // after `hils(`
+        sig(3, 5, 14), // after `"a", `
+        sig(4, 6, 25), // after `hils(alder: 3, navn: ` -> labelled `navn`
+        sig(5, 6, 16), // after `hils(alder: ` -> labelled `alder`
+        sig(6, 4, 4),  // not in a call
+        sig(7, 7, 11), // `print(` is not declared in the file
+        sig(8, 6, 19), // after `hils(alder: 3, ` -> the second argument
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let provider = response(&replies, 1)
+        .get("capabilities")
+        .and_then(|c| c.get("signatureHelpProvider"))
+        .expect("signatureHelpProvider");
+    assert!(provider.get("triggerCharacters").is_some());
+    let active = |id: i64| {
+        response(&replies, id)
+            .get("activeParameter")
+            .and_then(Json::int)
+    };
+    assert_eq!(active(2), Some(0));
+    assert_eq!(active(3), Some(1));
+    assert_eq!(active(4), Some(0));
+    assert_eq!(active(5), Some(1));
+    assert_eq!(active(8), Some(1));
+    let first = response(&replies, 2)
+        .get("signatures")
+        .and_then(Json::arr)
+        .unwrap();
+    assert_eq!(
+        first[0].get("label").and_then(Json::str),
+        Some("fn hils(navn: String, alder: Int) -> String")
+    );
+    let labels: Vec<_> = first[0]
+        .get("parameters")
+        .and_then(Json::arr)
+        .unwrap()
+        .iter()
+        .map(|p| p.get("label").and_then(Json::str).unwrap())
+        .collect();
+    assert_eq!(labels, vec!["navn: String", "alder: Int"]);
+    assert_eq!(response(&replies, 6), &Json::Null);
+    assert_eq!(response(&replies, 7), &Json::Null);
+}
+
+const TOKENS: &str = "fn hils(navn: String) -> String {\n    \"Hei, \\(navn) æ\"\n}\n// ærlig kommentar\nconst N = 42\n";
+
+fn decode(data: &[Json]) -> Vec<(i64, i64, i64, i64)> {
+    let ints: Vec<i64> = data.iter().map(|d| d.int().unwrap()).collect();
+    assert_eq!(ints.len() % 5, 0);
+    let (mut line, mut start) = (0, 0);
+    ints.chunks(5)
+        .map(|c| {
+            line += c[0];
+            start = if c[0] == 0 { start + c[1] } else { c[1] };
+            (line, start, c[2], c[3])
+        })
+        .collect()
+}
+
+#[test]
+fn semantic_tokens_cover_the_lexer_tokens_without_overlap() {
+    let tokens = |id: i64| request(id, "textDocument/semanticTokens/full", doc_params());
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(TOKENS),
+        tokens(2),
+    ];
+    // Every example and test program: sorted, no overlap, and one number
+    // token per number literal.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["examples", "tests/run"] {
+        let mut names: Vec<_> = std::fs::read_dir(root.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+            .collect();
+        names.sort();
+        files.extend(names);
+    }
+    let mut texts = Vec::new();
+    for (i, path) in files.iter().enumerate() {
+        let text = std::fs::read_to_string(path).unwrap();
+        messages.push(change(&text, i as i64 + 2));
+        messages.push(tokens(100 + i as i64));
+        texts.push(text);
+    }
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let legend = response(&replies, 1)
+        .get("capabilities")
+        .and_then(|c| c.get("semanticTokensProvider"))
+        .and_then(|p| p.get("legend"))
+        .and_then(|l| l.get("tokenTypes"))
+        .and_then(Json::arr)
+        .expect("a legend")
+        .iter()
+        .map(|t| t.str().unwrap().to_string())
+        .collect::<Vec<_>>();
+    let name = |t: i64| legend[t as usize].as_str();
+    let data = response(&replies, 2)
+        .get("data")
+        .and_then(Json::arr)
+        .expect("data");
+    let list = decode(data);
+    let has = |line: i64, start: i64, len: i64, kind: &str| {
+        list.iter()
+            .any(|&(l, s, n, t)| (l, s, n) == (line, start, len) && name(t) == kind)
+    };
+    assert!(has(0, 0, 2, "keyword"), "{list:?}");
+    assert!(has(0, 3, 4, "function"), "{list:?}");
+    assert!(has(0, 8, 4, "variable"), "{list:?}");
+    assert!(has(0, 14, 6, "type"), "{list:?}");
+    assert!(has(1, 4, 16, "string"), "{list:?}"); // `"Hei, \(navn) æ"`: 16 UTF-16 units
+    assert!(has(3, 0, 18, "comment"), "{list:?}"); // `// ærlig kommentar`
+    assert!(has(4, 6, 1, "type"), "{list:?}"); // N (uppercase) is a name of a constant: type-like
+    assert!(has(4, 10, 2, "number"), "{list:?}");
+    for (i, text) in texts.iter().enumerate() {
+        let data = response(&replies, 100 + i as i64)
+            .get("data")
+            .and_then(Json::arr)
+            .expect("data");
+        let list = decode(data);
+        let mut last = (-1, -1, 0);
+        for &(line, start, len, _) in &list {
+            assert!(len > 0);
+            assert!(
+                (line, start) >= (last.0, last.1 + last.2),
+                "{}: overlap at {line}:{start}",
+                files[i].display()
+            );
+            last = (line, start, len);
+        }
+        let numbers = list.iter().filter(|t| name(t.3) == "number").count();
+        let (lexed, _) = varde_syntax::lex_all(text);
+        let expected = lexed
+            .tokens
+            .iter()
+            .filter(|t| {
+                matches!(
+                    t.kind,
+                    varde_syntax::TokenKind::Int(_) | varde_syntax::TokenKind::Float(_)
+                )
+            })
+            .count();
+        assert_eq!(numbers, expected, "{}", files[i].display());
+    }
 }
