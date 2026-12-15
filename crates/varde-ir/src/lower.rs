@@ -6520,35 +6520,39 @@ impl<'a> Lowerer<'_, 'a> {
     /// Puts the owned concrete value on the stack in a protocol box: its
     /// type id at `HEADER`, the value in the next slot.
     fn box_proto(&mut self, f: &mut Fx<'a>, from: TyId) {
+        self.box_proto_into(&mut f.b, from);
+    }
+
+    fn box_proto_into(&mut self, b: &mut FuncBuilder, from: TyId) {
         let repr = self.repr(from);
         let tid = self.type_id(from);
-        let v = f.b.local(repr.val().unwrap_or(ValType::I32));
+        let v = b.local(repr.val().unwrap_or(ValType::I32));
         if repr != Repr::Void {
-            f.b.set(v);
+            b.set(v);
         }
         let drop = if repr == Repr::Ptr {
-            let mut b = FuncBuilder::new(&[ValType::I32], &[]);
-            b.get(0);
-            b.load(Mem::I32, HEADER + SLOT);
-            b.call(self.rt.release);
-            let id = self.m.add_func(b.finish("drop_proto", None));
+            let mut d = FuncBuilder::new(&[ValType::I32], &[]);
+            d.get(0);
+            d.load(Mem::I32, HEADER + SLOT);
+            d.call(self.rt.release);
+            let id = self.m.add_func(d.finish("drop_proto", None));
             self.m.table_index(id) as i32
         } else {
             -1
         };
-        let p = f.b.local(ValType::I32);
-        f.b.i32(2 * SLOT as i32);
-        f.b.i32(drop);
-        f.b.call(self.rt.alloc);
-        f.b.tee(p);
-        f.b.i32(tid);
-        f.b.store(Mem::I32, HEADER);
+        let p = b.local(ValType::I32);
+        b.i32(2 * SLOT as i32);
+        b.i32(drop);
+        b.call(self.rt.alloc);
+        b.tee(p);
+        b.i32(tid);
+        b.store(Mem::I32, HEADER);
         if repr != Repr::Void {
-            f.b.get(p);
-            f.b.get(v);
-            f.b.store(mem(repr), HEADER + SLOT);
+            b.get(p);
+            b.get(v);
+            b.store(mem(repr), HEADER + SLOT);
         }
-        f.b.get(p);
+        b.get(p);
     }
 
     fn dispatcher(&mut self, method: DeclId) -> FuncId {
@@ -6560,7 +6564,11 @@ impl<'a> Lowerer<'_, 'a> {
         for p in &info.params {
             params.extend(self.repr(p.ty).val());
         }
-        let results: Vec<ValType> = self.repr(info.ret).val().into_iter().collect();
+        let mut results: Vec<ValType> = self.repr(info.ret).val().into_iter().collect();
+        // A method that changes the value gives the new box back (D161).
+        if info.mutating {
+            results.push(ValType::I32);
+        }
         let id = self.m.add_func(Func {
             name: "dispatch".into(),
             params,
@@ -6618,15 +6626,30 @@ impl<'a> Lowerer<'_, 'a> {
                 b.i32(tid as i32);
                 b.op(Op::I32Eq);
                 let n = func.params.len() as u32;
+                let mutating = info.mutating;
                 b.if_(|b| {
                     if repr != Repr::Void {
                         b.get(0);
                         b.load(mem(repr), HEADER + SLOT);
+                        // The callee owns and returns the value: the box
+                        // keeps its own reference (D161).
+                        if mutating && repr == Repr::Ptr {
+                            let pl = b.local(ValType::I32);
+                            b.tee(pl);
+                            b.get(pl);
+                            b.call(self.rt.retain);
+                        }
                     }
                     for i in 1..n {
                         b.get(i);
                     }
                     b.call(target);
+                    if mutating {
+                        // The new value in a new box; the old box goes.
+                        self.box_proto_into(b, *ty);
+                        b.get(0);
+                        b.call(self.rt.release);
+                    }
                     b.emit(Instr::Return);
                 });
             }
@@ -6730,9 +6753,7 @@ impl<'a> Lowerer<'_, 'a> {
         ty: TyId,
     ) -> TyId {
         if self.env.fn_info(id).is_some_and(|i| i.mutating) {
-            self.not_yet(f, span);
-            self.zero(f, ty);
-            return ty;
+            return self.chained_mut_call(f, span, base, id, subst, args, ty);
         }
         let trailing = f.trailing.take();
         let bt = self.expr(f, base);
@@ -6755,12 +6776,83 @@ impl<'a> Lowerer<'_, 'a> {
         f.trailing = trailing;
         let rt = self.fn_call(f, span, Some(base), id, subst, args, ty);
         // `T??` flattens: an optional result stays as it is.
-        self.coerce(f, rt, ty, span);
+        self.chain_result(f, rt, ty, span);
         let then = f.b.close();
         f.b.open();
         self.zero(f, ty);
         let els = f.b.close();
         f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+        ty
+    }
+
+    /// The result of the call of `a?.m()` as the optional `ty`. A method
+    /// without a result gives `()?`: a small block that is not nil (D161).
+    fn chain_result(&mut self, f: &mut Fx<'a>, rt: TyId, ty: TyId, span: Span) {
+        if self.repr(rt) == Repr::Void && self.repr(ty) == Repr::Ptr {
+            f.b.i32(8);
+            f.b.i32(-1);
+            f.b.call(self.rt.alloc);
+        } else {
+            self.coerce(f, rt, ty, span);
+        }
+    }
+
+    /// `a?.m(...)` where `m` changes its receiver (D161): if the optional
+    /// variable, field or element `a` holds a value, the method works on it
+    /// and the changed value goes back; nil stays nil.
+    #[allow(clippy::too_many_arguments)]
+    fn chained_mut_call(
+        &mut self,
+        f: &mut Fx<'a>,
+        span: Span,
+        base: &'a Expr,
+        id: DeclId,
+        subst: Vec<(DeclId, TyId)>,
+        args: &'a [Arg],
+        ty: TyId,
+    ) -> TyId {
+        let trailing = f.trailing.take();
+        let Some(p) = self.place(f, Some(base)) else {
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        };
+        let bt = self.place_ty(&p);
+        let Some(inner) = self.optional_inner(bt) else {
+            self.end_place(f, &p);
+            self.not_yet(f, span);
+            self.zero(f, ty);
+            return ty;
+        };
+        self.take(f, &p);
+        let o = f.b.local(ValType::I32);
+        f.b.tee(o);
+        f.b.open();
+        f.b.get(o);
+        self.unwrap_owned(f, inner);
+        let v = f.b.local(self.repr(inner).val().unwrap_or(ValType::I32));
+        if self.repr(inner) != Repr::Void {
+            f.b.set(v);
+        }
+        f.receiver = Some((v, inner));
+        f.trailing = trailing;
+        let rt = self.fn_call(f, span, Some(base), id, subst, args, ty);
+        self.chain_result(f, rt, ty, span);
+        // The changed value goes back into the optional.
+        if let Some((nv, _)) = f.receiver.take() {
+            f.b.get(nv);
+            self.coerce(f, inner, bt, span);
+            let w = f.b.local(ValType::I32);
+            f.b.set(w);
+            self.put(f, &p, w, false);
+        }
+        let then = f.b.close();
+        f.b.open();
+        self.put(f, &p, o, false);
+        self.zero(f, ty);
+        let els = f.b.close();
+        f.b.emit(Instr::If(self.repr(ty).block(), then, els));
+        self.end_place(f, &p);
         ty
     }
 
@@ -6816,11 +6908,6 @@ impl<'a> Lowerer<'_, 'a> {
                 },
                 None => {}
             }
-            if dynamic && info.mutating {
-                self.not_yet(f, span);
-                self.zero(f, ty);
-                return ty;
-            }
         }
         let ret = self.concrete(info.ret, &subst);
         let self_ty = over.or_else(|| self.self_ty(&info, &subst));
@@ -6828,8 +6915,17 @@ impl<'a> Lowerer<'_, 'a> {
         let receiver = receiver.filter(|_| self_ty.is_some());
         let mut place = None;
         let mut args_done = false;
+        // `a?.m()` with a method that changes the value: `chained_call`
+        // unwrapped it, and takes the new value back after the call (D161).
+        let mut chained_mut = false;
         match self_ty {
             None => {}
+            Some(_) if info.mutating && f.receiver.is_some() => {
+                if let Some((v, _)) = f.receiver.take() {
+                    f.b.get(v);
+                }
+                chained_mut = true;
+            }
             Some(_) if info.mutating => {
                 // The arguments of a method that changes an array element
                 // run before the element's place is found (D115): they may
@@ -6964,6 +7060,14 @@ impl<'a> Lowerer<'_, 'a> {
                 }
             }
             self.end_place(f, &p);
+        }
+        if chained_mut
+            && let Some(st) = self_ty
+            && let Some(vt) = self.repr(st).val()
+        {
+            let v = f.b.local(vt);
+            f.b.set(v);
+            f.receiver = Some((v, st));
         }
         if let Some(s) = borrowed {
             f.b.get(s);

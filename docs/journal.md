@@ -2497,4 +2497,6 @@ Ingen test er fjernet eller svekket.
 
 **D160 (V11.6).** Ordbøker med `Bool`/`Char`/struct/enum/valgfri/tuppel-nøkler får hash-indeks (hash-funksjon per type via tabellen), og `sortert()` er stabil flettesortering i kjøretiden (`rt_sort`). Test først (forhold mellom størrelser); planta feil fanget. Kjøretiden har 55 funksjoner. Bootstrap 1 025 262 byte ×3, 0 forskjeller.
 
+**D161 (V11.7).** `mut fn` på protokollverdi (dispatcheren gir den nye boksen tilbake) og `a?.m()` med `mut fn` (`chained_mut_call`); rettet også `a?.m()` på metode uten resultat (ugyldig modul før). Test først; planta feil (gammel boks ikke sluppet) fanget. Bootstrap 1 027 626 byte ×3, 0 forskjeller.
+
 STATUS: CONTINUE

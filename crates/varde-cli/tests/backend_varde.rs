@@ -93,7 +93,7 @@ fn run_corpus() -> Vec<(String, String, String)> {
 #[test]
 fn varde_compiler_runs_the_run_corpus() {
     let corpus = run_corpus();
-    assert_eq!(corpus.len(), 57, "the corpus of tests/run changed size");
+    assert_eq!(corpus.len(), 58, "the corpus of tests/run changed size");
     let cases: Vec<(String, String)> = corpus
         .iter()
         .map(|(n, s, _)| (format!("run/{n}"), s.clone()))
@@ -122,11 +122,7 @@ fn varde_compiler_runs_the_run_corpus() {
 /// Sources Rust rejects with E0294 ("not yet"), and sources with parse and
 /// type errors: the Varde compiler gives the same diagnostics, with the
 /// same position and code.
-const REJECTED: [(&str, &str); 5] = [
-    (
-        "optional_chain_mut_call",
-        "struct Z {\n    var n: Int\n    mut fn pluss() { n += 1 }\n}\n\nfn main() {\n    var z: Z? = Z(n: 1)\n    z?.pluss()\n    print(\"\\(z?.n ?? 0)\")\n}\n",
-    ),
+const REJECTED: [(&str, &str); 4] = [
     (
         "method_as_value",
         "struct S {\n    var n: Int\n    fn f() -> Int { n }\n}\n\nfn main() {\n    let s = S(n: 1)\n    let g = s.f\n    print(\"\\(g())\")\n}\n",
@@ -158,8 +154,9 @@ fn varde_compiler_reports_not_yet() {
         );
         cases.push((format!("rejected/{n}"), src.to_string()));
     }
-    // The three E0294 cases must be that error.
-    for (n, _) in &REJECTED[..3] {
+    // The two E0294 cases must be that error (the optional-chain `mut fn`
+    // case is lowered since D161).
+    for (n, _) in &REJECTED[..2] {
         let (_, src) = cases.iter().find(|(c, _)| c.ends_with(n)).unwrap();
         assert!(rust_text(src).contains("E0294"), "{n} must give E0294");
     }
@@ -378,7 +375,7 @@ fn hello_gate(u: &mut Unit) {
     assert_eq!(String::from_utf8(o.error).expect("UTF-8"), want);
 
     // Valid Varde the compiler cannot generate code for yet: E0294.
-    let (_, not_yet) = REJECTED[2];
+    let (_, not_yet) = REJECTED[1];
     let o = u.compile_bytes(not_yet.as_bytes());
     assert_eq!(o.status, 1);
     let text = String::from_utf8(o.error).expect("UTF-8");

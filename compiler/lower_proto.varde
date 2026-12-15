@@ -112,38 +112,42 @@ extend Lowerer {
     // Puts the owned concrete value on the stack in a protocol box: its type
     // id at `HEADER`, the value in the next slot.
     mut fn box_proto(f: Fx, from: Int) {
+        self.box_proto_into(f.b, from)
+    }
+
+    mut fn box_proto_into(b: FuncBuilder, from: Int) {
         let repr = self.repr(from)
         let tid = self.type_id(from)
         var vt = ValType.i32
         if let known = repr_val(repr) {
             vt = known
         }
-        let v = f.b.local(vt)
+        let v = b.local(vt)
         if repr != Repr.void {
-            f.b.set(v)
+            b.set(v)
         }
         var drop = -1
         if repr == Repr.ptr {
-            let b = new_builder([ValType.i32], [])
-            b.get(0)
-            b.load(Mem.i32, HEADER + SLOT)
-            b.call(self.rt.release)
-            let id = self.m.add_func(b.finish("drop_proto", nil))
+            let d = new_builder([ValType.i32], [])
+            d.get(0)
+            d.load(Mem.i32, HEADER + SLOT)
+            d.call(self.rt.release)
+            let id = self.m.add_func(d.finish("drop_proto", nil))
             drop = self.m.table_index(id)
         }
-        let p = f.b.local(ValType.i32)
-        f.b.i32(2 * SLOT)
-        f.b.i32(drop)
-        f.b.call(self.rt.alloc)
-        f.b.tee(p)
-        f.b.i32(tid)
-        f.b.store(Mem.i32, HEADER)
+        let p = b.local(ValType.i32)
+        b.i32(2 * SLOT)
+        b.i32(drop)
+        b.call(self.rt.alloc)
+        b.tee(p)
+        b.i32(tid)
+        b.store(Mem.i32, HEADER)
         if repr != Repr.void {
-            f.b.get(p)
-            f.b.get(v)
-            f.b.store(mem_of(repr), HEADER + SLOT)
+            b.get(p)
+            b.get(v)
+            b.store(mem_of(repr), HEADER + SLOT)
         }
-        f.b.get(p)
+        b.get(p)
     }
 
     mut fn dispatcher(method: Int) -> Int {
@@ -160,6 +164,10 @@ extend Lowerer {
         var results: [ValType] = []
         if let v = repr_val(self.repr(info.ret)) {
             results.leggTil(v)
+        }
+        // A method that changes the value gives the new box back (D161).
+        if info.mutating {
+            results.leggTil(ValType.i32)
         }
         let id = self.m.add_func(IrFunc(name: "dispatch", params: params, results: results, locals: [], body: [Instr.unreachable], export: nil))
         self.dispatch.insert("\(method)", id)
@@ -207,10 +215,19 @@ extend Lowerer {
                 b.i32(tid - 1)
                 b.op(Op.i32Eq)
                 let n = func.params.antall
+                let mutating = info.mutating
                 b.if_({
                     if repr != Repr.void {
                         b.get(0)
                         b.load(mem_of(repr), HEADER + SLOT)
+                        // The callee owns and returns the value: the box
+                        // keeps its own reference (D161).
+                        if mutating && repr == Repr.ptr {
+                            let pl = b.local(ValType.i32)
+                            b.tee(pl)
+                            b.get(pl)
+                            b.call(self.rt.retain)
+                        }
                     }
                     var i = 1
                     while i < n {
@@ -218,6 +235,12 @@ extend Lowerer {
                         i += 1
                     }
                     b.call(target)
+                    if mutating {
+                        // The new value in a new box; the old box goes.
+                        self.box_proto_into(b, ty)
+                        b.get(0)
+                        b.call(self.rt.release)
+                    }
                     b.emit(Instr.return_)
                 })
             }

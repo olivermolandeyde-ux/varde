@@ -54,3 +54,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D159 (V11.5): store()/små() med Unicode-løp (Latin-1, Latin utvidet A, gresk, kyrillisk); speilet i Varde; planta feil fanget
 - D160 (V11.6): hash-indeks for alle Hashable-nøkler (hash_fn per type, rt_dict_find_gen), sortert() som flettesortering i kjøretiden; speilet i Varde; planta feil fanget
 - ORDRE (Oliver, natt): jobb selv til VOKNET; V11.7-V11.13, så ytelsesleksen; minimal chat; full rapport ved VOKNET (se STATE.md øverst)
+- D161 (V11.7): mut fn på protokollverdi (dispatcher gir ny boks) og a?.m() med mut fn; void-kall via ?. rettet; speilet i Varde; planta feil fanget

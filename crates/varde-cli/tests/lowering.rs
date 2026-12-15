@@ -22,7 +22,7 @@ fn what_is_not_lowered_yet_is_reported_not_miscompiled() {
     // Shrinks as V4 goes on (docs/STUBS.md); every entry must stay valid
     // Varde, so `check` accepts it.
     for src in [
-        "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
+        "struct S {\n    var n: Int\n    fn f() -> Int { n }\n}\nfn main() {\n    let s = S(n: 1)\n    let g = s.f\n    print(\"\\(g())\")\n}\n",
         "async fn g() -> Int { 1 }\nasync fn f() { while (await g()) > 5 { } }\napp A { vis { Kolonne { Knapp(\"x\") { await f() } } } }",
     ] {
         assert!(

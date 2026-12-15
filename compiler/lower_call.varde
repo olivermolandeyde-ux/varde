@@ -959,12 +959,78 @@ extend Lowerer {
         ty
     }
 
-    // A call on an optional receiver (`a?.f()`): nil if `a` is nil.
-    mut fn chained_call(f: Fx, span: Span, base: ExprId, id: Int, subst: Subst, args: [Arg], ty: Int) -> Int {
-        if self.env.fn_info(id)!.mutating {
+    // The result of the call of `a?.m()` as the optional `ty`. A method
+    // without a result gives `()?`: a small block that is not nil (D161).
+    mut fn chain_result(f: Fx, rt: Int, ty: Int, span: Span) {
+        if self.repr(rt) == Repr.void && self.repr(ty) == Repr.ptr {
+            f.b.i32(8)
+            f.b.i32(-1)
+            f.b.call(self.rt.alloc)
+        } else {
+            self.coerce(f, rt, ty, span)
+        }
+    }
+
+    // `a?.m(...)` where `m` changes its receiver (D161): if the optional
+    // variable, field or element `a` holds a value, the method works on it
+    // and the changed value goes back; nil stays nil.
+    mut fn chained_mut_call(f: Fx, span: Span, base: ExprId, id: Int, subst: Subst, args: [Arg], ty: Int) -> Int {
+        let trailing = f.trailing
+        f.trailing = nil
+        guard let p = self.place(f, base) else {
             self.not_yet(f, span)
             self.zero(f, ty)
             return ty
+        }
+        let bt = self.place_ty(p)
+        guard let inner = self.optional_inner(bt) else {
+            self.end_place(f, p)
+            self.not_yet(f, span)
+            self.zero(f, ty)
+            return ty
+        }
+        self.take(f, p)
+        let o = f.b.local(ValType.i32)
+        f.b.tee(o)
+        f.b.open()
+        f.b.get(o)
+        self.unwrap_owned(f, inner)
+        var vt = ValType.i32
+        if let known = repr_val(self.repr(inner)) {
+            vt = known
+        }
+        let v = f.b.local(vt)
+        if self.repr(inner) != Repr.void {
+            f.b.set(v)
+        }
+        f.receiver = (v, inner)
+        f.trailing = trailing
+        let rt = self.fn_call(f, span, base, id, subst, args, ty)
+        self.chain_result(f, rt, ty, span)
+        // The changed value goes back into the optional.
+        if f.receiver != nil {
+            let (nv, _) = f.receiver!
+            f.receiver = nil
+            f.b.get(nv)
+            self.coerce(f, inner, bt, span)
+            let w = f.b.local(ValType.i32)
+            f.b.set(w)
+            self.put(f, p, w, false)
+        }
+        let then = f.b.close()
+        f.b.open()
+        self.put(f, p, o, false)
+        self.zero(f, ty)
+        let els = f.b.close()
+        f.b.emit(Instr.if_(repr_block(self.repr(ty)), then, els))
+        self.end_place(f, p)
+        ty
+    }
+
+    // A call on an optional receiver (`a?.f()`): nil if `a` is nil.
+    mut fn chained_call(f: Fx, span: Span, base: ExprId, id: Int, subst: Subst, args: [Arg], ty: Int) -> Int {
+        if self.env.fn_info(id)!.mutating {
+            return self.chained_mut_call(f, span, base, id, subst, args, ty)
         }
         let trailing = f.trailing
         f.trailing = nil
@@ -992,7 +1058,7 @@ extend Lowerer {
         f.trailing = trailing
         let rt = self.fn_call(f, span, base, id, subst, args, ty)
         // `T??` flattens: an optional result stays as it is.
-        self.coerce(f, rt, ty, span)
+        self.chain_result(f, rt, ty, span)
         let then = f.b.close()
         f.b.open()
         self.zero(f, ty)

@@ -524,11 +524,7 @@ fn varde_lowering_matches_rust_collections() {
 /// Programs the checker accepts but the Rust lowering rejects with E0294
 /// ("not yet"). The Varde lowering must give the same error at the same
 /// span.
-const NOT_YET: [(&str, &str); 3] = [
-    (
-        "optional_chain_mut_call",
-        "struct Z {\n    var n: Int\n    mut fn pluss() { n += 1 }\n}\n\nfn main() {\n    var z: Z? = Z(n: 1)\n    z?.pluss()\n    print(\"\\(z?.n ?? 0)\")\n}\n",
-    ),
+const NOT_YET: [(&str, &str); 2] = [
     (
         "method_as_value",
         "struct S {\n    var n: Int\n    fn f() -> Int { n }\n}\n\nfn main() {\n    let s = S(n: 1)\n    let g = s.f\n    print(\"\\(g())\")\n}\n",
@@ -652,7 +648,7 @@ fn varde_optimizer_matches_rust() {
 fn varde_lowering_matches_rust_on_run() {
     let cases = run_corpus();
     let total = cases.len();
-    assert_eq!(total, 57, "the corpus of tests/run changed size");
+    assert_eq!(total, 58, "the corpus of tests/run changed size");
     let (compared, skipped) = run_in_parts("lowrun", cases);
     println!("compared {compared} of {total}");
     assert_eq!(

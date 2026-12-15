@@ -507,11 +507,6 @@ extend Lowerer {
                         over = known
                     }
                 }
-                if dynamic && info.mutating {
-                    self.not_yet(f, span)
-                    self.zero(f, ty)
-                    return ty
-                }
             }
         }
         let ret = self.concrete(info.ret, subst)
@@ -526,8 +521,16 @@ extend Lowerer {
         }
         var pl: Place? = nil
         var args_done = false
+        // `a?.m()` with a method that changes the value: `chained_call`
+        // unwrapped it, and takes the new value back after the call (D161).
+        var chained_mut = false
         if let st = self_ty {
-            if info.mutating {
+            if info.mutating && f.receiver != nil {
+                let (v, _) = f.receiver!
+                f.receiver = nil
+                f.b.get(v)
+                chained_mut = true
+            } else if info.mutating {
                 // The arguments of a method that changes an array element run
                 // before the element's place is found (D115): they may grow
                 // or free the array.
@@ -674,6 +677,15 @@ extend Lowerer {
                 }
             }
             self.end_place(f, p)
+        }
+        if chained_mut {
+            if let st = self_ty {
+                if let vt = repr_val(self.repr(st)) {
+                    let v = f.b.local(vt)
+                    f.b.set(v)
+                    f.receiver = (v, st)
+                }
+            }
         }
         if borrowed >= 0 {
             f.b.get(borrowed)

@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// `mut fn` on a protocol value (dynamic dispatch with the changed value
+// going back into the box) and `a?.m()` where `m` is a `mut fn` (D161).
+protocol Teller {
+    mut fn øk() -> Int
+    fn verdi() -> Int
+}
+
+struct A: Teller {
+    var n: Int
+    mut fn øk() -> Int {
+        n += 1
+        return n
+    }
+    fn verdi() -> Int { n }
+}
+
+struct B: Teller {
+    var navn: String
+    var n: Int
+    mut fn øk() -> Int {
+        n += 10
+        navn += "!"
+        return n
+    }
+    fn verdi() -> Int { n + navn.antall }
+}
+
+enum Lys: Teller {
+    av
+    på(Int)
+    mut fn øk() -> Int {
+        match self {
+            .av => { self = .på(1) }
+            .på(k) => { self = .på(k + 1) }
+        }
+        return verdi()
+    }
+    fn verdi() -> Int {
+        match self {
+            .av => { return 0 }
+            .på(k) => { return k }
+        }
+    }
+}
+
+struct Boks {
+    var t: Teller
+    var o: A?
+}
+
+struct Plain {
+    var n: Int
+    mut fn pluss(k: Int) -> Int {
+        n += k
+        return n
+    }
+    mut fn nullstill() {
+        n = 0
+    }
+}
+
+fn main() {
+    var t: Teller = A(n: 1)
+    let r1 = t.øk()
+    let r2 = t.øk()
+    print("\(r1) \(r2) \(t.verdi())")
+    t = B(navn: "x", n: 1)
+    print("\(t.øk()) \(t.øk()) \(t.verdi())")
+    t = Lys.av
+    print("\(t.øk()) \(t.øk()) \(t.verdi())")
+
+    // A copy of the box keeps the old value.
+    var u: Teller = A(n: 100)
+    let kopi = u
+    u.øk()
+    print("\(u.verdi()) \(kopi.verdi())")
+
+    // In an array and in a field.
+    var ts: [Teller] = [A(n: 1), B(navn: "", n: 2), Lys.av]
+    var i = 0
+    while i < ts.antall {
+        ts[i].øk()
+        i += 1
+    }
+    print("\(ts[0].verdi()) \(ts[1].verdi()) \(ts[2].verdi())")
+    var b = Boks(t: A(n: 7), o: A(n: 40))
+    b.t.øk()
+    print("\(b.t.verdi())")
+
+    // Optional chaining with a mutating method.
+    var o: A? = A(n: 5)
+    let x = o?.øk()
+    print("\(x ?? -1) \(o?.n ?? -1)")
+    var z: A? = nil
+    let y = z?.øk()
+    print("\(y ?? -1) \(z?.n ?? -1)")
+    o?.øk()
+    print("\(o?.n ?? -1)")
+    b.o?.øk()
+    b.o?.øk()
+    print("\(b.o?.n ?? -1)")
+    var p: Plain? = Plain(n: 3)
+    print("\(p?.pluss(k: 4) ?? -1) \(p?.n ?? -1)")
+    p?.nullstill()
+    print("\(p?.n ?? -1)")
+    var q: Teller? = A(n: 9)
+    q?.øk()
+    print("\(q?.verdi() ?? -1)")
+    var ps: [Plain?] = [Plain(n: 1), nil]
+    ps[0]?.pluss(k: 5)
+    ps[1]?.pluss(k: 5)
+    print("\(ps[0]?.n ?? -1) \(ps[1]?.n ?? -1)")
+}

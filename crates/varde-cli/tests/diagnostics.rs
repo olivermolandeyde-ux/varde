@@ -30,7 +30,7 @@ fn every_checker_message_is_in_the_catalogue() {
         "fn main() { let a: Int = \"x\" }",
         // Valid, but not lowered yet (E0294).
         "async fn g() -> Int { 1 }\nasync fn f() { while (await g()) > 5 { } }\napp A { vis { Kolonne { Knapp(\"x\") { await f() } } } }",
-        "protocol P { mut fn m() }\nstruct S: P { mut fn m() {} }\nfn main() { var p: P = S()\np.m() }",
+        "struct S {\n    var n: Int\n    fn f() -> Int { n }\n}\nfn main() {\n    let s = S(n: 1)\n    let g = s.f\n    print(\"\\(g())\")\n}\n",
     ];
     for src in programs {
         for d in varde_cli::compile(src).unwrap_err() {
