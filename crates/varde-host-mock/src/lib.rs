@@ -59,7 +59,7 @@ fn run_inner(
     wasm: &[u8],
     fuel: u64,
     log: &mut String,
-    mut profile: Option<&mut Option<varde_wasm::Profile>>,
+    profile: Option<&mut Option<varde_wasm::Profile>>,
 ) -> Result<Output, String> {
     let mut instance = Instance::load(wasm, fuel).map_err(|e| match e {
         LoadError::Decode(e) => format!("invalid module: {e:?}"),
