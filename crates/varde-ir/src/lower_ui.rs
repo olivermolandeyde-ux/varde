@@ -1006,7 +1006,7 @@ impl<'a> Lowerer<'_, 'a> {
                     results: vec![I32],
                 });
                 b.tee(task);
-                b.call(art.enqueue);
+                b.call(art.enqueue_root);
                 b.get(task);
                 b.call(self.rt.release);
             });
@@ -1032,7 +1032,7 @@ impl<'a> Lowerer<'_, 'a> {
                     results: vec![I32],
                 });
                 b.tee(task);
-                b.call(art.enqueue);
+                b.call(art.enqueue_root);
                 b.get(task);
                 b.call(self.rt.release);
             });

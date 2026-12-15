@@ -280,7 +280,7 @@ extend Lowerer {
             f.b.call(rt.op_register)
             let then = f.b.close()
             f.b.emit(Instr.if_(BlockType.empty, then, []))
-            self.wait_for(f, tl, 1)
+            self.wait_for(f, tl, 1, [gate, req, tl])
             // Done: the gate and the request are no longer needed.
             f.b.get(gate)
             f.b.call(self.rt.release)
@@ -392,7 +392,7 @@ extend Lowerer {
             f.b.set(tl)
             let then = f.b.close()
             f.b.emit(Instr.if_(BlockType.empty, then, []))
-            self.wait_for(f, tl, 1)
+            self.wait_for(f, tl, 1, nil)
             // The reply: 0 and the value, or 1 and the error.
             let tag = f.b.local(ValType.i32)
             let body = f.b.local(ValType.i32)
@@ -522,7 +522,7 @@ extend Lowerer {
         b.i32(1)
         b.global_set(busy)
         b.get(t)
-        b.call(art.enqueue)
+        b.call(art.enqueue_root)
         b.get(t)
         b.call(self.rt.release)
         self.m.funcs[pump] = b.finish("pump", nil)

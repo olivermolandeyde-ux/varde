@@ -264,7 +264,7 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.call(rt.op_register);
             let then = f.b.close();
             f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
-            this.wait_for(f, tl, 1);
+            this.wait_for(f, tl, 1, Some(&[gate, req, tl]));
             // Done: the gate and the request are no longer needed.
             f.b.get(gate);
             f.b.call(this.rt.release);
@@ -359,7 +359,7 @@ impl<'a> Lowerer<'_, 'a> {
             f.b.set(tl);
             let then = f.b.close();
             f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
-            this.wait_for(f, tl, 1);
+            this.wait_for(f, tl, 1, None);
             // The reply: 0 and the value, or 1 and the error.
             let (tag, body) = (f.b.local(I32), f.b.local(I32));
             let failed = f.b.local(I32);
@@ -494,7 +494,7 @@ impl<'a> Lowerer<'_, 'a> {
         b.i32(1);
         b.global_set(busy);
         b.get(t);
-        b.call(art.enqueue);
+        b.call(art.enqueue_root);
         b.get(t);
         b.call(self.rt.release);
         *self.m.func_mut(pump) = b.finish("pump", None);

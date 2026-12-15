@@ -25,7 +25,11 @@ pub(super) const T_ERROR: u32 = HEADER + 32;
 pub(super) const T_WAITERS: u32 = HEADER + 40;
 pub(super) const T_FLAGS: u32 = HEADER + 48;
 pub(super) const T_OP: u32 = HEADER + 56;
-const TASK_SIZE: i32 = 64;
+/// The tasks this one waits for (at most two: `første`), so it can leave
+/// their lists of waiters when it is cancelled or done (D164).
+pub(super) const T_WAIT_A: u32 = HEADER + 64;
+pub(super) const T_WAIT_B: u32 = HEADER + 72;
+const TASK_SIZE: i32 = 80;
 
 /// Task flags.
 const QUEUED: i32 = 1;
@@ -33,6 +37,11 @@ const STARTED: i32 = 2;
 const PTR_RESULT: i32 = 4;
 /// Set on tasks the host completes.
 const HOST_OP: i32 = 8;
+/// Set when nobody refers to the task any more: it stops at its next `await`.
+pub(super) const CANCELLED: i32 = 16;
+/// Set on a task the runtime keeps alive until it is done (an event handler,
+/// a served message): it holds one reference of its own.
+const DETACHED: i32 = 32;
 
 /// What an async function body knows about itself.
 #[derive(Debug, Clone)]
@@ -60,6 +69,8 @@ pub(super) struct AsyncRt {
     pub run: FuncId,
     pub op_register: FuncId,
     pub complete_op: FuncId,
+    pub unwait: FuncId,
+    pub enqueue_root: FuncId,
 }
 
 impl<'a> Lowerer<'_, 'a> {
@@ -97,6 +108,8 @@ impl<'a> Lowerer<'_, 'a> {
         let run = placeholder(self, "run", &[], &[]);
         let op_register = placeholder(self, "op_register", &[I32, I32], &[]);
         let complete_op = placeholder(self, "complete_op", &[I32, I32, I64], &[]);
+        let unwait = placeholder(self, "unwait", &[I32], &[]);
+        let enqueue_root = placeholder(self, "enqueue_root", &[I32], &[]);
         let r = AsyncRt {
             task_new,
             enqueue,
@@ -106,6 +119,8 @@ impl<'a> Lowerer<'_, 'a> {
             run,
             op_register,
             complete_op,
+            unwait,
+            enqueue_root,
         };
         self.arts = Some(r);
         let rt = self.rt.clone();
@@ -113,8 +128,39 @@ impl<'a> Lowerer<'_, 'a> {
         // Arrays of tasks release their elements when freed.
         let ptr_drop = self.m.table_index(rt.arr_ptr_drop) as i32;
 
-        // task_drop(t)
+        // task_drop(t): a task that was started and is still waiting is
+        // cancelled first: it runs on from its `await` as if that threw
+        // `Avbrutt`, so its `defer` blocks run (D164).
         let mut b = FuncBuilder::new(&[I32], &[]);
+        b.get(0);
+        b.load(Mem::I32, T_FLAGS);
+        b.i32(STARTED | CANCELLED);
+        b.op(Op::I32And);
+        b.i32(STARTED);
+        b.op(Op::I32Eq);
+        b.get(0);
+        b.load(Mem::I32, T_STATUS);
+        b.op(Op::I32Eqz);
+        b.op(Op::I32And);
+        b.get(0);
+        b.load(Mem::I32, T_BODY);
+        b.i32(0);
+        b.op(Op::I32GeS);
+        b.op(Op::I32And);
+        b.if_(|b| {
+            b.get(0);
+            b.get(0);
+            b.load(Mem::I32, T_FLAGS);
+            b.i32(CANCELLED);
+            b.op(Op::I32Or);
+            b.store(Mem::I32, T_FLAGS);
+            b.get(0);
+            b.call(unwait);
+            b.get(0);
+            b.call(step);
+            b.get(0);
+            b.call(unwait);
+        });
         for off in [T_FRAME, T_ERROR, T_WAITERS] {
             b.get(0);
             b.load(Mem::I32, off);
@@ -220,7 +266,10 @@ impl<'a> Lowerer<'_, 'a> {
         b.i32(1);
         b.store(Mem::I32, T_STATUS);
         b.get(0);
+        b.call(unwait);
+        b.get(0);
         b.call(wake);
+        detached_release(&mut b, rt.release);
         *self.m.func_mut(finish_ok) = b.finish("finish_ok", None);
 
         // finish_err(t, error)
@@ -232,7 +281,10 @@ impl<'a> Lowerer<'_, 'a> {
         b.i32(2);
         b.store(Mem::I32, T_STATUS);
         b.get(0);
+        b.call(unwait);
+        b.get(0);
         b.call(wake);
+        detached_release(&mut b, rt.release);
         *self.m.func_mut(finish_err) = b.finish("finish_err", None);
 
         // step(t): run a task once (a host operation has nothing to run)
@@ -287,8 +339,37 @@ impl<'a> Lowerer<'_, 'a> {
             b.i32(1);
             b.emit(Instr::Return);
         });
+        // Already in its list? Then it stays there. The list does not own
+        // its waiters: a waiter that goes away leaves it first (`unwait`).
         b.get(1);
-        b.call(rt.retain);
+        b.load(Mem::I32, T_WAIT_A);
+        b.get(0);
+        b.op(Op::I32Eq);
+        b.get(1);
+        b.load(Mem::I32, T_WAIT_B);
+        b.get(0);
+        b.op(Op::I32Eq);
+        b.op(Op::I32Or);
+        b.if_(|b| {
+            b.i32(0);
+            b.emit(Instr::Return);
+        });
+        b.get(1);
+        b.load(Mem::I32, T_WAIT_A);
+        b.op(Op::I32Eqz);
+        b.if_else(
+            BlockType::Empty,
+            |b| {
+                b.get(1);
+                b.get(0);
+                b.store(Mem::I32, T_WAIT_A);
+            },
+            |b| {
+                b.get(1);
+                b.get(0);
+                b.store(Mem::I32, T_WAIT_B);
+            },
+        );
         // t.waiters += me
         b.get(0);
         b.load(Mem::I32, T_WAITERS);
@@ -296,7 +377,7 @@ impl<'a> Lowerer<'_, 'a> {
         b.op(Op::I32Eqz);
         b.if_(|b| {
             b.i32(2);
-            b.i32(ptr_drop);
+            b.i32(-1);
             b.call(rt.arr_alloc);
             b.set(w);
         });
@@ -305,7 +386,7 @@ impl<'a> Lowerer<'_, 'a> {
         b.load(Mem::I32, ARR_LEN);
         b.i32(1);
         b.op(Op::I32Add);
-        b.i32(1);
+        b.i32(0);
         b.call(rt.arr_reserve);
         b.set(w);
         b.get(w);
@@ -482,6 +563,103 @@ impl<'a> Lowerer<'_, 'a> {
         b.get(t);
         b.call(rt.release);
         *self.m.func_mut(complete_op) = b.finish("complete_op", None);
+
+        // unwait(me): `me` leaves the lists of the tasks it waits for
+        let mut b = FuncBuilder::new(&[I32], &[]);
+        let (w, arr, len, i) = (b.local(I32), b.local(I32), b.local(I32), b.local(I32));
+        for off in [T_WAIT_A, T_WAIT_B] {
+            b.get(0);
+            b.load(Mem::I32, off);
+            b.tee(w);
+            b.if_(|b| {
+                b.get(0);
+                b.i32(0);
+                b.store(Mem::I32, off);
+                b.get(w);
+                b.load(Mem::I32, T_WAITERS);
+                b.tee(arr);
+                b.if_(|b| {
+                    b.i32(0);
+                    b.set(i);
+                    b.get(arr);
+                    b.load(Mem::I32, ARR_LEN);
+                    b.set(len);
+                    b.while_(
+                        |b| {
+                            b.get(i);
+                            b.get(len);
+                            b.op(Op::I32LtU);
+                        },
+                        |b, _, _| {
+                            b.get(arr);
+                            b.get(i);
+                            b.i32(8);
+                            b.op(Op::I32Mul);
+                            b.op(Op::I32Add);
+                            b.load(Mem::I32, ARR_ELEMS);
+                            b.get(0);
+                            b.op(Op::I32Eq);
+                            b.if_else(
+                                BlockType::Empty,
+                                |b| {
+                                    // The ones after it move down by one.
+                                    b.get(arr);
+                                    b.get(i);
+                                    b.i32(8);
+                                    b.op(Op::I32Mul);
+                                    b.op(Op::I32Add);
+                                    b.i32(ARR_ELEMS as i32);
+                                    b.op(Op::I32Add);
+                                    b.get(arr);
+                                    b.get(i);
+                                    b.i32(8);
+                                    b.op(Op::I32Mul);
+                                    b.op(Op::I32Add);
+                                    b.i32(ARR_ELEMS as i32 + 8);
+                                    b.op(Op::I32Add);
+                                    b.get(len);
+                                    b.get(i);
+                                    b.op(Op::I32Sub);
+                                    b.i32(1);
+                                    b.op(Op::I32Sub);
+                                    b.i32(8);
+                                    b.op(Op::I32Mul);
+                                    b.emit(Instr::MemoryCopy);
+                                    b.get(len);
+                                    b.i32(1);
+                                    b.op(Op::I32Sub);
+                                    b.set(len);
+                                    b.get(arr);
+                                    b.get(len);
+                                    b.store(Mem::I32, ARR_LEN);
+                                },
+                                |b| {
+                                    b.get(i);
+                                    b.i32(1);
+                                    b.op(Op::I32Add);
+                                    b.set(i);
+                                },
+                            );
+                        },
+                    );
+                });
+            });
+        }
+        *self.m.func_mut(unwait) = b.finish("unwait", None);
+
+        // enqueue_root(t): the runtime keeps `t` alive until it is done
+        let mut b = FuncBuilder::new(&[I32], &[]);
+        b.get(0);
+        b.get(0);
+        b.load(Mem::I32, T_FLAGS);
+        b.i32(DETACHED);
+        b.op(Op::I32Or);
+        b.store(Mem::I32, T_FLAGS);
+        b.get(0);
+        b.call(rt.retain);
+        b.get(0);
+        b.call(enqueue);
+        *self.m.func_mut(enqueue_root) = b.finish("enqueue_root", None);
         r
     }
 
@@ -534,6 +712,35 @@ impl<'a> Lowerer<'_, 'a> {
             .copied()
             .expect("VertsFeil is declared in std/tindr.varde");
         self.env.types.intern(Ty::Named(d, vec![]))
+    }
+
+    /// The error a cancelled task throws at its `await`: `Avbrutt`.
+    pub(super) fn cancelled_error(&mut self, f: &mut Fx<'a>) {
+        let d = *self.env.globals.get("Avbrutt").expect("in the prelude");
+        let ty = self.env.types.intern(Ty::Named(d, vec![]));
+        f.b.i32(0);
+        self.box_proto(f, ty);
+    }
+
+    /// At an `await` being resumed: when the task was cancelled, the awaited
+    /// tasks in `held` are released and the `await` throws `Avbrutt`.
+    fn cancel_check(&mut self, f: &mut Fx<'a>, ctx: &AsyncCtx, held: &[u32]) {
+        f.b.get(ctx.task);
+        f.b.load(Mem::I32, T_FLAGS);
+        f.b.i32(CANCELLED);
+        f.b.op(Op::I32And);
+        f.b.open();
+        f.b.i32(0);
+        f.b.set(ctx.state);
+        for l in held {
+            f.b.get(*l);
+            f.b.call(self.rt.release);
+        }
+        self.cancelled_error(f);
+        f.b.global_set(self.err);
+        self.propagate(f);
+        let then = f.b.close();
+        f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
     }
 
     /// The type of a task for `T` (`Task<T>`).
@@ -836,6 +1043,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.set(tl);
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        // Cancelled while waiting: this `await` throws `Avbrutt`.
+        self.cancel_check(f, &ctx, &[tl]);
         // Not done: wait for it. This function returns; the scheduler calls
         // it again when the task is done.
         f.b.get(tl);
@@ -850,6 +1059,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         f.b.i32(0);
         f.b.set(ctx.state);
+        f.b.get(ctx.task);
+        f.b.call(rt.unwait);
         // Done: an error is thrown, a value taken.
         f.b.get(tl);
         f.b.load(Mem::I32, T_STATUS);
@@ -943,6 +1154,25 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.call(self.rt.release);
         ty
     }
+}
+
+/// Ends `finish_ok` and `finish_err`: a detached task gives up the
+/// reference the runtime kept for it (the last thing done with the task).
+fn detached_release(b: &mut FuncBuilder, release: FuncId) {
+    b.get(0);
+    b.load(Mem::I32, T_FLAGS);
+    b.i32(DETACHED);
+    b.op(Op::I32And);
+    b.if_(|b| {
+        b.get(0);
+        b.get(0);
+        b.load(Mem::I32, T_FLAGS);
+        b.i32(!DETACHED);
+        b.op(Op::I32And);
+        b.store(Mem::I32, T_FLAGS);
+        b.get(0);
+        b.call(release);
+    });
 }
 
 /// Appends the owned task in local `v` to the array in global `g`.
@@ -1440,9 +1670,29 @@ pub(super) fn hoist_awaits<'x>(s: &Stmt) -> Option<Vec<&'x Stmt>> {
 impl<'a> Lowerer<'_, 'a> {
     /// After this, task `tl` is done: if it is not, this function returns
     /// (to be called again when it is) with `k` as its state.
-    pub(super) fn wait_for(&mut self, f: &mut Fx<'a>, tl: u32, k: u32) {
+    /// With `release`, the function can be cancelled here: it gives up these
+    /// locals and leaves with `Avbrutt`.
+    pub(super) fn wait_for(&mut self, f: &mut Fx<'a>, tl: u32, k: u32, release: Option<&[u32]>) {
         let ctx = f.async_ctx.clone().expect("async function");
         let rt = self.async_rt();
+        if let Some(locals) = release {
+            f.b.get(ctx.task);
+            f.b.load(Mem::I32, T_FLAGS);
+            f.b.i32(CANCELLED);
+            f.b.op(Op::I32And);
+            f.b.open();
+            f.b.i32(0);
+            f.b.set(ctx.state);
+            for l in locals {
+                f.b.get(*l);
+                f.b.call(self.rt.release);
+            }
+            self.cancelled_error(f);
+            f.b.global_set(self.err);
+            self.async_exit(f, Repr::Void, true, None);
+            let then = f.b.close();
+            f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        }
         f.b.get(tl);
         f.b.get(ctx.task);
         f.b.call(rt.poll);
@@ -1455,6 +1705,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         f.b.i32(0);
         f.b.set(ctx.state);
+        f.b.get(ctx.task);
+        f.b.call(rt.unwait);
     }
 
     /// An async function the compiler writes by hand (the call of a
@@ -1556,6 +1808,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.set(tb);
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+        // Cancelled while waiting: this `await` throws `Avbrutt`.
+        self.cancel_check(f, &ctx, &[ta, tb]);
         // Both tasks get a chance to start and to wake this function.
         let (da, db) = (f.b.local(I32), f.b.local(I32));
         f.b.get(ta);
@@ -1578,6 +1832,8 @@ impl<'a> Lowerer<'_, 'a> {
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
         f.b.i32(0);
         f.b.set(ctx.state);
+        f.b.get(ctx.task);
+        f.b.call(rt.unwait);
         // The winner: the first one that is done.
         let (winner, index) = (f.b.local(I32), f.b.local(I32));
         f.b.get(ta);

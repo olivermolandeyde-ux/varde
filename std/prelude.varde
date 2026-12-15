@@ -155,6 +155,11 @@ enum Enten<A, B> {
 /// Waits for whichever task finishes first.
 @builtin @alias("first") async fn første<A, B>(a: Task<A>, b: Task<B>) -> Enten<A, B> {}
 
+/// What an `await` throws in a task nobody refers to any more (docs/spec.md §8).
+enum Avbrutt: Error {
+    avbrutt
+}
+
 /// Errors every message call can give (docs/spec.md §10).
 enum TjenesteFeil: Error {
     krasjet

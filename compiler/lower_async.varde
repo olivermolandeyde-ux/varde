@@ -19,7 +19,11 @@ const T_ERROR: Int = 48
 const T_WAITERS: Int = 56
 const T_FLAGS: Int = 64
 const T_OP: Int = 72
-const TASK_SIZE = 64
+// The tasks this one waits for (at most two: `første`), so it can leave
+// their lists of waiters when it is cancelled or done (D164).
+const T_WAIT_A: Int = 80
+const T_WAIT_B: Int = 88
+const TASK_SIZE = 80
 
 // Task flags.
 const QUEUED = 1
@@ -27,6 +31,11 @@ const STARTED = 2
 const PTR_RESULT = 4
 // Set on tasks the host completes.
 const HOST_OP = 8
+// Set when nobody refers to the task any more: it stops at its next `await`.
+const CANCELLED = 16
+// Set on a task the runtime keeps alive until it is done (an event handler,
+// a served message): it holds one reference of its own.
+const DETACHED = 32
 
 // What an async function body knows about itself.
 class AsyncCtx {
@@ -66,6 +75,8 @@ class AsyncRt {
     var run: Int = 0
     var op_register: Int = 0
     var complete_op: Int = 0
+    var unwait: Int = 0
+    var enqueue_root: Int = 0
 }
 
 fn async_placeholder(m: IrModule, name: String, params: [ValType], results: [ValType]) -> Int {
@@ -74,6 +85,25 @@ fn async_placeholder(m: IrModule, name: String, params: [ValType], results: [Val
 
 fn int_global(name: String) -> IrGlobal {
     IrGlobal(name: name, ty: ValType.i32, mutable: true, init: Instr.i32Const(0))
+}
+
+// Ends `finish_ok` and `finish_err`: a detached task gives up the
+// reference the runtime kept for it (the last thing done with the task).
+fn detached_release(b: FuncBuilder, release: Int) {
+    b.get(0)
+    b.load(Mem.i32, T_FLAGS)
+    b.i32(DETACHED)
+    b.op(Op.i32And)
+    b.if_({
+        b.get(0)
+        b.get(0)
+        b.load(Mem.i32, T_FLAGS)
+        b.i32(-33)
+        b.op(Op.i32And)
+        b.store(Mem.i32, T_FLAGS)
+        b.get(0)
+        b.call(release)
+    })
 }
 
 // Appends the owned task in local `v` to the array in global `g`.
@@ -144,6 +174,8 @@ extend Lowerer {
         let run = async_placeholder(self.m, "run", [], [])
         let op_register = async_placeholder(self.m, "op_register", [i32, i32], [])
         let complete_op = async_placeholder(self.m, "complete_op", [i32, i32, i64], [])
+        let unwait = async_placeholder(self.m, "unwait", [i32], [])
+        let enqueue_root = async_placeholder(self.m, "enqueue_root", [i32], [])
         let r = AsyncRt()
         r.task_new = task_new
         r.enqueue = enqueue
@@ -153,14 +185,47 @@ extend Lowerer {
         r.run = run
         r.op_register = op_register
         r.complete_op = complete_op
+        r.unwait = unwait
+        r.enqueue_root = enqueue_root
         self.arts = r
         let rt = self.rt
         let drop_index = self.m.table_index(task_drop)
         // Arrays of tasks release their elements when freed.
         let ptr_drop = self.m.table_index(rt.arr_ptr_drop)
 
-        // task_drop(t)
+        // task_drop(t): a task that was started and is still waiting is
+        // cancelled first: it runs on from its `await` as if that threw
+        // `Avbrutt`, so its `defer` blocks run (D164).
         var b = new_builder([i32], [])
+        b.get(0)
+        b.load(Mem.i32, T_FLAGS)
+        b.i32(18)
+        b.op(Op.i32And)
+        b.i32(STARTED)
+        b.op(Op.i32Eq)
+        b.get(0)
+        b.load(Mem.i32, T_STATUS)
+        b.op(Op.i32Eqz)
+        b.op(Op.i32And)
+        b.get(0)
+        b.load(Mem.i32, T_BODY)
+        b.i32(0)
+        b.op(Op.i32GeS)
+        b.op(Op.i32And)
+        b.if_({
+            b.get(0)
+            b.get(0)
+            b.load(Mem.i32, T_FLAGS)
+            b.i32(CANCELLED)
+            b.op(Op.i32Or)
+            b.store(Mem.i32, T_FLAGS)
+            b.get(0)
+            b.call(unwait)
+            b.get(0)
+            b.call(step)
+            b.get(0)
+            b.call(unwait)
+        })
         for off in [T_FRAME, T_ERROR, T_WAITERS] {
             b.get(0)
             b.load(Mem.i32, off)
@@ -265,7 +330,10 @@ extend Lowerer {
         b.i32(1)
         b.store(Mem.i32, T_STATUS)
         b.get(0)
+        b.call(unwait)
+        b.get(0)
         b.call(wake)
+        detached_release(b, rt.release)
         self.m.funcs[finish_ok] = b.finish("finish_ok", nil)
 
         // finish_err(t, error)
@@ -277,7 +345,10 @@ extend Lowerer {
         b.i32(2)
         b.store(Mem.i32, T_STATUS)
         b.get(0)
+        b.call(unwait)
+        b.get(0)
         b.call(wake)
+        detached_release(b, rt.release)
         self.m.funcs[finish_err] = b.finish("finish_err", nil)
 
         // step(t): run a task once (a host operation has nothing to run)
@@ -330,8 +401,33 @@ extend Lowerer {
             b.i32(1)
             b.emit(Instr.return_)
         })
+        // Already in its list? Then it stays there. The list does not own
+        // its waiters: a waiter that goes away leaves it first (`unwait`).
         b.get(1)
-        b.call(rt.retain)
+        b.load(Mem.i32, T_WAIT_A)
+        b.get(0)
+        b.op(Op.i32Eq)
+        b.get(1)
+        b.load(Mem.i32, T_WAIT_B)
+        b.get(0)
+        b.op(Op.i32Eq)
+        b.op(Op.i32Or)
+        b.if_({
+            b.i32(0)
+            b.emit(Instr.return_)
+        })
+        b.get(1)
+        b.load(Mem.i32, T_WAIT_A)
+        b.op(Op.i32Eqz)
+        b.if_else(BlockType.empty, {
+            b.get(1)
+            b.get(0)
+            b.store(Mem.i32, T_WAIT_A)
+        }, {
+            b.get(1)
+            b.get(0)
+            b.store(Mem.i32, T_WAIT_B)
+        })
         // t.waiters += me
         b.get(0)
         b.load(Mem.i32, T_WAITERS)
@@ -339,7 +435,7 @@ extend Lowerer {
         b.op(Op.i32Eqz)
         b.if_({
             b.i32(2)
-            b.i32(ptr_drop)
+            b.i32(-1)
             b.call(rt.arr_alloc)
             b.set(w)
         })
@@ -348,7 +444,7 @@ extend Lowerer {
         b.load(Mem.i32, ARR_LEN)
         b.i32(1)
         b.op(Op.i32Add)
-        b.i32(1)
+        b.i32(0)
         b.call(rt.arr_reserve)
         b.set(w)
         b.get(w)
@@ -524,6 +620,99 @@ extend Lowerer {
         b.get(t)
         b.call(rt.release)
         self.m.funcs[complete_op] = b.finish("complete_op", nil)
+
+        // unwait(me): `me` leaves the lists of the tasks it waits for
+        b = new_builder([i32], [])
+        let uw = b.local(i32)
+        let ua = b.local(i32)
+        let ul = b.local(i32)
+        let ui = b.local(i32)
+        for off in [T_WAIT_A, T_WAIT_B] {
+            b.get(0)
+            b.load(Mem.i32, off)
+            b.tee(uw)
+            b.if_({
+                b.get(0)
+                b.i32(0)
+                b.store(Mem.i32, off)
+                b.get(uw)
+                b.load(Mem.i32, T_WAITERS)
+                b.tee(ua)
+                b.if_({
+                    b.i32(0)
+                    b.set(ui)
+                    b.get(ua)
+                    b.load(Mem.i32, ARR_LEN)
+                    b.set(ul)
+                    b.while_({
+                        b.get(ui)
+                        b.get(ul)
+                        b.op(Op.i32LtU)
+                    }, { _, _ in
+                        b.get(ua)
+                        b.get(ui)
+                        b.i32(8)
+                        b.op(Op.i32Mul)
+                        b.op(Op.i32Add)
+                        b.load(Mem.i32, ARR_ELEMS)
+                        b.get(0)
+                        b.op(Op.i32Eq)
+                        b.if_else(BlockType.empty, {
+                            // The ones after it move down by one.
+                            b.get(ua)
+                            b.get(ui)
+                            b.i32(8)
+                            b.op(Op.i32Mul)
+                            b.op(Op.i32Add)
+                            b.i32(ARR_ELEMS)
+                            b.op(Op.i32Add)
+                            b.get(ua)
+                            b.get(ui)
+                            b.i32(8)
+                            b.op(Op.i32Mul)
+                            b.op(Op.i32Add)
+                            b.i32(ARR_ELEMS + 8)
+                            b.op(Op.i32Add)
+                            b.get(ul)
+                            b.get(ui)
+                            b.op(Op.i32Sub)
+                            b.i32(1)
+                            b.op(Op.i32Sub)
+                            b.i32(8)
+                            b.op(Op.i32Mul)
+                            b.emit(Instr.memoryCopy)
+                            b.get(ul)
+                            b.i32(1)
+                            b.op(Op.i32Sub)
+                            b.set(ul)
+                            b.get(ua)
+                            b.get(ul)
+                            b.store(Mem.i32, ARR_LEN)
+                        }, {
+                            b.get(ui)
+                            b.i32(1)
+                            b.op(Op.i32Add)
+                            b.set(ui)
+                        })
+                    })
+                })
+            })
+        }
+        self.m.funcs[unwait] = b.finish("unwait", nil)
+
+        // enqueue_root(t): the runtime keeps `t` alive until it is done
+        b = new_builder([i32], [])
+        b.get(0)
+        b.get(0)
+        b.load(Mem.i32, T_FLAGS)
+        b.i32(DETACHED)
+        b.op(Op.i32Or)
+        b.store(Mem.i32, T_FLAGS)
+        b.get(0)
+        b.call(rt.retain)
+        b.get(0)
+        b.call(enqueue)
+        self.m.funcs[enqueue_root] = b.finish("enqueue_root", nil)
         r
     }
 
@@ -553,6 +742,35 @@ extend Lowerer {
         f.b.emit(Instr.if_(BlockType.value(ValType.i32), then, els))
         self.m.funcs[id] = f.b.finish("host_error", nil)
         id
+    }
+
+    // The error a cancelled task throws at its `await`: `Avbrutt`.
+    mut fn cancelled_error(f: Fx) {
+        let d = self.env.globals.get("Avbrutt")!
+        let ty = self.env.types.intern(Ty.named(d, []))
+        f.b.i32(0)
+        self.box_proto(f, ty)
+    }
+
+    // At an `await` being resumed: when the task was cancelled, the awaited
+    // tasks in `held` are released and the `await` throws `Avbrutt`.
+    mut fn cancel_check(f: Fx, ctx: AsyncCtx, held: [Int]) {
+        f.b.get(ctx.task)
+        f.b.load(Mem.i32, T_FLAGS)
+        f.b.i32(CANCELLED)
+        f.b.op(Op.i32And)
+        f.b.open()
+        f.b.i32(0)
+        f.b.set(ctx.state)
+        for l in held {
+            f.b.get(l)
+            f.b.call(self.rt.release)
+        }
+        self.cancelled_error(f)
+        f.b.global_set(self.err)
+        self.propagate(f)
+        let then = f.b.close()
+        f.b.emit(Instr.if_(BlockType.empty, then, []))
     }
 
     mut fn verts_feil_ty() -> Int {
@@ -802,6 +1020,8 @@ extend Lowerer {
         f.b.set(tl)
         let then1 = f.b.close()
         f.b.emit(Instr.if_(BlockType.empty, then1, []))
+        // Cancelled while waiting: this `await` throws `Avbrutt`.
+        self.cancel_check(f, ctx, [tl])
         // Not done: wait for it. This function returns; the scheduler calls
         // it again when the task is done.
         f.b.get(tl)
@@ -816,6 +1036,8 @@ extend Lowerer {
         f.b.emit(Instr.if_(BlockType.empty, then2, []))
         f.b.i32(0)
         f.b.set(ctx.state)
+        f.b.get(ctx.task)
+        f.b.call(rt.unwait)
         // Done: an error is thrown, a value taken.
         f.b.get(tl)
         f.b.load(Mem.i32, T_STATUS)
@@ -944,6 +1166,8 @@ extend Lowerer {
         f.b.set(tb)
         let then1 = f.b.close()
         f.b.emit(Instr.if_(BlockType.empty, then1, []))
+        // Cancelled while waiting: this `await` throws `Avbrutt`.
+        self.cancel_check(f, ctx, [ta, tb])
         // Both tasks get a chance to start and to wake this function.
         let da = f.b.local(ValType.i32)
         let db = f.b.local(ValType.i32)
@@ -967,6 +1191,8 @@ extend Lowerer {
         f.b.emit(Instr.if_(BlockType.empty, then2, []))
         f.b.i32(0)
         f.b.set(ctx.state)
+        f.b.get(ctx.task)
+        f.b.call(rt.unwait)
         // The winner: the first one that is done.
         let winner = f.b.local(ValType.i32)
         let index = f.b.local(ValType.i32)
@@ -1672,9 +1898,29 @@ extend Lowerer {
 
     // After this, task `tl` is done: if it is not, this function returns (to
     // be called again when it is) with `k` as its state.
-    mut fn wait_for(f: Fx, tl: Int, k: Int) {
+    // With `release`, the function can be cancelled here: it gives up these
+    // locals and leaves with `Avbrutt`.
+    mut fn wait_for(f: Fx, tl: Int, k: Int, release: [Int]?) {
         let ctx = f.async_ctx!
         let rt = self.async_rt()
+        if let locals = release {
+            f.b.get(ctx.task)
+            f.b.load(Mem.i32, T_FLAGS)
+            f.b.i32(CANCELLED)
+            f.b.op(Op.i32And)
+            f.b.open()
+            f.b.i32(0)
+            f.b.set(ctx.state)
+            for l in locals {
+                f.b.get(l)
+                f.b.call(self.rt.release)
+            }
+            self.cancelled_error(f)
+            f.b.global_set(self.err)
+            self.async_exit(f, Repr.void, true, nil)
+            let cthen = f.b.close()
+            f.b.emit(Instr.if_(BlockType.empty, cthen, []))
+        }
         f.b.get(tl)
         f.b.get(ctx.task)
         f.b.call(rt.poll)
@@ -1687,6 +1933,8 @@ extend Lowerer {
         f.b.emit(Instr.if_(BlockType.empty, then, []))
         f.b.i32(0)
         f.b.set(ctx.state)
+        f.b.get(ctx.task)
+        f.b.call(rt.unwait)
     }
 
     // An async function the compiler writes by hand (the call of a message,

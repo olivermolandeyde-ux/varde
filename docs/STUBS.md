@@ -18,7 +18,6 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `Camera`, `Microphone`, `VideoStream` og `AudioStream` har typer og står i kontrakten (`api/media.vapi`), men ingen metode er koblet til | `std/`, `varde-ir` | V6 (media) |
 | `comptime` sjekkes for renhet bare for `print` og `spawn`; selve kjøringen ved kompilering finnes ikke | `varde-types` | V4 |
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
-| En oppgave som ikke lenger er referert, blir frigitt uten at `defer` kjører; avbrytelse (`Avbrutt` ved neste `await`) mangler (D35) | `varde-ir/src/lower_async.rs` | V6 |
 
 Fjernet i V10.4.5: den interne feilen E9999 «not ported yet» i typesjekken i Varde (`not_ported`, D117). Hele `expr.rs`, `exhaust.rs` og `check.rs` er portet (D118), og bibliotekets kropper, feltstartverdier, konstanter, `vis`-blokker og omstartsregler sjekkes også i Varde.
 
