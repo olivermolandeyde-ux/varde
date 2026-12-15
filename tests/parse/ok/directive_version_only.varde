@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: directive, file
+#versjon 11
+fn f() {}

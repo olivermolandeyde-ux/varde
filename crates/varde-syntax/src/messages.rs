@@ -78,6 +78,11 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring",
         "løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring",
     ),
+    (
+        "E0015",
+        "unknown language version '{}'; this compiler knows versions 1 to 11",
+        "ukjent språkversjon '{}'; denne kompilatoren kjenner versjon 1 til 11",
+    ),
     // Parser
     (
         "E0101",

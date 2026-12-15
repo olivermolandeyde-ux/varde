@@ -546,7 +546,7 @@ const TABELL = comptime [fakultet(5), fakultet(10)]
 
 ## 14. Norwegian mode
 
-Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
+Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. The same first line may name the language version: `#versjon 11` (or `#version 11`), or both in this order, `#språk norsk versjon 11`. A version is a whole number from 1 to the version of this compiler (11); a higher or malformed number is E0015, and without a version the newest applies. The version is only a marker for now: no version changes how code is read. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
 
 | English | Norsk | English | Norsk | English | Norsk |
 |---|---|---|---|---|---|
@@ -614,6 +614,7 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0012 | unknown escape in string; use \n, \t, \r, \0, \\, \", \u{...} or \(...) | ukjent escape-tegn i strengen; bruk \n, \t, \r, \0, \\, \", \u{...} eller \(...) |
 | E0013 | interpolation is never closed; add ')' | interpolasjonen lukkes aldri; legg til ')' |
 | E0014 | combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring | løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring |
+| E0015 | unknown language version '…'; this compiler knows versions 1 to 11 | ukjent språkversjon '…'; denne kompilatoren kjenner versjon 1 til 11 |
 | E0100 | expected … | forventet … |
 | E0101 | code is nested too deeply (limit 100) | koden er nøstet for dypt (grense 100) |
 | E0102 | expression is too long or too deeply nested (limit 1000); split it up | uttrykket er for langt eller for dypt nøstet (grense 1000); del det opp |

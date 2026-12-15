@@ -128,3 +128,4 @@ STATUS: CONTINUE
   - **V11.9 (D163):** midlertidige verdier slippes på feilveien også når `try` står foran hele kallet. Neste: V11.10 (`defer`/avbrytelse i oppgaver).
   - **V11.10 (D164):** en oppgave ingen refererer til blir avbrutt ved neste `await` (`Avbrutt`, `defer` kjører). Neste: V11.11 (feilmeldinger i `kompilator`-ABI-en).
   - **V11.11 (D165):** `kompilator`-ABI-en gir Rusts `report` (kildelinje, markør, forslag), engelsk, og norsk via `compile_*_lang`. Neste: V11.12 (språkversjon).
+  - **V11.12 (D166):** `#versjon 11` (alene eller etter `#språk norsk`) i første linje; ukjent versjon gir E0015. Bare en markør. Neste: V11.13 (`comptime` ved kompilering).

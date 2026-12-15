@@ -653,19 +653,42 @@ class Lexer {
             return
         }
         self.seen_directive = true
-        if words.antall == 2 {
-            if (words[0] == "språk" || words[0] == "lang") && (words[1] == "norsk" || words[1] == "no" || words[1] == "nb") {
-                self.norwegian = true
+        // `#språk norsk`, `#versjon 11`, or both in this order (D166).
+        var at = 0
+        var norwegian = false
+        var has_language = false
+        if words.antall >= 2 && (words[0] == "språk" || words[0] == "lang") {
+            if words[1] == "norsk" || words[1] == "no" || words[1] == "nb" {
+                norwegian = true
+                has_language = true
+                at = 2
+            } else if words[1] == "engelsk" || words[1] == "english" || words[1] == "en" {
+                has_language = true
+                at = 2
+            }
+        }
+        if words.antall == at && has_language {
+            self.norwegian = norwegian
+            self.comments.leggTil(Span(start: start, end: end))
+            self.pos = end
+            return
+        }
+        if words.antall == at + 2 && (words[at] == "versjon" || words[at] == "version") {
+            let number = words[at + 1]
+            if self.known_version(number) {
+                self.norwegian = norwegian
                 self.comments.leggTil(Span(start: start, end: end))
                 self.pos = end
                 return
             }
-            if (words[0] == "språk" || words[0] == "lang") && (words[1] == "engelsk" || words[1] == "english" || words[1] == "en") {
-                self.norwegian = false
-                self.comments.leggTil(Span(start: start, end: end))
-                self.pos = end
-                return
-            }
+            self.add_error(
+                "E0015",
+                start,
+                end,
+                number
+            )
+            self.pos = end
+            return
         }
         self.add_error(
             "E0004",
@@ -674,6 +697,25 @@ class Lexer {
             ""
         )
         self.pos = end
+    }
+
+    fn known_version(number: String) -> Bool {
+        let b = number.bytes
+        if b.antall == 0 {
+            return false
+        }
+        var value = 0
+        var i = 0
+        while i < b.antall {
+            if b[i] < 48 || b[i] > 57 {
+                return false
+            }
+            if value <= 1000 {
+                value = value * 10 + Int(b[i]) - 48
+            }
+            i += 1
+        }
+        value >= 1 && value <= 11
     }
 
     fn words(text: String) -> [String] {

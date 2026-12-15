@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: directive
+// error: unknown language version 'abc'; this compiler knows versions 1 to 11
+// at: 1:1
+#språk norsk versjon abc

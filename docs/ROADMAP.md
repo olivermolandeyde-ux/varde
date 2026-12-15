@@ -189,7 +189,8 @@ automatiske tester.
 - Hvilke svakheter fra V10 skal rettes først? Listen bygges opp i `docs/STUBS.md` og
   `docs/journal.md` under V10.
 - Hvordan endringer i språket skal håndteres uten å ødelegge eksisterende programmer
-  (versjonering av språket).
+  (versjonering av språket). Markøren `#versjon N` finnes fra V11.12 (D166); hva en
+  eldre versjon betyr avgjøres når et språkbrudd kommer.
 
 ---
 

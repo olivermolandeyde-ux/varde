@@ -1,0 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: directive
+// error: unknown directive; write '#språk norsk' or '#lang en'
+// at: 1:1
+#versjon 11 versjon 11

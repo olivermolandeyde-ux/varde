@@ -245,7 +245,7 @@ fn expected_phrase_entry(english: String, norwegian: String) -> ExpectedPhrase {
 }
 
 // Every code Varde shares with Rust's catalogue: the lexer codes
-// E0001-E0014 and the parser codes E0100-E0128, in Rust's order.
+// E0001-E0015 and the parser codes E0100-E0128, in Rust's order.
 fn catalogue() -> [CatalogueEntry] {
     [
         catalogue_entry("E0001", "unexpected character '{}'", "uventet tegn '{}'"),
@@ -262,6 +262,7 @@ fn catalogue() -> [CatalogueEntry] {
         catalogue_entry("E0012", "unknown escape in string; use \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} or \\(...)", "ukjent escape-tegn i strengen; bruk \\n, \\t, \\r, \\0, \\\\, \\\", \\u{...} eller \\(...)"),
         catalogue_entry("E0013", "interpolation is never closed; add ')'", "interpolasjonen lukkes aldri; legg til ')'"),
         catalogue_entry("E0014", "combining accent found; write accented letters as one character (Unicode NFC form), for example 'å' instead of 'a' + ring", "løst aksenttegn funnet; skriv bokstaver med aksent som ett tegn (Unicode NFC), for eksempel 'å' i stedet for 'a' + ring"),
+        catalogue_entry("E0015", "unknown language version '{}'; this compiler knows versions 1 to 11", "ukjent språkversjon '{}'; denne kompilatoren kjenner versjon 1 til 11"),
         catalogue_entry("E0101", "code is nested too deeply (limit 100)", "koden er nøstet for dypt (grense 100)"),
         catalogue_entry("E0102", "expression is too long or too deeply nested (limit 1000); split it up", "uttrykket er for langt eller for dypt nøstet (grense 1000); del det opp"),
         catalogue_entry("E0103", "too many '?' on one type (limit 8)", "for mange '?' på én type (grense 8)"),

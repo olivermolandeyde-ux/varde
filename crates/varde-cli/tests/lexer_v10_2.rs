@@ -243,6 +243,7 @@ fn diagnostic_catalogue_has_both_languages() {
         ("E0012", ""),
         ("E0013", ""),
         ("E0014", ""),
+        ("E0015", "abc"),
         ("E0126", ""),
         ("E0020", ""),
         ("E0021", ""),

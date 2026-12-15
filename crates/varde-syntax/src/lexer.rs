@@ -105,6 +105,10 @@ const SYMBOLS: &[&str] = &[
 /// How deeply strings may nest inside interpolations inside strings.
 const MAX_STRING_NESTING: u32 = 32;
 
+/// The language version this compiler is made for; a `#versjon` directive
+/// may name any version from 1 up to it (D166).
+pub const LANGUAGE_VERSION: u32 = 11;
+
 /// Splits a whole file into tokens.
 pub fn lex(src: &str) -> Result<Lexed, Diagnostic> {
     let (lexed, mut errors) = lex_all(src);
@@ -355,7 +359,7 @@ impl<'a> Lexer<'a> {
         }
     }
 
-    /// `#språk norsk` and friends. Only allowed before the first token.
+    /// `#språk norsk`, `#versjon 11` and friends. Only allowed before the first token.
     fn directive(&mut self) -> Result<(), Diagnostic> {
         let start = self.pos;
         let line_end = start + self.rest().find('\n').unwrap_or(self.rest().len());
@@ -374,9 +378,36 @@ impl<'a> Lexer<'a> {
             );
         }
         self.seen_directive = true;
-        self.norwegian = match words.as_slice() {
-            ["språk" | "lang", "norsk" | "no" | "nb"] => true,
-            ["språk" | "lang", "engelsk" | "english" | "en"] => false,
+        // `#språk norsk`, `#versjon 11`, or both in this order (D166).
+        let mut rest = words.as_slice();
+        let mut norwegian = None;
+        if let ["språk" | "lang", name, tail @ ..] = rest {
+            norwegian = match *name {
+                "norsk" | "no" | "nb" => Some(true),
+                "engelsk" | "english" | "en" => Some(false),
+                _ => None,
+            };
+            if norwegian.is_some() {
+                rest = tail;
+            }
+        }
+        match rest {
+            [] if norwegian.is_some() => {}
+            ["versjon" | "version", number] => {
+                let known = number.bytes().all(|b| b.is_ascii_digit())
+                    && number
+                        .parse::<u32>()
+                        .is_ok_and(|n| (1..=LANGUAGE_VERSION).contains(&n));
+                if !known {
+                    return self.err(
+                        start,
+                        line_end,
+                        &format!(
+                            "unknown language version '{number}'; this compiler knows versions 1 to {LANGUAGE_VERSION}"
+                        ),
+                    );
+                }
+            }
             _ => {
                 return self.err(
                     start,
@@ -384,7 +415,8 @@ impl<'a> Lexer<'a> {
                     "unknown directive; write '#språk norsk' or '#lang en'",
                 );
             }
-        };
+        }
+        self.norwegian = norwegian.unwrap_or(false);
         self.pos = line_end;
         self.comments.push(Span {
             start,

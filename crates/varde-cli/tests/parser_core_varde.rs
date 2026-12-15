@@ -327,7 +327,7 @@ const MESSAGES_RS: &str = include_str!("../../varde-syntax/src/messages.rs");
 /// The codes Varde shares with Rust: the lexer's and the parser's.
 fn shared_code(code: &str) -> bool {
     let n: u32 = code[1..].parse().unwrap();
-    (1..=14).contains(&n) || (100..=128).contains(&n)
+    (1..=15).contains(&n) || (100..=128).contains(&n)
 }
 
 fn rust_entries() -> Vec<(&'static str, &'static str, &'static str)> {
@@ -446,7 +446,7 @@ fn diagnostic_catalogue_matches_rust_catalogue() {
         .map(|(c, _, _)| *c)
         .filter(|c| c.starts_with("E01"))
         .collect();
-    assert_eq!(entries.len(), 43, "14 lexer codes and 29 parser codes");
+    assert_eq!(entries.len(), 44, "15 lexer codes and 29 parser codes");
     assert_eq!(parser_codes.len(), 29);
     for n in 100..=128 {
         assert!(parser_codes.contains(&format!("E0{n}").as_str()), "E0{n}");
