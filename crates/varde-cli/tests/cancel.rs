@@ -12,7 +12,8 @@ const SRC: &str = "app Avbryt {
         Knapp(\"Slipp\") { await slipp() }
         Knapp(\"Behold\") { await behold() }
         Knapp(\"Vinner\") { await vinner() }
-        Knapp(\"Kjede\") { await kjede() } } }
+        Knapp(\"Kjede\") { await kjede() }
+        Knapp(\"Venter\") { await venter() } } }
     async fn arbeid(navn: String, ms: Int) {
         defer { print(\"ryddet \\(navn)\") }
         await klokke.vent(millisekunder: ms)
@@ -33,6 +34,17 @@ const SRC: &str = "app Avbryt {
         let b = spawn { await arbeid(\"treg\", 200) }
         let v = await første(a, b)
         print(\"vant\")
+    }
+    async fn venter() {
+        let w = spawn {
+            defer { print(\"ryddet venter\") }
+            let a = spawn { await arbeid(\"x\", 100) }
+            let b = spawn { await arbeid(\"y\", 200) }
+            let v = await første(a, b)
+            print(\"ferdig venter\")
+        }
+        await klokke.vent(millisekunder: 10)
+        print(\"slutt venter\")
     }
     async fn kjede() {
         let a = spawn {
@@ -90,6 +102,26 @@ fn cancellation_goes_down_the_chain() {
     assert!(log.contains("ryddet indre\n"), "{log}");
     assert!(log.contains("ryddet ytre\n"), "{log}");
     assert!(!log.contains("ferdig"), "{log}");
+}
+
+/// A task cancelled while it waits for the first of two others: both of
+/// them are let go, and nothing after the wait runs.
+#[test]
+fn a_cancelled_waiter_of_a_race_runs_its_defer_and_leaks_nothing() {
+    let (log, _) = run("Venter");
+    assert!(log.contains("slutt venter\n"), "{log}");
+    assert!(log.contains("ryddet venter\n"), "{log}");
+    assert!(!log.contains("ferdig venter"), "{log}");
+    let mut a = app();
+    let mut counts = vec![];
+    for _ in 0..20 {
+        a.press("Venter").unwrap();
+        a.advance(600).unwrap();
+        a.settle().unwrap();
+        assert_eq!(a.pending_ops(), 0);
+        counts.push(a.live().expect("live count"));
+    }
+    assert_eq!(counts[0], counts[19], "{counts:?}");
 }
 
 #[test]

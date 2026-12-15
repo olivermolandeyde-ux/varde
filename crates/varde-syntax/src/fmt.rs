@@ -20,6 +20,16 @@ pub enum Keywords {
     Norwegian,
 }
 
+/// The number of `versjon N` or `version N` in a `#` directive.
+fn directive_version(text: &str) -> Option<&str> {
+    let line = text.split("//").next().unwrap_or(text);
+    let words: Vec<&str> = line.trim_start_matches('#').split_whitespace().collect();
+    words
+        .windows(2)
+        .find(|w| matches!(w[0], "versjon" | "version"))
+        .map(|w| w[1])
+}
+
 /// Formats `src`. Fails if the file has syntax errors, if switching to
 /// Norwegian would turn a name into a keyword, or if the result would not
 /// mean the same as the input (a formatter bug; it never writes then).
@@ -321,8 +331,16 @@ impl<'a> Printer<'a> {
     fn print(&self, tokens: &[crate::Token], comments: &[Span]) -> String {
         let pieces = self.pieces(tokens, comments);
         let mut out = String::with_capacity(self.src.len() + 64);
-        if self.keywords == Keywords::Norwegian {
-            out.push_str("#språk norsk\n");
+        // A language version in the directive stays (D166).
+        let version = pieces
+            .iter()
+            .find(|p| p.kind == Kind::Directive)
+            .and_then(|p| directive_version(p.text));
+        match (self.keywords, version) {
+            (Keywords::Norwegian, Some(v)) => out.push_str(&format!("#språk norsk versjon {v}\n")),
+            (Keywords::Norwegian, None) => out.push_str("#språk norsk\n"),
+            (Keywords::English, Some(v)) => out.push_str(&format!("#version {v}\n")),
+            _ => {}
         }
         // Indentation of the line each open bracket started on.
         let mut open: Vec<usize> = Vec::new();
@@ -678,6 +696,31 @@ mod tests {
         assert_eq!(fmt(src), src);
         let en = format(src, Keywords::English).unwrap();
         assert_eq!(en, "// SPDX\nfn f() {}\n");
+    }
+
+    #[test]
+    fn the_language_version_survives_every_mode() {
+        for src in [
+            "#versjon 11\nfn f() {}\n",
+            "#lang en version 11\nfn f() {}\n",
+            "#språk norsk versjon 11 // note\nfunksjon f() {}\n",
+        ] {
+            let no = format(src, Keywords::Norwegian).unwrap();
+            let en = format(src, Keywords::English).unwrap();
+            assert!(no.starts_with("#språk norsk versjon 11\n"), "{no}");
+            assert!(en.starts_with("#version 11\n"), "{en}");
+            assert!(format(src, Keywords::Keep).unwrap().contains("11"));
+        }
+        // Without a version, as before.
+        assert!(
+            format("fn f() {}\n", Keywords::Norwegian)
+                .unwrap()
+                .starts_with("#språk norsk\nfunksjon")
+        );
+        assert_eq!(
+            format("#språk norsk\nfunksjon f() {}\n", Keywords::English).unwrap(),
+            "fn f() {}\n"
+        );
     }
 
     #[test]

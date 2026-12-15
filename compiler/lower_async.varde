@@ -196,7 +196,10 @@ extend Lowerer {
         // task_drop(t): a task that was started and is still waiting is
         // cancelled first: it runs on from its `await` as if that threw
         // `Avbrutt`, so its `defer` blocks run (D164).
+        // The error being thrown (if the drop comes from the clean-up of one)
+        // is kept across the step: the cancelled task ends by clearing it.
         var b = new_builder([i32], [])
+        var saved_err = b.local(i32)
         b.get(0)
         b.load(Mem.i32, T_FLAGS)
         b.i32(18)
@@ -212,7 +215,10 @@ extend Lowerer {
         b.i32(0)
         b.op(Op.i32GeS)
         b.op(Op.i32And)
+        let err = self.err
         b.if_({
+            b.global_get(err)
+            b.set(saved_err)
             b.get(0)
             b.get(0)
             b.load(Mem.i32, T_FLAGS)
@@ -225,6 +231,8 @@ extend Lowerer {
             b.call(step)
             b.get(0)
             b.call(unwait)
+            b.get(saved_err)
+            b.global_set(err)
         })
         for off in [T_FRAME, T_ERROR, T_WAITERS] {
             b.get(0)

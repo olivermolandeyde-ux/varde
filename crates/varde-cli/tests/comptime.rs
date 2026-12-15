@@ -134,6 +134,22 @@ fn a_failing_comptime_is_a_compile_error() {
     );
 }
 
+/// A `Char` is folded too (it is a 32-bit value on the stack).
+#[test]
+fn a_char_is_folded() {
+    let src = "fn fjerde(s: String) -> Char {\n    var i = 0\n    var r: Char? = nil\n    for c in s {\n        if i == 3 { r = c }\n        i += 1\n    }\n    return r!\n}\nfn main() { print(\"\\(comptime fjerde(\"abcæ\"))\") }\n";
+    let m = module(src);
+    let main = main_of(&m);
+    let mut c = Vec::new();
+    consts(&main.body, &mut c);
+    assert!(c.contains(&Instr::I32Const(0xE6)), "{c:?}");
+    let mut found = false;
+    calls_to(&m, main, "fjerde", &mut found);
+    assert!(!found);
+    let wasm = varde_cli::compile(src).expect("compiles");
+    assert_eq!(varde_host_mock::run(&wasm).expect("runs").log, "æ\n");
+}
+
 #[test]
 fn endless_code_hits_the_limits() {
     let endless_loop = "fn lop() -> Int {\n    var i = 0\n    while true { i += 1 }\n    i\n}\nfn main() { print(\"\\(comptime lop())\") }\n";
@@ -152,6 +168,22 @@ fn endless_code_hits_the_limits() {
     let mut c = Vec::new();
     consts(&main_of(&m).body, &mut c);
     assert!(c.contains(&Instr::I64Const(4_999_950_000)));
+    // The step limit sits between 250 000 and 400 000 turns of a `for`
+    // loop (about 30 instructions a turn); the spec says "about 300 000".
+    let turns = |n: u32| {
+        format!(
+            "fn sum() -> Int {{\n    var s = 0\n    for i in 0..<{n} {{ s += i }}\n    s\n}}\nfn main() {{ print(\"\\(comptime sum()))\") }}\n"
+        )
+    };
+    let m = module(&turns(250_000));
+    let mut c = Vec::new();
+    consts(&main_of(&m).body, &mut c);
+    assert!(c.contains(&Instr::I64Const(250_000 * 249_999 / 2)));
+    let e = errors(&turns(400_000));
+    assert!(
+        e[0].starts_with("'comptime' code ran for more than 10000000 steps"),
+        "{e:?}"
+    );
 }
 
 #[test]
@@ -464,10 +496,19 @@ fn the_call_limit_is_250() {
             "fn sum(n: Int) -> Int {{ if n == 0 {{ 0 }} else {{ n + sum(n - 1) }} }}\nfn main() {{ print(\"\\(comptime sum({n}))\") }}\n"
         )
     };
-    let m = module(&sum(240));
-    let mut c = Vec::new();
-    consts(&main_of(&m).body, &mut c);
-    assert!(c.contains(&Instr::I64Const(240 * 241 / 2)));
+    // `sum(n)` makes n + 1 calls, and the comptime function itself is one
+    // more: 248 fits in 250, 249 does not.
+    for n in [240, 248] {
+        let m = module(&sum(n));
+        let mut c = Vec::new();
+        consts(&main_of(&m).body, &mut c);
+        assert!(
+            c.contains(&Instr::I64Const(i64::from(n) * i64::from(n + 1) / 2)),
+            "{n}"
+        );
+    }
+    let e = errors(&sum(249));
+    assert!(e[0].contains("called itself more than 250 deep"), "{e:?}");
     let e = errors(&sum(300));
     assert!(
         e[0].starts_with("'comptime' code ran for more than 10000000 steps"),

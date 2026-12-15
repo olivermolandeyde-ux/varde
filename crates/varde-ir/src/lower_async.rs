@@ -131,7 +131,10 @@ impl<'a> Lowerer<'_, 'a> {
         // task_drop(t): a task that was started and is still waiting is
         // cancelled first: it runs on from its `await` as if that threw
         // `Avbrutt`, so its `defer` blocks run (D164).
+        // The error being thrown (if the drop comes from the clean-up of one)
+        // is kept across the step: the cancelled task ends by clearing it.
         let mut b = FuncBuilder::new(&[I32], &[]);
+        let saved_err = b.local(I32);
         b.get(0);
         b.load(Mem::I32, T_FLAGS);
         b.i32(STARTED | CANCELLED);
@@ -147,7 +150,10 @@ impl<'a> Lowerer<'_, 'a> {
         b.i32(0);
         b.op(Op::I32GeS);
         b.op(Op::I32And);
+        let err = self.err;
         b.if_(|b| {
+            b.global_get(err);
+            b.set(saved_err);
             b.get(0);
             b.get(0);
             b.load(Mem::I32, T_FLAGS);
@@ -160,6 +166,8 @@ impl<'a> Lowerer<'_, 'a> {
             b.call(step);
             b.get(0);
             b.call(unwait);
+            b.get(saved_err);
+            b.global_set(err);
         });
         for off in [T_FRAME, T_ERROR, T_WAITERS] {
             b.get(0);
