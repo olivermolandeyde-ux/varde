@@ -56,3 +56,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - ORDRE (Oliver, natt): jobb selv til VOKNET; V11.7-V11.13, så ytelsesleksen; minimal chat; full rapport ved VOKNET (se STATE.md øverst)
 - D161 (V11.7): mut fn på protokollverdi (dispatcher gir ny boks) og a?.m() med mut fn; void-kall via ?. rettet; speilet i Varde; planta feil fanget
 - D162 (V11.8): Sequence<Element> sjekkes for krav og `for` virker over brukertyper og typeparametre; speilet i Varde; planta feil fanget
+- D163 (V11.9): lekkasje på feilveien når try dekker hele kallet rettet (try_depth); speilet i Varde; planta feil fanget

@@ -31,11 +31,11 @@ extend Lowerer {
         var may_fail = false
         var q = 0
         while q < values.antall {
-            if has_try(self.env, f.file, values[q]) {
+            if self.may_throw(f, values[q]) {
                 may_fail = true
             }
             if let k = keys[q] {
-                if has_try(self.env, f.file, k) {
+                if self.may_throw(f, k) {
                     may_fail = true
                 }
             }
@@ -100,7 +100,7 @@ extend Lowerer {
                 f.b.set(a)
                 // The index may throw: the array is released on that path.
                 let mark = f.temps.antall
-                if has_try(self.env, f.file, index) {
+                if self.may_throw(f, index) {
                     f.temps.leggTil(a)
                 }
                 let _ = self.expr(f, index)
@@ -124,7 +124,7 @@ extend Lowerer {
                 let d = f.b.local(ValType.i32)
                 f.b.set(d)
                 let mark = f.temps.antall
-                if has_try(self.env, f.file, index) {
+                if self.may_throw(f, index) {
                     f.temps.leggTil(d)
                 }
                 let t = self.expr(f, index)

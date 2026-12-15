@@ -293,7 +293,7 @@ extend Lowerer {
             let t = self.expr(f, x)
             self.coerce(f, t, operand, expr_span(self.env, f.file, x))
             if k == 0 {
-                held = self.hold(f, operand, has_try(self.env, f.file, b))
+                held = self.hold(f, operand, self.may_throw(f, b))
             }
             k += 1
         }
@@ -341,7 +341,7 @@ extend Lowerer {
             self.coerce(f, t, ty, expr_span(self.env, f.file, x))
             if k == 0 {
                 // The left value waits while the right may throw.
-                held = self.hold(f, ty, has_try(self.env, f.file, b))
+                held = self.hold(f, ty, self.may_throw(f, b))
             }
             k += 1
         }
@@ -450,7 +450,7 @@ extend Lowerer {
                     }
                     _ => {}
                 }
-                if is_dict && ty != at && self.optional_inner(at) == ty && !has_try(self.env, f.file, b) {
+                if is_dict && ty != at && self.optional_inner(at) == ty && !self.may_throw(f, b) {
                     return self.index(f, base, index, ty, b)
                 }
             }
@@ -685,6 +685,15 @@ extend Lowerer {
         f.b.emit(Instr.if_(BlockType.empty, then, []))
     }
 
+    // Whether evaluating `e` may throw here (see `has_try`).
+    fn may_throw(f: Fx, e: ExprId) -> Bool {
+        has_try(self.env, f.file, e, f.try_depth > 0)
+    }
+
+    fn any_may_throw(f: Fx, xs: [ExprId]) -> Bool {
+        any_try(self.env, f.file, xs, f.try_depth > 0)
+    }
+
     // On an error path: releases the temporaries held from `from` up.
     mut fn release_temps(f: Fx, from: Int) {
         var i = f.temps.antall - 1
@@ -802,7 +811,7 @@ extend Lowerer {
             var k = j + 1
             while k < given.antall {
                 if let a = given[k] {
-                    if has_try(self.env, f.file, a.value) {
+                    if self.may_throw(f, a.value) {
                         any = true
                     }
                 }

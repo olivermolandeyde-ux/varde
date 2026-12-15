@@ -240,7 +240,7 @@ extend Lowerer {
         // A field value that throws: the ones before it are released.
         var track = false
         for a in args {
-            if has_try(self.env, f.file, a.value) {
+            if self.may_throw(f, a.value) {
                 track = true
             }
         }
@@ -408,7 +408,7 @@ extend Lowerer {
         var values: [Int] = []
         var track = false
         for a in args {
-            if has_try(self.env, f.file, a.value) {
+            if self.may_throw(f, a.value) {
                 track = true
             }
         }
@@ -521,7 +521,7 @@ extend Lowerer {
             return ty
         }
         var values: [Int] = []
-        let track = any_try(self.env, f.file, items)
+        let track = self.any_may_throw(f, items)
         let mark = f.temps.antall
         var i = 0
         while i < items.antall && i < all.antall {

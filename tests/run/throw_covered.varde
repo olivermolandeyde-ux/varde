@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// One `try` in front of a whole expression covers every call inside it.
+// When such a call throws, the values built before it (arguments, receivers,
+// operands, elements) are freed. The run tests check that no object is
+// alive after main.
+enum E: Error {
+    x
+}
+
+fn s(n: Int) throws -> String {
+    if n > 0 { throw E.x }
+    return "s"
+}
+
+fn f(n: Int) throws -> Int {
+    if n > 0 { throw E.x }
+    return n
+}
+
+fn two(a: String, b: String) -> Int { a.antall + b.antall }
+
+struct Par {
+    var a: String
+    var b: String
+}
+
+class Cl {
+    var n: String = "c"
+
+    fn m(a: String, b: String) -> Int { a.antall + b.antall }
+}
+
+fn t1(i: Int) throws -> Int { try two(a: "x\(i)", b: s(n: 1)) }
+fn t2(i: Int) throws -> Int {
+    let p = try Par(a: "x\(i)", b: s(n: 1))
+    return p.a.antall
+}
+fn t3(i: Int) throws -> Int {
+    let c = Cl()
+    return try c.m(a: "x\(i)", b: s(n: 1))
+}
+fn t4(i: Int) throws -> Int { try ("x\(i)".antall + f(n: 1)) }
+fn t5(i: Int) throws -> Int { try ["a\(i)", s(n: 1)].antall }
+fn t6(i: Int) throws -> String { try ("a\(i)" + "b\(i)" + s(n: 1)) }
+fn t7(i: Int) throws -> Bool { try ("a\(i)" == s(n: 1)) }
+fn t8(i: Int) throws -> Int { try (two(a: "x\(i)", b: "y\(i)") + f(n: 1)) }
+fn t9(i: Int) throws -> Int { two(a: "q\(i)", b: "r\(try s(n: 1))") }
+
+protocol Pr {
+    fn z(a: String, b: String) -> Int
+}
+
+struct Pi: Pr {
+    var q: String
+
+    fn z(a: String, b: String) -> Int { a.antall + b.antall + q.antall }
+}
+
+struct W {
+    var l: [String]
+    var d: [String: String]
+}
+
+fn three(a: String, b: String, c: String) -> Int { a.antall + b.antall + c.antall }
+
+fn u1(i: Int) throws -> Int { try three(a: "a\(i)", b: s(n: 1), c: "c\(i)") }
+fn u2(i: Int) throws -> Int {
+    let p: Pr = Pi(q: "p\(i)")
+    return try p.z(a: "a\(i)", b: s(n: 1))
+}
+fn u3(i: Int) throws -> Int {
+    let g: (String, String) -> Int = { a, b in a.antall + b.antall }
+    return try g("a\(i)", s(n: 1))
+}
+fn u4(i: Int) throws -> Int {
+    let w = try W(l: ["a\(i)", s(n: 1)], d: ["k": "v\(i)"])
+    return w.l.antall
+}
+fn u5(i: Int) throws -> Int {
+    let w = try W(l: ["a\(i)"], d: ["k": "v\(i)", "j": s(n: 1)])
+    return w.l.antall
+}
+fn u6(i: Int) throws -> Int {
+    let o: String? = "o\(i)"
+    return try three(a: o!, b: s(n: 1), c: o ?? "x")
+}
+fn u7(i: Int) throws -> Int {
+    let x = [("a\(i)", 1)]
+    return try three(a: x[0].0, b: "q\(i)", c: s(n: 1))
+}
+fn u8(i: Int) -> Int { (try? three(a: "a\(i)", b: s(n: 1), c: "c\(i)")) ?? -1 }
+fn u9(i: Int) throws -> Int { two(a: "x\(i)", b: (if i == 0 { try s(n: 1) } else { "q" })) }
+fn v1(i: Int) throws -> Int { two(a: "x\(i)", b: (match i { 0 => try s(n: 1), _ => "q" })) }
+
+fn main() {
+    do { print("\(try t1(i: 0))") } catch { print("t1 error") }
+    do { print("\(try t2(i: 0))") } catch { print("t2 error") }
+    do { print("\(try t3(i: 0))") } catch { print("t3 error") }
+    do { print("\(try t4(i: 0))") } catch { print("t4 error") }
+    do { print("\(try t5(i: 0))") } catch { print("t5 error") }
+    do { print("\(try t6(i: 0))") } catch { print("t6 error") }
+    do { print("\(try t7(i: 0))") } catch { print("t7 error") }
+    do { print("\(try t8(i: 0))") } catch { print("t8 error") }
+    do { print("\(try t9(i: 0))") } catch { print("t9 error") }
+    do { print("\(try u1(i: 0))") } catch { print("u1 error") }
+    do { print("\(try u2(i: 0))") } catch { print("u2 error") }
+    do { print("\(try u3(i: 0))") } catch { print("u3 error") }
+    do { print("\(try u4(i: 0))") } catch { print("u4 error") }
+    do { print("\(try u5(i: 0))") } catch { print("u5 error") }
+    do { print("\(try u6(i: 0))") } catch { print("u6 error") }
+    do { print("\(try u7(i: 0))") } catch { print("u7 error") }
+    do { print("\(try u9(i: 0))") } catch { print("u9 error") }
+    do { print("\(try v1(i: 0))") } catch { print("v1 error") }
+    print("u8 \(u8(i: 0))")
+}

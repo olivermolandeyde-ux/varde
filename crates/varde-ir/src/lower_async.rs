@@ -571,6 +571,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            try_depth: 0,
             view: None,
             async_ctx: None,
             mut_self: false,

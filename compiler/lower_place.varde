@@ -427,7 +427,7 @@ extend Lowerer {
         let mark = f.temps.antall
         match pl {
             .field(parent, owned, _, _) => {
-                if owned && has_try(self.env, f.file, value) {
+                if owned && self.may_throw(f, value) {
                     f.temps.leggTil(parent)
                 }
             }
@@ -436,7 +436,7 @@ extend Lowerer {
         let vspan = expr_span(self.env, f.file, value)
         if let b = bin {
             self.take(f, pl)
-            let held = self.hold(f, ty, has_try(self.env, f.file, value))
+            let held = self.hold(f, ty, self.may_throw(f, value))
             let t = self.expr(f, value)
             self.coerce(f, t, ty, vspan)
             if held >= 0 {
@@ -584,7 +584,7 @@ extend Lowerer {
         // releases (`lead`).
         var args_throw = false
         for a in args {
-            if has_try(self.env, f.file, a.value) {
+            if self.may_throw(f, a.value) {
                 args_throw = true
             }
         }

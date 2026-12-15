@@ -373,6 +373,9 @@ struct Fx<'a> {
     /// Locals holding owned values half way through an expression that may
     /// still throw (see `hold`).
     temps: Vec<u32>,
+    /// How many `try`, `try?` or `try!` surround the expression being
+    /// lowered: under one, any call may throw, with or without its own `try`.
+    try_depth: u32,
     /// While a `vis` block is lowered: where the next node goes (D30).
     view: Option<ViewState>,
     /// In an async function: its task and state (D31).
@@ -453,26 +456,29 @@ type InstanceKey = (DeclId, Vec<(DeclId, TyId)>, Option<TyId>);
 type Case = (String, Vec<(Option<String>, TyId)>);
 
 /// Whether evaluating `e` may throw: only an expression with `try` can
-/// (closures run later, so their bodies do not count).
-fn has_try(e: &Expr) -> bool {
+/// (closures run later, so their bodies do not count). With `calls`, we are
+/// under a `try` that covers the calls inside, so any call may throw.
+fn has_try(e: &Expr, calls: bool) -> bool {
     match &e.kind {
         ExprKind::Unary(UnOp::Try, _) => true,
         ExprKind::Closure(_) => false,
         ExprKind::Str(parts) => parts
             .iter()
-            .any(|p| matches!(p, StrPart::Expr(x) if has_try(x))),
+            .any(|p| matches!(p, StrPart::Expr(x) if has_try(x, calls))),
         ExprKind::Paren(x)
         | ExprKind::Unary(_, x)
         | ExprKind::Force(x)
         | ExprKind::Is(x, _)
         | ExprKind::Member(x, _)
-        | ExprKind::OptMember(x, _) => has_try(x),
-        ExprKind::Cast { expr, .. } => has_try(expr),
-        ExprKind::Tuple(xs) | ExprKind::Array(xs) => xs.iter().any(has_try),
-        ExprKind::Dict(pairs) => pairs.iter().any(|(k, v)| has_try(k) || has_try(v)),
-        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => has_try(a) || has_try(b),
+        | ExprKind::OptMember(x, _) => has_try(x, calls),
+        ExprKind::Cast { expr, .. } => has_try(expr, calls),
+        ExprKind::Tuple(xs) | ExprKind::Array(xs) => xs.iter().any(|x| has_try(x, calls)),
+        ExprKind::Dict(pairs) => pairs
+            .iter()
+            .any(|(k, v)| has_try(k, calls) || has_try(v, calls)),
+        ExprKind::Binary(_, a, b) | ExprKind::Index(a, b) => has_try(a, calls) || has_try(b, calls),
         ExprKind::Call { callee, args, .. } => {
-            has_try(callee) || args.iter().any(|a| has_try(&a.value))
+            calls || has_try(callee, calls) || args.iter().any(|a| has_try(&a.value, calls))
         }
         ExprKind::Int(_)
         | ExprKind::Float(_)
@@ -859,6 +865,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            try_depth: 0,
             view: None,
             async_ctx: None,
             mut_self: info.mutating,
@@ -2020,13 +2027,13 @@ impl<'a> Lowerer<'_, 'a> {
             owned: true,
             ..
         } = &place
-            && has_try(value)
+            && self.may_throw(f, value)
         {
             f.temps.push(*parent);
         }
         if let Some(bin) = bin {
             self.take(f, &place);
-            let held = self.hold(f, ty, has_try(value));
+            let held = self.hold(f, ty, self.may_throw(f, value));
             let t = self.expr(f, value);
             self.coerce(f, t, ty, value.span);
             if held.is_some() {
@@ -2751,7 +2758,7 @@ impl<'a> Lowerer<'_, 'a> {
         let given = match_args(&names, args);
         let mut values = Vec::new();
         // A field value that throws: the ones before it are released.
-        let track = args.iter().any(|a| has_try(&a.value));
+        let track = args.iter().any(|a| self.may_throw(f, &a.value));
         let mark = f.temps.len();
         let trailing = f.trailing.take();
         let trailing_slot = trailing.and_then(|_| {
@@ -2855,7 +2862,7 @@ impl<'a> Lowerer<'_, 'a> {
             .collect();
         let given = match_args(&names, args);
         let mut values = Vec::new();
-        let track = args.iter().any(|a| has_try(&a.value));
+        let track = args.iter().any(|a| self.may_throw(f, &a.value));
         let mark = f.temps.len();
         for ((_, ft), arg) in fields.iter().zip(given) {
             match arg {
@@ -2982,6 +2989,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            try_depth: 0,
             view: None,
             async_ctx: None,
             mut_self: false,
@@ -3406,7 +3414,7 @@ impl<'a> Lowerer<'_, 'a> {
         // so its length must always cover what is stored.
         let throws = items
             .iter()
-            .any(|(k, v)| has_try(v) || k.is_some_and(has_try));
+            .any(|(k, v)| self.may_throw(f, v) || k.is_some_and(|k| self.may_throw(f, k)));
         let mark = f.temps.len();
         if throws {
             f.temps.push(a);
@@ -3474,7 +3482,7 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.set(a);
                 // The index may throw: the array is released on that path.
                 let mark = f.temps.len();
-                if has_try(index) {
+                if self.may_throw(f, index) {
                     f.temps.push(a);
                 }
                 self.expr(f, index);
@@ -3494,7 +3502,7 @@ impl<'a> Lowerer<'_, 'a> {
                 let d = f.b.local(ValType::I32);
                 f.b.set(d);
                 let mark = f.temps.len();
-                if has_try(index) {
+                if self.may_throw(f, index) {
                     f.temps.push(d);
                 }
                 let t = self.expr(f, index);
@@ -4645,7 +4653,7 @@ impl<'a> Lowerer<'_, 'a> {
                     return ty;
                 };
                 let mut values = Vec::new();
-                let track = items.iter().any(has_try);
+                let track = items.iter().any(|x| self.may_throw(f, x));
                 let mark = f.temps.len();
                 for (x, slot) in items.iter().zip(&slots) {
                     let t = self.expr(f, x);
@@ -5020,7 +5028,7 @@ impl<'a> Lowerer<'_, 'a> {
         // on the error path.
         let throws = parts
             .iter()
-            .any(|p| matches!(p, StrPart::Expr(x) if has_try(x)));
+            .any(|p| matches!(p, StrPart::Expr(x) if self.may_throw(f, x)));
         let mark = f.temps.len();
         for (k, part) in parts.iter().enumerate() {
             if k == 1 && throws {
@@ -5137,10 +5145,17 @@ impl<'a> Lowerer<'_, 'a> {
             UnOp::Await if f.async_ctx.is_some() => self.await_expr(f, span, inner, ty),
             UnOp::Await | UnOp::Comptime => self.expr(f, inner),
             // The calls inside check the register themselves.
-            UnOp::Try => self.expr(f, inner),
+            UnOp::Try => {
+                f.try_depth += 1;
+                let t = self.expr(f, inner);
+                f.try_depth -= 1;
+                t
+            }
             UnOp::TryForce => {
                 f.handlers.push(Handler::Trap);
+                f.try_depth += 1;
                 let t = self.expr(f, inner);
+                f.try_depth -= 1;
                 f.handlers.pop();
                 t
             }
@@ -5153,7 +5168,9 @@ impl<'a> Lowerer<'_, 'a> {
                     depth: f.scopes.len(),
                     temps: f.temps.len(),
                 });
+                f.try_depth += 1;
                 let t = self.expr(f, inner);
+                f.try_depth -= 1;
                 f.handlers.pop();
                 if self.repr(t) == Repr::Void {
                     // `try? call()` of something with no value: a box that is not nil.
@@ -5352,7 +5369,7 @@ impl<'a> Lowerer<'_, 'a> {
                     self.coerce(f, t, ty, x.span);
                     if k == 0 {
                         // The left value waits while the right may throw.
-                        held = self.hold(f, ty, has_try(b));
+                        held = self.hold(f, ty, self.may_throw(f, b));
                     }
                 }
                 if held.is_some() {
@@ -5442,7 +5459,7 @@ impl<'a> Lowerer<'_, 'a> {
                     if ty != at
                         && self.optional_inner(at) == Some(ty)
                         && matches!(self.env.types.get(bt), Ty::Dict(..))
-                        && !has_try(b)
+                        && !self.may_throw(f, b)
                     {
                         return self.index(f, base, index, ty, Some(b));
                     }
@@ -5547,7 +5564,7 @@ impl<'a> Lowerer<'_, 'a> {
                     let t = self.expr(f, x);
                     self.coerce(f, t, operand, x.span);
                     if k == 0 {
-                        held = self.hold(f, operand, has_try(b));
+                        held = self.hold(f, operand, self.may_throw(f, b));
                     }
                 }
                 if held.is_some() {
@@ -6154,7 +6171,7 @@ impl<'a> Lowerer<'_, 'a> {
                     for (k, (a, pt)) in args.iter().zip(&ft.params).enumerate() {
                         let t = self.expr(f, &a.value);
                         self.coerce(f, t, *pt, a.value.span);
-                        let later = args[k + 1..].iter().any(|x| has_try(&x.value));
+                        let later = args[k + 1..].iter().any(|x| self.may_throw(f, &x.value));
                         let h = self.hold(f, *pt, later || held.iter().any(Option::is_some));
                         held.push(h);
                     }
@@ -6307,6 +6324,7 @@ impl<'a> Lowerer<'_, 'a> {
             handlers: Vec::new(),
             receiver: None,
             temps: Vec::new(),
+            try_depth: 0,
             view: None,
             async_ctx: None,
         };
@@ -7022,7 +7040,7 @@ impl<'a> Lowerer<'_, 'a> {
         // Builtins take `self` owned; Varde methods borrow it.
         // While an argument may throw, the receiver waits in a local the
         // error path releases (`lead`).
-        let args_throw = args.iter().any(|a| has_try(&a.value));
+        let args_throw = args.iter().any(|a| self.may_throw(f, &a.value));
         let ptr_self = self_ty.is_some_and(|st| self.repr(st) == Repr::Ptr) && !info.mutating;
         let mut lead = None;
         let borrowed = match self_ty {
@@ -7139,6 +7157,11 @@ impl<'a> Lowerer<'_, 'a> {
         self.propagate(f);
         let then = f.b.close();
         f.b.emit(Instr::If(BlockType::Empty, then, vec![]));
+    }
+
+    /// Whether evaluating `e` may throw here (see `has_try`).
+    fn may_throw(&self, f: &Fx<'a>, e: &Expr) -> bool {
+        has_try(e, f.try_depth > 0)
     }
 
     /// On an error path: releases the temporaries held from `from` up.
@@ -7385,7 +7408,12 @@ impl<'a> Lowerer<'_, 'a> {
         // Values already computed wait in locals while a later argument
         // may throw, so the error path can release them.
         let throws_after: Vec<bool> = (0..given.len())
-            .map(|j| given[j + 1..].iter().flatten().any(|a| has_try(&a.value)))
+            .map(|j| {
+                given[j + 1..]
+                    .iter()
+                    .flatten()
+                    .any(|a| self.may_throw(f, &a.value))
+            })
             .collect();
         let mut held = Vec::new();
         for (j, (p, arg)) in params.iter().zip(given).enumerate() {

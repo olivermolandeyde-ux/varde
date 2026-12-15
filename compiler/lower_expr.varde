@@ -338,12 +338,12 @@ extend Lowerer {
         var first = true
         // While a later part may throw, the text so far must be released on
         // the error path.
-        var may_throw = false
+        var throws_later = false
         for p in parts {
             match p {
                 .interp(x) => {
-                    if has_try(self.env, f.file, x) {
-                        may_throw = true
+                    if self.may_throw(f, x) {
+                        throws_later = true
                     }
                 }
                 _ => {}
@@ -352,7 +352,7 @@ extend Lowerer {
         let mark = f.temps.antall
         var k = 0
         while k < parts.antall {
-            if k == 1 && may_throw {
+            if k == 1 && throws_later {
                 f.temps.leggTil(acc)
             }
             match parts[k] {
@@ -496,10 +496,17 @@ extend Lowerer {
             }
             .comptimeOp => self.expr(f, inner),
             // The calls inside check the register themselves.
-            .tryOp => self.expr(f, inner),
+            .tryOp => {
+                f.try_depth += 1
+                let t = self.expr(f, inner)
+                f.try_depth -= 1
+                t
+            }
             .tryForce => {
                 f.handlers.leggTil(Handler.trap)
+                f.try_depth += 1
                 let t = self.expr(f, inner)
+                f.try_depth -= 1
                 let _ = f.handlers.fjernSiste()
                 t
             }
@@ -507,7 +514,9 @@ extend Lowerer {
                 let end = f.b.open()
                 let failed = f.b.open()
                 f.handlers.leggTil(Handler.jump(label: failed, depth: f.scopes.antall, temps: f.temps.antall))
+                f.try_depth += 1
                 let t = self.expr(f, inner)
+                f.try_depth -= 1
                 let _ = f.handlers.fjernSiste()
                 if self.repr(t) == Repr.void {
                     // `try? call()` of something with no value: a box that is not nil.

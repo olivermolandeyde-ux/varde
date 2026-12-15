@@ -219,6 +219,9 @@ class Fx {
     // Locals holding owned values half way through an expression that may
     // still throw (see `hold`).
     var temps: [Int] = []
+    // How many `try`, `try?` or `try!` surround the expression being
+    // lowered: under one, any call may throw (see `has_try`).
+    var try_depth: Int = 0
     // Set in an `async fn`: where its task and state live (V10.6).
     var async_ctx: AsyncCtx? = nil
     // While a `vis` block is lowered: where the next node goes (D30).
@@ -434,13 +437,14 @@ fn block_span(env: Env, file: Int, b: BlockId) -> Span {
 }
 
 // Whether evaluating `e` may throw: only an expression with `try` can
-// (closures run later, so their bodies do not count).
-fn has_try(env: Env, file: Int, e: ExprId) -> Bool {
+// (closures run later, so their bodies do not count). With `calls`, we are
+// under a `try` that covers the calls inside, so any call may throw.
+fn has_try(env: Env, file: Int, e: ExprId, calls: Bool) -> Bool {
     match expr_kind(env, file, e) {
         .unary(op, inner) => {
             match op {
                 .tryOp => true,
-                _ => has_try(env, file, inner),
+                _ => has_try(env, file, inner, calls),
             }
         }
         .closureExpr(_) => false,
@@ -448,7 +452,7 @@ fn has_try(env: Env, file: Int, e: ExprId) -> Bool {
             for p in parts {
                 match p {
                     .interp(x) => {
-                        if has_try(env, file, x) {
+                        if has_try(env, file, x, calls) {
                             return true
                         }
                     }
@@ -457,30 +461,30 @@ fn has_try(env: Env, file: Int, e: ExprId) -> Bool {
             }
             false
         }
-        .paren(x) => has_try(env, file, x),
-        .force(x) => has_try(env, file, x),
-        .isExpr(x, _) => has_try(env, file, x),
-        .member(x, _) => has_try(env, file, x),
-        .optMember(x, _) => has_try(env, file, x),
-        .cast(x, _, _) => has_try(env, file, x),
-        .tupleExpr(xs) => any_try(env, file, xs),
-        .arrayExpr(xs) => any_try(env, file, xs),
+        .paren(x) => has_try(env, file, x, calls),
+        .force(x) => has_try(env, file, x, calls),
+        .isExpr(x, _) => has_try(env, file, x, calls),
+        .member(x, _) => has_try(env, file, x, calls),
+        .optMember(x, _) => has_try(env, file, x, calls),
+        .cast(x, _, _) => has_try(env, file, x, calls),
+        .tupleExpr(xs) => any_try(env, file, xs, calls),
+        .arrayExpr(xs) => any_try(env, file, xs, calls),
         .dictExpr(pairs) => {
             for p in pairs {
-                if has_try(env, file, p.key) || has_try(env, file, p.value) {
+                if has_try(env, file, p.key, calls) || has_try(env, file, p.value, calls) {
                     return true
                 }
             }
             false
         }
-        .binary(_, a, b) => has_try(env, file, a) || has_try(env, file, b),
-        .index(a, b) => has_try(env, file, a) || has_try(env, file, b),
+        .binary(_, a, b) => has_try(env, file, a, calls) || has_try(env, file, b, calls),
+        .index(a, b) => has_try(env, file, a, calls) || has_try(env, file, b, calls),
         .call(callee, args, _) => {
-            if has_try(env, file, callee) {
+            if calls || has_try(env, file, callee, calls) {
                 return true
             }
             for a in args {
-                if has_try(env, file, a.value) {
+                if has_try(env, file, a.value, calls) {
                     return true
                 }
             }
@@ -499,9 +503,9 @@ fn has_try(env: Env, file: Int, e: ExprId) -> Bool {
     }
 }
 
-fn any_try(env: Env, file: Int, xs: [ExprId]) -> Bool {
+fn any_try(env: Env, file: Int, xs: [ExprId], calls: Bool) -> Bool {
     for x in xs {
-        if has_try(env, file, x) {
+        if has_try(env, file, x, calls) {
             return true
         }
     }

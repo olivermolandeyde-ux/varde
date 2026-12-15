@@ -363,7 +363,7 @@ extend Lowerer {
                 var later = false
                 var q = k + 1
                 while q < args.antall {
-                    if has_try(self.env, f.file, args[q].value) {
+                    if self.may_throw(f, args[q].value) {
                         later = true
                     }
                     q += 1

@@ -648,7 +648,7 @@ fn varde_optimizer_matches_rust() {
 fn varde_lowering_matches_rust_on_run() {
     let cases = run_corpus();
     let total = cases.len();
-    assert_eq!(total, 59, "the corpus of tests/run changed size");
+    assert_eq!(total, 60, "the corpus of tests/run changed size");
     let (compared, skipped) = run_in_parts("lowrun", cases);
     println!("compared {compared} of {total}");
     assert_eq!(

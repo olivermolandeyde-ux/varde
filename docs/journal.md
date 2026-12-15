@@ -2501,4 +2501,6 @@ Ingen test er fjernet eller svekket.
 
 **D162 (V11.8).** `Sequence<Element>` er en generisk protokoll med `neste()`; kravene sjekkes for brukerens egne typer og `for` virker over alt som er `Sequence`. Speilet i Varde, planta feil fanget, to nye feilfiler, korpus 59 filer.
 
+**D163 (V11.9).** Probe av alle uttrykkstyper under `try` fant en ekte lekkasje: `try` foran hele kallet dekket ikke argumentene som allerede var laget (`has_try` så bare etter eget `try`). Rettet med `try_depth` i `Fx`; speilet i Varde; planta feil fanget; ny kjøretest `throw_covered`, korpus 60.
+
 STATUS: CONTINUE
