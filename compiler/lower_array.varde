@@ -320,9 +320,31 @@ extend Lowerer {
             self.coerce(f, t, opt, expr_span(self.env, f.file, value))
             f.b.set(o)
         }
+        // While the key may throw, the error path releases the new value
+        // and the instance the place holds.
+        let mark = f.temps.antall
+        let key_throws = self.may_throw(f, index)
+        if key_throws && (!direct || self.repr(vty) == Repr.ptr) {
+            if direct {
+                f.temps.leggTil(x)
+            } else {
+                f.temps.leggTil(o)
+            }
+        }
         guard let pl = self.place(f, base) else {
+            f.temps = truncate_ints(f.temps, mark)
             self.not_yet(f, tspan)
             return
+        }
+        if key_throws {
+            match pl {
+                .field(parent, owned, _, _) => {
+                    if owned {
+                        f.temps.leggTil(parent)
+                    }
+                }
+                _ => {}
+            }
         }
         self.unique_at(f, pl, bt)
         let d = f.b.local(ValType.i32)
@@ -330,6 +352,7 @@ extend Lowerer {
         let ispan = expr_span(self.env, f.file, index)
         let it = self.expr(f, index)
         self.coerce(f, it, key, ispan)
+        f.temps = truncate_ints(f.temps, mark)
         var kt = ValType.i32
         if let known = repr_val(self.repr(key)) {
             kt = known

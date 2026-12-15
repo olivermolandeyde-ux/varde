@@ -2428,6 +2428,14 @@ class Rt {
         b.i32(-8)
         b.op(Op.i32And)
         b.set(size)
+        // A block of no payload still has room for the free list's link,
+        // which `rt_free` writes just after the header.
+        b.get(size)
+        b.op(Op.i32Eqz)
+        b.if_({
+            b.i32(8)
+            b.set(size)
+        })
         // The list of this size.
         b.i32(self.freelists)
         b.get(size)

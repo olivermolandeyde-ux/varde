@@ -570,3 +570,44 @@ pub fn replace_calls(body: &mut [Instr], values: &[(FuncId, Instr)]) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ir::{Func, Global};
+
+    /// A function of `steps` instructions that returns 7.
+    fn module_of(steps: u64) -> (Module, FuncId, GlobalId) {
+        let mut m = Module::default();
+        let err = m.add_global(Global {
+            name: "err".into(),
+            ty: ValType::I32,
+            mutable: true,
+            init: Instr::I32Const(0),
+        });
+        let mut body = vec![Instr::Nop; steps as usize - 1];
+        body.push(Instr::I64Const(7));
+        let f = m.add_func(Func {
+            name: "f".into(),
+            params: vec![],
+            results: vec![ValType::I64],
+            locals: vec![],
+            body,
+            export: None,
+        });
+        (m, f, err)
+    }
+
+    /// The limit is on the number of instructions run: exactly the limit is
+    /// fine, one more is too long (D167).
+    #[test]
+    fn the_step_limit_is_exact() {
+        let (m, f, err) = module_of(STEP_LIMIT);
+        assert_eq!(
+            Machine::new(&m, err).run(f),
+            Outcome::Value(Instr::I64Const(7))
+        );
+        let (m, f, err) = module_of(STEP_LIMIT + 1);
+        assert_eq!(Machine::new(&m, err).run(f), Outcome::TooLong);
+    }
+}

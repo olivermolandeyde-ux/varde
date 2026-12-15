@@ -628,6 +628,33 @@ extend Lowerer {
         }
         var lead = -1
         var borrowed = -1
+        // A method that changes a field's value (`c.items.append(try f())`):
+        // while an argument may throw, the error path releases the instance
+        // the place holds, and the copy `take` made of the field.
+        let temps_mark = f.temps.antall
+        let mut_hold = info.mutating && args_throw && !args_done && pl != nil
+        if mut_hold {
+            if let p = pl {
+                match p {
+                    .field(parent, owned, _, _) => {
+                        if owned {
+                            f.temps.leggTil(parent)
+                        }
+                    }
+                    _ => {}
+                }
+                var ptr_recv = false
+                if let st = self_ty {
+                    ptr_recv = self.repr(st) == Repr.ptr
+                }
+                if self.take_copies(p) && ptr_recv {
+                    let s = f.b.local(ValType.i32)
+                    f.b.set(s)
+                    f.temps.leggTil(s)
+                    lead = s
+                }
+            }
+        }
         if self_ty != nil && (!info.builtin || dynamic) && ptr_self {
             let s = f.b.local(ValType.i32)
             if args_throw {
@@ -648,6 +675,9 @@ extend Lowerer {
         if !args_done {
             f.trailing = trailing
             let _ = self.arguments(f, info.params, info.file, subst, args, lead)
+        }
+        if mut_hold {
+            f.temps = truncate_ints(f.temps, temps_mark)
         }
         // A built-in array method that mutates a field of a class instance
         // (`self.items.leggTil(x)`): `take` copied the field's reference, so

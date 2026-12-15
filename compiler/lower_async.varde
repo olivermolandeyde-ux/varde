@@ -202,7 +202,7 @@ extend Lowerer {
         var saved_err = b.local(i32)
         b.get(0)
         b.load(Mem.i32, T_FLAGS)
-        b.i32(18)
+        b.i32(STARTED | CANCELLED)
         b.op(Op.i32And)
         b.i32(STARTED)
         b.op(Op.i32Eq)

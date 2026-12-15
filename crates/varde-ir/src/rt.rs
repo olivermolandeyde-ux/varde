@@ -2528,6 +2528,14 @@ impl Rt {
         b.i32(!7);
         b.op(Op::I32And);
         b.set(size);
+        // A block of no payload still has room for the free list's link,
+        // which `rt_free` writes just after the header.
+        b.get(size);
+        b.op(Op::I32Eqz);
+        b.if_(|b| {
+            b.i32(8);
+            b.set(size);
+        });
         // The list of this size.
         b.i32(self.freelists as i32);
         b.get(size);

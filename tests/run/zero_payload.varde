@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// An object with no fields has a block of its own too: giving it back
+// must not write into the block after it (D171). `Z()` is allocated just
+// before `R()`, and freed while `R` lives on.
+class Z {}
+
+class R {
+    var k: Int = 7
+    var s: String = "r"
+}
+
+struct Q {}
+
+fn lag(i: Int) -> R {
+    let z = Z()
+    let q = Q()
+    let r = R()
+    r.s = "r\(i)"
+    return r
+}
+
+fn main() {
+    var sum = 0
+    for i in 0..<5 {
+        let r = lag(i: i)
+        sum += r.k
+        print(r.s)
+    }
+    print("\(sum)")
+}

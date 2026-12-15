@@ -130,6 +130,63 @@ fn w7(i: Int) throws -> Int {
     return w.l.antall
 }
 
+struct Q {}
+class Bag {
+    var items: [Int] = []
+    var names: [String] = []
+}
+
+fn x1(i: Int) throws -> Int {
+    let q = Q()
+    throw E.x
+}
+fn x2(i: Int) throws -> Int {
+    let c = Bag()
+    c.items.append(try f(n: 1))
+    return c.items.antall
+}
+fn x3(i: Int) throws -> Int {
+    var d: [String: String] = [:]
+    d["k\(i)"] = "v\(try s(n: 1))"
+    return d.antall
+}
+fn x4(i: Int) throws -> Int {
+    var d: [String: String] = [:]
+    d["j\(try s(n: 1))"] = "v\(i)"
+    return d.antall
+}
+fn x5(i: Int) throws -> Int {
+    let c = Cl()
+    c.n = "x\(i)"
+    c.n += try s(n: 1)
+    return c.n.antall
+}
+fn x6(i: Int) throws -> Int {
+    let c = Bag()
+    c.names.append("a\(i)")
+    c.names.append(try s(n: 1))
+    return c.names.antall
+}
+
+class Z {}
+class Dc {
+    var d: [String: String] = [:]
+}
+fn x7(i: Int) throws -> Int {
+    var d: [Int: String] = [:]
+    d[try f(n: 1)] = "z\(i)"
+    return d.antall
+}
+fn x8(i: Int) throws -> Int {
+    let c = Dc()
+    c.d["j\(try s(n: 1))"] = "z\(i)"
+    return c.d.antall
+}
+fn x9(i: Int) throws -> Int {
+    let z = Z()
+    throw E.x
+}
+
 fn main() {
     do { print("\(try t1(i: 0))") } catch { print("t1 error") }
     do { print("\(try t2(i: 0))") } catch { print("t2 error") }
@@ -156,5 +213,14 @@ fn main() {
     do { print("\(try w5(i: 0))") } catch { print("w5 error") }
     do { print("\(try w6(i: 0))") } catch { print("w6 error") }
     do { print("\(try w7(i: 0))") } catch { print("w7 error") }
+    do { print("\(try x1(i: 0))") } catch { print("x1 error") }
+    do { print("\(try x2(i: 0))") } catch { print("x2 error") }
+    do { print("\(try x3(i: 0))") } catch { print("x3 error") }
+    do { print("\(try x4(i: 0))") } catch { print("x4 error") }
+    do { print("\(try x5(i: 0))") } catch { print("x5 error") }
+    do { print("\(try x6(i: 0))") } catch { print("x6 error") }
+    do { print("\(try x7(i: 0))") } catch { print("x7 error") }
+    do { print("\(try x8(i: 0))") } catch { print("x8 error") }
+    do { print("\(try x9(i: 0))") } catch { print("x9 error") }
     print("u8 \(u8(i: 0))")
 }

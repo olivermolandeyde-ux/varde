@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: protocols
+// error: '[String: Int]' does not conform to 'Sequence<(String, String)>', which 'S' requires here
+// at: 4:14
+fn par<S: Sequence<(String, String)>>(s: S) -> Int { 0 }
+fn main() {
+    let d: [String: Int] = ["a": 1]
+    print("\(par(s: d))")
+}

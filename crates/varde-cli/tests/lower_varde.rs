@@ -560,7 +560,7 @@ fn varde_lowering_matches_rust_not_yet() {
 /// V11.13 (D167): programs where `comptime` runs the code in the IR
 /// interpreter. The Varde lowering must fold the same values as Rust, and
 /// where the code fails, give the same error at the same place.
-const COMPTIME: [(&str, &str); 16] = [
+const COMPTIME: [(&str, &str); 17] = [
     (
         "ints_and_widths",
         r#"fn blandet(n: Int) -> Int {
@@ -746,6 +746,20 @@ fn main() {
 "#,
     ),
     (
+        "float_text_ties",
+        r#"fn lengde(x: Float) -> Int { "\(x)".antall }
+
+fn main() {
+    print("\(comptime lengde(1.000000000000045))")
+    print("\(comptime lengde(1.000000000000065))")
+    print("\(comptime lengde(1.000000000000085))")
+    print("\(comptime lengde(1.000000000000105))")
+    print("\(comptime lengde(5e-15))")
+    print("\(comptime lengde(2.5e-14))")
+}
+"#,
+    ),
+    (
         "error_thrown",
         r#"enum E: Error {
     x
@@ -878,7 +892,7 @@ fn varde_optimizer_matches_rust() {
 fn varde_lowering_matches_rust_on_run() {
     let cases = run_corpus();
     let total = cases.len();
-    assert_eq!(total, 62, "the corpus of tests/run changed size");
+    assert_eq!(total, 63, "the corpus of tests/run changed size");
     let (compared, skipped) = run_in_parts("lowrun", cases);
     println!("compared {compared} of {total}");
     assert_eq!(

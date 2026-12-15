@@ -3908,15 +3908,33 @@ impl<'a> Lowerer<'_, 'a> {
             self.coerce(f, t, opt, value.span);
             f.b.set(o);
         }
+        // While the key may throw, the error path releases the new value
+        // and the instance the place holds.
+        let mark = f.temps.len();
+        let key_throws = self.may_throw(f, index);
+        if key_throws && (!direct || self.repr(vty) == Repr::Ptr) {
+            f.temps.push(if direct { x } else { o });
+        }
         let Some(place) = self.place(f, Some(base)) else {
+            f.temps.truncate(mark);
             self.not_yet(f, target.span);
             return;
         };
+        if key_throws
+            && let Place::Field {
+                parent,
+                owned: true,
+                ..
+            } = &place
+        {
+            f.temps.push(*parent);
+        }
         self.unique_at(f, &place, bt);
         let d = f.b.local(ValType::I32);
         f.b.set(d);
         let t = self.expr(f, index);
         self.coerce(f, t, key, index.span);
+        f.temps.truncate(mark);
         let k = f.b.local(self.repr(key).val().unwrap_or(ValType::I32));
         f.b.set(k);
         let found = self.dict_find(f, d, k, key);
@@ -7160,6 +7178,27 @@ impl<'a> Lowerer<'_, 'a> {
         let args_throw = args.iter().any(|a| self.may_throw(f, &a.value));
         let ptr_self = self_ty.is_some_and(|st| self.repr(st) == Repr::Ptr) && !info.mutating;
         let mut lead = None;
+        // A method that changes a field's value (`c.items.append(try f())`):
+        // while an argument may throw, the error path releases the instance
+        // the place holds, and the copy `take` made of the field.
+        let temps_mark = f.temps.len();
+        let mut_hold = info.mutating && args_throw && !args_done && place.is_some();
+        if mut_hold && let Some(p) = &place {
+            if let Place::Field {
+                parent,
+                owned: true,
+                ..
+            } = p
+            {
+                f.temps.push(*parent);
+            }
+            if Self::take_copies(p) && self_ty.is_some_and(|st| self.repr(st) == Repr::Ptr) {
+                let s = f.b.local(ValType::I32);
+                f.b.set(s);
+                f.temps.push(s);
+                lead = Some(s);
+            }
+        }
         let borrowed = match self_ty {
             Some(_) if (!info.builtin || dynamic) && ptr_self => {
                 let s = f.b.local(ValType::I32);
@@ -7185,6 +7224,9 @@ impl<'a> Lowerer<'_, 'a> {
         if !args_done {
             f.trailing = trailing;
             self.arguments(f, &info.params, info.file, &subst, args, lead);
+        }
+        if mut_hold {
+            f.temps.truncate(temps_mark);
         }
         // A built-in array method that mutates a field of a class instance
         // (`self.items.leggTil(x)`): `take` copied the field's reference, so

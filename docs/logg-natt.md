@@ -63,3 +63,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D167 (V11.13): comptime kjøres ved kompilering av en IR-tolk (Rust og Varde); E0310-E0315; planta feil fanget
 - D168 (V11.13): task_drop tar vare på err (lekkasje ved avbrutt oppgave som holder en annen oppgave); grensetester for comptime; varde fmt beholder versjon
 - D169 (V11): t += try f() frigjorde verdien to ganger, rettet (take_copies); D170: typeargumenter i protokollgrenser sammenlignes; grensetester; spec-eksempler typesjekkes
+- D171 (V11): tre lekkasjer/haugskade på feilveien rettet (null-nyttelast i alloc, mut-metode på klassefelt, dict-nøkkel som kaster); flere tester
