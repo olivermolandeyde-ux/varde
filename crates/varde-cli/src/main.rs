@@ -11,6 +11,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] profile <file.varde> [--top N]
+       varde [--lang en|no] dap                                        (debug adapter protocol on stdio)
        varde [--lang en|no] debug <file.varde> [--script <commands>]   (commands on stdin otherwise)
        varde [--lang en|no] lsp
        varde bootstrap [-o <dir>]   (from the repository root: stage1, stage2 and stage3 of the compiler)
@@ -90,6 +91,7 @@ fn main() -> ExitCode {
         ["debug", file] => debug_session(file, None, lang),
         ["debug", file, "--script", script] => debug_session(file, Some(script), lang),
         ["lsp"] => varde_cli::lsp::serve_stdio(lang),
+        ["dap"] => varde_cli::dap::serve_stdio(lang),
         ["bootstrap"] => bootstrap(Path::new("target/bootstrap")),
         ["bootstrap", "-o", out] => bootstrap(Path::new(out)),
         _ => Err(USAGE.to_string()),

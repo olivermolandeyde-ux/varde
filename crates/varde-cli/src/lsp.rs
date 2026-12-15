@@ -750,7 +750,7 @@ pub fn serve_stdio(lang: Lang) -> Result<(), String> {
     output.flush().map_err(|e| e.to_string())
 }
 
-fn read_message(input: &mut impl Read) -> Result<Option<String>, String> {
+pub(crate) fn read_message(input: &mut impl Read) -> Result<Option<String>, String> {
     let mut header = Vec::new();
     let mut byte = [0u8; 1];
     loop {
@@ -783,7 +783,7 @@ fn read_message(input: &mut impl Read) -> Result<Option<String>, String> {
         .map_err(|_| "message is not UTF-8".to_string())
 }
 
-fn write_message(output: &mut impl Write, body: &str) -> Result<(), String> {
+pub(crate) fn write_message(output: &mut impl Write, body: &str) -> Result<(), String> {
     write!(output, "Content-Length: {}\r\n\r\n{}", body.len(), body).map_err(|e| e.to_string())?;
     output.flush().map_err(|e| e.to_string())
 }

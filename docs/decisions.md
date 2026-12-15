@@ -299,6 +299,10 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D177 – DAP oppå samme økt som kommandolinjedebuggeren (V12.9)
+
+`varde dap` snakker Debug Adapter Protocol over stdio (Content-Length-innramming som LSP, samme JSON-leser). `dap::Adapter` er ren: én melding inn, svar og hendelser ut, så testene kjører den uten prosess; en egen test kjører den ekte kommandoen. Den bruker `debug::Session` (`advance`, `stack`, `variables`, `set_line_breakpoints`), slik at `varde debug` og DAP aldri kan oppføre seg ulikt. Støttet: initialize, launch (`program`), setBreakpoints (en linje er verifisert bare når en funksjon er deklarert der), configurationDone (starter), threads, stackTrace, scopes, variables, continue, next, stepIn, stepOut, disconnect. Programmets utdata sendes som `output`, en trap som `output` på stderr og så `terminated`. Ikke støttet: evaluate, setVariable, pause, attach, linjebrytepunkt inne i funksjoner (se D176).
+
 ## D176 – Debuggeren: stopp i motoren, funksjonsnivå (V12.8)
 
 `varde debug fil.varde` kjører programmet i WASM-motoren med en `Debugger` som sjekkes før hver instruksjon: stopp ved inngang til en funksjon med brytepunkt, ved steg (inn: neste Varde-funksjon; over: ikke dypere enn der steget begynte; ut: når rammen er forlatt) og ved retur. Motoren returnerer `Trap::Paused` og kan gjenopptas. Kommandoer: break, run, continue, step, next, finish, bt, locals, quit (norske alias). Brytepunkt gis som funksjonsnavn eller linjen der funksjonen er deklarert.

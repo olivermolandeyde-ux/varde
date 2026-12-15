@@ -67,3 +67,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 10:58 Dokumentasjonsrettelser etter smal vurdering (spec, guider, journal, STATE, tester for Float-tekst, comptime-streng og Avbrutt i catch).
 - 11:51 Tredje dokumentasjonsvurdering ga 4 (README, guider, tagger); rettet, test for guideeksempler lagt til.
 - 12:40 V12.8 debugger (varde debug) ferdig med tester; neste V12.9 DAP.
+- 13:30 V12.9 DAP (varde dap) ferdig med tester; neste V12.10 VS Code-utvidelse.

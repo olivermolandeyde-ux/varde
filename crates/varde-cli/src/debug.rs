@@ -11,6 +11,23 @@ use varde_wasm::{Instance, Step, Stop, Trap, Value};
 
 use crate::debuginfo::{self, DebugEntry};
 
+/// Where a run stopped.
+pub enum Event {
+    /// Entered a function: name and place.
+    Entered(String, String),
+    /// Back in a function: name and place.
+    Returned(String, String),
+    Ended,
+    /// A trap: its text, and whether it came from the host.
+    Trapped(String, bool),
+}
+
+/// What a run printed and how it stopped.
+pub struct Advance {
+    pub output: Vec<String>,
+    pub event: Event,
+}
+
 /// A program stopped, or about to run, under the debugger.
 pub struct Session {
     instance: Instance<'static>,
@@ -96,7 +113,7 @@ impl Session {
                     }
                     .to_string()
                 } else {
-                    self.started = true;
+                    self.start();
                     self.go(None, no)
                 }
             }
@@ -161,7 +178,37 @@ impl Session {
         }
     }
 
-    /// Starts (`step` is `None`) or resumes the run and describes where it stopped.
+    /// Starts (`step` is `None`) or resumes the run.
+    pub fn advance(&mut self, step: Option<Step>) -> Advance {
+        let result = match step {
+            None => self
+                .instance
+                .debug_start(&mut self.host, varde_rt::ENTRY, &[]),
+            Some(step) => self.instance.debug_resume(&mut self.host, step),
+        };
+        let log = self.host.log.clone();
+        let output = log[self.shown..].lines().map(str::to_string).collect();
+        self.shown = log.len();
+        let name = |s: &Session, f: u32| match s.entry(f) {
+            Some(e) => (e.name.clone(), s.place(e)),
+            None => (format!("#{f}"), String::new()),
+        };
+        let event = match result {
+            Ok(Stop::Entered(f)) => Event::Entered(name(self, f).0, name(self, f).1),
+            Ok(Stop::Returned(f)) => Event::Returned(name(self, f).0, name(self, f).1),
+            Ok(Stop::Finished(_)) => {
+                self.finished = true;
+                Event::Ended
+            }
+            Err(trap) => {
+                self.finished = true;
+                Event::Trapped(trap.to_string(), matches!(trap, Trap::Host(_)))
+            }
+        };
+        Advance { output, event }
+    }
+
+    /// Starts or resumes the run and describes where it stopped.
     fn go(&mut self, step: Option<Step>, no: bool) -> String {
         if self.finished {
             return if no {
@@ -179,54 +226,96 @@ impl Session {
             }
             .to_string();
         }
-        let result = match step {
-            None => self
-                .instance
-                .debug_start(&mut self.host, varde_rt::ENTRY, &[]),
-            Some(step) => self.instance.debug_resume(&mut self.host, step),
-        };
+        let advance = self.advance(step);
         let mut out = String::new();
-        let log = self.host.log.clone();
-        for line in log[self.shown..].lines() {
+        for line in &advance.output {
             out.push_str(&format!("out: {line}\n"));
         }
-        self.shown = log.len();
-        match result {
-            Ok(Stop::Entered(f)) | Ok(Stop::Returned(f)) => {
-                let entered = matches!(result, Ok(Stop::Entered(_)));
-                let at = self
-                    .entry(f)
-                    .map(|e| (e.name.clone(), self.place(e)))
-                    .unwrap_or_else(|| (format!("#{f}"), String::new()));
-                out.push_str(&match (entered, no) {
-                    (true, false) => format!("stopped: entered {} ({})\n", at.0, at.1),
-                    (true, true) => format!("stoppet: inne i {} ({})\n", at.0, at.1),
-                    (false, false) => format!("stopped: back in {} ({})\n", at.0, at.1),
-                    (false, true) => format!("stoppet: tilbake i {} ({})\n", at.0, at.1),
-                });
+        match (advance.event, no) {
+            (Event::Entered(n, at), false) => {
+                out.push_str(&format!("stopped: entered {n} ({at})\n"))
             }
-            Ok(Stop::Finished(_)) => {
-                self.finished = true;
-                out.push_str(if no {
-                    "programmet er ferdig\n"
-                } else {
-                    "the program has ended\n"
-                });
+            (Event::Entered(n, at), true) => out.push_str(&format!("stoppet: inne i {n} ({at})\n")),
+            (Event::Returned(n, at), false) => {
+                out.push_str(&format!("stopped: back in {n} ({at})\n"))
             }
-            Err(trap) => {
-                self.finished = true;
-                let Trap::Host(_) = trap else {
-                    out.push_str(&if no {
-                        format!("programmet stoppet med: {trap}\n")
-                    } else {
-                        format!("the program stopped with: {trap}\n")
-                    });
-                    return out;
-                };
-                out.push_str(&format!("{trap}\n"));
+            (Event::Returned(n, at), true) => {
+                out.push_str(&format!("stoppet: tilbake i {n} ({at})\n"))
+            }
+            (Event::Ended, false) => out.push_str("the program has ended\n"),
+            (Event::Ended, true) => out.push_str("programmet er ferdig\n"),
+            (Event::Trapped(t, true), _) => out.push_str(&format!("{t}\n")),
+            (Event::Trapped(t, false), false) => {
+                out.push_str(&format!("the program stopped with: {t}\n"))
+            }
+            (Event::Trapped(t, false), true) => {
+                out.push_str(&format!("programmet stoppet med: {t}\n"))
             }
         }
         out
+    }
+
+    /// Marks the program as started; `advance(None)` then runs it.
+    pub fn start(&mut self) {
+        self.started = true;
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    /// Replaces the breakpoints by the functions declared on `lines`; one
+    /// answer per line: the function's name, or `None` when no function
+    /// is declared there.
+    pub fn set_line_breakpoints(&mut self, lines: &[usize]) -> Vec<Option<String>> {
+        self.breakpoints.clear();
+        let mut answers = Vec::new();
+        for line in lines {
+            match self.entries.iter().find(|e| e.line == *line) {
+                Some(e) => {
+                    let (index, name) = (e.index, e.name.clone());
+                    if !self.breakpoints.contains(&index) {
+                        self.breakpoints.push(index);
+                    }
+                    answers.push(Some(name));
+                }
+                None => answers.push(None),
+            }
+        }
+        self.instance.set_breakpoints(&self.breakpoints);
+        answers
+    }
+
+    /// The call stack, innermost first: name, line, column.
+    pub fn stack(&self) -> Vec<(String, usize, usize)> {
+        self.frames()
+            .iter()
+            .map(|(_, e)| (e.name.clone(), e.line, e.column))
+            .collect()
+    }
+
+    /// The names and shown values of frame `n` (0 is the innermost).
+    pub fn variables(&self, n: usize, no: bool) -> Option<Vec<(String, String)>> {
+        let frames = self.frames();
+        let (frame, e) = frames.get(n)?;
+        let values = self.instance.frame_locals(*frame);
+        let extra = values.len().min(e.params.len());
+        // A method has `self` before its named parameters.
+        let leading = (values.len().min(self.param_count(e.index))).saturating_sub(e.params.len());
+        let mut out = Vec::new();
+        for (i, v) in values.iter().enumerate() {
+            let name = if i < leading {
+                "self".to_string()
+            } else if i - leading < extra {
+                e.params[i - leading].clone()
+            } else if no {
+                format!("lokal {i}")
+            } else {
+                format!("local {i}")
+            };
+            out.push((name, show(*v)));
+        }
+        Some(out)
     }
 
     fn backtrace(&self, no: bool) -> String {
@@ -247,9 +336,8 @@ impl Session {
     }
 
     fn locals(&self, arg: Option<&str>, no: bool) -> String {
-        let frames = self.frames();
         let n = arg.and_then(|a| a.parse::<usize>().ok()).unwrap_or(0);
-        let Some((frame, e)) = frames.get(n) else {
+        let Some(values) = self.variables(n, no) else {
             return if no {
                 "ingen slik ramme\n"
             } else {
@@ -257,22 +345,9 @@ impl Session {
             }
             .to_string();
         };
-        let values = self.instance.frame_locals(*frame);
         let mut out = String::new();
-        let extra = values.len().min(e.params.len());
-        // A method has `self` before its named parameters.
-        let leading = (values.len().min(self.param_count(e.index))).saturating_sub(e.params.len());
-        for (i, v) in values.iter().enumerate() {
-            let name = if i < leading {
-                "self".to_string()
-            } else if i - leading < extra {
-                e.params[i - leading].clone()
-            } else if no {
-                format!("lokal {i}")
-            } else {
-                format!("local {i}")
-            };
-            out.push_str(&format!("{name} = {}\n", show(*v)));
+        for (name, value) in values {
+            out.push_str(&format!("{name} = {value}\n"));
         }
         if out.is_empty() {
             out.push_str(if no {

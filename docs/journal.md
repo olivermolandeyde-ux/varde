@@ -2537,4 +2537,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.8 (D176).** `varde debug fil.varde [--script fil]`: brytepunkt, steg inn/over/ut, fortsett, tilbakesporing og lokale verdier på funksjonsnivå, norsk og engelsk. Motoren har `enable_debugger`, `set_breakpoints`, `debug_start`, `debug_resume`, `frame_locals`. Testene (`tests/debug.rs`, 8) fester utskriften, sjekker at utdata er lik `varde run` for alle eksempler og `tests/run`, og at stopp fungerer i funksjoner kalt gjennom standardbiblioteket. Plantet feil i retur-dybde (`<` til `<=`) fanget av to tester; `<=` til `<` ved innstigning er ikke observerbar (likeverdig mutant, siden steg alltid stopper på retur før en søsken-inngang på samme dybde).
 
+**V12.9 (D177).** `varde dap` (`crates/varde-cli/src/dap.rs`), 5 tester i `tests/dap.rs`: samme scenario som V12.8 gir samme stakk og verdier, steg inn/over/ut, trap, feilsvar, og ekte stdio. Plantet feil i variablesReference og stoppårsak fanget; gjenopprettet. `debug::Session` fikk en strukturert API (`advance`, `stack`, `variables`), og tekstutskriften bruker den.
+
 STATUS: CONTINUE
