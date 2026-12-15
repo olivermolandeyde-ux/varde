@@ -2517,6 +2517,8 @@ Ingen test er fjernet eller svekket.
 
 **D171 (V11, funn fra vurdering 4).** `alloc` gir minst 8 byte nyttelast (en blokk uten nyttelast fikk `free` til å skrive fristed-lenken inn i neste blokks hode), `c.items.append(try f())` frigir nå eieren og kopien hvis argumentet kaster, og `d[nøkkel] = verdi` rydder verdien hvis nøkkelen kaster. Speilet i Varde; planta feil for alle tre fanget (`zero_payload`, `throw_covered`). Bootstrap: 1 081 040 byte, 94 moduler, 644 avvisninger, 0 forskjeller.
 
+**Dokumentasjonsvurderinger (V11).** Fire snevre vurderinger etter runde 5 ga 4 hver gang (8 → 9 nativtester, README-selvmotsigelser, guideeksempler som ikke kompilerte, foreldede statustekster, uklare tagger); alle funn rettet, og `guide_snippets_type_check` ble lagt til. Siste rettelse er ikke vurdert på nytt; en ny uavhengig vurdering av alle dokumenter tas ved V12-rapporten.
+
 **Vurdering 4 og 5 (V11).** Runde 4 ga 4/4/4/4/5 (alt rettet i D171), runde 5 ga 5/5/5/4/5 med dokumentasjon som svakeste punkt. En egen, smal dokumentasjonsvurdering ga 4 igjen og fant 18 punkter (feil tall, utdatert spec-grammatikk, påstander uten test, utdaterte STATE/ROADMAP/README/AGENTS, guidenes comptime-eksempler). Rettet i teksten og med tre nye tester (`float_parse`, `comptime`, `cancel`).
 
 STATUS: CONTINUE

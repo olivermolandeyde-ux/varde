@@ -46,7 +46,7 @@ filer; `--unit`, `pkg`, `fmt` og `lsp` ligger fortsatt i CLI-en på verten.
 
 ### Kompilatormodulen skrevet i Varde (V10.7)
 
-`varde bootstrap` (fra roten av repoet, ca. 15 minutter) skriver `stage3.wasm`
+`varde bootstrap` (fra roten av repoet, ca. 18 minutter) skriver `stage3.wasm`
 til `target/bootstrap/`: den samme kompilatoren skrevet i Varde, bygget av seg
 selv, med samme eksporter som over (`varde_input_ptr`, `varde_input_capacity`,
 `varde_compile`, `varde_result_ptr/len`, `varde_error_ptr/len`, `varde_live`).

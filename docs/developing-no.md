@@ -36,7 +36,7 @@ just slow    # tester som er for langsomme for hver kjøring
 just selfhost
 ```
 
-Alle testkommandoer har timeout. `just ci` tar flere minutter; kjør den i
+Alle testkommandoer har timeout. `just ci` tar 3 til 4 timer på 4 kjerner; kjør den i
 bakgrunnen og les loggen.
 
 `just nostd` bygger `varde-rt`, `varde-wasm` og `varde-aot` for
@@ -110,13 +110,13 @@ være ren.
 
 ## V10-status: kompilatoren er skrevet i Varde og bygger seg selv
 
-Varde-kompilatoren ligger i `compiler/*.varde` (51 filer, ca. 33 500 linjer) med
+Varde-kompilatoren ligger i `compiler/*.varde` (52 filer, ca. 38 000 linjer) med
 enheten `selfhost/unit.varde`. For hver kilde gir den samme WebAssembly-modul som
 Rust-kompilatoren, byte for byte, eller samme diagnostikk (`docs/reports/v10.5.md`,
 `docs/reports/v10.6.md`). `just bootstrap` (eller `varde bootstrap` fra roten av
 repoet) kjører kjeden: stage0 (Rust) bygger stage1, enheten `VardeKompilator`;
 stage1 kjører på `varde-wasm` gjennom V9-minne-ABI-en og bygger stage2; stage2
-bygger stage3. Kravet er `stage1 == stage2 == stage3` (964 170 byte; D140), og
+bygger stage3. Kravet er `stage1 == stage2 == stage3` (1 081 040 byte; D171), og
 deretter kompilerer stage3 testkorpuset som Rust. Ett stadium tar ca. 7 minutter.
 `varde build` bruker fortsatt Rust-kompilatoren. Se `docs/milestones/v10.7.md` og
 `docs/reports/v10.7.md`.

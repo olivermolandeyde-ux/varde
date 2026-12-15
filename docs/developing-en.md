@@ -37,7 +37,7 @@ just slow    # tests too slow for every run
 just selfhost
 ```
 
-Every test command has a timeout. `just ci` takes several minutes; run it in
+Every test command has a timeout. `just ci` takes 3 to 4 hours on 4 cores; run it in
 the background and read the log.
 
 `just nostd` builds `varde-rt`, `varde-wasm` and `varde-aot` for
@@ -116,14 +116,14 @@ One branch per milestone, small commits, tag `vN` after `just ci` is green and
 
 ## V10 status: the compiler is written in Varde and builds itself
 
-The Varde compiler lives in `compiler/*.varde` (51 files, about 33 500 lines)
+The Varde compiler lives in `compiler/*.varde` (52 files, about 38 000 lines)
 with the unit `selfhost/unit.varde`. For every source it gives the same
 WebAssembly module as the Rust compiler byte for byte, or the same diagnostic
 (`docs/reports/v10.5.md`, `docs/reports/v10.6.md`). `just bootstrap` (or
 `varde bootstrap` from the repository root) runs the chain: stage0 (Rust) builds
 stage1, the `VardeKompilator` unit; stage1 runs on `varde-wasm` through the V9
 memory ABI and builds stage2; stage2 builds stage3. The criterion is
-`stage1 == stage2 == stage3` (964 170 bytes; D140), after which stage3 compiles the
+`stage1 == stage2 == stage3` (1 081 040 bytes; D171), after which stage3 compiles the
 test corpus like Rust. One stage takes about 7 minutes. `varde build` still runs
 the Rust compiler. See `docs/milestones/v10.7.md` and `docs/reports/v10.7.md`.
 

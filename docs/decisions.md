@@ -299,6 +299,11 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D172 – V12: verktøyene blir i Rust, og VS Code kommer først (V12)
+Spørsmål fra `docs/ROADMAP.md`: skal LSP, formatterer, profiler og debugger skrives om i Varde, og hvilke editorer først?
+Alternativer: (a) skrive verktøyene i Varde nå, (b) la dem bli i Rust og gjøre dem bedre, (c) vente.
+Valg: **(b)**. Verktøyene er vertsverktøy (STUBS: bare kompilatorkjernen er en WASM-modul), Varde har ingen stdin/nettverks-API for dem ennå, og gevinsten for utviklere ligger i funksjonene, ikke i hvilket språk de er skrevet i. Kompilatorkjernen er allerede skrevet i begge språk. Omvurderes i V13/V14. Editor: **VS Code** først; LSP og DAP over stdio virker likt i andre editorer. Planen står i `docs/milestones/v12.md`.
+
 ## D171 – Tre lekkasjer og en haugskade på feilveien (V11.9, funnet av vurdering 4)
 1. **Blokker uten nyttelast.** `alloc(0, …)` ga en blokk på bare hodet, men `free` skriver lenken til frilista rett etter hodet, altså inn i den neste blokken. En `class Z {}` eller `struct Q {}` ødela telleren til naboblokken (live-tallet gikk til −1, og en feil kunne dukke opp senere). `alloc` gir nå minst 8 byte nyttelast. Speilet i `compiler/rt.varde`.
 2. **`c.items.append(try f())`** (en metode som endrer et felt i en klasse, der et argument kaster): instansen som `place()` holdt, og kopien `take` laget av feltet, ble ikke frigjort. Rettet likt som D163: instansen og kopien ligger i `temps` mens argumentene regnes ut (`mut_hold`). Speilet i `compiler/lower_place.varde`.

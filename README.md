@@ -166,7 +166,7 @@ evidence exists for each. Details: [docs/reports/x86-native.md](docs/reports/x86
 | ARM64 AOT | **Yes, natively** on Apple Silicon (JIT tests, spec corpus, benchmarks) | Timed on Apple Silicon (the x86-64 backend has been timed natively on a GitHub-hosted runner, see `docs/reports/perf-baseline.md`). Recorded benchmark ratios against equivalent Rust are about 1.26x (hash), 1.30x (memory) and 1.33x (recursion), against a 2x goal ([docs/reports/aot-slow-path.md](docs/reports/aot-slow-path.md)). These are results from one machine and not a general performance claim. |
 | x86-64 AOT, emulator | No: our own x86-64 emulator in test code (`crates/varde-aot/tests/support/emu.rs`) | Covers the spec corpus, fuzzing and the ABI tests. The emulator was written by the project itself, so it proves the code against the project's reading of the manual, not against a CPU. |
 | x86-64 AOT, static decoding | No | LLVM (`llvm-objdump`) decodes all generated code: all bytes are valid instructions and every external call site has the required stack-alignment sequence. Proves validity, not behaviour. |
-| x86-64 AOT, native execution | **Yes**, on x86-64 Linux only | 9 native tests (`crates/varde-aot/tests/native_x86.rs`) passed on a GitHub-hosted `ubuntu-24.04` runner at commit `5a00e6d`. Narrow by design: nine programs and models, one OS. Not run natively on macOS Intel or Windows. x86-64 AOT has **not been timed** on any machine. |
+| x86-64 AOT, native execution | **Yes**, on x86-64 Linux only | 9 native tests (`crates/varde-aot/tests/native_x86.rs`) passed on a GitHub-hosted `ubuntu-24.04` runner at commit `5a00e6d`. Narrow by design: nine programs and models, one OS. Not run natively on macOS Intel or Windows. The x86-64 backend is timed natively on x86-64 Linux (`just perf`, `docs/reports/perf-baseline.md`). |
 
 Other things to know:
 
@@ -175,7 +175,7 @@ Other things to know:
   it is real Linux; native Windows (PowerShell) is not supported.
 - Tindr's own entry code for AOT output has not been seen by this project; the
   external entry ABI is documented in [docs/FOR-TINDR.md](docs/FOR-TINDR.md).
-- On Apple Silicon (ARM64) the 8 native x86-64 tests are reported as
+- On Apple Silicon (ARM64) the 9 native x86-64 tests are reported as
   **ignored**. An ignored test is not a passed test and proves nothing.
 
 ## 5. Repository structure
@@ -312,9 +312,9 @@ CI).
 3. **Native x86-64 execution.** The generated code runs on the CPU through a
    hand-written trampoline. Only meaningful on an **x86-64 Unix** host. On any
    other host the tests are reported as `ignored`. **An ignored test is not a
-   passed test**; if the output says `8 ignored`, nothing ran natively.
-4. **Performance benchmarks.** Time AOT code against equivalent Rust. Only ARM64
-   can be timed (the x86-64 benchmark deliberately skips itself). Run in
+   passed test**; if the output says `9 ignored`, nothing ran natively.
+4. **Performance benchmarks.** Time AOT code against equivalent Rust. ARM64 is timed
+   by the AOT benchmarks (`just bench`); x86-64 by `just perf` (native x86-64 Linux; the `just bench` x86-64 part skips itself). Run in
    release mode.
 
 ### Command reference
@@ -329,12 +329,12 @@ CI).
 | `just selfhost` | builds `varde-selfhost` for `wasm32-wasip1` and runs the compiler on Varde's own engine | any | exit code 0 |
 | `just bench` | compile-speed benchmark (100 000 lines under 5 s), and the AOT benchmarks | compile-speed on any host; AOT-vs-Rust timing only on ARM64: **on x86-64 that part returns early, times nothing and still counts as passed** | exit code 0. On ARM64 a table of ratios |
 | `just x86-static` | LLVM decodes all generated x86-64 code (static; not execution) | any, needs `clang` and `llvm-objdump` | exit code 0; test output reports functions and instructions decoded and no invalid instruction |
-| `just x86-native` | the 8 native x86-64 tests; first prints a warning on non-x86 hosts | **x86-64 Unix only** | `8 passed; 0 failed; 0 ignored`. On ARM64: `IGNORED; nothing ran natively` and `8 ignored` — not a pass |
+| `just x86-native` | the 9 native x86-64 tests; first prints a warning on non-x86 hosts | **x86-64 Unix only** | `9 passed; 0 failed; 0 ignored`. On ARM64: `IGNORED; nothing ran natively` and `9 ignored` — not a pass |
 | `just parser-slow`, `just types-slow`, `just ir-slow`, `just backend-slow` | the large differential tests of the Varde compiler against the Rust compiler (V10.2–V10.6): parser, type checker, IR and encoder, and the backend with fuzzing and the compiler compiling itself. Each is `#[ignore]`d in `just check`. | any (4 cores, about 8 GB of memory per test; run one at a time) | exit code 0 |
 | `just bootstrap` | V10.7: stage1 (built by Rust) builds stage2 on `varde-wasm`, stage2 builds stage3; `stage1 == stage2 == stage3`; then stage3 compiles the corpus like Rust. About 18 minutes. | any | exit code 0 and `1 passed` |
 | `just ci` | `test` + `fuzz` + `bench` + `slow` + `parser-slow` + `types-slow` + `ir-slow` + `backend-slow` + `bootstrap` + `selfhost` + `x86-static`. About 3 to 4 hours on 4 cores with `VARDE_TIME_SCALE=4` (D134; the time limits are scaled; the development machine is faster). | any (see `bench`) | exit code 0 |
 | `cargo test --release -p varde-aot` | all AOT tests in release mode (release can expose bugs that debug hides). The ignored tests (native harness on non-x86, decoding, benchmarks) are listed as `ignored` | any | all `test result:` lines `ok`. On ARM64 expect 13 ignored (8 native, 3 decoding, 2 benchmarks) |
-| `cargo test -p varde-aot --test native_x86 -- --nocapture` | the 8 native tests directly, printing the environment for each | **x86-64 Unix only** | each test prints `arch=x86_64 os=linux native` (or `macos`), then `test result: ok. 8 passed; 0 failed; 0 ignored` |
+| `cargo test -p varde-aot --test native_x86 -- --nocapture` | the 9 native tests directly, printing the environment for each | **x86-64 Unix only** | each test prints `arch=x86_64 os=linux native` (or `macos`), then `test result: ok. 9 passed; 0 failed; 0 ignored` |
 
 Recorded results for these commands, per commit, are in
 [docs/reports/x86-native.md](docs/reports/x86-native.md) and
@@ -381,17 +381,17 @@ rustc -vV | grep release      # release: 1.99.1
 
 If `uname -m` prints `aarch64` or `arm64`, stop: this is not an x86-64 machine.
 
-### Step 4: run the eight native tests
+### Step 4: run the nine native tests
 
 ```bash
 cargo test -p varde-aot --test native_x86 -- --nocapture
 ```
 
-Success: the output contains eight lines like `arch=x86_64 os=linux native`,
+Success: the output contains nine lines like `arch=x86_64 os=linux native`,
 and the last line is
 
 ```
-test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 
 (`just x86-native` does the same.) The harness has exactly nine tests:

@@ -303,3 +303,7 @@ it on Varde's own engine. A second compiler, written in Varde (V10,
 `compiler/`), gives the same WebAssembly as the Rust compiler and builds itself
 with `just bootstrap`. `varde build` still runs the Rust compiler; see
 `docs/developing-en.md`.
+
+## Language version and sequences
+
+A program may say which language version it was written for on its first line: `#version 11` (or `#versjon 11`, or `#språk norsk versjon 11`). An unknown version is an error (E0015). `Sequence<Element>` is a generic protocol with a `neste()` method: `for` works over every type that conforms to it. A task that nobody references any more is cancelled, and its next `await` throws `Avbrutt`. See `docs/spec.md` §4, §8 and §14.

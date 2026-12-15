@@ -303,3 +303,7 @@ WebAssembly og kjører den på Vardes egen motor. En annen kompilator, skrevet i
 Varde (V10, `compiler/`), gir samme WebAssembly som Rust-kompilatoren og bygger
 seg selv med `just bootstrap`. `varde build` bruker fortsatt Rust-kompilatoren;
 se `docs/developing-no.md`.
+
+## Språkversjon og sekvenser
+
+Et program kan si hvilken språkversjon det er skrevet for i første linje: `#versjon 11` (eller `#version 11`, eller `#språk norsk versjon 11`). En ukjent versjon er en feil (E0015). `Sequence<Element>` er en generisk protokoll med metoden `neste()`: `for` virker over alle typer som følger den. En oppgave som ingen refererer til lenger, avbrytes, og neste `await` kaster `Avbrutt`. Se `docs/spec.md` §4, §8 og §14.
