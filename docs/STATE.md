@@ -2,7 +2,7 @@ STATUS: CONTINUE
 
 > **STÅENDE ORDRE FRA OLIVER (natt, etter V11.6):** Jobb selvstendig og ta alle beslutninger («the big boss») til Oliver skriver **VOKNET**. Følg `docs/ROADMAP.md` og `docs/milestones/v11.md` (V11.7 → V11.13, så fersk underagent-vurdering ≥ 5). Er V11 ferdig, ta «leksen»: ytelsesrestlisten (primes/nbody/spectral LICM og løkkerotasjon, AOT i CLI, ARM64-tider, `docs/milestones/v11-ytelse.md`). Chatten skal være minimal (bare «CI kjørt», «pushet v11» osv.). Når Oliver skriver **VOKNET**: gi en full rapport (norsk) over alt som er gjort siden denne meldingen (se `docs/logg-natt.md` og `docs/journal.md`). Stoppord «NÅ» gjelder fortsatt.
 
-> **Etter vurdering 3 (4/4/4/3/4/4):** D169 (`t += try`), D170 (typeargumenter i protokollgrenser) og testene/dokumentene fra funnlista er rettet; workspace grønt, bootstrap 1 079 362 byte, 0 forskjeller. Neste: ny fersk vurdering (4), så V12.
+> **Etter vurdering 4 (4/4/4/4/5/4):** D169–D171 rettet (dobbel frigjøring ved `t += try`, typeargumenter i protokollgrenser, tre lekkasjer/haugskade på feilveien) med tester; workspace grønt, bootstrap 1 081 040 byte, 0 forskjeller. Neste: ny fersk vurdering (5), så V12.
 
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
