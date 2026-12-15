@@ -294,7 +294,7 @@ samme resultat, men regnes ut der det brukes (se `docs/spec.md` §13).
 - `varde profile fil.varde [--top N]` – kall og instruksjoner per funksjon
 - `varde debug fil.varde [--script fil]` – debugger: break/bryt, run/kjør, continue/fortsett, step/steg, next/neste, finish/ut, bt/spor, locals/lokale
 - `varde pkg fil.varde [-o ut.tindrapp] [--check]`
-- `varde lsp` – språkserver (fullføring, gå til definisjon, referanser, omdøping, oversikt, formatering, signaturhjelp, feil)
+- `varde lsp` – språkserver (fullføring, gå til definisjon, referanser, omdøping, oversikt, symbolsøk, formatering, signaturhjelp, semantiske tokens, feil også fra `comptime`)
 - `varde dap` – Debug Adapter Protocol-server for editorer; VS Code-utvidelsen i `editors/vscode/` starter `lsp` og `dap`
 
 `docs/guide-en.md` er den engelske utgaven. `docs/spec.md` har grammatikken og

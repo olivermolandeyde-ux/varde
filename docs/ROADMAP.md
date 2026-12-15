@@ -201,14 +201,15 @@ skrevet i Rust; VS Code-utvidelsen er ikke kjørt i VS Code.
 
 **Hva er dette?** Verktøyene en utvikler bruker hver dag:
 - **LSP (språkserver):** gjør at kodeeditorer forstår Varde-kode og hjelper mens man
-  skriver, med autofullføring, feilmeldinger og informasjon om koden. Finnes i en
-  første versjon.
+  skriver, med autofullføring, feilmeldinger og informasjon om koden. Finnes
+  (`varde lsp`: symboler, referanser, omdøping, formatering, signaturhjelp, farger).
 - **Formatterer:** ordner koden i en fast, ryddig stil automatisk (`varde fmt`). Finnes.
 - **Debugger:** lar utvikleren stoppe programmet underveis og se hva som skjer, steg for
-  steg.
+  steg. Finnes på funksjonsnivå (`varde debug`, `varde dap`).
 - **Profiler:** måler hvor programmet bruker tid og minne, så man finner det som er
-  tregt.
-- **Editorintegrasjon:** at alt dette virker godt i vanlige kodeeditorer.
+  tregt. Finnes for instruksjoner per funksjon (`varde profile`), ikke for minne.
+- **Editorintegrasjon:** at alt dette virker godt i vanlige kodeeditorer. Finnes for VS Code
+  (`editors/vscode/`, ikke kjørt i VS Code).
 
 **Hvorfor trenger Varde det?** Et språk er bare så godt som verktøyene rundt det. Uten
 gode verktøy tar det lengre tid å finne og rette feil.
@@ -219,9 +220,7 @@ gode verktøy tar det lengre tid å finne og rette feil.
 
 **Hva kommer etterpå?** V13, pakkeøkosystem.
 
-**Åpne spørsmål:**
-- Skal verktøyene skrives om i Varde, eller bli i Rust?
-- Hvilke editorer skal støttes først?
+**Avgjort (D172):** verktøyene blir i Rust, og VS Code er første editor.
 
 ---
 
@@ -305,8 +304,8 @@ de kan stole på over tid.
 | Spørsmål | Må avklares før |
 |---|---|
 | Hva en eldre språkversjon (`#versjon N`) betyr når et språkbrudd kommer | første språkbrudd |
-| Om verktøyene (LSP, formatterer, pakker) skal skrives om i Varde | V12 |
-| Hvilke editorer som støttes først | V12 |
+| Om verktøyene (LSP, formatterer, pakker) skal skrives om i Varde | V12 (D172: nei, Rust) |
+| Hvilke editorer som støttes først | V12 (D172: VS Code) |
 | Pakkeregister: hvor, hvem, og sikkerhetsmodell | V13 |
 | Hvilke avanserte språkfunksjoner som kommer i V14 | V14 |
 | Hva IDE-en bygges med, og når IDE 2.0–4.0 kommer (se `docs/IDE-ROADMAP.md`) | V14 |

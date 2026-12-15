@@ -101,8 +101,8 @@ running on Varde's own engine (stage2), and stage2 builds it once more
 corpus like Rust does. `varde build` itself is still the Rust compiler; the
 Varde compiler is a `kompilator` unit that runs on `varde-wasm`. One
 compilation of the compiler's own source takes about 7 minutes on that engine
-(speed is not a goal of V10, see D102). The verification on ARM64 is not done
-in the cloud environment where V10.6–V10.7 were built; see
+(speed is not a goal of V10, see D102). ARM64 is checked under qemu
+(`just arm64-qemu`) and on GitHub (`arm64-native.yml`), D154; see
 `docs/STATE.md`. Known gaps are listed in `docs/STUBS.md`.
 
 Work on `v10` has also included x86-64 AOT work: a register-argument calling
@@ -295,7 +295,7 @@ Notes:
   keyword list is tested against the lexer, but the extension itself has not been
   run in VS Code here (no VS Code in the build environment).
 - `varde check` and `varde fmt` take folders; `varde check --json` prints diagnostics
-  as a JSON array. `varde debug` and `varde profile` are described in the guide.
+  as a JSON array. `varde debug` and `varde profile` are listed in the guide; their commands are `break`, `run`, `continue`, `step`, `next`, `finish`, `bt`, `locals`, `quit` and `--top N`.
 - The repository is private at the time of writing, so cloning may require
   access.
 

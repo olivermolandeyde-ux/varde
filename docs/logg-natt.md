@@ -69,3 +69,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - 12:40 V12.8 debugger (varde debug) ferdig med tester; neste V12.9 DAP.
 - 13:30 V12.9 DAP (varde dap) ferdig med tester; neste V12.10 VS Code-utvidelse.
 - 14:20 V12.10 VS Code-utvidelse og V12.11 mapper/--json ferdig; neste: full kjøring, så V12-rapport med vurdering.
+- 16:10 V12 vurdert (5/5/5/3/4/6, dokumentasjon 4 i runde 2), dokumentasjon rettet; neste: ytelsesleksen.
