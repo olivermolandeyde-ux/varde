@@ -131,6 +131,14 @@ impl Server {
                 id.unwrap_or(Json::Null),
                 self.document_symbols(params),
             )],
+            "textDocument/references" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.references(params, true),
+            )],
+            "textDocument/documentHighlight" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.references(params, false),
+            )],
             "workspace/symbol" => vec![ok_response(
                 id.unwrap_or(Json::Null),
                 self.workspace_symbols(params),
@@ -347,6 +355,57 @@ impl Server {
             ),
             ("range".into(), range_json(src, declaration.span)),
         ])
+    }
+
+    /// Every place that names the declaration under the cursor, found with
+    /// the same name resolution as `rename` (a shadowing name is a different
+    /// declaration and is left out). `locations` gives `Location`s, otherwise
+    /// `DocumentHighlight`s. `includeDeclaration: false` leaves out the
+    /// declaration itself.
+    fn references(&self, params: Option<&Json>, locations: bool) -> Json {
+        let Some((uri, src, offset)) = self.document_and_offset(params) else {
+            return Json::Arr(Vec::new());
+        };
+        let Some((word, at)) = word_at(src, offset) else {
+            return Json::Arr(Vec::new());
+        };
+        let (file, _) = varde_syntax::parse_all(src);
+        let declarations = collect_file(&file, src);
+        let Some(target) = resolve_site(&declarations, at.start, &word) else {
+            return Json::Arr(Vec::new());
+        };
+        let include_declaration = params
+            .and_then(|p| p.get("context"))
+            .and_then(|c| c.get("includeDeclaration"))
+            .and_then(Json::as_bool)
+            .unwrap_or(true);
+        let mut found = Vec::new();
+        for (name, span) in words(src) {
+            if name != word {
+                continue;
+            }
+            let Some(declaration) = resolve_site(&declarations, span.start, &name) else {
+                continue;
+            };
+            if declaration.span.start != target.span.start {
+                continue;
+            }
+            if locations && !include_declaration && span.start == target.span.start {
+                continue;
+            }
+            found.push(if locations {
+                Json::Obj(vec![
+                    ("uri".into(), Json::from(uri)),
+                    ("range".into(), range_json(src, span)),
+                ])
+            } else {
+                Json::Obj(vec![
+                    ("range".into(), range_json(src, span)),
+                    ("kind".into(), Json::from(1i64)),
+                ])
+            });
+        }
+        Json::Arr(found)
     }
 
     /// The outline of one file: declarations with their members as children.
@@ -595,6 +654,8 @@ fn capabilities() -> Json {
                 ("hoverProvider".into(), Json::Bool(true)),
                 ("documentSymbolProvider".into(), Json::Bool(true)),
                 ("workspaceSymbolProvider".into(), Json::Bool(true)),
+                ("referencesProvider".into(), Json::Bool(true)),
+                ("documentHighlightProvider".into(), Json::Bool(true)),
                 (
                     "renameProvider".into(),
                     Json::Obj(vec![("prepareProvider".into(), Json::Bool(true))]),
@@ -715,6 +776,19 @@ fn is_word(c: char) -> bool {
 
 /// The declaration the name at `at` resolves to: the innermost scope, then
 /// the latest declaration before the use.
+/// Like `resolve_at`, but a name that is itself a declaration (a parameter
+/// before its function's body, say) resolves to that declaration.
+fn resolve_site<'a>(
+    declarations: &'a [Declaration],
+    at: usize,
+    name: &str,
+) -> Option<&'a Declaration> {
+    declarations
+        .iter()
+        .find(|d| d.span.start == at && d.name == name)
+        .or_else(|| resolve_at(declarations, at, name))
+}
+
 fn resolve_at<'a>(
     declarations: &'a [Declaration],
     at: usize,
@@ -855,7 +929,7 @@ fn word_at(src: &str, offset: usize) -> Option<(String, Span)> {
         .rev()
         .take_while(|(_, c)| is_word(*c))
         .last()
-        .map(|(i, _)| i)?;
+        .map_or(offset, |(i, _)| i);
     let mut end = offset;
     for (i, c) in src[offset..].char_indices() {
         if !is_word(c) {

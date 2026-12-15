@@ -2523,4 +2523,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.1.** LSP: `textDocument/documentSymbol` (tre med medlemmer og enum-tilfeller, UTF-16-posisjoner) og `workspace/symbol` (delstreng uten store/små bokstaver over åpne filer). Test først (feilet); planta feil (feil symbolslag, søk som skiller store og små bokstaver) fanget og rettet.
 
+**V12.2.** LSP: `textDocument/references` (med `includeDeclaration`) og `documentHighlight`, med samme navneoppslag som `rename` (en skyggende lokal er en annen deklarasjon). Fant og rettet at markøren på første bokstav i et navn ikke fant ordet (`word_at`), og at en parameter ikke ble funnet fra sin egen deklarasjon (`resolve_site`); det forbedrer også hover, definisjon og rename. Planta feil (ingen sjekk av deklarasjonen) fanget.
+
 STATUS: CONTINUE

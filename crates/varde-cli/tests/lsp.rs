@@ -563,3 +563,113 @@ fn workspace_symbols_search_open_files_by_substring() {
     };
     assert_eq!(hit("LAG"), ("Lager".to_string(), URI.to_string()));
 }
+
+const SHADOW: &str = "fn f(x: Int) -> Int {\n    let y = x + 1\n    return y\n}\n\nfn g() -> Int {\n    let x = 5\n    return x\n}\n";
+
+fn references_at(line: i64, character: i64, include_declaration: bool) -> Json {
+    let mut params = at(line, character);
+    if let Json::Obj(fields) = &mut params {
+        fields.push((
+            "context".into(),
+            Json::Obj(vec![(
+                "includeDeclaration".into(),
+                Json::Bool(include_declaration),
+            )]),
+        ));
+    }
+    params
+}
+
+fn start_lines(result: &Json) -> Vec<i64> {
+    result
+        .arr()
+        .expect("an array")
+        .iter()
+        .map(|l| {
+            let range = l.get("range").unwrap();
+            range
+                .get("start")
+                .and_then(|s| s.get("line"))
+                .and_then(Json::int)
+                .unwrap()
+        })
+        .collect()
+}
+
+#[test]
+fn references_and_highlights_follow_the_declaration_not_the_name() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(SHADOW),
+        // `x` the parameter of `f`, from its declaration and from a use.
+        request(2, "textDocument/references", references_at(0, 5, true)),
+        request(3, "textDocument/references", references_at(1, 12, true)),
+        request(4, "textDocument/references", references_at(0, 5, false)),
+        // `x` the local of `g`.
+        request(5, "textDocument/references", references_at(7, 11, true)),
+        request(6, "textDocument/documentHighlight", at(1, 12)),
+        // Nothing to find on a keyword or a literal.
+        request(7, "textDocument/references", references_at(1, 4, true)),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    assert_eq!(
+        response(&replies, 1)
+            .get("capabilities")
+            .and_then(|c| c.get("referencesProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    assert_eq!(start_lines(response(&replies, 2)), vec![0, 1]);
+    assert_eq!(start_lines(response(&replies, 3)), vec![0, 1]);
+    assert_eq!(start_lines(response(&replies, 4)), vec![1]);
+    assert_eq!(start_lines(response(&replies, 5)), vec![6, 7]);
+    assert_eq!(start_lines(response(&replies, 6)), vec![0, 1]);
+    let uri = response(&replies, 2).arr().unwrap()[0]
+        .get("uri")
+        .and_then(Json::str);
+    assert_eq!(uri, Some(URI));
+    assert!(response(&replies, 7).arr().unwrap().is_empty());
+}
+
+#[test]
+fn references_are_exactly_the_places_rename_edits() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(PROGRAM),
+        request(2, "textDocument/references", references_at(0, 4, true)),
+        request(3, "textDocument/rename", rename_at(0, 4, "ny")),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let ranges = |items: &[Json], key: &str| -> Vec<String> {
+        items
+            .iter()
+            .map(|i| {
+                let range = if key.is_empty() {
+                    i.get("range").unwrap()
+                } else {
+                    i.get(key).unwrap()
+                };
+                range.write()
+            })
+            .collect()
+    };
+    let refs = ranges(response(&replies, 2).arr().unwrap(), "range");
+    let edits = response(&replies, 3)
+        .get("changes")
+        .and_then(|c| c.get(URI))
+        .and_then(Json::arr)
+        .unwrap();
+    let renamed = ranges(edits, "range");
+    assert_eq!(refs.len(), 2);
+    assert_eq!(refs, renamed);
+}
