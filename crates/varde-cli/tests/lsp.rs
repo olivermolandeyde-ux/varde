@@ -423,3 +423,143 @@ fn member_completion_uses_the_declared_type() {
     assert!(!labels.contains(&"return".to_string()), "{labels:?}");
     assert!(!labels.contains(&"Punkt".to_string()), "{labels:?}");
 }
+
+fn doc_params() -> Json {
+    Json::Obj(vec![(
+        "textDocument".into(),
+        Json::Obj(vec![("uri".into(), Json::from(URI))]),
+    )])
+}
+
+const SYMBOLS: &str = "struct Punkt {\n    var x: Int\n    fn lengde() -> Int { x }\n}\n\nenum Farge { rød, grønn }\n\nconst MAKS = 3\n\nfn ærlig() {}\n\ntjeneste Lager {\n    melding hent() -> Int { 1 }\n}\n\napp Vindu {\n    vis { Tekst(\"x\") }\n}\n";
+
+fn symbol_names(symbols: &[Json]) -> Vec<(String, i64)> {
+    symbols
+        .iter()
+        .map(|s| {
+            (
+                s.get("name").and_then(Json::str).unwrap().to_string(),
+                s.get("kind").and_then(Json::int).unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn document_symbols_form_a_tree_of_every_declaration_kind() {
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(SYMBOLS),
+        request(2, "textDocument/documentSymbol", doc_params()),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let init = response(&replies, 1)
+        .get("capabilities")
+        .and_then(|c| c.get("documentSymbolProvider"));
+    assert_eq!(init.and_then(Json::as_bool), Some(true));
+    let top = response(&replies, 2).arr().expect("an array of symbols");
+    assert_eq!(
+        symbol_names(top),
+        vec![
+            ("Punkt".to_string(), 23),
+            ("Farge".to_string(), 10),
+            ("MAKS".to_string(), 14),
+            ("ærlig".to_string(), 12),
+            ("Lager".to_string(), 5),
+            ("Vindu".to_string(), 5),
+        ]
+    );
+    let children = |i: usize| {
+        symbol_names(
+            top[i]
+                .get("children")
+                .and_then(Json::arr)
+                .unwrap_or_default(),
+        )
+    };
+    assert_eq!(
+        children(0),
+        vec![("x".to_string(), 8), ("lengde".to_string(), 6)]
+    );
+    assert_eq!(
+        children(1),
+        vec![("rød".to_string(), 22), ("grønn".to_string(), 22)]
+    );
+    assert_eq!(children(4), vec![("hent".to_string(), 6)]);
+    // The selection range of `ærlig` counts UTF-16 units: `fn ` is three.
+    let sel = top[3].get("selectionRange").expect("selectionRange");
+    let start = sel.get("start").unwrap();
+    assert_eq!(start.get("line").and_then(Json::int), Some(9));
+    assert_eq!(start.get("character").and_then(Json::int), Some(3));
+    let end = sel.get("end").unwrap();
+    assert_eq!(end.get("character").and_then(Json::int), Some(8));
+    // The full range of the struct covers its whole body.
+    let range = top[0].get("range").unwrap();
+    assert_eq!(
+        range
+            .get("end")
+            .and_then(|e| e.get("line"))
+            .and_then(Json::int),
+        Some(3)
+    );
+}
+
+#[test]
+fn workspace_symbols_search_open_files_by_substring() {
+    let query = |q: &str| Json::Obj(vec![("query".into(), Json::from(q))]);
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(SYMBOLS),
+        request(2, "workspace/symbol", query("er")),
+        request(3, "workspace/symbol", query("")),
+        request(4, "workspace/symbol", query("zzz")),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let found = |id: i64| {
+        response(&replies, id)
+            .arr()
+            .expect("an array")
+            .iter()
+            .map(|s| s.get("name").and_then(Json::str).unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    // A case-insensitive substring: only `Lager` contains "er".
+    assert_eq!(found(2), vec!["Lager".to_string()]);
+    assert!(found(3).contains(&"ærlig".to_string()));
+    assert!(found(3).contains(&"lengde".to_string()));
+    assert!(found(4).is_empty());
+    let hit = |q: &str| {
+        let mut m = vec![
+            request(
+                1,
+                "initialize",
+                Json::Obj(vec![("processId".into(), Json::Null)]),
+            ),
+            open(SYMBOLS),
+            request(2, "workspace/symbol", query(q)),
+        ];
+        m.extend(shutdown());
+        let r = run(m);
+        let first = response(&r, 2).arr().unwrap()[0].clone();
+        (
+            first.get("name").and_then(Json::str).unwrap().to_string(),
+            first
+                .get("location")
+                .and_then(|l| l.get("uri"))
+                .and_then(Json::str)
+                .unwrap()
+                .to_string(),
+        )
+    };
+    assert_eq!(hit("LAG"), ("Lager".to_string(), URI.to_string()));
+}

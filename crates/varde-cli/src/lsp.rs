@@ -127,6 +127,14 @@ impl Server {
                 self.definition(params),
             )],
             "textDocument/hover" => vec![ok_response(id.unwrap_or(Json::Null), self.hover(params))],
+            "textDocument/documentSymbol" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.document_symbols(params),
+            )],
+            "workspace/symbol" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.workspace_symbols(params),
+            )],
             "textDocument/prepareRename" => vec![match self.prepare_rename(params) {
                 Ok(result) => ok_response(id.unwrap_or(Json::Null), result),
                 Err(message) => error_response(id.unwrap_or(Json::Null), -32602, &message),
@@ -341,6 +349,68 @@ impl Server {
         ])
     }
 
+    /// The outline of one file: declarations with their members as children.
+    fn document_symbols(&self, params: Option<&Json>) -> Json {
+        let Some(document) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|d| d.get("uri"))
+            .and_then(Json::str)
+            .and_then(|uri| self.documents.get(uri))
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let (file, _) = varde_syntax::parse_all(&document.text);
+        Json::Arr(
+            outline(&file, &document.text)
+                .iter()
+                .map(|symbol| symbol.to_json(&document.text))
+                .collect(),
+        )
+    }
+
+    /// Declarations of all open files whose name contains the query, ignoring
+    /// case. An empty query lists everything.
+    fn workspace_symbols(&self, params: Option<&Json>) -> Json {
+        let query = params
+            .and_then(|p| p.get("query"))
+            .and_then(Json::str)
+            .unwrap_or("")
+            .to_lowercase();
+        let mut uris: Vec<&String> = self.documents.keys().collect();
+        uris.sort();
+        let mut found = Vec::new();
+        for uri in uris {
+            let text = &self.documents[uri].text;
+            let (file, _) = varde_syntax::parse_all(text);
+            let tree = outline(&file, text);
+            let mut flat = Vec::new();
+            for symbol in &tree {
+                symbol.flatten(None, &mut flat);
+            }
+            for (symbol, container) in flat {
+                if !symbol.name.to_lowercase().contains(&query) {
+                    continue;
+                }
+                let mut fields = vec![
+                    ("name".to_string(), Json::from(symbol.name.as_str())),
+                    ("kind".to_string(), Json::from(i64::from(symbol.kind))),
+                    (
+                        "location".to_string(),
+                        Json::Obj(vec![
+                            ("uri".into(), Json::from(uri.as_str())),
+                            ("range".into(), range_json(text, symbol.selection)),
+                        ]),
+                    ),
+                ];
+                if let Some(container) = container {
+                    fields.push(("containerName".to_string(), Json::from(container)));
+                }
+                found.push(Json::Obj(fields));
+            }
+        }
+        Json::Arr(found)
+    }
+
     /// The range a rename would replace, or an error when the name does not
     /// name one declaration.
     fn prepare_rename(&self, params: Option<&Json>) -> Result<Json, String> {
@@ -523,6 +593,8 @@ fn capabilities() -> Json {
                 ),
                 ("definitionProvider".into(), Json::Bool(true)),
                 ("hoverProvider".into(), Json::Bool(true)),
+                ("documentSymbolProvider".into(), Json::Bool(true)),
+                ("workspaceSymbolProvider".into(), Json::Bool(true)),
                 (
                     "renameProvider".into(),
                     Json::Obj(vec![("prepareProvider".into(), Json::Bool(true))]),
@@ -1243,4 +1315,164 @@ fn walk_closure(closure: &varde_syntax::Closure, out: &mut Vec<Declaration>) {
         );
     }
     walk_block(&closure.body, out);
+}
+
+/// One entry of the outline of a file (LSP `DocumentSymbol`).
+struct Symbol {
+    name: String,
+    /// LSP `SymbolKind`.
+    kind: u8,
+    /// The whole declaration.
+    range: Span,
+    /// The name inside it.
+    selection: Span,
+    children: Vec<Symbol>,
+}
+
+impl Symbol {
+    fn to_json(&self, src: &str) -> Json {
+        let mut fields = vec![
+            ("name".to_string(), Json::from(self.name.as_str())),
+            ("kind".to_string(), Json::from(i64::from(self.kind))),
+            ("range".to_string(), range_json(src, self.range)),
+            (
+                "selectionRange".to_string(),
+                range_json(src, self.selection),
+            ),
+        ];
+        if !self.children.is_empty() {
+            fields.push((
+                "children".to_string(),
+                Json::Arr(self.children.iter().map(|c| c.to_json(src)).collect()),
+            ));
+        }
+        Json::Obj(fields)
+    }
+
+    /// Appends this symbol and its children, each with its container's name.
+    fn flatten<'a>(
+        &'a self,
+        container: Option<&'a str>,
+        out: &mut Vec<(&'a Symbol, Option<&'a str>)>,
+    ) {
+        out.push((self, container));
+        for child in &self.children {
+            child.flatten(Some(&self.name), out);
+        }
+    }
+}
+
+const SK_CLASS: u8 = 5;
+const SK_METHOD: u8 = 6;
+const SK_FIELD: u8 = 8;
+const SK_ENUM: u8 = 10;
+const SK_INTERFACE: u8 = 11;
+const SK_FUNCTION: u8 = 12;
+const SK_VARIABLE: u8 = 13;
+const SK_CONSTANT: u8 = 14;
+const SK_ENUM_MEMBER: u8 = 22;
+const SK_STRUCT: u8 = 23;
+
+fn fn_symbol(f: &FnDecl, kind: u8, start: usize) -> Symbol {
+    let end = f.body.as_ref().map_or(f.name.span.end, |b| b.span.end);
+    Symbol {
+        name: f.name.name.clone(),
+        kind,
+        range: Span {
+            start: start.min(f.name.span.start),
+            end: end.max(f.name.span.end),
+        },
+        selection: f.name.span,
+        children: Vec::new(),
+    }
+}
+
+fn member_symbols(members: &[Member]) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for member in members {
+        let leaf = |name: &varde_syntax::Ident, kind: u8, end: usize| Symbol {
+            name: name.name.clone(),
+            kind,
+            range: Span {
+                start: name.span.start,
+                end: end.max(name.span.end),
+            },
+            selection: name.span,
+            children: Vec::new(),
+        };
+        match &member.kind {
+            MemberKind::Field(field) => {
+                let end = field
+                    .init
+                    .as_ref()
+                    .map_or(field.name.span.end, |e| e.span.end);
+                out.push(leaf(&field.name, SK_FIELD, end));
+            }
+            MemberKind::Fn(f) | MemberKind::Message(f) => {
+                out.push(fn_symbol(f, SK_METHOD, f.name.span.start));
+            }
+            MemberKind::Const(c) => out.push(leaf(&c.name, SK_CONSTANT, c.value.span.end)),
+            MemberKind::Uses(name, ty) => out.push(leaf(name, SK_VARIABLE, ty.span.end)),
+            MemberKind::View(_) | MemberKind::Restart(_) => {}
+        }
+    }
+    out
+}
+
+fn outline(file: &File, _src: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for item in &file.items {
+        let whole = item.span;
+        let named = |name: &varde_syntax::Ident, kind: u8, children: Vec<Symbol>| Symbol {
+            name: name.name.clone(),
+            kind,
+            range: whole,
+            selection: name.span,
+            children,
+        };
+        match &item.kind {
+            ItemKind::Fn(f) => {
+                let mut symbol = fn_symbol(f, SK_FUNCTION, whole.start);
+                symbol.range = whole;
+                out.push(symbol);
+            }
+            ItemKind::Type(t) => {
+                let kind = match t.kind {
+                    TypeKind::Struct => SK_STRUCT,
+                    TypeKind::Class => SK_CLASS,
+                    TypeKind::Enum => SK_ENUM,
+                };
+                let mut children: Vec<Symbol> = t
+                    .cases
+                    .iter()
+                    .map(|case| Symbol {
+                        name: case.name.name.clone(),
+                        kind: SK_ENUM_MEMBER,
+                        range: case.name.span,
+                        selection: case.name.span,
+                        children: Vec::new(),
+                    })
+                    .collect();
+                children.extend(member_symbols(&t.members));
+                out.push(named(&t.name, kind, children));
+            }
+            ItemKind::Protocol(p) => {
+                let children = p
+                    .fns
+                    .iter()
+                    .map(|f| fn_symbol(f, SK_METHOD, f.name.span.start))
+                    .collect();
+                out.push(named(&p.name, SK_INTERFACE, children));
+            }
+            ItemKind::Const(c) => out.push(named(&c.name, SK_CONSTANT, Vec::new())),
+            ItemKind::App(unit)
+            | ItemKind::Component(unit)
+            | ItemKind::Service(unit)
+            | ItemKind::Compiler(unit) => {
+                out.push(named(&unit.name, SK_CLASS, member_symbols(&unit.members)));
+            }
+            ItemKind::Extend(_) => {}
+        }
+    }
+    out
 }

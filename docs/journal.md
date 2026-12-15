@@ -2521,4 +2521,6 @@ Ingen test er fjernet eller svekket.
 
 **Vurdering 4 og 5 (V11).** Runde 4 ga 4/4/4/4/5 (alt rettet i D171), runde 5 ga 5/5/5/4/5 med dokumentasjon som svakeste punkt. En egen, smal dokumentasjonsvurdering ga 4 igjen og fant 18 punkter (feil tall, utdatert spec-grammatikk, påstander uten test, utdaterte STATE/ROADMAP/README/AGENTS, guidenes comptime-eksempler). Rettet i teksten og med tre nye tester (`float_parse`, `comptime`, `cancel`).
 
+**V12.1.** LSP: `textDocument/documentSymbol` (tre med medlemmer og enum-tilfeller, UTF-16-posisjoner) og `workspace/symbol` (delstreng uten store/små bokstaver over åpne filer). Test først (feilet); planta feil (feil symbolslag, søk som skiller store og små bokstaver) fanget og rettet.
+
 STATUS: CONTINUE
