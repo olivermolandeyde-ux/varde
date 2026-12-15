@@ -292,8 +292,11 @@ extend Lowerer {
 
     // `for pattern in seq { body }` over an integer range or a string.
     mut fn for_loop(f: Fx, pattern: PatId, seq: ExprId, body: BlockId) {
-        // 0: a range written in place, 1: a `Range` value, 2: text, 3: array.
+        // 0: a range written in place, 1: a `Range` value, 2: text, 3: array,
+        // 4: a type that conforms to `Sequence` (D162).
         var kind = -1
+        var it = -1
+        var iter_next = 0
         var i = 0
         var end = 0
         var incl = 0
@@ -364,6 +367,21 @@ extend Lowerer {
             f.b.i32(0)
             f.b.set(at)
             kind = 2
+        } else if let found = self.find_impl(seq_ty, "neste") {
+            iter_next = self.instance(found.0, found.1)
+            let seq_repr = self.repr(seq_ty)
+            if let known = repr_val(seq_repr) {
+                it = f.b.local(known)
+            }
+            let _ = self.expr(f, seq)
+            if it >= 0 {
+                f.b.set(it)
+                // The iterator is released with the loop's scope.
+                if seq_repr == Repr.ptr {
+                    f.bind("", Var(local: it, ty: seq_ty, repr: seq_repr))
+                }
+            }
+            kind = 4
         } else {
             self.not_yet(f, seq_span)
             let _ = f.scopes.fjernSiste()
@@ -407,6 +425,22 @@ extend Lowerer {
             f.b.op(Op.i32Or)
             f.b.br_if(exit)
             f.b.get(i)
+        } else if kind == 4 {
+            // The iterator goes into the call and comes back changed, after
+            // the element (or nil).
+            if it >= 0 {
+                f.b.get(it)
+            }
+            f.b.call(iter_next)
+            if it >= 0 {
+                f.b.set(it)
+            }
+            let o = f.b.local(ValType.i32)
+            f.b.tee(o)
+            f.b.op(Op.i32Eqz)
+            f.b.br_if(exit)
+            f.b.get(o)
+            self.unwrap_owned(f, elem)
         } else if kind == 3 {
             f.b.get(at)
             f.b.get(a)

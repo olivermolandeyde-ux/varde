@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: protocols
+// error: 'neste' in 'T' does not match the requirement in 'Sequence': expected '() -> Int?', found '() -> String?'
+// at: 3:12
+struct T: Sequence<Int> {
+    var n: Int
+    mut fn neste() -> String? { nil }
+}

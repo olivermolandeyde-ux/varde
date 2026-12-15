@@ -989,9 +989,59 @@ class Body {
             }
             _ => {}
         }
+        if let e = self.sequence_element(s) {
+            return e
+        }
         let shown = self.show(s)
         self.error(span, "E1009", [shown])
         TY_ERROR
+    }
+
+    // The element of a user type or a generic parameter that conforms to
+    // `Sequence<Element>` (D162).
+    fn sequence_element(s: Int) -> Int? {
+        guard let seq = self.env.known.get("Sequence") else {
+            return nil
+        }
+        var conforms: [Int] = []
+        var map = empty_subst()
+        match self.env.types.get(s) {
+            .param(g) => {
+                match self.env.decls[g] {
+                    .genericDecl(info) => {
+                        conforms = info.bounds
+                    }
+                    _ => {
+                        return nil
+                    }
+                }
+            }
+            .named(d, args) => {
+                guard let info = self.env.ty_info(d) else {
+                    return nil
+                }
+                var g = 0
+                while g < info.generics.antall && g < args.antall {
+                    map = subst_insert(map, info.generics[g], args[g])
+                    g += 1
+                }
+                conforms = info.conforms
+            }
+            _ => {
+                return nil
+            }
+        }
+        for c in conforms {
+            match self.env.types.get(c) {
+                .named(p, pargs) => {
+                    if p == seq && pargs.antall == 1 {
+                        return self.env.types.subst(pargs[0], map)
+                    }
+                }
+                _ => {}
+            }
+        }
+        nil
     }
 
     fn assign(target: ExprId, op: AssignOp, value: ExprId) {

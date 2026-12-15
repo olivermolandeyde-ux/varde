@@ -1710,6 +1710,12 @@ impl<'a> Lowerer<'_, 'a> {
                 end: u32,
                 incl: u32,
             },
+            /// A type that conforms to `Sequence`: its own `neste` is called
+            /// on a copy until it gives nil (D162).
+            Iter {
+                it: Option<u32>,
+                next: FuncId,
+            },
         }
         let elem = self.type_at(f, pattern.span);
         let seq_ty = self.type_at(f, seq.span);
@@ -1781,6 +1787,27 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.set(at);
                 Kind::Text { s, at }
             }
+            _ if let Some((impl_id, impl_subst)) = self.find_impl(seq_ty, "neste") => {
+                let next = self.instance(impl_id, impl_subst);
+                let repr = self.repr(seq_ty);
+                let it = repr.val().map(|t| f.b.local(t));
+                self.expr(f, seq);
+                if let Some(l) = it {
+                    f.b.set(l);
+                    // The iterator is released with the loop's scope.
+                    if repr == Repr::Ptr {
+                        f.bind(
+                            "",
+                            Var {
+                                local: l,
+                                ty: seq_ty,
+                                repr,
+                            },
+                        );
+                    }
+                }
+                Kind::Iter { it, next }
+            }
             _ => {
                 self.not_yet(f, seq.span);
                 f.scopes.pop();
@@ -1838,6 +1865,23 @@ impl<'a> Lowerer<'_, 'a> {
                 f.b.i64(32);
                 f.b.op(Op::I64ShrU);
                 f.b.op(Op::I32WrapI64);
+            }
+            Kind::Iter { it, next } => {
+                // The iterator goes into the call and comes back changed,
+                // after the element (or nil).
+                if let Some(l) = it {
+                    f.b.get(l);
+                }
+                f.b.call(next);
+                if let Some(l) = it {
+                    f.b.set(l);
+                }
+                let o = f.b.local(ValType::I32);
+                f.b.tee(o);
+                f.b.op(Op::I32Eqz);
+                f.b.br_if(exit);
+                f.b.get(o);
+                self.unwrap_owned(f, elem);
             }
             Kind::Array { a, at, elem } => {
                 f.b.get(at);

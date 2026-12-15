@@ -1,0 +1,113 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// `for` over user types that conform to `Sequence<Element>` (D162): the type
+// gives its next element in `mut fn neste() -> Element?`, `for` walks a copy.
+struct Teller: Sequence<Int> {
+    var fra: Int
+    let til: Int
+    mut fn neste() -> Int? {
+        if fra >= til { return nil }
+        let x = fra
+        fra += 1
+        return x
+    }
+}
+
+struct Ord: Sequence<String> {
+    var ord: [String]
+    var i: Int = 0
+    mut fn neste() -> String? {
+        if i >= ord.antall { return nil }
+        i += 1
+        return ord[i - 1]
+    }
+}
+
+struct Stabel<T>: Sequence<T> {
+    var elementer: [T]
+    mut fn neste() -> T? {
+        return elementer.fjernSiste()
+    }
+}
+
+struct Par: Sequence<(Int, String)> {
+    var n: Int = 0
+    mut fn neste() -> (Int, String)? {
+        if n >= 3 { return nil }
+        n += 1
+        return (n, "p\(n)")
+    }
+}
+
+enum Lys: Sequence<Bool> {
+    rod
+    gronn
+    mut fn neste() -> Bool? {
+        match self {
+            .rod => {
+                self = .gronn
+                return true
+            }
+            .gronn => { return nil }
+        }
+    }
+}
+
+fn sum<S: Sequence<Int>>(s: S) -> Int {
+    var t = 0
+    for x in s {
+        t += x
+    }
+    return t
+}
+
+fn forste<S: Sequence<String>>(s: S) -> String? {
+    for x in s {
+        return x
+    }
+    return nil
+}
+
+fn main() {
+    var n = 0
+    for x in Teller(fra: 1, til: 5) {
+        n += x
+    }
+    print("\(n)")
+    let t = Teller(fra: 0, til: 3)
+    for x in t {
+        print("a\(x)")
+    }
+    for x in t {
+        print("b\(x)")
+    }
+    for w in Ord(ord: ["x", "y", "z"]) {
+        if w == "y" { continue }
+        print(w)
+    }
+    for x in Teller(fra: 0, til: 100) {
+        if x == 3 { break }
+        print("t\(x)")
+    }
+    for a in Teller(fra: 0, til: 2) {
+        for b in Teller(fra: 0, til: 2) {
+            print("\(a)\(b)")
+        }
+    }
+    for e in Stabel(elementer: ["u", "v", "w"]) {
+        print(e)
+    }
+    for (i, s) in Par() {
+        print("\(i)=\(s)")
+    }
+    for b in Lys.rod {
+        print("lys \(b)")
+    }
+    print("\(sum(s: Teller(fra: 1, til: 11)))")
+    print(forste(s: Ord(ord: ["først", "andre"])) ?? "-")
+    print(forste(s: Ord(ord: [])) ?? "-")
+    var total = 0
+    for x in Stabel(elementer: [10, 20, 30]) {
+        total += x
+    }
+    print("\(total)")
+}

@@ -275,12 +275,13 @@ fn contains_int(xs: [Int], x: Int) -> Bool {
 
 // A function's signature as a function type, for comparing a requirement
 // with its implementation.
-fn signature(env: Env, f: FnInfo) -> Int {
+fn signature(env: Env, f: FnInfo, map: Subst) -> Int {
     var params: [Int] = []
     for p in f.params {
-        params.leggTil(p.ty)
+        params.leggTil(env.types.subst(p.ty, map))
     }
-    env.types.func(FnTy(params: params, ret: f.ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
+    let ret = env.types.subst(f.ret, map)
+    env.types.func(FnTy(params: params, ret: ret, is_async: f.is_async, blocks: f.blocks, throwing: f.throwing))
 }
 
 // A type that says it conforms to a protocol must have every function the
@@ -293,12 +294,18 @@ fn requirements(env: Env, id: Int) {
         return
     }
     var protocols: [Int] = []
+    // Generic protocols with what their parameters stand for (D162): only
+    // for the program's own types; the library's conform by construction.
+    var generic: [Int] = []
+    var generic_maps: [Subst] = []
     var stack: [Int] = info.conforms
     while let c = stack.fjernSiste() {
         var p = -1
+        var args: [Int] = []
         match env.types.get(c) {
-            .named(d, _) => {
+            .named(d, a) => {
                 p = d
+                args = a
             }
             _ => {}
         }
@@ -313,15 +320,40 @@ fn requirements(env: Env, id: Int) {
             env.error(info.span, "E1110", [info.name, shown])
             continue
         }
-        // Generic protocols (Sequence<Element>) are checked by the library.
-        if !contains_int(protocols, p) && pinfo.generics.antall == 0 {
+        if pinfo.generics.antall > 0 {
+            if info.file == USER_FILE && args.antall == pinfo.generics.antall && !contains_int(generic, p) {
+                var map = empty_subst()
+                var g = 0
+                while g < args.antall {
+                    map = subst_insert(map, pinfo.generics[g], args[g])
+                    g += 1
+                }
+                generic.leggTil(p)
+                generic_maps.leggTil(map)
+            }
+        } else if !contains_int(protocols, p) {
             protocols.leggTil(p)
             for x in pinfo.conforms {
                 stack.leggTil(x)
             }
         }
     }
-    for p in protocols {
+    var all = protocols
+    var all_maps: [Subst] = []
+    for _ in protocols {
+        all_maps.leggTil(empty_subst())
+    }
+    for g in generic {
+        all.leggTil(g)
+    }
+    for m in generic_maps {
+        all_maps.leggTil(m)
+    }
+    var pi = 0
+    while pi < all.antall {
+        let p = all[pi]
+        let map = all_maps[pi]
+        pi += 1
         guard let pinfo = env.ty_info(p) else {
             continue
         }
@@ -346,8 +378,8 @@ fn requirements(env: Env, id: Int) {
                 env.error(info.span, "E1108", [info.name, pinfo.name, name])
                 continue
             }
-            let want = signature(env, rf)
-            let have = signature(env, found)
+            let want = signature(env, rf, map)
+            let have = signature(env, found, empty_subst())
             if want != have || rf.mutating != found.mutating || rf.is_static != found.is_static {
                 let w = env.show(want)
                 let h = env.show(have)

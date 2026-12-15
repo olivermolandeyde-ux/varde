@@ -2499,4 +2499,6 @@ Ingen test er fjernet eller svekket.
 
 **D161 (V11.7).** `mut fn` på protokollverdi (dispatcheren gir den nye boksen tilbake) og `a?.m()` med `mut fn` (`chained_mut_call`); rettet også `a?.m()` på metode uten resultat (ugyldig modul før). Test først; planta feil (gammel boks ikke sluppet) fanget. Bootstrap 1 027 626 byte ×3, 0 forskjeller.
 
+**D162 (V11.8).** `Sequence<Element>` er en generisk protokoll med `neste()`; kravene sjekkes for brukerens egne typer og `for` virker over alt som er `Sequence`. Speilet i Varde, planta feil fanget, to nye feilfiler, korpus 59 filer.
+
 STATUS: CONTINUE

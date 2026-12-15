@@ -13,7 +13,11 @@ protocol Error {}
 /// Anything that can be shown inside "\(...)" and by print.
 protocol Tekstbar {}
 /// Something a `for` loop can walk through.
-protocol Sequence<Element> {}
+protocol Sequence<Element> {
+    /// The next element, or nil at the end; a type that conforms is its own
+    /// iterator, and `for` walks a copy of it.
+    @alias("next") mut fn neste() -> Element?
+}
 
 // ----- numbers, text, truth -----
 

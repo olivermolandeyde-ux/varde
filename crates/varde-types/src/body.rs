@@ -713,6 +713,34 @@ impl<'e, 'a> Body<'e, 'a> {
         }
     }
 
+    /// The element of a user type or a generic parameter that conforms to
+    /// `Sequence<Element>` (D162).
+    fn sequence_element(&mut self, s: TyId) -> Option<TyId> {
+        let seq = *self.env.known.get("Sequence")?;
+        let (conforms, map): (Vec<TyId>, HashMap<DeclId, TyId>) =
+            match self.env.types.get(s).clone() {
+                Ty::Param(g) => match self.env.decl(g) {
+                    Decl::Generic { bounds, .. } => (bounds.clone(), HashMap::new()),
+                    _ => return None,
+                },
+                Ty::Named(d, args) => {
+                    let info = self.env.ty_info(d)?;
+                    let map = info.generics.iter().copied().zip(args).collect();
+                    (info.conforms.clone(), map)
+                }
+                _ => return None,
+            };
+        for c in conforms {
+            if let Ty::Named(p, pargs) = self.env.types.get(c).clone()
+                && p == seq
+                && pargs.len() == 1
+            {
+                return Some(self.env.types.subst(pargs[0], &map));
+            }
+        }
+        None
+    }
+
     fn element_type(&mut self, s: TyId, span: Span) -> TyId {
         let s = self.resolve(s);
         match self.env.types.get(s).clone() {
@@ -721,6 +749,7 @@ impl<'e, 'a> Body<'e, 'a> {
             Ty::Dict(k, v) => self.env.types.tuple(vec![k, v]),
             Ty::Prim(Prim::String) => Types::prim(Prim::Char),
             Ty::Named(d, args) if Some(&d) == self.env.known.get("Range") => args[0],
+            _ if let Some(e) = self.sequence_element(s) => e,
             _ => {
                 let shown = self.show(s);
                 self.error(

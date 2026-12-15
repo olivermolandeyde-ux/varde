@@ -42,6 +42,7 @@ const KNOWN: &[&str] = &[
     "Range",
     "Error",
     "Tekstbar",
+    "Sequence",
     "Hashable",
     "Equatable",
     "Comparable",
@@ -393,9 +394,12 @@ fn requirements(env: &mut Env, id: DeclId) {
         return;
     }
     let mut protocols: Vec<DeclId> = Vec::new();
+    // Generic protocols with what their parameters stand for (D162): only
+    // for the program's own types; the library's conform by construction.
+    let mut generic: Vec<(DeclId, HashMap<DeclId, TyId>)> = Vec::new();
     let mut stack: Vec<TyId> = info.conforms.clone();
     while let Some(c) = stack.pop() {
-        let Ty::Named(p, _) = env.types.get(c).clone() else {
+        let Ty::Named(p, args) = env.types.get(c).clone() else {
             continue;
         };
         let Some(pinfo) = env.ty_info(p).cloned() else {
@@ -412,13 +416,23 @@ fn requirements(env: &mut Env, id: DeclId) {
             );
             continue;
         }
-        // Generic protocols (Sequence<Element>) are checked by the library.
-        if !protocols.contains(&p) && pinfo.generics.is_empty() {
+        if !pinfo.generics.is_empty() {
+            if info.file == USER
+                && args.len() == pinfo.generics.len()
+                && !generic.iter().any(|(g, _)| *g == p)
+            {
+                let map = pinfo.generics.iter().copied().zip(args).collect();
+                generic.push((p, map));
+            }
+        } else if !protocols.contains(&p) {
             protocols.push(p);
             stack.extend(pinfo.conforms.clone());
         }
     }
-    for p in protocols {
+    let mut all: Vec<(DeclId, HashMap<DeclId, TyId>)> =
+        protocols.into_iter().map(|p| (p, HashMap::new())).collect();
+    all.extend(generic);
+    for (p, map) in all {
         let Some(pinfo) = env.ty_info(p).cloned() else {
             continue;
         };
@@ -444,17 +458,22 @@ fn requirements(env: &mut Env, id: DeclId) {
                 );
                 continue;
             };
-            let sig = |f: &crate::env::FnInfo, env: &mut Env| {
-                let params = f.params.iter().map(|p| p.ty).collect();
+            let sig = |f: &crate::env::FnInfo, env: &mut Env, map: &HashMap<DeclId, TyId>| {
+                let params = f
+                    .params
+                    .iter()
+                    .map(|p| env.types.subst(p.ty, map))
+                    .collect();
+                let ret = env.types.subst(f.ret, map);
                 env.types.func(crate::ty::FnTy {
                     params,
-                    ret: f.ret,
+                    ret,
                     is_async: f.is_async,
                     blocking: f.blocking,
                     throws: f.throws,
                 })
             };
-            let (want, have) = (sig(&rf, env), sig(&imp, env));
+            let (want, have) = (sig(&rf, env, &map), sig(&imp, env, &HashMap::new()));
             if want != have || rf.mutating != imp.mutating || rf.is_static != imp.is_static {
                 let (w, h) = (env.show(want), env.show(have));
                 env.error(

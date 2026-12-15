@@ -17,7 +17,6 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `x as? UInt64` på en `Float` på 2^63 eller mer gir `nil`, selv om verdien passer (`UInt64(x)` virker fra D156) | `varde-ir/src/lower.rs` (`exact_number`) | V11 |
 | `examples/18_moduler.varde` typesjekkes ikke: den importerer en modul fra en annen pakke. `varde pkg` pakker derfor én fil, og `varde.lock` har ingen avhengighetsgraf | `varde-types` | V9 (pakker) |
 | `Camera`, `Microphone`, `VideoStream` og `AudioStream` har typer og står i kontrakten (`api/media.vapi`), men ingen metode er koblet til | `std/`, `varde-ir` | V6 (media) |
-| Generiske protokoller (`Sequence<Element>`) sjekkes ikke for krav; `for` virker bare over lister, ordbøker, strenger og områder | `varde-types` | V5 |
 | `comptime` sjekkes for renhet bare for `print` og `spawn`; selve kjøringen ved kompilering finnes ikke | `varde-types` | V4 |
 | `varde-rt` har bare ABI-konstanter | `varde-rt` | V4 |
 | En oppgave som ikke lenger er referert, blir frigitt uten at `defer` kjører; avbrytelse (`Avbrutt` ved neste `await`) mangler (D35) | `varde-ir/src/lower_async.rs` | V6 |
