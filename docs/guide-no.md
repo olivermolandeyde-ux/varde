@@ -37,11 +37,13 @@ og `--english` velger nøkkelordform. Feilmeldinger er engelske som standard;
 - Lister og ordbøker er verdier: en tilordning kopierer (copy-on-write).
 
 ```varde
-var tall = [5, 3, 8]
-tall.leggTil(13)
-let partall = tall.filter { n in n % 2 == 0 }
-let alder = ["Kari": 41]
-let kanskje: Int? = nil
+fn main() {
+    var tall = [5, 3, 8]
+    tall.leggTil(13)
+    let partall = tall.filter { n in n % 2 == 0 }
+    let alder = ["Kari": 41]
+    let kanskje: Int? = nil
+}
 ```
 
 ## Funksjoner, structs og generics
@@ -143,6 +145,11 @@ app Notater {
     }
 }
 
+async fn skriv(mappe: Dir, navn: String, innhold: String) throws {
+    let fil = try await mappe.opprett(navn)
+    try await fil.skriv(innhold)
+}
+
 // Denne funksjonen har ikke noe håndtak, så den kan ikke røre en fil,
 // nettet eller klokken.
 fn tellOrd(tekst: String) -> Int {
@@ -165,7 +172,19 @@ fra en `tjeneste`, aldri fra en `app` eller en annen UI-vei. Typesjekken
 håndhever det.
 
 ```varde
-blocking fn tellPrimtall(grense: Int) -> Int { /* ... */ }
+blocking fn tellPrimtall(grense: Int) -> Int {
+    var antall = 0
+    for n in 2...grense {
+        var primtall = true
+        var d = 2
+        while d * d <= n {
+            if n % d == 0 { primtall = false; break }
+            d += 1
+        }
+        if primtall { antall += 1 }
+    }
+    antall
+}
 
 tjeneste Regner {
     melding primtall(under: Int) -> Int { tellPrimtall(under) }
@@ -214,6 +233,10 @@ etter en omtegning eller hot reload ignoreres.
 ## Tjenester og supervisjon
 
 ```varde
+enum LagerFeil: Error {
+    ukjentVare(String)
+}
+
 tjeneste Lager {
     uses logg: Log
     var varer: [String: Int] = [:]

@@ -18,7 +18,7 @@ The six goals that shape the design:
 | 3 | No blocking calls in UI code. Blocking is a compile error. | §8 |
 | 4 | Memory safe with value types and reference counting, no GC pauses. | §6 |
 | 5 | UTF-8 everywhere, any letters in names, optional Norwegian keywords, errors in Norwegian and English. | §2, §14 |
-| 6 | Fast: 100 000 lines compile in under 5 s; AOT code within 2x of Rust. | §15 |
+| 6 | Fast: 100 000 lines compile in under 5 s; AOT code within 2x of Rust (a goal, not yet met for every program; measured ratios in `docs/reports/perf-baseline.md`). | §15 |
 
 ## 2. Lexical structure
 

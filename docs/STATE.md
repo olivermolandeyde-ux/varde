@@ -2,7 +2,7 @@ STATUS: CONTINUE
 
 > **STÅENDE ORDRE FRA OLIVER (natt, etter V11.6):** Jobb selvstendig og ta alle beslutninger («the big boss») til Oliver skriver **VOKNET**. Følg `docs/ROADMAP.md` og milepælsplanen (V11 er ferdig; nå V12, se «Oppgave»). Er V11 ferdig, ta «leksen»: ytelsesrestlisten (primes/nbody/spectral LICM og løkkerotasjon, AOT i CLI, ARM64-tider, `docs/milestones/v11-ytelse.md`). Chatten skal være minimal (bare «CI kjørt», «pushet v11» osv.). Når Oliver skriver **VOKNET**: gi en full rapport (norsk) over alt som er gjort siden denne meldingen (se `docs/logg-natt.md` og `docs/journal.md`). Stoppord «NÅ» gjelder fortsatt.
 
-> **V11 ferdig.** Vurdering 5 ga 5/5/5/4/5, samlet 5; dokumentasjonen fikk 4 (foreldet tekst) og er rettet etter en egen snever vurdering. D169–D171 rettet (dobbel frigjøring ved `t += try`, typeargumenter i protokollgrenser, haugskade for objekter uten felt og to lekkasjer på feilveien). Workspace grønt, bootstrap 1 081 040 byte, 0 forskjeller. Neste: V12.
+> **V11 levert.** Vurdering 5 ga 5/5/5/4/5, samlet 5; dokumentasjonen fikk 4 (foreldet tekst), og tre snevre dokumentasjonsvurderinger ga 4 hver gang (funnene er rettet, men siste rettelse er ikke vurdert på nytt, se rapporten). Rettet etter en egen snever vurdering. D169–D171 rettet (dobbel frigjøring ved `t += try`, typeargumenter i protokollgrenser, haugskade for objekter uten felt og to lekkasjer på feilveien). Workspace grønt, bootstrap 1 081 040 byte, 0 forskjeller. Neste: V12.
 
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
@@ -117,7 +117,7 @@ STATUS: CONTINUE
 
 <!-- SPDX-License-Identifier: LicenseRef-VTL-1.0 -->
   - **Ekstern vurdering av ytelsesbenchmarken:** bestått med karakter 5 (meldt av Oliver, ikke skrevet i repoet). Lekse til senere: de gjenstående punktene i `docs/reports/full-benchmark.md` §8, inntil Oliver presiserer.
-  - **ARM64 (D154):** kjøres nå i skyen under qemu (`just arm64-qemu`) og på GitHub (`arm64-native.yml`). Fant og rettet en ekte feil i `memory.copy`/`memory.fill` (spilte operander). Ikke målt for fart på ekte ARM64 ennå.
+  - **ARM64 (D154):** kjøres nå i skyen under qemu (`just arm64-qemu`) og på GitHub (`arm64-native.yml`). Fant og rettet en ekte feil i `memory.copy`/`memory.fill` (spilte operander). Fart på Apple Silicon er målt tidligere (README); tider fra GitHub-ARM64 mangler (leksen).
   - **V11.1 (D155):** `Float("...")` er riktig avrundet og `nil` ved overløp; feil i `coalesce_locals` rettet. Neste: V11.2 (`UInt64("...")` over hele området, Float→UInt64 ≥ 2^63), se `docs/milestones/v11.md`.
   - **V11.2 (D156):** `UInt64("...")` over hele området og `Float` fra 2^63 til `UInt64`. Neste: V11.3 (kortest mulig skriving av `Float` og `Float32`).
   - **V11.3 (D157):** `Float32` skrives kortest mulig, `-0.0` med fortegn. Neste: V11.4 (`==` på tupler og tabeller).

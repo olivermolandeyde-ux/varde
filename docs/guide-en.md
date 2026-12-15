@@ -37,11 +37,13 @@ and `--english` choose keyword spelling. Errors are English by default;
 - Arrays and dictionaries are values: assigning one copies it (copy-on-write).
 
 ```varde
-var tall = [5, 3, 8]
-tall.leggTil(13)
-let partall = tall.filter { n in n % 2 == 0 }
-let alder = ["Kari": 41]
-let kanskje: Int? = nil
+fn main() {
+    var tall = [5, 3, 8]
+    tall.leggTil(13)
+    let partall = tall.filter { n in n % 2 == 0 }
+    let alder = ["Kari": 41]
+    let kanskje: Int? = nil
+}
 ```
 
 ## Functions, structs, generics
@@ -143,6 +145,11 @@ app Notater {
     }
 }
 
+async fn skriv(mappe: Dir, navn: String, innhold: String) throws {
+    let fil = try await mappe.opprett(navn)
+    try await fil.skriv(innhold)
+}
+
 // This function has no handle, so it cannot touch a file, the network or
 // the clock.
 fn tellOrd(tekst: String) -> Int {
@@ -164,7 +171,19 @@ called from a `tjeneste`, never from an `app` or another UI path. The type
 checker enforces this.
 
 ```varde
-blocking fn tellPrimtall(grense: Int) -> Int { /* ... */ }
+blocking fn tellPrimtall(grense: Int) -> Int {
+    var antall = 0
+    for n in 2...grense {
+        var primtall = true
+        var d = 2
+        while d * d <= n {
+            if n % d == 0 { primtall = false; break }
+            d += 1
+        }
+        if primtall { antall += 1 }
+    }
+    antall
+}
 
 tjeneste Regner {
     melding primtall(under: Int) -> Int { tellPrimtall(under) }
@@ -213,6 +232,10 @@ stale event after a redraw or hot reload is ignored.
 ## Services and supervision
 
 ```varde
+enum LagerFeil: Error {
+    ukjentVare(String)
+}
+
 tjeneste Lager {
     uses logg: Log
     var varer: [String: Int] = [:]

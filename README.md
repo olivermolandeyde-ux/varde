@@ -80,7 +80,7 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 
 | Milestone | Content | State |
 |---|---|---|
-| V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done and tagged `v0`…`v9` (plus `v8.1`–`v8.5`) |
+| V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done; Varde 1.0 is `v9` (the tags `v0`…`v9` exist in the original clone, only `v10` has been pushed to this GitHub repository) |
 | V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` pushed to origin; report in docs/reports/v10.md) |
 | V11 | a mature language: correct number parsing and printing, `==` on tuples and arrays, Unicode case, general dictionary keys, generic protocols, task cancellation, language version marker, `comptime` run by the compiler | done on branch `v10` (report in docs/reports/v11.md) |
 | V12–V15 | developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); V12 is next |
@@ -163,10 +163,10 @@ evidence exists for each. Details: [docs/reports/x86-native.md](docs/reports/x86
 | Backend / platform | Executes real machine code? | Evidence |
 |---|---|---|
 | WebAssembly output (`varde build`) | not applicable | Runs on Varde's own interpreter (`varde-wasm`) in all `varde run`/example tests. |
-| ARM64 AOT | **Yes, natively** on Apple Silicon (JIT tests, spec corpus, benchmarks) | The only backend that has been timed. Recorded benchmark ratios against equivalent Rust are about 1.26x (hash), 1.30x (memory) and 1.33x (recursion), against a 2x goal ([docs/reports/aot-slow-path.md](docs/reports/aot-slow-path.md)). These are results from one machine and not a general performance claim. |
+| ARM64 AOT | **Yes, natively** on Apple Silicon (JIT tests, spec corpus, benchmarks) | Timed on Apple Silicon (the x86-64 backend has been timed natively on a GitHub-hosted runner, see `docs/reports/perf-baseline.md`). Recorded benchmark ratios against equivalent Rust are about 1.26x (hash), 1.30x (memory) and 1.33x (recursion), against a 2x goal ([docs/reports/aot-slow-path.md](docs/reports/aot-slow-path.md)). These are results from one machine and not a general performance claim. |
 | x86-64 AOT, emulator | No: our own x86-64 emulator in test code (`crates/varde-aot/tests/support/emu.rs`) | Covers the spec corpus, fuzzing and the ABI tests. The emulator was written by the project itself, so it proves the code against the project's reading of the manual, not against a CPU. |
 | x86-64 AOT, static decoding | No | LLVM (`llvm-objdump`) decodes all generated code: all bytes are valid instructions and every external call site has the required stack-alignment sequence. Proves validity, not behaviour. |
-| x86-64 AOT, native execution | **Yes**, on x86-64 Linux only | 8 native tests (`crates/varde-aot/tests/native_x86.rs`) passed on a GitHub-hosted `ubuntu-24.04` runner at commit `5a00e6d`. Narrow by design: eight programs and models, one OS. Not run natively on macOS Intel or Windows. x86-64 AOT has **not been timed** on any machine. |
+| x86-64 AOT, native execution | **Yes**, on x86-64 Linux only | 9 native tests (`crates/varde-aot/tests/native_x86.rs`) passed on a GitHub-hosted `ubuntu-24.04` runner at commit `5a00e6d`. Narrow by design: nine programs and models, one OS. Not run natively on macOS Intel or Windows. x86-64 AOT has **not been timed** on any machine. |
 
 Other things to know:
 
@@ -263,9 +263,9 @@ package manager. Inside the repository `rust-toolchain.toml` selects 1.99.1.)
 ## 8. Build and run
 
 ```bash
-git clone https://github.com/eolivermoland-lang/varde.git
+git clone https://github.com/olivermolandeyde-ux/varde.git
 cd varde
-git checkout v10          # work in progress; v9 is the tagged Varde 1.0
+git checkout refs/heads/v10   # V10 and V11 are done; the tag v10 is the self-hosting release
 cargo build --release -p varde-cli
 ./target/release/varde run examples/02_hei.varde      # prints: Hei, verden!
 ```
@@ -354,7 +354,7 @@ translated run (Rosetta) as not native.
 ### Step 1: get the code
 
 ```bash
-git clone https://github.com/eolivermoland-lang/varde.git
+git clone https://github.com/olivermolandeyde-ux/varde.git
 cd varde
 git checkout v10
 git rev-parse HEAD        # note this for a report
@@ -394,7 +394,7 @@ and the last line is
 test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 ```
 
-(`just x86-native` does the same.) The harness has exactly eight tests:
+(`just x86-native` does the same.) The harness has exactly nine tests:
 `the_native_trampoline_enters_and_leaves_cleanly`,
 `native_external_calls_are_aligned_for_every_signature`,
 `native_r10_and_every_live_value_survive_external_calls`,
@@ -402,7 +402,8 @@ test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 `native_internal_calls_with_stack_arguments`,
 `native_indirect_calls_through_the_thunk`,
 `native_recursion_with_an_external_call_per_level` and
-`native_traps_and_the_stack_limit_work_through_the_thunk`.
+`native_traps_and_the_stack_limit_work_through_the_thunk` and
+`native_memory_copy_and_fill_follow_memmove_and_fill`.
 Anything with `ignored` in it means the host was not recognised as x86-64 Unix.
 
 ### Step 5: run the full regression suite
@@ -475,7 +476,6 @@ the full text is in [LICENSE](LICENSE). Source files carry
 Varde er programmeringsspråket til operativsystemet Tindr: ett språk for apper
 (UI) og tjenester (backend), kompilert til WebAssembly. Kompilatoren er skrevet
 i Rust, og prosjektet har sin egen WASM-motor og sin egen AOT-kompilator til
-x86-64 og ARM64. Varde 1.0 er tagget `v9`; arbeidet med en kompilator skrevet i
-Varde selv (V10) pågår på grenen `v10` og er ikke ferdig. Hele planen fra V10 til V15 står i `docs/ROADMAP.md`, og IDE-planen i `docs/IDE-ROADMAP.md`. Nativ x86-64-kjøring
-er verifisert på Linux (8 av 8 tester, GitHub Actions); ARM64 er den eneste
-arkitekturen som er tidtatt. Se `docs/STATE.md` og `docs/guide-no.md`.
+x86-64 og ARM64. Varde 1.0 er `v9`; kompilatoren skrevet i
+Varde selv (V10) er ferdig og tagget `v10`, og V11 (et modent språk) er ferdig på grenen `v10`. Hele planen fra V10 til V15 står i `docs/ROADMAP.md`, og IDE-planen i `docs/IDE-ROADMAP.md`. Nativ x86-64-kjøring
+er verifisert på Linux (9 av 9 tester, GitHub Actions); både ARM64 og x86-64 er tidtatt mot Rust (`docs/reports/perf-baseline.md`). Se `docs/STATE.md` og `docs/guide-no.md`.

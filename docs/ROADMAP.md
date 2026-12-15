@@ -34,7 +34,7 @@ bestemte krav:
 ## Rekkefølge og regler (vedtatt)
 
 - Milepælene tas i rekkefølge. Ingen milepæl hoppes over.
-- **V10 kommer først.** V11 startes ikke før V10 er ferdig og bevist med tester.
+- **(Historie, V10 og V11 er ferdige.)** V10 kom først; V11 startet ikke før V10 var ferdig og bevist med tester.
 - IDE-arbeid (se `docs/IDE-ROADMAP.md`) startes ikke før V14, og aldri foran V10.
 - **Fart.** Oliver vil at Varde skal være veldig raskt (6. desember 2026). Første arbeid
   etter at V10 er ferdig og bevist, er å gjøre Varde raskere: kompilatoren og koden den
@@ -46,7 +46,7 @@ bestemte krav:
 
 ## Hvor er vi nå?
 
-Kort fortalt: V0–V11 er ferdige. Varde 1.0 er tagget som `v9`, og `v10` (Varde kompilerer
+Kort fortalt: V0–V11 er levert (dokumentasjonen i V11 er ikke vurdert til 5, se `docs/reports/v11.md`). Varde 1.0 er tagget som `v9`, og `v10` (Varde kompilerer
 seg selv) er tagget. Nå begynner **V12**, utviklerverktøy. Den nøyaktige statusen og den neste
 oppgaven står alltid i `docs/STATE.md`. Dette dokumentet oppdateres bare når en
 milepæl er ferdig eller planen endres.
@@ -76,7 +76,7 @@ milepæl er ferdig eller planen endres.
 
 ## V0–V9: grunnmuren (ferdig)
 
-**Status: ferdig og tagget `v0`–`v9`.** Her ble språket, kompilatoren (i Rust),
+**Status: ferdig; Varde 1.0 er `v9` (taggene `v0`–`v9` fins i den opprinnelige klonen, bare `v10` er pushet til GitHub).** Her ble språket, kompilatoren (i Rust),
 standardbiblioteket, UI-syntaksen, en egen WebAssembly-motor, oversetting til
 maskinkode for x86-64 og ARM64, og de første verktøyene laget: språkserver,
 formatterer, pakker og hot reload. Detaljer står i `docs/milestones/v0.md`–`v9.md` og
@@ -156,8 +156,8 @@ Rust-kompilator gjemt bak et Varde-grensesnitt (vedtatt, D75).
 | 4.8 | Fuzzing og robusthet | ferdig |
 | 4.9 | Port og rapport | ferdig |
 
-**Hva kommer etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
-regler»), så V11. Begge først når V10 er ferdig og bevist.
+**Hva kom etterpå?** Først et arbeid for å gjøre Varde raskere (se «Rekkefølge og
+regler»), så V11. Begge er gjort, bortsett fra restlisten i `docs/milestones/v11-ytelse.md`.
 
 ---
 

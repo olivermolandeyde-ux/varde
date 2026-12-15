@@ -109,6 +109,42 @@ fn spec_snippets_parse() {
 }
 
 #[test]
+fn guide_snippets_type_check() {
+    // Every `varde` block in both guides is a whole program that checks.
+    for guide in ["docs/guide-en.md", "docs/guide-no.md"] {
+        let text = std::fs::read_to_string(root().join(guide)).unwrap();
+        let mut count = 0;
+        let mut current: Option<(usize, String)> = None;
+        let mut blocks = Vec::new();
+        for (index, line) in text.lines().enumerate() {
+            match &mut current {
+                None if line == "```varde" => current = Some((index + 2, String::new())),
+                None => {}
+                Some(_) if line == "```" => blocks.extend(current.take()),
+                Some((_, body)) => {
+                    body.push_str(line);
+                    body.push('\n');
+                }
+            }
+        }
+        assert!(current.is_none(), "unclosed code block in {guide}");
+        for (line, src) in blocks {
+            count += 1;
+            if let Err(e) = varde_cli::check(&src) {
+                panic!(
+                    "{guide}, block starting at line {line} does not type-check:\n{}",
+                    e.iter()
+                        .map(|d| d.render("snippet", &src))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                );
+            }
+        }
+        assert!(count >= 8, "{guide}: only {count} blocks");
+    }
+}
+
+#[test]
 fn compilable_examples_run() {
     // Examples inside the subset the back end supports must really run.
     let src = std::fs::read_to_string(root().join("examples/02_hei.varde")).unwrap();

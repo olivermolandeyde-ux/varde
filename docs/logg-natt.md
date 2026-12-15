@@ -65,3 +65,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D169 (V11): t += try f() frigjorde verdien to ganger, rettet (take_copies); D170: typeargumenter i protokollgrenser sammenlignes; grensetester; spec-eksempler typesjekkes
 - D171 (V11): tre lekkasjer/haugskade på feilveien rettet (null-nyttelast i alloc, mut-metode på klassefelt, dict-nøkkel som kaster); flere tester
 - 10:58 Dokumentasjonsrettelser etter smal vurdering (spec, guider, journal, STATE, tester for Float-tekst, comptime-streng og Avbrutt i catch).
+- 11:51 Tredje dokumentasjonsvurdering ga 4 (README, guider, tagger); rettet, test for guideeksempler lagt til.
