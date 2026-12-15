@@ -522,6 +522,7 @@ pub fn random_module(seed: u64) -> Module {
             _ => r.next() as u32,
         },
         memory_export: (r.below(2) == 0).then(|| name(&mut r)),
+        debug: Default::default(),
     }
 }
 

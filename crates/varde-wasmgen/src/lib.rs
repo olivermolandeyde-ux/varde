@@ -8,6 +8,20 @@ type TypeOf<'a> = dyn FnMut(&[ValType], &[ValType]) -> u32 + 'a;
 
 /// Builds the binary.
 pub fn emit(module: &Module) -> Vec<u8> {
+    emit_with(module, None)
+}
+
+/// Builds the binary with a `varde.debug` section (V12.6): one text line per
+/// function of the program, `func<TAB>index<TAB>name<TAB>file<TAB>line<TAB>
+/// column<TAB>params`, where `index` is the WebAssembly function index, `file`
+/// the number given with its source, and the position is 1-based (columns in
+/// characters). `sources` pairs a file number with its text. The code is the
+/// same as without the section.
+pub fn emit_debug(module: &Module, sources: &[(usize, &str)]) -> Vec<u8> {
+    emit_with(module, Some(sources))
+}
+
+fn emit_with(module: &Module, sources: Option<&[(usize, &str)]>) -> Vec<u8> {
     let mut types: Vec<(Vec<ValType>, Vec<ValType>)> = Vec::new();
     let mut type_of = |params: &[ValType], results: &[ValType]| -> u32 {
         match types.iter().position(|(p, r)| p == params && r == results) {
@@ -143,7 +157,37 @@ pub fn emit(module: &Module) -> Vec<u8> {
         sec.extend_from_slice(&module.data);
         section(&mut out, 11, &sec);
     }
+
+    if let Some(sources) = sources {
+        let mut sec = Vec::new();
+        name(&mut sec, "varde.debug");
+        sec.extend_from_slice(debug_text(module, sources, imports).as_bytes());
+        section(&mut out, 0, &sec);
+    }
     out
+}
+
+fn debug_text(module: &Module, sources: &[(usize, &str)], imports: u32) -> String {
+    let mut text = String::from("varde.debug 1\n");
+    for d in &module.debug.0 {
+        let Some((_, src)) = sources.iter().find(|(file, _)| *file == d.file) else {
+            continue;
+        };
+        let start = d.start.min(src.len());
+        let before = &src[..start];
+        let line = before.matches('\n').count() + 1;
+        let column = before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1;
+        text.push_str(&format!(
+            "func\t{}\t{}\t{}\t{}\t{}\t{}\n",
+            d.func.0 + imports,
+            d.name,
+            d.file,
+            line,
+            column,
+            d.params.join(",")
+        ));
+    }
+    text
 }
 
 fn code(f: &Func, imports: u32, type_of: &mut TypeOf) -> Vec<u8> {

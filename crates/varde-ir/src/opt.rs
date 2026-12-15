@@ -592,6 +592,16 @@ fn remove_unreachable(m: &mut Module) {
         *t = new_id[t.0 as usize];
     }
     m.funcs = funcs;
+    // The debug entries follow their functions.
+    let entries = std::mem::take(&mut m.debug.0);
+    m.debug.0 = entries
+        .into_iter()
+        .filter(|d| keep[d.func.0 as usize])
+        .map(|mut d| {
+            d.func = new_id[d.func.0 as usize];
+            d
+        })
+        .collect();
 }
 
 /// The payload and sign of a NaN made by arithmetic depend on the machine

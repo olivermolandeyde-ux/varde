@@ -2,6 +2,7 @@
 //! The compiler driver behind the `varde` tool.
 
 pub mod bootstrap;
+pub mod debuginfo;
 pub mod json;
 pub mod lsp;
 pub mod package;
@@ -60,6 +61,17 @@ fn checked(program: &varde_syntax::File) -> Result<varde_types::Checked<'_>, Vec
 /// Compiles Varde source text to a WebAssembly module.
 pub fn compile(src: &str) -> Result<Vec<u8>, Vec<Diagnostic>> {
     Ok(varde_wasmgen::emit(&compile_module(src, true)?))
+}
+
+/// `compile_unit` with the `varde.debug` section (V12.6), without the
+/// optimiser.
+pub fn compile_debug(src: &str, unit: Option<&str>) -> Result<Vec<u8>, Vec<Diagnostic>> {
+    // Not optimised: an inlined function would have no frame to stop in.
+    let module = compile_module_unit(src, false, unit)?;
+    Ok(varde_wasmgen::emit_debug(
+        &module,
+        &[(varde_types::USER, src)],
+    ))
 }
 
 /// Compiles one unit of the file (an `app`, a `tjeneste` or `main`).

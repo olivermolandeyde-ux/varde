@@ -299,6 +299,11 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D174 – Feilsøkingsinfo: funksjonsnivå, uten optimalisering (V12.6)
+Spørsmål: hvordan vet en debugger eller profiler hvilken WASM-funksjon som er hvilken Varde-funksjon?
+Alternativer: (a) WASM `name`-seksjon, (b) en egen tekstseksjon `varde.debug`, (c) linjetabell per instruksjon.
+Valg: **(b)**, én linje per funksjon: WASM-indeks, navn, fil, linje, kolonne og parameternavn. `Module.debug` bærer oppføringene fra lowering (`DebugInfo` er alltid lik ved `==`, så modulsammenligning og IR-tekst er uendret); `remove_unreachable` flytter dem med funksjonene. (c) er ikke mulig nå: IR-en har ingen kildeposisjoner. `varde build --debug` bygger uten optimalisereren, ellers er innlinede funksjoner borte og har ingen ramme å stoppe i; en vanlig bygging har ingen seksjon og er uendret. Funksjoner som ingen bruker lavereres ikke og får ingen oppføring. Bare enkeltfiler (pakker avvises med melding). Varde-kompilatoren i `compiler/` har ikke `--debug` (føres i STUBS).
+
 ## D173 – `check` og LSP viser `comptime`-feil ved å lavere programmet (V12.5)
 Problemet: E0310–E0315 oppstår når `comptime`-kode kjøres, og det skjer i lowering (D167), så `varde check` og editoren så dem ikke.
 Alternativer: (a) kjøre tolken i typesjekken, (b) lavere programmet i `check` og bare beholde `comptime`-feilene, (c) la det være.

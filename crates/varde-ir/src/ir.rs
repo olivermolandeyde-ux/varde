@@ -469,6 +469,32 @@ pub struct Global {
     pub init: Instr,
 }
 
+/// Where a function of the program came from, for `varde build --debug`
+/// (V12.6). Never part of the code, the fingerprints or the IR text.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DebugFunc {
+    pub func: FuncId,
+    /// The name in the source (`lengde`, not a mangled instance name).
+    pub name: String,
+    /// The file of the declaration (0 is the standard library).
+    pub file: usize,
+    /// Byte offsets of the declaration in that file.
+    pub start: usize,
+    pub end: usize,
+    pub params: Vec<String>,
+}
+
+/// The debug entries of a module. Two modules that differ only here are
+/// equal: it is information about the source, not part of the program.
+#[derive(Debug, Clone, Default)]
+pub struct DebugInfo(pub Vec<DebugFunc>);
+
+impl PartialEq for DebugInfo {
+    fn eq(&self, _: &DebugInfo) -> bool {
+        true
+    }
+}
+
 /// A whole module.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Module {
@@ -487,6 +513,8 @@ pub struct Module {
     pub memory_pages: u32,
     /// Exported memory name, if any.
     pub memory_export: Option<String>,
+    /// Source positions of the functions (see `DebugInfo`).
+    pub debug: DebugInfo,
 }
 
 /// Where static data starts. Address 0 is never valid, so 0 can mean nil.

@@ -5,7 +5,7 @@ use varde_syntax::Lang;
 use varde_syntax::fmt::Keywords;
 
 const USAGE: &str = "\
-usage: varde [--lang en|no] build <file.varde> [--unit NAME] [-o <out.wasm>]
+usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.wasm>]
        varde [--lang en|no] run <file.varde>
        varde [--lang en|no] check <file.varde>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
@@ -43,6 +43,15 @@ fn main() -> ExitCode {
         args.drain(at..at + 2);
     }
     let unit = unit.as_deref();
+    // `--debug` adds the `varde.debug` section (function names and places).
+    let debug = args.iter().any(|a| a == "--debug");
+    if debug {
+        if args.first().map(String::as_str) != Some("build") {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+        args.retain(|a| a != "--debug");
+    }
     // `--check` verifies an existing lock instead of writing a package. It
     // belongs to `pkg`; `fmt --check` keeps its own meaning.
     let check_only =
@@ -52,8 +61,14 @@ fn main() -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["build", file] => build(file, &Path::new(file).with_extension("wasm"), lang, unit),
-        ["build", file, "-o", out] => build(file, Path::new(out), lang, unit),
+        ["build", file] => build(
+            file,
+            &Path::new(file).with_extension("wasm"),
+            lang,
+            unit,
+            debug,
+        ),
+        ["build", file, "-o", out] => build(file, Path::new(out), lang, unit, debug),
         ["run", file] => run(file, lang, unit),
         ["check", files @ ..] if !files.is_empty() => check(files, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
@@ -112,9 +127,24 @@ fn compile_file(file: &str, lang: Lang, unit: Option<&str>) -> Result<Vec<u8>, S
     })
 }
 
-fn build(file: &str, out: &Path, lang: Lang, unit: Option<&str>) -> Result<(), String> {
+fn build(
+    file: &str,
+    out: &Path,
+    lang: Lang,
+    unit: Option<&str>,
+    debug: bool,
+) -> Result<(), String> {
     let wasm = if Path::new(file).is_dir() {
+        if debug {
+            return Err("--debug builds one file, not a package directory".to_string());
+        }
         varde_cli::package::compile(Path::new(file), unit).map_err(|errors| errors.join("\n"))?
+    } else if debug {
+        let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+        varde_cli::compile_debug(&src, unit).map_err(|errors| {
+            let reports: Vec<String> = errors.iter().map(|d| d.report(file, &src, lang)).collect();
+            reports.join("\n")
+        })?
     } else {
         compile_file(file, lang, unit)?
     };

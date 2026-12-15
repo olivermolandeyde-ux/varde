@@ -341,6 +341,7 @@ fn module(seed: u64) -> Module {
         data: vec![],
         memory_pages: 1,
         memory_export: None,
+        debug: Default::default(),
     }
 }
 
@@ -440,6 +441,7 @@ fn single(name: &str, locals: Vec<ValType>, body: Vec<Instr>) -> (String, Module
             data: vec![],
             memory_pages: 1,
             memory_export: None,
+            debug: Default::default(),
         },
     )
 }

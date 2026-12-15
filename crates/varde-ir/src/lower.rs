@@ -955,6 +955,16 @@ impl<'a> Lowerer<'_, 'a> {
 
     fn function(&mut self, id: FuncId, decl: DeclId, subst: HashMap<DeclId, TyId>) {
         let info = self.env.fn_info(decl).cloned().expect("function");
+        if info.file != varde_types::env::STD {
+            self.m.debug.0.push(crate::ir::DebugFunc {
+                func: id,
+                name: info.name.clone(),
+                file: info.file,
+                start: info.span.start,
+                end: info.span.end,
+                params: info.params.iter().map(|p| p.name.clone()).collect(),
+            });
+        }
         if Self::is_async_fn(&info) {
             self.async_function(id, decl, subst);
             return;

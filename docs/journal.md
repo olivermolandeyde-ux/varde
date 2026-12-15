@@ -2531,4 +2531,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.5 (D173).** `varde check` og LSP-en viser nå E0310–E0315: etter typesjekken lavereres programmet (bare om kilden har `comptime`), og kun `comptime`-feil beholdes. Tester: fem koder med spenn og melding lik `build`, `varde check` med utgangskode og norsk tekst, og LSP-diagnostikk med kode og posisjon.
 
+**V12.6 (D174).** `varde build --debug` skriver seksjonen `varde.debug` (WASM-indeks, navn, fil, linje, kolonne, parameternavn per Varde-funksjon) og bygger uten optimalisereren. `varde_cli::debuginfo::read` leser den. Tester: riktige navn, linjer og parametre og at indeksen peker på en funksjon med riktig antall parametre, ingen seksjon uten flagget, og samme utdata fra alle programmene i `examples/` og `tests/run`. Planta feil (indeks uten importer) fanget. Ny felt `Module.debug` måtte føres inn i to testbyggere.
+
 STATUS: CONTINUE
