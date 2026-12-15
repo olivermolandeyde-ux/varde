@@ -11,6 +11,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] profile <file.varde> [--top N]
+       varde [--lang en|no] debug <file.varde> [--script <commands>]   (commands on stdin otherwise)
        varde [--lang en|no] lsp
        varde bootstrap [-o <dir>]   (from the repository root: stage1, stage2 and stage3 of the compiler)
 
@@ -86,6 +87,8 @@ fn main() -> ExitCode {
             Ok(n) => profile(file, Some(n), lang),
             Err(_) => Err(USAGE.to_string()),
         },
+        ["debug", file] => debug_session(file, None, lang),
+        ["debug", file, "--script", script] => debug_session(file, Some(script), lang),
         ["lsp"] => varde_cli::lsp::serve_stdio(lang),
         ["bootstrap"] => bootstrap(Path::new("target/bootstrap")),
         ["bootstrap", "-o", out] => bootstrap(Path::new(out)),
@@ -155,6 +158,34 @@ fn build(
         compile_file(file, lang, unit)?
     };
     std::fs::write(out, wasm).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+fn debug_session(file: &str, script: Option<&str>, lang: Lang) -> Result<(), String> {
+    use std::io::{BufRead, Write};
+    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let name = Path::new(file)
+        .file_name()
+        .map_or_else(|| file.to_string(), |n| n.to_string_lossy().into_owned());
+    let mut session = varde_cli::debug::Session::new(&src, &name).map_err(|errors| {
+        let reports: Vec<String> = errors.iter().map(|d| d.report(file, &src, lang)).collect();
+        reports.join("\n")
+    })?;
+    let commands: Box<dyn BufRead> = match script {
+        Some(path) => Box::new(std::io::BufReader::new(
+            std::fs::File::open(path).map_err(|e| format!("{path}: {e}"))?,
+        )),
+        None => Box::new(std::io::stdin().lock()),
+    };
+    for line in commands.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        let (text, quit) = session.command(&line, lang);
+        print!("{text}");
+        std::io::stdout().flush().ok();
+        if quit {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn profile(file: &str, top: Option<usize>, lang: Lang) -> Result<(), String> {

@@ -299,6 +299,12 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D176 – Debuggeren: stopp i motoren, funksjonsnivå (V12.8)
+
+`varde debug fil.varde` kjører programmet i WASM-motoren med en `Debugger` som sjekkes før hver instruksjon: stopp ved inngang til en funksjon med brytepunkt, ved steg (inn: neste Varde-funksjon; over: ikke dypere enn der steget begynte; ut: når rammen er forlatt) og ved retur. Motoren returnerer `Trap::Paused` og kan gjenopptas. Kommandoer: break, run, continue, step, next, finish, bt, locals, quit (norske alias). Brytepunkt gis som funksjonsnavn eller linjen der funksjonen er deklarert.
+
+Grense: bare funksjonsnivå. Debug-seksjonen (D174) har ikke linjer per instruksjon eller navn på lokale variabler; parametre vises med navn, øvrige lokaler som `lokal N`, alltid som rå i32/i64/f-verdier (en tekst er en adresse). Å gå videre krever per-instruksjon-kart og variabelnavn i IR, og det venter. Alternativ vi droppet: å tolke IR direkte; da ville vi feilsøke noe annet enn det som kjører.
+
 ## D175 – Profiler: tellere i motoren, ikke prøvetaking (V12.7)
 Spørsmål: hvordan måler `varde profile` hvor tiden går?
 Alternativer: (a) prøvetaking av kallstakken med jevne mellomrom, (b) tellere i WASM-motoren (`varde-wasm`) for kall og instruksjoner per funksjon, (c) omskrive programmet med tellere.

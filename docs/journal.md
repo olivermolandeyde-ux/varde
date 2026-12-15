@@ -2535,4 +2535,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.7 (D175).** `varde profile fil.varde [--top N]` (norsk og engelsk tabell): kall, egne og totale instruksjoner per Varde-funksjon og én rad for kjøretiden. Tellerne ligger i `varde-wasm` (`Profile`) og drives av dybden på kallstakken. Tester: eksakte kallantall (inkludert rekursjon), at `main` totalt = alle instruksjoner, at ingen total overstiger summen, lik tabell ved to kjøringer, trap gir fortsatt tall, og kommandoen. Planta feil (rekursjon telt flere ganger) fanget.
 
+**V12.8 (D176).** `varde debug fil.varde [--script fil]`: brytepunkt, steg inn/over/ut, fortsett, tilbakesporing og lokale verdier på funksjonsnivå, norsk og engelsk. Motoren har `enable_debugger`, `set_breakpoints`, `debug_start`, `debug_resume`, `frame_locals`. Testene (`tests/debug.rs`, 8) fester utskriften, sjekker at utdata er lik `varde run` for alle eksempler og `tests/run`, og at stopp fungerer i funksjoner kalt gjennom standardbiblioteket. Plantet feil i retur-dybde (`<` til `<=`) fanget av to tester; `<=` til `<` ved innstigning er ikke observerbar (likeverdig mutant, siden steg alltid stopper på retur før en søsken-inngang på samme dybde).
+
 STATUS: CONTINUE

@@ -98,8 +98,9 @@ fn run_inner(
 
 /// The host a `fn main` program sees: the log, and nothing else.
 #[derive(Default)]
-struct MainHost {
-    log: String,
+pub struct MainHost {
+    /// What the program has printed.
+    pub log: String,
 }
 
 impl Host for MainHost {

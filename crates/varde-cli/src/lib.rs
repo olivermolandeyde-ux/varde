@@ -2,6 +2,7 @@
 //! The compiler driver behind the `varde` tool.
 
 pub mod bootstrap;
+pub mod debug;
 pub mod debuginfo;
 pub mod json;
 pub mod lsp;

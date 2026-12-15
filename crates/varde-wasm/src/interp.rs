@@ -118,6 +118,9 @@ pub enum Trap {
     /// The module was not validated, or the engine is confused: a bug.
     TypeMismatch,
     StackUnderflow,
+    /// A debugged run stopped (V12.8). Only `debug_start` and `debug_resume`
+    /// see this; they turn it into a `Stop`.
+    Paused,
 }
 
 impl core::fmt::Display for Trap {
@@ -138,6 +141,7 @@ impl core::fmt::Display for Trap {
             Trap::Host(why) => return f.write_str(why),
             Trap::TypeMismatch => "type mismatch",
             Trap::StackUnderflow => "stack underflow",
+            Trap::Paused => "paused",
         };
         f.write_str(text)
     }
@@ -324,6 +328,73 @@ struct Frame {
 }
 
 /// A loaded module, ready to run.
+/// Why a debugged run stopped (V12.8).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Stop {
+    /// About to run the first instruction of this function.
+    Entered(u32),
+    /// Back in this function after a call returned.
+    Returned(u32),
+    /// The run ended with these results.
+    Finished(Vec<Value>),
+}
+
+/// How far a debugged run goes before it stops again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    /// To the next breakpoint.
+    Continue,
+    /// To the next call of a function of the program.
+    Into,
+    /// To the next call at this depth or shallower, or the return from this
+    /// function.
+    Over,
+    /// To the return from this function.
+    Out,
+}
+
+#[derive(Debug, Clone)]
+struct Debugger {
+    /// Functions that stop the run when entered.
+    breakpoints: Vec<bool>,
+    /// Functions of the program, the ones stepping stops in.
+    user: Vec<bool>,
+    step: Step,
+    /// The number of frames when the step began.
+    depth: usize,
+    /// The number of frames at the last instruction.
+    last_depth: usize,
+    pending: Option<Stop>,
+}
+
+impl Debugger {
+    /// Decides before an instruction whether the run stops.
+    fn check(&mut self, func: u32, ip: usize, frames: usize) -> Option<Stop> {
+        let last = self.last_depth;
+        self.last_depth = frames;
+        let f = func as usize;
+        let is_user = self.user.get(f).copied().unwrap_or(false);
+        if frames > last && ip == 0 {
+            let stop = self.breakpoints.get(f).copied().unwrap_or(false)
+                || (is_user
+                    && match self.step {
+                        Step::Into => true,
+                        Step::Over => frames <= self.depth,
+                        Step::Continue | Step::Out => false,
+                    });
+            return stop.then_some(Stop::Entered(func));
+        }
+        if frames < last && is_user {
+            let stop = match self.step {
+                Step::Over | Step::Out => frames < self.depth,
+                Step::Continue | Step::Into => false,
+            };
+            return stop.then_some(Stop::Returned(func));
+        }
+        None
+    }
+}
+
 /// What a profiled run counted, per function index (V12.7). One instruction
 /// is one step of the interpreter, the same unit as fuel.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -409,6 +480,8 @@ pub struct Instance<'m> {
     pos: (u32, usize),
     /// Counts for `varde profile`; off unless asked for.
     profile: Option<Profile>,
+    /// Breakpoints and stepping for `varde debug`; off unless asked for.
+    debugger: Option<Debugger>,
     /// The end of the module's data segments: heap objects start here.
     data_end: usize,
     /// The module bytes, when this instance owns them (`from_owned`).
@@ -518,9 +591,103 @@ impl<'m> Instance<'m> {
             frames: Vec::new(),
             pos: (0, 0),
             profile: None,
+            debugger: None,
             data_end,
             owned,
         })
+    }
+
+    /// Turns on breakpoints and stepping (V12.8). `user[f]` says whether
+    /// function `f` belongs to the program (stepping stops in those only).
+    pub fn enable_debugger(&mut self, user: Vec<bool>) {
+        let functions = self.func_types.len();
+        self.debugger = Some(Debugger {
+            breakpoints: vec![false; functions],
+            user,
+            step: Step::Continue,
+            depth: 0,
+            last_depth: 0,
+            pending: None,
+        });
+    }
+
+    /// The functions that stop the run when entered.
+    pub fn set_breakpoints(&mut self, functions: &[u32]) {
+        if let Some(d) = self.debugger.as_mut() {
+            d.breakpoints = vec![false; d.user.len().max(self.func_types.len())];
+            for f in functions {
+                if let Some(slot) = d.breakpoints.get_mut(*f as usize) {
+                    *slot = true;
+                }
+            }
+        }
+    }
+
+    /// Runs the export until the first stop (V12.8).
+    pub fn debug_start(
+        &mut self,
+        host: &mut dyn Host,
+        name: &str,
+        args: &[Value],
+    ) -> Result<Stop, Trap> {
+        if let Some(d) = self.debugger.as_mut() {
+            d.last_depth = 0;
+            d.step = Step::Continue;
+        }
+        let result = self.invoke(host, name, args);
+        self.finish_debug(result)
+    }
+
+    /// Continues a stopped run with the given step.
+    pub fn debug_resume(&mut self, host: &mut dyn Host, step: Step) -> Result<Stop, Trap> {
+        let depth = self.frames.len();
+        if let Some(d) = self.debugger.as_mut() {
+            d.step = step;
+            d.depth = depth;
+        }
+        let mut fuel = self.fuel;
+        let bodies = core::mem::take(&mut self.bodies);
+        let result = self.execute(host, &bodies, &mut fuel);
+        self.bodies = bodies;
+        self.fuel = fuel;
+        self.finish_debug(result)
+    }
+
+    fn finish_debug(&mut self, result: Result<Vec<Value>, Trap>) -> Result<Stop, Trap> {
+        match result {
+            Ok(values) => Ok(Stop::Finished(values)),
+            Err(Trap::Paused) => self
+                .debugger
+                .as_mut()
+                .and_then(|d| d.pending.take())
+                .ok_or(Trap::TypeMismatch),
+            Err(t) => Err(t),
+        }
+    }
+
+    /// The number of parameters of a function.
+    pub fn param_count(&self, func: u32) -> Option<usize> {
+        let ty = *self.func_types.get(func as usize)?;
+        Some(self.module.types.get(ty as usize)?.params.len())
+    }
+
+    /// The values of the parameters and locals of a live frame (0 is the
+    /// outermost), in slot order.
+    pub fn frame_locals(&self, frame: usize) -> Vec<Value> {
+        let Some(f) = self.frames.get(frame) else {
+            return Vec::new();
+        };
+        let params = self
+            .func_types
+            .get(f.func as usize)
+            .and_then(|t| self.module.types.get(*t as usize))
+            .map_or(0, |t| t.params.len());
+        let locals = f
+            .body
+            .and_then(|b| self.bodies.get(b))
+            .map_or(0, |b| b.locals.len());
+        let end = (f.base + params + locals).min(self.stack.len());
+        self.stack[f.base.min(end)..end].to_vec()
     }
 
     /// Starts counting calls and instructions per function (V12.7).
@@ -712,6 +879,13 @@ impl<'m> Instance<'m> {
             self.pos = (frame.func, ip);
             if let Some(profile) = self.profile.as_mut() {
                 profile.step(frame.func, self.frames.len());
+            }
+            if let Some(debugger) = self.debugger.as_mut()
+                && let Some(stop) = debugger.check(frame.func, ip, self.frames.len())
+            {
+                debugger.pending = Some(stop);
+                budget += 1;
+                break Err(Trap::Paused);
             }
             let Some(ins) = body.instrs.get(ip) else {
                 break Err(Trap::Unreachable);
