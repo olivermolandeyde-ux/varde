@@ -247,9 +247,18 @@ compiled yet (see `docs/STUBS.md`).
 `comptime` evaluates at compile time instead of macros:
 
 ```varde
-const FAKULTETER = comptime [fakultet(5), fakultet(10)]
-const BYGGET_MED = comptime "Varde " + "1.0"
+fn fakultet(n: Int) -> Int { if n <= 1 { 1 } else { n * fakultet(n - 1) } }
+
+fn main() {
+    print("\(comptime fakultet(10))")   // computed by the compiler: 3628800
+}
 ```
+
+The compiler runs a `comptime` expression of a number, `Bool` or `Char` and puts the
+value where the expression was. Errors in that code (division by zero,
+overflow, an index out of range, a thrown error) and code that runs more than
+10 000 000 steps stop the compilation (E0310–E0315). A `comptime` of a `String`
+or a list gives the same result, but it is computed where it is used (see `docs/spec.md` §13).
 
 ## Tools
 

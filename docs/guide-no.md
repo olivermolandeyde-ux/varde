@@ -248,9 +248,18 @@ kompileres ikke ennå (se `docs/STUBS.md`).
 `comptime` regnes ut ved kompilering i stedet for makroer:
 
 ```varde
-const FAKULTETER = comptime [fakultet(5), fakultet(10)]
-const BYGGET_MED = comptime "Varde " + "1.0"
+fn fakultet(n: Int) -> Int { if n <= 1 { 1 } else { n * fakultet(n - 1) } }
+
+fn main() {
+    print("\(comptime fakultet(10))")   // regnes ut av kompilatoren: 3628800
+}
 ```
+
+Kompilatoren kjører et `comptime`-uttrykk av et tall, `Bool` eller `Char` og setter
+verdien inn der uttrykket sto. Feil i koden (deling på null, overflyt, indeks
+utenfor, en kastet feil) og kode som kjører mer enn 10 000 000 steg stopper
+kompileringen (E0310–E0315). Et `comptime` av en `String` eller en liste gir
+samme resultat, men regnes ut der det brukes (se `docs/spec.md` §13).
 
 ## Verktøy
 

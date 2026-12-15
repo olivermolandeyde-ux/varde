@@ -86,7 +86,7 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | V12–V15 | developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); V12 is next |
 
 V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): the
-compiler is written in Varde (`compiler/*.varde`, 51 files, about 33 500 lines):
+compiler is written in Varde (`compiler/*.varde`, 52 files, about 38 000 lines):
 lexer (V10.2), parser and AST (V10.3), type checker (V10.4), IR, optimiser and
 WebAssembly encoder for the core language (V10.5), and the rest of the
 language: async, apps, services, the message format and the `kompilator`
@@ -96,7 +96,7 @@ several hundred sources, differential fuzzing and the compiler's own source).
 The bootstrap works (V10.7): `just bootstrap` (or `varde bootstrap`) builds the
 compiler unit with the Rust compiler (stage1), then stage1 builds it again while
 running on Varde's own engine (stage2), and stage2 builds it once more
-(stage3). All three are the same 964 170 bytes, and stage3 compiles the test
+(stage3). All three are the same 1 081 040 bytes, and stage3 compiles the test
 corpus like Rust does. `varde build` itself is still the Rust compiler; the
 Varde compiler is a `kompilator` unit that runs on `varde-wasm`. One
 compilation of the compiler's own source takes about 7 minutes on that engine
@@ -192,7 +192,7 @@ Other things to know:
 | `crates/varde-host-mock` | fake Tindr host for tests |
 | `crates/varde-cli` | the `varde` binary, LSP, packaging; most end-to-end tests |
 | `crates/varde-selfhost` | compiler packaged as a WASI module |
-| `compiler/` | the V10 compiler written in Varde (51 files; the bootstrap is `just bootstrap`) |
+| `compiler/` | the V10 compiler written in Varde (52 files; the bootstrap is `just bootstrap`) |
 | `std/` | the standard library, written in Varde |
 | `api/` | `.vapi` host contract files |
 | `examples/` | runnable programs, each with a hand-written `.expected` where it prints output |

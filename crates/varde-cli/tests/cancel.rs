@@ -13,7 +13,30 @@ const SRC: &str = "app Avbryt {
         Knapp(\"Behold\") { await behold() }
         Knapp(\"Vinner\") { await vinner() }
         Knapp(\"Kjede\") { await kjede() }
-        Knapp(\"Venter\") { await venter() } } }
+        Knapp(\"Venter\") { await venter() }
+        Knapp(\"Fanger\") { await fanger() } } }
+    async fn tregt() throws -> Int {
+        await klokke.vent(millisekunder: 100)
+        return 1
+    }
+    async fn fanger() {
+        let w = spawn {
+            defer { print(\"ryddet fanger\") }
+            let a = try? await tregt()
+            print(\"etter try?\")
+            do {
+                try await tregt()
+                print(\"ikke fanget\")
+            } catch Avbrutt {
+                print(\"fanget Avbrutt\")
+            } catch {
+                print(\"annen feil\")
+            }
+            print(\"etter catch\")
+        }
+        await klokke.vent(millisekunder: 10)
+        print(\"slutt fanger\")
+    }
     async fn arbeid(navn: String, ms: Int) {
         defer { print(\"ryddet \\(navn)\") }
         await klokke.vent(millisekunder: ms)
@@ -122,6 +145,22 @@ fn a_cancelled_waiter_of_a_race_runs_its_defer_and_leaks_nothing() {
         counts.push(a.live().expect("live count"));
     }
     assert_eq!(counts[0], counts[19], "{counts:?}");
+}
+
+/// `Avbrutt` can be named in a `catch`, and a `try?` or `catch` around the
+/// `await` swallows the cancellation, so code after it runs (spec §8,
+/// docs/STUBS.md): the cancelled flag stays, so the next `await` throws
+/// `Avbrutt` again.
+#[test]
+fn catch_and_try_question_see_the_cancellation() {
+    let (log, a) = run("Fanger");
+    assert!(log.contains("slutt fanger\n"), "{log}");
+    assert!(log.contains("etter try?\n"), "{log}");
+    assert!(log.contains("fanget Avbrutt\n"), "{log}");
+    assert!(log.contains("etter catch\n"), "{log}");
+    assert!(log.contains("ryddet fanger\n"), "{log}");
+    assert!(!log.contains("ikke fanget"), "{log}");
+    assert_eq!(a.pending_ops(), 0);
 }
 
 #[test]

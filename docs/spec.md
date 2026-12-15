@@ -66,7 +66,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
 ### 3.1 Files and items
 
     file        = [ directive ] { import sep } { item sep } ;
-    directive   = "#" ident ident [ ident ident ] ;   (* before the first token, alone on its line; at most one *)
+    directive   = "#" ( ident ident | "versjon" int | "version" int | ident ident "versjon" int | ident ident "version" int ) ;   (* before the first token, alone on its line; at most one; `#språk norsk`, `#versjon 11`, `#språk norsk versjon 11` *)
     import      = "import" path [ "as" ident ] ;
     path        = ident { "." ident } ;
     item        = { attribute } [ "pub" ]
@@ -209,7 +209,7 @@ A bare identifier in a pattern always introduces a new binding. Enum cases are w
 
 **Arithmetic.** Integer overflow, division by zero and out-of-range conversions trap; they never wrap silently. A literal that does not fit its type (`let a: Int8 = 300`, `let b: UInt8 = -1`) is a compile error. Wrapping arithmetic is available as methods (`a.wrappingAdd(b)`).
 
-**Numbers and text.** `Float(text)` reads an optional `-`, digits with an optional fraction and an optional `e` exponent, and gives the nearest `Float` (correctly rounded); empty text, text with a leading `+`, spaces, `inf`, `nan` or hexadecimal digits, and a number too large for a `Float`, give `nil`. `UInt64(text)` reads the whole range 0 to 18446744073709551615. A `Float32` is written with the fewest digits that read back as the same value, and `-0.0` keeps its sign. `==` on tuples, arrays and optionals compares element by element, for element types that can be compared; floats follow IEEE (`NaN != NaN`). `store()` and `små()` change the case of the letters of Basic Latin, Latin-1, Latin Extended-A, Greek and Cyrillic.
+**Numbers and text.** `Float(text)` reads an optional `-`, digits with an optional fraction (`.5` and `5.` are accepted here, unlike in source code) and an optional exponent `e` or `E` that may have a `-` but not a `+` (`1e5`, `1e-2`), and gives the nearest `Float` (correctly rounded); empty text, text with a leading `+`, spaces, an exponent with `+` (`1e+5`), `inf`, `nan` or hexadecimal digits, and a number too large for a `Float`, give `nil`. `UInt64(text)` reads the whole range 0 to 18446744073709551615. A `Float32` is written with the fewest digits that read back as the same value, and `-0.0` keeps its sign. `==` on tuples, arrays and optionals compares element by element, for element types that can be compared; floats follow IEEE (`NaN != NaN`); dictionaries cannot be compared with `==` (E1066). `store()` and `små()` change the case of the letters of Basic Latin, Latin-1, Latin Extended-A, Greek and Cyrillic, one letter to one letter: `ß`, `İ`, `ŉ` and `ΐ`, which would need several letters, stay as they are; `ÿ` becomes `Ÿ` and `µ` becomes `Μ` (outside their blocks); a final sigma is not treated specially (`ς` becomes `Σ`, and `Σ` always becomes `σ`).
 
 **Compound types.** Arrays `[T]`, dictionaries `[K: V]`, tuples, optionals `T?`, function types, and the user-defined `struct`, `class`, `enum`.
 
@@ -361,7 +361,7 @@ Because of this rule, a function with no handle parameters that does not call `p
 
 **Async.** `async fn` may suspend. Calling one requires `await` and an async context. Async contexts are: the body of an `async fn`, a `message` handler, and event closures in a view (the closure of a `Knapp`, for example, may `await`). Suspension points are exactly the `await` expressions; between them a task runs without interruption.
 
-**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled: it stops at its next `await` (the `await` throws `Avbrutt`, an ordinary error that a `catch` can name), its `defer` blocks run, and nothing after that point executes. (A `catch` or a `try?` around the `await` still catches the cancellation, so code after it can run; see `docs/STUBS.md`.) A host operation already in flight runs to completion on the host and its result is dropped. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
+**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled: it stops at its next `await` (the `await` throws `Avbrutt`, an ordinary error that a `catch` can name), its `defer` blocks run, and nothing after that point executes. (A `catch`, or a `try?` around an `await` of a call that can throw, still catches the cancellation, so code after it can run; see `docs/STUBS.md`.) A host operation already in flight runs to completion on the host and its result is dropped. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
 
 **Blocking.** A function that may wait without suspending (a synchronous read, a sleep, a long computation) must be declared `blocking fn`. The rule:
 
@@ -545,12 +545,13 @@ fn fakultet(n: Int) -> Int {
     if n <= 1 { 1 } else { n * fakultet(n - 1) }
 }
 
-const TABELL = comptime [fakultet(5), fakultet(10)]
+const FAK10 = comptime fakultet(10)   // an Int, computed by the compiler: 3628800
+const TABELL = comptime [fakultet(5), fakultet(10)]   // a list: computed where it is used
 ```
 
 ## 14. Norwegian mode
 
-Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. Comments and blank lines may come before the directive, nothing else. The same line may name the language version: `#versjon 11` (or `#version 11`), or both in this order, `#språk norsk versjon 11`. A version is a whole number from 1 to the version of this compiler (11); a higher or malformed number (`#versjon 0`, `#versjon 12`, `#versjon x`) is E0015; a directive with no number at all (`#versjon`) is E0004; and without a version the newest applies. The version is only a marker for now: no version changes how code is read. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
+Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. Comments and blank lines may come before the directive, nothing else. The same line may name the language version: `#versjon 11` (or `#version 11`), or both in this order, `#språk norsk versjon 11`. A version is a whole number from 1 to the version of this compiler (11); a higher or malformed number (`#versjon 0`, `#versjon 12`, `#versjon x`) is E0015; a directive with no number at all (`#versjon`) is E0004; and without a version the newest applies. The version is only a marker for now: no version changes how code is read. `varde fmt` can rewrite a file from one mode to the other, and keeps the version (`#språk norsk versjon 11` stays so, and `varde fmt --english` writes `#version 11`). A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
 
 | English | Norsk | English | Norsk | English | Norsk |
 |---|---|---|---|---|---|

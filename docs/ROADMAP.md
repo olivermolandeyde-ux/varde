@@ -163,7 +163,7 @@ regler»), så V11. Begge først når V10 er ferdig og bevist.
 
 ## V11 – Et modent programmeringsspråk
 
-**Status: planlagt mål.** Ingen tekniske krav er bestemt ennå.
+**Status: ferdig** (rapport: `docs/reports/v11.md`; kravene står i `docs/milestones/v11.md`).
 
 **Hva er dette?** En gjennomgang av selve språket, så det blir helt og konsekvent.
 
@@ -179,9 +179,9 @@ overrasker, slik at programmer skrevet i dag også virker i morgen.
 - Gjennomtenkt feilhåndtering.
 - Gjennomtenkt minnehåndtering og sikkerhet.
 
-**Hvordan vet vi at det er ferdig?** Ikke bestemt. Kriteriene skrives i
-`docs/milestones/v11.md` før arbeidet starter, og hvert punkt over skal få
-automatiske tester.
+**Hvordan vet vi at det er ferdig?** Kriteriene står i `docs/milestones/v11.md`;
+hver post har automatiske tester, og en fersk underagent har gitt minst 5
+(se `docs/reports/v11.md`).
 
 **Hva kommer etterpå?** V12, utviklerverktøy.
 

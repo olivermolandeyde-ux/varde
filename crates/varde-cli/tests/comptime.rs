@@ -204,6 +204,23 @@ fn endless_code_hits_the_limits() {
             "{e:?}"
         );
     }
+    // Code that moves a lot of data runs out of steps long before it would
+    // be slow: doubling a string 20 times copies a megabyte byte by byte
+    // (spec §13). Ten doublings (1 KB) are fine.
+    let doubling = |n: u32| {
+        format!(
+            "fn dobbel() -> Int {{\n    var s = \"x\"\n    for _ in 0..<{n} {{ s = s + s }}\n    s.antall\n}}\nfn main() {{ print(\"\\(comptime dobbel())\") }}\n"
+        )
+    };
+    let m = module(&doubling(10));
+    let mut c = Vec::new();
+    consts(&main_of(&m).body, &mut c);
+    assert!(c.contains(&Instr::I64Const(1024)));
+    let e = errors(&doubling(20));
+    assert!(
+        e[0].starts_with("'comptime' code ran for more than 10000000 steps"),
+        "{e:?}"
+    );
     // A loop of a hundred thousand turns is within the limit.
     let long = "fn sum() -> Int {\n    var s = 0\n    for i in 0..<100000 { s += i }\n    s\n}\nfn main() { print(\"\\(comptime sum())\") }\n";
     let m = module(long);

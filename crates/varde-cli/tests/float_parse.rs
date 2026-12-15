@@ -131,13 +131,23 @@ fn signs_zeros_and_limits() {
     print("\(Float("1e") == nil)")
     print("\(Float("e1") == nil)")
     print("\(Float("1x") == nil)")
+    print("\(Float("+1") == nil)")
+    print("\(Float(" 1") == nil)")
+    print("\(Float("1 ") == nil)")
+    print("\(Float("inf") == nil)")
+    print("\(Float("nan") == nil)")
+    print("\(Float("0x10") == nil)")
+    print("\(Float("1e+5") == nil)")
+    print("\(Float("1E5") ?? 9.0)")
+    print("\(Float("1e-2") ?? 9.0)")
 }
 "#);
     assert_eq!(
         log,
         [
             "-0.5", "true", "true", "true", "true", "true", "0.0", "0.0", "true", "1.0", "0.5",
-            "true", "true", "true"
+            "true", "true", "true", "true", "true", "true", "true", "true", "true", "true",
+            "100000.0", "0.01"
         ]
     );
 }
