@@ -85,7 +85,7 @@ fn rust_text_with(src: &str, optimize: bool, unit: Option<&str>) -> String {
 /// checked programs).
 fn checks(src: &str) -> Result<(), String> {
     let src = src.to_string();
-    corpus::big_stack(move || match varde_cli::check(&src) {
+    corpus::big_stack(move || match varde_cli::check_types(&src) {
         Ok(_) => Ok(()),
         Err(errors) => Err(errors
             .iter()

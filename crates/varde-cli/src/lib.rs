@@ -9,13 +9,36 @@ pub mod pkg;
 
 use varde_syntax::{Diagnostic, Span};
 
+/// Parses and type-checks a program, nothing more (the Varde compiler's
+/// checker is compared with this one).
+pub fn check_types(src: &str) -> Result<varde_syntax::File, Vec<Diagnostic>> {
+    let (program, errors) = varde_syntax::parse_all(src);
+    if !errors.is_empty() {
+        return Err(errors);
+    }
+    checked(&program)?;
+    Ok(program)
+}
+
 /// Parses and type-checks `src`. Returns every error, in source order.
 pub fn check(src: &str) -> Result<varde_syntax::File, Vec<Diagnostic>> {
     let (program, errors) = varde_syntax::parse_all(src);
     if !errors.is_empty() {
         return Err(errors);
     }
-    checked(&program)?;
+    let mut checked = checked(&program)?;
+    // The errors of `comptime` code come from running it, which happens when
+    // the program is lowered (D167). Only those count here; any other
+    // lowering failure is left to a build. A program without `comptime` is
+    // not lowered at all.
+    if src.contains("comptime") {
+        if let Err(e) = varde_ir::lower::lower_unit(&mut checked, false, None) {
+            if varde_ir::lower::is_comptime_error(&e.message) {
+                return Err(vec![e]);
+            }
+        }
+    }
+    drop(checked);
     Ok(program)
 }
 

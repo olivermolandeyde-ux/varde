@@ -75,6 +75,19 @@ pub const COMPTIME_TOO_LONG: &str = "'comptime' code ran for more than 10000000 
 pub const COMPTIME_LOCAL: &str =
     "'comptime' code cannot use local variables or parameters; it runs before the program does";
 
+/// Whether a lowering error was made by `comptime` code (E0310 to E0315).
+pub fn is_comptime_error(message: &str) -> bool {
+    [
+        COMPTIME_DIVIDE,
+        COMPTIME_OVERFLOW,
+        COMPTIME_CHECK,
+        COMPTIME_THROWN,
+        COMPTIME_TOO_LONG,
+        COMPTIME_LOCAL,
+    ]
+    .contains(&message)
+}
+
 fn comptime_failed(why: crate::comptime::Trap) -> &'static str {
     match why {
         crate::comptime::Trap::DivideByZero => COMPTIME_DIVIDE,

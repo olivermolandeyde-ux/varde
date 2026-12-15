@@ -924,3 +924,32 @@ fn semantic_tokens_cover_the_lexer_tokens_without_overlap() {
         assert_eq!(numbers, expected, "{}", files[i].display());
     }
 }
+
+#[test]
+fn comptime_errors_are_published_as_diagnostics() {
+    let src = "fn dele(a: Int, b: Int) -> Int { a / b }\nfn main() {\n    print(\"\\(comptime dele(1, 0))\")\n}\n";
+    let mut messages = vec![
+        request(
+            1,
+            "initialize",
+            Json::Obj(vec![("processId".into(), Json::Null)]),
+        ),
+        open(src),
+    ];
+    messages.extend(shutdown());
+    let replies = run(messages);
+    let published = replies
+        .iter()
+        .find(|m| m.get("method").and_then(Json::str) == Some("textDocument/publishDiagnostics"))
+        .expect("diagnostics");
+    let list = published
+        .get("params")
+        .and_then(|p| p.get("diagnostics"))
+        .and_then(Json::arr)
+        .unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].get("code").and_then(Json::str), Some("E0310"));
+    let start = list[0].get("range").and_then(|r| r.get("start")).unwrap();
+    assert_eq!(start.get("line").and_then(Json::int), Some(2));
+    assert_eq!(start.get("character").and_then(Json::int), Some(13));
+}

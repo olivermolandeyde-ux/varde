@@ -2529,4 +2529,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.4.** LSP: `signatureHelp` (aktiv parameter etter komma og etter navngitt argument; bare funksjoner i samme fil) og `semanticTokens/full` fra lexeren (nøkkelord, typer, funksjoner, variabler, tall, tekst og kommentarer; tokens over flere linjer deles per linje; lengder i UTF-16). Testen sjekker alle 85 programmer for sortering, ingen overlapp og ett tall-token per tallbokstav. Testhjelperen `run` skriver nå til serveren fra en egen tråd (ellers fylles begge rørene og testen henger). Planta feil (byte-lengder, alltid første parameter) fanget.
 
+**V12.5 (D173).** `varde check` og LSP-en viser nå E0310–E0315: etter typesjekken lavereres programmet (bare om kilden har `comptime`), og kun `comptime`-feil beholdes. Tester: fem koder med spenn og melding lik `build`, `varde check` med utgangskode og norsk tekst, og LSP-diagnostikk med kode og posisjon.
+
 STATUS: CONTINUE

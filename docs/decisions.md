@@ -299,6 +299,11 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D173 – `check` og LSP viser `comptime`-feil ved å lavere programmet (V12.5)
+Problemet: E0310–E0315 oppstår når `comptime`-kode kjøres, og det skjer i lowering (D167), så `varde check` og editoren så dem ikke.
+Alternativer: (a) kjøre tolken i typesjekken, (b) lavere programmet i `check` og bare beholde `comptime`-feilene, (c) la det være.
+Valg: **(b)**. Tolken ligger i `varde-ir` og trenger IR; en andre inngang i typesjekken ville gi to veier som kan bli ulike. `check` lavere bare hvis kilden inneholder ordet `comptime`; andre lowering-feil ignoreres (de er `build`s sak). `is_comptime_error` i `lower.rs` kjenner meldingene igjen. Ingen speiling i `compiler/*.varde` (hjelpefunksjonen brukes bare av CLI-en). Gjenstår: en `comptime` i en funksjon som ingen kaller, gir fortsatt ingen feil.
+
 ## D172 – V12: verktøyene blir i Rust, og VS Code kommer først (V12)
 Spørsmål fra `docs/ROADMAP.md`: skal LSP, formatterer, profiler og debugger skrives om i Varde, og hvilke editorer først?
 Alternativer: (a) skrive verktøyene i Varde nå, (b) la dem bli i Rust og gjøre dem bedre, (c) vente.

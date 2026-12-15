@@ -580,3 +580,84 @@ fn the_call_limit_is_250() {
         "{e:?}"
     );
 }
+
+/// `varde check` and the language server report the same errors as a build
+/// (V12.5): the program is lowered, and only `comptime` failures count.
+#[test]
+fn check_reports_the_comptime_errors_too() {
+    let cases: &[(&str, &str, &str)] = &[
+        (
+            "E0310",
+            "fn dele(a: Int, b: Int) -> Int { a / b }\nfn main() {\n    print(\"\\(comptime dele(1, 0))\")\n}\n",
+            "'comptime' code divided by zero",
+        ),
+        (
+            "E0311",
+            "fn evig() -> Int {\n    var s = 0\n    while true { s += 1 }\n    s\n}\nfn main() {\n    print(\"\\(comptime evig())\")\n}\n",
+            "'comptime' code ran for more than 10000000 steps",
+        ),
+        (
+            "E0313",
+            "fn dobbel(a: Int) -> Int { a * 2 }\nfn main() {\n    print(\"\\(comptime dobbel(9223372036854775807))\")\n}\n",
+            "'comptime' code overflowed",
+        ),
+        (
+            "E0314",
+            "fn hent(i: Int) -> Int {\n    let a = [1, 2, 3]\n    a[i]\n}\nfn main() {\n    print(\"\\(comptime hent(5))\")\n}\n",
+            "'comptime' code failed a check",
+        ),
+        (
+            "E0315",
+            "enum E: Error {\n    x\n}\nfn feil() throws -> Int { throw E.x }\nfn lag() throws -> Int { comptime (try feil()) }\nfn main() {\n    print(\"\\(try? lag())\")\n}\n",
+            "'comptime' code threw an error",
+        ),
+    ];
+    for (code, src, message) in cases {
+        let e = varde_cli::check(src).expect_err(code);
+        assert_eq!(e.len(), 1, "{code}: {e:?}");
+        assert_eq!(e[0].code(), *code);
+        assert!(
+            e[0].message.starts_with(message),
+            "{code}: {}",
+            e[0].message
+        );
+        // The span is the `comptime` expression, which is in the source.
+        assert!(src[e[0].span.start..].starts_with("comptime"), "{code}");
+        // A build says the same.
+        assert_eq!(errors(src)[0], e[0].message);
+    }
+    // A program without `comptime` failures still checks, and one that
+    // fails to type-check keeps its own error.
+    let fine = "fn fak(n: Int) -> Int { if n <= 1 { 1 } else { n * fak(n - 1) } }\nfn main() { print(\"\\(comptime fak(10))\") }\n";
+    assert!(varde_cli::check(fine).is_ok());
+    let wrong = "fn main() { let x: Int = \"a\"\n print(\"\\(comptime 1 + 1)\") }\n";
+    assert_eq!(varde_cli::check(wrong).unwrap_err()[0].code(), "E1000");
+}
+
+#[test]
+fn the_check_command_fails_on_a_comptime_error() {
+    let dir = std::env::temp_dir().join(format!("varde-ct-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("a.varde");
+    std::fs::write(
+        &file,
+        "fn dele(a: Int, b: Int) -> Int { a / b }\nfn main() {\n    print(\"\\(comptime dele(1, 0))\")\n}\n",
+    )
+    .unwrap();
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_varde"))
+        .args(["check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let text =
+        String::from_utf8_lossy(&out.stderr).to_string() + &String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("E0310"), "{text}");
+    let no = std::process::Command::new(env!("CARGO_BIN_EXE_varde"))
+        .args(["--lang", "no", "check", file.to_str().unwrap()])
+        .output()
+        .unwrap();
+    let text =
+        String::from_utf8_lossy(&no.stderr).to_string() + &String::from_utf8_lossy(&no.stdout);
+    assert!(text.contains("delte på null"), "{text}");
+    std::fs::remove_dir_all(&dir).ok();
+}
