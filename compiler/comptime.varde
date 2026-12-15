@@ -9,7 +9,7 @@
 // the same place.
 
 const CT_STEP_LIMIT = 10000000
-const CT_DEPTH_LIMIT = 100
+const CT_DEPTH_LIMIT = 250
 const CT_MAX_PAGES = 1024
 const CT_PAGE = 65536
 
@@ -25,10 +25,17 @@ const FLOW_NEXT = -1
 const FLOW_RETURN = -2
 const FLOW_STOP = -3
 
+// Why code trapped (Rust's `Trap`).
+const TRAP_DIVIDE = 0
+const TRAP_OVERFLOW = 1
+const TRAP_CHECK = 2
+const TRAP_THROWN = 3
+
 class CtResult {
     var kind: Int
     var value: Instr = Instr.nop
-    var text: String = ""
+    // For `CT_TRAP`: one of the `TRAP_` numbers.
+    var trap: Int = 0
 }
 
 fn ct_float(v: Int) -> Float {
@@ -143,7 +150,7 @@ class CtMachine {
     var depth: Int = 0
     var stopped: Bool = false
     var out_kind: Int = 0
-    var out_text: String = ""
+    var out_trap: Int = 0
     // The function a trap happened in.
     var current: String = ""
 
@@ -185,14 +192,14 @@ class CtMachine {
         let _ = self.call(f)
         if self.stopped {
             let r = CtResult(kind: self.out_kind)
-            r.text = self.out_text
+            r.trap = self.out_trap
             return r
         }
         let func = self.m.funcs[f]
         let v = self.pop()
         if self.globals[self.err] != 0 {
             let r = CtResult(kind: CT_TRAP)
-            r.text = "an error was thrown"
+            r.trap = TRAP_THROWN
             return r
         }
         let r = CtResult(kind: CT_VALUE)
@@ -208,22 +215,24 @@ class CtMachine {
         r
     }
 
-    mut fn halt(kind: Int, text: String) -> Int {
+    mut fn halt(kind: Int, trap: Int) -> Int {
         if !self.stopped {
             self.stopped = true
             self.out_kind = kind
-            self.out_text = text
+            self.out_trap = trap
         }
         FLOW_STOP
     }
 
     mut fn trap(why: String) -> Int {
         // The runtime's checked arithmetic traps with `unreachable`.
-        var text = why
-        if why == "unreachable" && ct_ends_with(self.current, "_ovf") {
-            text = "integer overflow"
+        var kind = TRAP_CHECK
+        if why == "integer divide by zero" {
+            kind = TRAP_DIVIDE
+        } else if why == "integer overflow" || (why == "unreachable" && ct_ends_with(self.current, "_ovf")) {
+            kind = TRAP_OVERFLOW
         }
-        self.halt(CT_TRAP, text)
+        self.halt(CT_TRAP, kind)
     }
 
     mut fn pop() -> Int {
@@ -244,7 +253,7 @@ class CtMachine {
 
     mut fn call(id: Int) -> Int {
         if self.depth >= CT_DEPTH_LIMIT {
-            return self.halt(CT_TOO_LONG, "")
+            return self.halt(CT_TOO_LONG, 0)
         }
         if id < 0 || id >= self.m.funcs.antall {
             return self.trap("undefined function")
@@ -338,7 +347,7 @@ class CtMachine {
         for i in body {
             self.steps += 1
             if self.steps > CT_STEP_LIMIT {
-                return self.halt(CT_TOO_LONG, "")
+                return self.halt(CT_TOO_LONG, 0)
             }
             let flow = self.instr(i)
             if flow != FLOW_NEXT {
@@ -378,7 +387,7 @@ class CtMachine {
             }
             .return_ => { return FLOW_RETURN }
             .call(f) => { return self.call(f) }
-            .callImport(_) => { return self.halt(CT_UNSUPPORTED, "") }
+            .callImport(_) => { return self.halt(CT_UNSUPPORTED, 0) }
             .callIndirect(_, _) => {
                 let at = u32_of(self.pop())
                 if at >= self.m.table.antall {
@@ -619,8 +628,8 @@ class CtMachine {
                     self.stack.leggTil(ct_bits(Int(half).somFloat() * 2.0))
                 }
             }
-            .f32DemoteF64 => { return self.halt(CT_UNSUPPORTED, "") }
-            .f64PromoteF32 => { return self.halt(CT_UNSUPPORTED, "") }
+            .f32DemoteF64 => { return self.halt(CT_UNSUPPORTED, 0) }
+            .f64PromoteF32 => { return self.halt(CT_UNSUPPORTED, 0) }
             .i64ReinterpretF64 => {}
             .f64ReinterpretI64 => {}
             .i64Extend8S => {
@@ -838,7 +847,7 @@ extend Lowerer {
                 found.leggTil(id)
                 values.leggTil(r.value)
             } else if r.kind == CT_TRAP {
-                return LowerError(span: span, message: comptime_failed(r.text))
+                return LowerError(span: span, message: comptime_failed(r.trap))
             } else if r.kind == CT_TOO_LONG {
                 return LowerError(span: span, message: COMPTIME_TOO_LONG)
             }
@@ -853,8 +862,17 @@ extend Lowerer {
     }
 }
 
-fn comptime_failed(why: String) -> String {
-    "'comptime' code failed when the compiler ran it: \(why)"
+fn comptime_failed(why: Int) -> String {
+    if why == TRAP_DIVIDE {
+        return COMPTIME_DIVIDE
+    }
+    if why == TRAP_OVERFLOW {
+        return COMPTIME_OVERFLOW
+    }
+    if why == TRAP_THROWN {
+        return COMPTIME_THROWN
+    }
+    COMPTIME_CHECK
 }
 
 // The instructions with every call of a function in `ids` replaced by the

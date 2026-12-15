@@ -112,16 +112,26 @@ fn a_failing_comptime_is_a_compile_error() {
     let div = "fn dele(a: Int, b: Int) -> Int { a / b }\nfn main() {\n    if false { print(\"\\(comptime dele(1, 0))\") }\n}\n";
     assert_eq!(
         errors(div),
-        ["'comptime' code failed when the compiler ran it: integer divide by zero"]
+        ["'comptime' code divided by zero when the compiler ran it"]
     );
     let overflow = "fn dobbel(a: Int) -> Int { a * 2 }\nfn main() {\n    print(\"\\(comptime dobbel(9223372036854775807))\")\n}\n";
     assert_eq!(
         errors(overflow),
-        ["'comptime' code failed when the compiler ran it: integer overflow"]
+        ["'comptime' code overflowed a number when the compiler ran it"]
     );
     let index = "fn hent(i: Int) -> Int {\n    let a = [1, 2, 3]\n    a[i]\n}\nfn main() {\n    print(\"\\(comptime hent(5))\")\n}\n";
     assert_eq!(errors(index).len(), 1);
-    assert!(errors(index)[0].starts_with("'comptime' code failed when the compiler ran it"));
+    assert!(
+        errors(index)[0].starts_with("'comptime' code failed a check when the compiler ran it")
+    );
+    // A number that does not fit its type is a failed check, not an overflow of Int.
+    let narrow = "fn smal(a: Int8) -> Int8 { a + 100 }\nfn main() {\n    print(\"\\(comptime smal(100))\")\n}\n";
+    assert!(errors(narrow)[0].starts_with("'comptime' code failed a check"));
+    let thrown = "enum E: Error {\n    x\n}\nfn feil() throws -> Int { throw E.x }\nfn lag() throws -> Int { comptime (try feil()) }\nfn main() {\n    print(\"\\(try? lag())\")\n}\n";
+    assert_eq!(
+        errors(thrown),
+        ["'comptime' code threw an error when the compiler ran it"]
+    );
 }
 
 #[test]
@@ -163,4 +173,304 @@ fn other_types_stay_at_run_time() {
     let mut found = false;
     calls_to(&m, main_of(&m), "navn", &mut found);
     assert!(found);
+}
+
+/// No call of a function made for `comptime` is left in the module (the
+/// functions themselves stay, unused).
+fn thunk_calls_left(m: &Module) -> usize {
+    fn walk(m: &Module, body: &[Instr], n: &mut usize) {
+        for i in body {
+            match i {
+                Instr::Block(_, b) | Instr::Loop(_, b) => walk(m, b, n),
+                Instr::If(_, t, e) => {
+                    walk(m, t, n);
+                    walk(m, e, n);
+                }
+                Instr::Call(id) if m.func(*id).name.starts_with("comptime") => *n += 1,
+                _ => {}
+            }
+        }
+    }
+    let mut n = 0;
+    for f in &m.funcs {
+        if !f.name.starts_with("comptime") {
+            walk(m, &f.body, &mut n);
+        }
+    }
+    n
+}
+
+#[test]
+fn every_comptime_call_is_replaced() {
+    assert_eq!(thunk_calls_left(&module(PROGRAM)), 0);
+    // In every kind of place: branches, loops, closures, nested blocks.
+    let places = "fn f(n: Int) -> Int { n * 3 }\n\
+        fn g(n: Int) -> Int {\n\
+            var s = 0\n\
+            if n > 0 { s += comptime f(2) } else { s += comptime f(3) }\n\
+            for i in 0..<n {\n\
+                if i % 2 == 0 { s += comptime f(4) } else { s -= comptime f(5) }\n\
+                while s > 100 { s -= comptime f(6) }\n\
+            }\n\
+            let h: (Int) -> Int = { x in x + comptime f(7) }\n\
+            s += if n > 1 { comptime f(10) } else { comptime f(11) }\n\
+            if n == 1 { s += comptime f(8) } else if n == 2 { s += comptime f(9) }\n\
+            return s + h(1)\n\
+        }\n\
+        fn main() { print(\"\\(g(0)) \\(g(3)) \\(g(1))\") }\n";
+    let m = module(places);
+    assert_eq!(thunk_calls_left(&m), 0);
+    let wasm = varde_cli::compile(places).expect("compiles");
+    let plain = varde_cli::compile(&places.replace("comptime ", "")).expect("compiles");
+    assert_eq!(
+        varde_host_mock::run(&wasm).expect("runs").log,
+        varde_host_mock::run(&plain).expect("runs").log
+    );
+}
+
+/// A type, argument pairs for it, and expressions over `a` and `b` with their result type.
+type Group<'a> = (&'a str, &'a [(&'a str, &'a str)], &'a [(&'a str, &'a str)]);
+
+/// Every kind of number operation the interpreter has, on edge values,
+/// gives at compile time what it gives at run time.
+#[test]
+fn the_interpreter_agrees_with_the_program_on_every_operation() {
+    // (type, argument pairs, expressions over `a` and `b` with their result type)
+    let groups: [Group; 9] = [
+        (
+            "Int",
+            &[
+                ("7", "3"),
+                ("-7", "3"),
+                ("7", "-3"),
+                ("-9223372036854775807", "1"),
+                ("0", "5"),
+                ("4611686018427387904", "1"),
+            ],
+            &[
+                ("Int", "a + b"),
+                ("Int", "a - b"),
+                ("Int", "a * b"),
+                ("Int", "a / b"),
+                ("Int", "a % b"),
+                ("Int", "a & b"),
+                ("Int", "a | b"),
+                ("Int", "a ^ b"),
+                ("Int", "a >> 2"),
+                ("Int", "(a % 1000) << (b % 3)"),
+                ("Int", "-a"),
+                ("Int", "a.omsluttPluss(b)"),
+                ("Int", "a.omsluttGange(b)"),
+                ("Bool", "a < b"),
+                ("Bool", "a <= b"),
+                ("Bool", "a > b"),
+                ("Bool", "a >= b"),
+                ("Bool", "a == b"),
+                ("Bool", "a != b"),
+                ("Float", "a.somFloat() / b.somFloat()"),
+            ],
+        ),
+        (
+            "UInt64",
+            &[
+                ("18446744073709551615", "10"),
+                ("9223372036854775808", "3"),
+                ("5", "7"),
+                ("12345678901234567890", "1000"),
+            ],
+            &[
+                ("UInt64", "a / b"),
+                ("UInt64", "a % b"),
+                ("UInt64", "a >> 3"),
+                ("UInt64", "(a >> 1) << 1"),
+                ("UInt64", "a & b"),
+                ("UInt64", "a | b"),
+                ("UInt64", "a ^ b"),
+                ("Bool", "a < b"),
+                ("Bool", "a <= b"),
+                ("Bool", "a > b"),
+                ("Bool", "a >= b"),
+                ("Bool", "a == b"),
+                ("Float", "Float(a)"),
+                ("Float", "Float(a / 3)"),
+            ],
+        ),
+        (
+            "UInt32",
+            &[("4000000000", "7"), ("12", "5"), ("4294967295", "2")],
+            &[
+                ("UInt32", "a / b"),
+                ("UInt32", "a % b"),
+                ("UInt32", "a >> 4"),
+                ("UInt32", "a & b"),
+                ("UInt32", "a ^ b"),
+                ("Bool", "a < b"),
+                ("Bool", "a >= b"),
+                ("UInt32", "a.omsluttGange(b)"),
+            ],
+        ),
+        (
+            "Int32",
+            &[("-2147483648", "3"), ("2000000000", "7"), ("-7", "2")],
+            &[
+                ("Int32", "a / b"),
+                ("Int32", "a % b"),
+                ("Int32", "a >> 2"),
+                ("Int32", "a & b"),
+                ("Bool", "a < b"),
+                ("Bool", "a > b"),
+                ("Int", "Int(a) * Int(b)"),
+            ],
+        ),
+        (
+            "UInt8",
+            &[("200", "55"), ("255", "2"), ("0", "9")],
+            &[
+                ("UInt8", "a / b"),
+                ("UInt8", "a % b"),
+                ("UInt8", "a >> 1"),
+                ("Bool", "a < b"),
+                ("Int", "Int(a) + Int(b)"),
+            ],
+        ),
+        (
+            "Int8",
+            &[("-128", "3"), ("100", "-7"), ("5", "5")],
+            &[
+                ("Int8", "a / b"),
+                ("Int8", "a % b"),
+                ("Int8", "a >> 1"),
+                ("Bool", "a <= b"),
+                ("Int", "Int(a) * Int(b)"),
+            ],
+        ),
+        (
+            "Float",
+            &[
+                ("2.5", "0.1"),
+                ("-0.0", "3.0"),
+                ("1e300", "1e10"),
+                ("0.0", "0.0"),
+                ("-7.5", "2.0"),
+                ("9007199254740993.0", "1.0"),
+            ],
+            &[
+                ("Float", "a + b"),
+                ("Float", "a - b"),
+                ("Float", "a * b"),
+                ("Float", "a / b"),
+                ("Float", "-a"),
+                ("Float", "a.sqrt()"),
+                ("Float", "(a * a).sqrt()"),
+                ("Float", "a.avrundet()"),
+                ("Bool", "a < b"),
+                ("Bool", "a <= b"),
+                ("Bool", "a > b"),
+                ("Bool", "a >= b"),
+                ("Bool", "a == b"),
+                ("Bool", "a != b"),
+            ],
+        ),
+        (
+            "Float",
+            &[
+                ("2.5", "1.0"),
+                ("-7.9", "1.0"),
+                ("123456.789", "1.0"),
+                ("0.5", "1.0"),
+                ("-0.5", "1.0"),
+                ("1.5", "1.0"),
+            ],
+            &[("Int", "a.somInt()"), ("Int", "(a * 1000.0).somInt()")],
+        ),
+        (
+            "Bool",
+            &[("true", "false"), ("false", "false"), ("true", "true")],
+            &[
+                ("Bool", "a && b"),
+                ("Bool", "a || b"),
+                ("Bool", "!a"),
+                ("Bool", "a == b"),
+                ("Int", "a ? 1 : 2"),
+            ],
+        ),
+    ];
+    let mut src = String::new();
+    let mut calls = String::new();
+    let mut n = 0;
+    for (ty, pairs, exprs) in groups {
+        for (ret, expr) in exprs.iter() {
+            // `a ? 1 : 2` is written with an `if`.
+            let body = if expr.contains(" ? ") {
+                "if a { 1 } else { 2 }".to_string()
+            } else {
+                (*expr).to_string()
+            };
+            src.push_str(&format!(
+                "fn f{n}(a: {ty}, b: {ty}) -> {ret} {{ {body} }}\n"
+            ));
+            for (a, b) in pairs.iter() {
+                calls.push_str(&format!("    print(\"{n} \\(comptime f{n}({a}, {b}))\")\n"));
+            }
+            n += 1;
+        }
+    }
+    let program = format!(
+        "// SPDX-License-Identifier: LicenseRef-VTL-1.0\n// Every number operation the compile-time interpreter has, on edge values (generated by\n// `the_interpreter_agrees_with_the_program_on_every_operation`; VARDE_WRITE_COMPTIME_OPS=1 rewrites it).\n{src}fn main() {{\n{calls}}}\n"
+    );
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../tests/run/comptime_ops.varde"
+    );
+    if std::env::var("VARDE_WRITE_COMPTIME_OPS").is_ok() {
+        std::fs::write(path, &program).unwrap();
+        let plain = program.replace("comptime ", "");
+        let wasm = varde_cli::compile(&plain).unwrap();
+        std::fs::write(
+            path.replace(".varde", ".expected"),
+            varde_host_mock::run(&wasm).unwrap().log,
+        )
+        .unwrap();
+    }
+    assert_eq!(
+        std::fs::read_to_string(path).unwrap(),
+        program,
+        "tests/run/comptime_ops.varde is out of date; VARDE_WRITE_COMPTIME_OPS=1 rewrites it"
+    );
+    let plain = program.replace("comptime ", "");
+    // Cases that trap (a checked operation out of range) are errors at
+    // compile time; the program above is made of the ones that do not.
+    let m = varde_cli::compile_module(&program, false).unwrap_or_else(|e| {
+        panic!(
+            "{}",
+            e.iter()
+                .map(|d| format!("{}: {}", &program[d.span.start..d.span.end], d.message))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
+    });
+    assert_eq!(thunk_calls_left(&m), 0, "something was not folded");
+    let run = |src: &str| {
+        let wasm = varde_cli::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+        varde_host_mock::run(&wasm).expect("runs").log
+    };
+    assert_eq!(run(&program), run(&plain));
+}
+
+#[test]
+fn the_call_limit_is_250() {
+    let sum = |n: u32| {
+        format!(
+            "fn sum(n: Int) -> Int {{ if n == 0 {{ 0 }} else {{ n + sum(n - 1) }} }}\nfn main() {{ print(\"\\(comptime sum({n}))\") }}\n"
+        )
+    };
+    let m = module(&sum(240));
+    let mut c = Vec::new();
+    consts(&main_of(&m).body, &mut c);
+    assert!(c.contains(&Instr::I64Const(240 * 241 / 2)));
+    let e = errors(&sum(300));
+    assert!(
+        e[0].starts_with("'comptime' code ran for more than 10000000 steps"),
+        "{e:?}"
+    );
 }

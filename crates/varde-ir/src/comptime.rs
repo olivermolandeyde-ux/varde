@@ -16,18 +16,30 @@ use crate::ir::{BlockType, DATA_BASE, FuncId, GlobalId, Instr, Mem, Module, Op, 
 /// Instructions one evaluation may run.
 pub const STEP_LIMIT: u64 = 10_000_000;
 /// Calls that may be open at once.
-pub const DEPTH_LIMIT: usize = 100;
+pub const DEPTH_LIMIT: usize = 250;
 /// Memory one evaluation may grow to, in pages of 64 KiB.
 const MAX_PAGES: usize = 1024;
 const PAGE: usize = 65536;
+
+/// Why code trapped, as far as the user is told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Trap {
+    DivideByZero,
+    Overflow,
+    /// A failed check: an index out of range, an unwrapped nil, a number
+    /// that does not fit its type, or anything else that traps.
+    Check,
+    /// An error was thrown.
+    Thrown,
+}
 
 /// What running a function came to.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     /// The constant the function returned.
     Value(Instr),
-    /// The code trapped; the text says why.
-    Trap(String),
+    /// The code trapped, or threw an error.
+    Trap(Trap),
     /// The step or call limit was reached.
     TooLong,
     /// The code uses something the machine does not run (a host call).
@@ -121,7 +133,7 @@ impl<'m> Machine<'m> {
         let ty = self.m.func(f).results.first().copied();
         let v = self.stack.pop().unwrap_or(0);
         if self.globals[self.err] != 0 {
-            return Outcome::Trap("an error was thrown".into());
+            return Outcome::Trap(Trap::Thrown);
         }
         match ty {
             Some(ValType::I32) => Outcome::Value(Instr::I32Const(v as i32)),
@@ -140,12 +152,16 @@ impl<'m> Machine<'m> {
 
     fn trap(&mut self, why: &str) -> Flow {
         // The runtime's checked arithmetic traps with `unreachable`.
-        let why = if why == "unreachable" && self.current.ends_with("_ovf") {
-            "integer overflow"
+        let kind = if why == "integer divide by zero" {
+            Trap::DivideByZero
+        } else if why == "integer overflow"
+            || (why == "unreachable" && self.current.ends_with("_ovf"))
+        {
+            Trap::Overflow
         } else {
-            why
+            Trap::Check
         };
-        self.halt(Outcome::Trap(why.to_string()))
+        self.halt(Outcome::Trap(kind))
     }
 
     fn pop(&mut self) -> i64 {

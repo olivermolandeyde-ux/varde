@@ -23,8 +23,12 @@
 
 const SLOT = 8
 
-// Messages E0311 and E0312 (D167).
-const COMPTIME_TOO_LONG = "'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion?"
+// Messages E0310-E0315 (D167).
+const COMPTIME_DIVIDE = "'comptime' code divided by zero when the compiler ran it"
+const COMPTIME_OVERFLOW = "'comptime' code overflowed a number when the compiler ran it"
+const COMPTIME_CHECK = "'comptime' code failed a check when the compiler ran it (an index out of range, a nil that was unwrapped, or a number that does not fit its type)"
+const COMPTIME_THROWN = "'comptime' code threw an error when the compiler ran it"
+const COMPTIME_TOO_LONG = "'comptime' code ran for more than 10000000 steps or called itself more than 250 deep; is there an endless loop or endless recursion?"
 const COMPTIME_LOCAL = "'comptime' code cannot use local variables or parameters; it runs before the program does"
 
 // The message of E0294.

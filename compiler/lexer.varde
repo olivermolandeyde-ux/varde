@@ -681,6 +681,7 @@ class Lexer {
                 self.pos = end
                 return
             }
+            self.norwegian = norwegian
             self.add_error(
                 "E0015",
                 start,

@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: file
+// error: unknown language version '12'; this compiler knows versions 1 to 11
+// at: 1:1
+#språk norsk versjon 12
+funksjon f() {}

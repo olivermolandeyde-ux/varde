@@ -5,7 +5,7 @@ STATUS: CONTINUE
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
-- **Milepæl:** V10, der Varde-kompilatoren skrives i Varde (self-hosting). V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. V10 er ferdig; taggen `v10` står lokalt på commit `2146a5d` men er ikke pushet (HTTP 403 for tagger i skyen; Oliver må pushe den, se `docs/reports/v10.md`) (rapport: `docs/reports/v10.md`, samlet karakter 5; V10.1b, «hello»-porten, oppfylt i V10.6; V10.7 selvkompilering: `docs/reports/v10.7.md`). Gren `v10`. V11–V15 og IDE-en er ikke startet og skal ikke startes før V10 er ferdig (`docs/ROADMAP.md`).
+- **Milepæl:** V11 (et modent språk): alle 13 poster levert (D155–D167), se `docs/reports/v11.md`. V10, der Varde-kompilatoren ble skrevet i Varde (self-hosting), er ferdig. V0–V9 er ferdige og tagget, og Varde 1.0 er `v9`. V10: taggen `v10` står lokalt på commit `2146a5d` men er ikke pushet (HTTP 403 for tagger i skyen; Oliver må pushe den, se `docs/reports/v10.md`) (rapport: `docs/reports/v10.md`, samlet karakter 5; V10.1b, «hello»-porten, oppfylt i V10.6; V10.7 selvkompilering: `docs/reports/v10.7.md`). Gren `v10`. V12–V15 og IDE-en er ikke startet (`docs/ROADMAP.md`).
 - **Oppgave:** ytelse (V11-ytelse), plan i `docs/milestones/v11-ytelse.md`. V10.8 er ferdig (`docs/milestones/v10.8.md`); beslutningene D122–D141 står i `docs/decisions.md`.
 - **Sist gjort:**
   - **V10.3 er ferdig** (rapport med karakterer: `docs/reports/v10.3.md`).

@@ -66,13 +66,22 @@ impl Repr {
 /// Message E0294.
 pub const NOT_YET: &str = "this is valid Varde, but the compiler cannot generate code for it yet";
 
-/// Messages E0310-E0312 (D167).
-pub const COMPTIME_TOO_LONG: &str = "'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion?";
+/// Messages E0310-E0315 (D167).
+pub const COMPTIME_DIVIDE: &str = "'comptime' code divided by zero when the compiler ran it";
+pub const COMPTIME_OVERFLOW: &str = "'comptime' code overflowed a number when the compiler ran it";
+pub const COMPTIME_CHECK: &str = "'comptime' code failed a check when the compiler ran it (an index out of range, a nil that was unwrapped, or a number that does not fit its type)";
+pub const COMPTIME_THROWN: &str = "'comptime' code threw an error when the compiler ran it";
+pub const COMPTIME_TOO_LONG: &str = "'comptime' code ran for more than 10000000 steps or called itself more than 250 deep; is there an endless loop or endless recursion?";
 pub const COMPTIME_LOCAL: &str =
     "'comptime' code cannot use local variables or parameters; it runs before the program does";
 
-fn comptime_failed(why: &str) -> String {
-    format!("'comptime' code failed when the compiler ran it: {why}")
+fn comptime_failed(why: crate::comptime::Trap) -> &'static str {
+    match why {
+        crate::comptime::Trap::DivideByZero => COMPTIME_DIVIDE,
+        crate::comptime::Trap::Overflow => COMPTIME_OVERFLOW,
+        crate::comptime::Trap::Check => COMPTIME_CHECK,
+        crate::comptime::Trap::Thrown => COMPTIME_THROWN,
+    }
 }
 
 /// Whether the instructions read or write a local below `known`: one that
@@ -848,7 +857,7 @@ impl<'a> Lowerer<'_, 'a> {
                 match machine.run(*id) {
                     crate::comptime::Outcome::Value(c) => values.push((*id, c)),
                     crate::comptime::Outcome::Trap(why) => {
-                        return Err(Diagnostic::new(*span, comptime_failed(&why)));
+                        return Err(Diagnostic::new(*span, comptime_failed(why)));
                     }
                     crate::comptime::Outcome::TooLong => {
                         return Err(Diagnostic::new(*span, COMPTIME_TOO_LONG));

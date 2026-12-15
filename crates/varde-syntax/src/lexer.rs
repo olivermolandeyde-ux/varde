@@ -399,6 +399,8 @@ impl<'a> Lexer<'a> {
                         .parse::<u32>()
                         .is_ok_and(|n| (1..=LANGUAGE_VERSION).contains(&n));
                 if !known {
+                    // The language still applies to the rest of the file.
+                    self.norwegian = norwegian.unwrap_or(false);
                     return self.err(
                         start,
                         line_end,

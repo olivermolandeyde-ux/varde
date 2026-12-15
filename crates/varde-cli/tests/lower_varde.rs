@@ -560,7 +560,7 @@ fn varde_lowering_matches_rust_not_yet() {
 /// V11.13 (D167): programs where `comptime` runs the code in the IR
 /// interpreter. The Varde lowering must fold the same values as Rust, and
 /// where the code fails, give the same error at the same place.
-const COMPTIME: [(&str, &str); 9] = [
+const COMPTIME: [(&str, &str); 12] = [
     (
         "ints_and_widths",
         r#"fn blandet(n: Int) -> Int {
@@ -677,6 +677,42 @@ fn main() {
 
 fn main() {
     print("\(comptime evig(0))")
+}
+"#,
+    ),
+    (
+        "deep_recursion_within_the_limit",
+        r#"fn sum(n: Int) -> Int { if n == 0 { 0 } else { n + sum(n - 1) } }
+
+fn main() {
+    print("\\(comptime sum(240))")
+}
+"#,
+    ),
+    (
+        "error_index_out_of_range",
+        r#"fn hent(i: Int) -> Int {
+    let a = [1, 2, 3]
+    a[i]
+}
+
+fn main() {
+    print("\\(comptime hent(5))")
+}
+"#,
+    ),
+    (
+        "error_thrown",
+        r#"enum E: Error {
+    x
+}
+
+fn feil() throws -> Int { throw E.x }
+
+fn lag() throws -> Int { comptime (try feil()) }
+
+fn main() {
+    print("\\(try? lag())")
 }
 "#,
     ),
@@ -798,7 +834,7 @@ fn varde_optimizer_matches_rust() {
 fn varde_lowering_matches_rust_on_run() {
     let cases = run_corpus();
     let total = cases.len();
-    assert_eq!(total, 61, "the corpus of tests/run changed size");
+    assert_eq!(total, 62, "the corpus of tests/run changed size");
     let (compared, skipped) = run_in_parts("lowrun", cases);
     println!("compared {compared} of {total}");
     assert_eq!(

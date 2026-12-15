@@ -66,7 +66,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
 ### 3.1 Files and items
 
     file        = [ directive ] { import sep } { item sep } ;
-    directive   = "#" ident ident ;                 (* alone on the first line; at most one *)
+    directive   = "#" ident ident [ ident ident ] ;   (* before the first token, alone on its line; at most one *)
     import      = "import" path [ "as" ident ] ;
     path        = ident { "." ident } ;
     item        = { attribute } [ "pub" ]
@@ -532,9 +532,9 @@ fn trygg(størrelse: Int) -> String {
 
 ## 13. `comptime`
 
-`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. A constant used before its own declaration needs a written type. There are no macros.
+`comptime expr` evaluates `expr` during compilation and inserts the result as a constant. A `const` initialiser is computed where the constant is used, with the same result (STUBS). A constant used before its own declaration needs a written type. There are no macros.
 
-Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime` expression of a number type, `Bool` or `Char` is run by the compiler, and its value is put where the expression was. If the code traps (division by zero, overflow, an index out of range), the compilation fails with E0310; if it runs more than 10 000 000 instructions or nests calls more than 100 deep, with E0311. The expression runs before the program does, so it cannot use local variables or parameters of the code around it (E0312). A `comptime` expression of any other type (a `String`, a collection, a struct) is still computed where it is used, with the same result. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
+Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime` expression of a number type, `Bool` or `Char` is run by the compiler, and its value is put where the expression was. If the code divides by zero the compilation fails with E0310; if a number overflows, with E0313; if it fails any other check (an index out of range, a nil that is unwrapped, a number that does not fit its type), with E0314; if it throws an error, with E0315. If it runs more than 10 000 000 instructions (a plain loop of about 500 000 turns) or nests calls more than 250 deep, the compilation fails with E0311. The expression runs before the program does, so it cannot use local variables or parameters of the code around it (E0312). A `comptime` expression of any other type (a `String`, a collection, a struct, a `Float32`) is still computed where it is used, with the same result. The errors above are found when the program is compiled (`varde build`, `varde run`), not by `varde check`. A `comptime fn` may take types as values, which is how code is generated from data. (A call of a `comptime fn` outside a `comptime` expression is not yet refused; it runs like any function.)
 
 ```varde
 fn fakultet(n: Int) -> Int {
@@ -546,7 +546,7 @@ const TABELL = comptime [fakultet(5), fakultet(10)]
 
 ## 14. Norwegian mode
 
-Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. The same first line may name the language version: `#versjon 11` (or `#version 11`), or both in this order, `#språk norsk versjon 11`. A version is a whole number from 1 to the version of this compiler (11); a higher or malformed number is E0015, and without a version the newest applies. The version is only a marker for now: no version changes how code is read. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
+Keywords are English. A file whose first line is `#språk norsk` (or `#lang no`) may also use the Norwegian aliases below; in that file the aliases are reserved words. Comments and blank lines may come before the directive, nothing else. The same line may name the language version: `#versjon 11` (or `#version 11`), or both in this order, `#språk norsk versjon 11`. A version is a whole number from 1 to the version of this compiler (11); a higher or malformed number is E0015, and without a version the newest applies. The version is only a marker for now: no version changes how code is read. `varde fmt` can rewrite a file from one mode to the other. A reserved word, Norwegian or English, is still allowed as a member name after a dot (`klokke.vent(100)`). The UI and service words (`vis`, `tjeneste`, `melding`, `komponent`, `@tilstand`) work in every file.
 
 | English | Norsk | English | Norsk | English | Norsk |
 |---|---|---|---|---|---|
@@ -657,9 +657,12 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0301 | file uses declarations that are not supported yet | fila bruker deklarasjoner som ikke er støttet ennå |
 | E0302 | statement is not supported yet | setningen er ikke støttet ennå |
 | E0303 | no 'main' function | ingen 'main'-funksjon |
-| E0310 | 'comptime' code failed when the compiler ran it: … | 'comptime'-kode feilet da kompilatoren kjørte den: … |
-| E0311 | 'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion? | 'comptime'-kode kjørte mer enn 10000000 steg eller kalte seg selv mer enn 100 ganger i dybden; er det en uendelig løkke eller uendelig rekursjon? |
+| E0310 | 'comptime' code divided by zero when the compiler ran it | 'comptime'-kode delte på null da kompilatoren kjørte den |
+| E0311 | 'comptime' code ran for more than 10000000 steps or called itself more than 250 deep; is there an endless loop or endless recursion? | 'comptime'-kode kjørte mer enn 10000000 steg eller kalte seg selv mer enn 250 ganger i dybden; er det en uendelig løkke eller uendelig rekursjon? |
 | E0312 | 'comptime' code cannot use local variables or parameters; it runs before the program does | 'comptime'-kode kan ikke bruke lokale variabler eller parametere; den kjører før programmet gjør det |
+| E0313 | 'comptime' code overflowed a number when the compiler ran it | 'comptime'-kode ga talloverflyt da kompilatoren kjørte den |
+| E0314 | 'comptime' code failed a check when the compiler ran it (an index out of range, a nil that was unwrapped, or a number that does not fit its type) | 'comptime'-kode feilet en sjekk da kompilatoren kjørte den (en indeks utenfor listen, en nil som ble pakket ut, eller et tall som ikke passer i typen sin) |
+| E0315 | 'comptime' code threw an error when the compiler ran it | 'comptime'-kode kastet en feil da kompilatoren kjørte den |
 | E0401 | expected a version number like 0.2 | forventet et versjonsnummer som 0.2 |
 | E0402 | expected a line break before this declaration | forventet linjeskift før denne deklarasjonen |
 | E0403 | handle '…' is declared twice | håndtaket '…' er deklarert to ganger |
