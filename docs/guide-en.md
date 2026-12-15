@@ -287,10 +287,14 @@ or a list gives the same result, but it is computed where it is used (see `docs/
 
 - `varde build file.varde [-o out.wasm] [--unit Navn]`
 - `varde run file.varde`
-- `varde check file.varde ...`
-- `varde fmt [--check] [--norsk|--english] file.varde ...`
+- `varde build file.varde --debug` – adds function names and places (`varde.debug`)
+- `varde check [--json] file-or-folder ...` – a folder means every `.varde` file below it; `--json` prints the diagnostics as one JSON array (file, line, column, code, message)
+- `varde fmt [--check] [--norsk|--english] file-or-folder ...`
+- `varde profile file.varde [--top N]` – calls and instructions per function
+- `varde debug file.varde [--script commands]` – debugger: break, run, continue, step, next, finish, bt, locals
 - `varde pkg file.varde [-o out.tindrapp] [--check]`
-- `varde lsp` – language server (completion, go to definition, diagnostics)
+- `varde lsp` – language server (completion, go to definition, references, rename, outline, formatting, signature help, diagnostics)
+- `varde dap` – Debug Adapter Protocol server for editors; the VS Code extension in `editors/vscode/` starts `lsp` and `dap`
 
 `docs/guide-no.md` is the Norwegian edition of this guide. `docs/spec.md` has
 the grammar and the normative rules; `docs/developing-en.md` explains the

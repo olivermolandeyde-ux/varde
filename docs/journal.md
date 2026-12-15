@@ -2539,4 +2539,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.9 (D177).** `varde dap` (`crates/varde-cli/src/dap.rs`), 5 tester i `tests/dap.rs`: samme scenario som V12.8 gir samme stakk og verdier, steg inn/over/ut, trap, feilsvar, og ekte stdio. Plantet feil i variablesReference og stoppårsak fanget; gjenopprettet. `debug::Session` fikk en strukturert API (`advance`, `stack`, `variables`), og tekstutskriften bruker den.
 
+**V12.10–V12.11 (D178).** `editors/vscode/` (manifest, grammatikk, språkkonfigurasjon, `extension.js`, README) og `tests/vscode.rs` (5): grammatikk mot lexerens ord, manifestet peker på filer som finnes, `lsp`/`dap` finnes og avslutter uten inndata. `varde check`/`fmt` på mapper og `check --json` med `tests/folders.rs` (5) og `varde_cli::expand_sources`. Plantede feil (manglende ord i grammatikken, feil filsti i manifestet, mapper hoppet over, feil linje i JSON) ble fanget og gjenopprettet. `varde_syntax::reserved_words` er ny og brukes bare av verktøy.
+
 STATUS: CONTINUE

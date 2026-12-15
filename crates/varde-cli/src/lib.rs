@@ -100,3 +100,42 @@ pub fn compile_module_unit(
     let mut checked = checked(&program)?;
     varde_ir::lower::lower_unit(&mut checked, optimize, unit).map_err(|e| vec![e])
 }
+
+/// The `.varde` files named by `paths`: a file stands for itself, a folder
+/// for every `.varde` file below it, in name order. Hidden folders and
+/// `target` are skipped. A path that does not exist is an error (V12.11).
+pub fn expand_sources(paths: &[&str]) -> Result<Vec<String>, String> {
+    fn walk(dir: &std::path::Path, out: &mut Vec<String>) -> Result<(), String> {
+        let mut entries: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .collect();
+        entries.sort();
+        for path in entries {
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            if path.is_dir() {
+                if !name.starts_with('.') && name != "target" {
+                    walk(&path, out)?;
+                }
+            } else if path.extension().is_some_and(|e| e == "varde") {
+                out.push(path.to_string_lossy().to_string());
+            }
+        }
+        Ok(())
+    }
+    let mut out = Vec::new();
+    for path in paths {
+        let p = std::path::Path::new(path);
+        if p.is_dir() {
+            walk(p, &mut out)?;
+        } else if p.exists() {
+            out.push((*path).to_string());
+        } else {
+            return Err(format!("{path}: no such file or folder"));
+        }
+    }
+    Ok(out)
+}

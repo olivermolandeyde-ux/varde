@@ -1,0 +1,98 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Varde",
+  "scopeName": "source.varde",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#directive"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#contextual"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#functions"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "name": "comment.line.double-slash.varde",
+          "match": "//.*$"
+        },
+        {
+          "name": "comment.block.varde",
+          "begin": "/\\*",
+          "end": "\\*/"
+        }
+      ]
+    },
+    "directive": {
+      "name": "meta.preprocessor.varde",
+      "match": "^\\s*#.*$"
+    },
+    "strings": {
+      "name": "string.quoted.double.varde",
+      "begin": "\"",
+      "end": "\"",
+      "patterns": [
+        {
+          "name": "constant.character.escape.varde",
+          "match": "\\\\[nrt\"\\\\0]"
+        },
+        {
+          "name": "meta.interpolation.varde",
+          "begin": "\\\\\\(",
+          "end": "\\)",
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ]
+    },
+    "numbers": {
+      "name": "constant.numeric.varde",
+      "match": "\\b(0x[0-9A-Fa-f_]+|0b[01_]+|[0-9][0-9_]*(\\.[0-9][0-9_]*)?([eE][+-]?[0-9]+)?)\\b"
+    },
+    "constants": {
+      "name": "constant.language.varde",
+      "match": "\\b(false|ingen|nil|sann|true|usann)\\b"
+    },
+    "keywords": {
+      "name": "keyword.control.varde",
+      "match": "\\b(as|async|asynk|await|blocking|blokkerende|break|bryt|catch|class|comptime|const|continue|defer|do|ellers|else|endrer|enum|er|extend|fang|fn|for|fortsett|funksjon|gjør|guard|hvis|if|import|importer|in|is|kast|kaster|klasse|konstant|la|let|match|mens|mut|offentlig|protocol|protokoll|prøv|pub|return|returner|self|selv|som|static|statisk|struct|struktur|svak|throw|throws|try|utsett|utvid|var|velg|vent|vokt|weak|while)\\b"
+    },
+    "contextual": {
+      "name": "keyword.other.varde",
+      "match": "\\b(app|vis|view|component|komponent|service|tjeneste|message|melding|uses|restart|case)\\b(?=\\s+[A-Za-zÆØÅæøå_])"
+    },
+    "types": {
+      "name": "entity.name.type.varde",
+      "match": "\\b[A-ZÆØÅ][A-Za-z0-9ÆØÅæøå_]*\\b"
+    },
+    "functions": {
+      "name": "entity.name.function.varde",
+      "match": "\\b[a-zæøå_][A-Za-z0-9ÆØÅæøå_]*(?=\\s*\\()"
+    }
+  }
+}

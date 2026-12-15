@@ -95,6 +95,16 @@ pub(crate) const NORWEGIAN: &[(&str, &str)] = &[
     ("statisk", "static"),
 ];
 
+/// Every reserved word, English and Norwegian, for tools that colour code
+/// (the VS Code grammar is checked against this list).
+pub fn reserved_words() -> Vec<&'static str> {
+    KEYWORDS
+        .iter()
+        .copied()
+        .chain(NORWEGIAN.iter().map(|(no, _)| *no))
+        .collect()
+}
+
 /// Longest first, so that `..<` wins over `..` and `.`.
 const SYMBOLS: &[&str] = &[
     "..<", "...", "==", "!=", "<=", ">=", "&&", "||", "??", "?.", "..", "+=", "-=", "*=", "/=",

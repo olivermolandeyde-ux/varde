@@ -289,7 +289,12 @@ Notes:
   `examples/01_teller.varde` have no `main`; `varde run` says so
   (`no 'main' export`). They are built with `varde pkg` and exercised by the
   tests against the mock host.
-- `varde lsp` starts the language server on stdin/stdout.
+- `varde lsp` starts the language server on stdin/stdout; `varde dap` starts the
+  debug adapter. `editors/vscode/` is a VS Code extension that starts both. Its
+  keyword list is tested against the lexer, but the extension itself has not been
+  run in VS Code here (no VS Code in the build environment).
+- `varde check` and `varde fmt` take folders; `varde check --json` prints diagnostics
+  as a JSON array. `varde debug` and `varde profile` are described in the guide.
 - The repository is private at the time of writing, so cloning may require
   access.
 

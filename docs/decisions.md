@@ -299,6 +299,12 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D178 – VS Code-utvidelse uten npm-bygg, `check`/`fmt` på mapper (V12.10–V12.11)
+
+Utvidelsen i `editors/vscode/` er vanlig JavaScript uten byggesteg: `extension.js` starter `varde lsp` og `varde dap` (innstillingene `varde.path` og `varde.language`), TextMate-grammatikken og språkkonfigurasjonen er JSON. Eneste avhengighet er `vscode-languageclient`. Grammatikken lages ikke ved bygging; i stedet leser testen `vscode.rs` lexerens ord (`varde_syntax::reserved_words`, begge språk) og feiler hvis grammatikken mangler et ord eller har et ekstra. Grenser: utvidelsen er ikke kjørt i VS Code (ingen VS Code i byggemiljøet), bare filene, manifestet og kommandoene den starter er testet; den er ikke pakket eller publisert.
+
+`varde check` og `varde fmt` tar mapper (alle `.varde` under, i navnerekkefølge, uten skjulte mapper og `target`). `check --json` skriver én JSON-liste (`file`, `line`, `column`, `code`, `message`) på stdout og har utgangskode 1 ved feil. `fmt --check` fantes fra før; nå virker den også på mapper.
+
 ## D177 – DAP oppå samme økt som kommandolinjedebuggeren (V12.9)
 
 `varde dap` snakker Debug Adapter Protocol over stdio (Content-Length-innramming som LSP, samme JSON-leser). `dap::Adapter` er ren: én melding inn, svar og hendelser ut, så testene kjører den uten prosess; en egen test kjører den ekte kommandoen. Den bruker `debug::Session` (`advance`, `stack`, `variables`, `set_line_breakpoints`), slik at `varde debug` og DAP aldri kan oppføre seg ulikt. Støttet: initialize, launch (`program`), setBreakpoints (en linje er verifisert bare når en funksjon er deklarert der), configurationDone (starter), threads, stackTrace, scopes, variables, continue, next, stepIn, stepOut, disconnect. Programmets utdata sendes som `output`, en trap som `output` på stderr og så `terminated`. Ikke støttet: evaluate, setVariable, pause, attach, linjebrytepunkt inne i funksjoner (se D176).

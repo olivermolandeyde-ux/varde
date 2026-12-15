@@ -288,10 +288,14 @@ samme resultat, men regnes ut der det brukes (se `docs/spec.md` §13).
 
 - `varde build fil.varde [-o ut.wasm] [--unit Navn]`
 - `varde run fil.varde`
-- `varde check fil.varde ...`
-- `varde fmt [--check] [--norsk|--english] fil.varde ...`
+- `varde build fil.varde --debug` – legger til funksjonsnavn og steder (`varde.debug`)
+- `varde check [--json] fil-eller-mappe ...` – en mappe betyr alle `.varde`-filer under den; `--json` skriver feilene som én JSON-liste (fil, linje, kolonne, kode, melding)
+- `varde fmt [--check] [--norsk|--english] fil-eller-mappe ...`
+- `varde profile fil.varde [--top N]` – kall og instruksjoner per funksjon
+- `varde debug fil.varde [--script kommandoer]` – debugger: break/bryt, run/kjør, continue/fortsett, step/steg, next/neste, finish/ut, bt/spor, locals/lokale
 - `varde pkg fil.varde [-o ut.tindrapp] [--check]`
-- `varde lsp` – språkserver (fullføring, gå til definisjon, feil)
+- `varde lsp` – språkserver (fullføring, gå til definisjon, referanser, omdøping, oversikt, formatering, signaturhjelp, feil)
+- `varde dap` – Debug Adapter Protocol-server for editorer; VS Code-utvidelsen i `editors/vscode/` starter `lsp` og `dap`
 
 `docs/guide-en.md` er den engelske utgaven. `docs/spec.md` har grammatikken og
 de normative reglene; `docs/developing-no.md` forklarer kompilatoren.

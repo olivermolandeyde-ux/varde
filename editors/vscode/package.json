@@ -1,0 +1,87 @@
+{
+  "name": "varde",
+  "displayName": "Varde",
+  "description": "Varde language support: syntax colours, language server (varde lsp) and debugger (varde dap).",
+  "version": "0.1.0",
+  "publisher": "varde",
+  "license": "SEE LICENSE IN ../../LICENSE",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["Programming Languages", "Debuggers"],
+  "main": "./extension.js",
+  "activationEvents": ["onLanguage:varde", "onDebug"],
+  "contributes": {
+    "languages": [
+      {
+        "id": "varde",
+        "aliases": ["Varde", "varde"],
+        "extensions": [".varde"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "varde",
+        "scopeName": "source.varde",
+        "path": "./syntaxes/varde.tmLanguage.json"
+      }
+    ],
+    "configuration": {
+      "title": "Varde",
+      "properties": {
+        "varde.path": {
+          "type": "string",
+          "default": "varde",
+          "description": "The varde command (the compiler, language server and debug adapter)."
+        },
+        "varde.language": {
+          "type": "string",
+          "enum": ["en", "no"],
+          "default": "en",
+          "description": "Language of the messages from the compiler and the debugger."
+        }
+      }
+    },
+    "breakpoints": [{ "language": "varde" }],
+    "debuggers": [
+      {
+        "type": "varde",
+        "label": "Varde",
+        "languages": ["varde"],
+        "configurationAttributes": {
+          "launch": {
+            "required": ["program"],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "The .varde file to run.",
+                "default": "${file}"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "varde",
+            "request": "launch",
+            "name": "Debug the current Varde file",
+            "program": "${file}"
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "Varde: launch",
+            "body": {
+              "type": "varde",
+              "request": "launch",
+              "name": "Debug the current Varde file",
+              "program": "^\"\\${file}\""
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "dependencies": {
+    "vscode-languageclient": "^9.0.1"
+  }
+}

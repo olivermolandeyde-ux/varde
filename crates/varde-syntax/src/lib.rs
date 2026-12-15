@@ -9,7 +9,7 @@ mod parser;
 pub mod vapi;
 
 pub use ast::*;
-pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_all, lex_range};
+pub use lexer::{Lexed, StrPiece, Token, TokenKind, lex, lex_all, lex_range, reserved_words};
 pub use parser::{edit_distance, parse, parse_all};
 
 /// Byte range in the source text.

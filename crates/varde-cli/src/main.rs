@@ -7,8 +7,8 @@ use varde_syntax::fmt::Keywords;
 const USAGE: &str = "\
 usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.wasm>]
        varde [--lang en|no] run <file.varde>
-       varde [--lang en|no] check <file.varde>...
-       varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
+       varde [--lang en|no] check [--json] <file.varde or folder>...
+       varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde or folder>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] profile <file.varde> [--top N]
        varde [--lang en|no] dap                                        (debug adapter protocol on stdio)
@@ -73,7 +73,7 @@ fn main() -> ExitCode {
         ),
         ["build", file, "-o", out] => build(file, Path::new(out), lang, unit, debug),
         ["run", file] => run(file, lang, unit),
-        ["check", files @ ..] if !files.is_empty() => check(files, lang),
+        ["check", rest @ ..] if !rest.is_empty() => check(rest, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
         ["pkg", file] if check_only => pkg_check(file, lang, unit),
         ["pkg", file] => pkg(
@@ -100,7 +100,7 @@ fn main() -> ExitCode {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
             eprint!("{message}");
-            if !message.ends_with('\n') {
+            if !message.is_empty() && !message.ends_with('\n') {
                 eprintln!();
             }
             ExitCode::FAILURE
@@ -211,14 +211,46 @@ fn run(file: &str, lang: Lang, unit: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-fn check(files: &[&str], lang: Lang) -> Result<(), String> {
+/// `varde check [--json] <file or folder>...`: type-checks every file; with
+/// `--json` the diagnostics are one JSON array on stdout (V12.11).
+fn check(args: &[&str], lang: Lang) -> Result<(), String> {
+    let json = args.contains(&"--json");
+    let paths: Vec<&str> = args.iter().copied().filter(|a| *a != "--json").collect();
+    if paths.is_empty() || paths.iter().any(|p| p.starts_with('-')) {
+        return Err(USAGE.to_string());
+    }
+    let files = varde_cli::expand_sources(&paths)?;
     let mut reports = String::new();
-    for file in files {
+    let mut found = Vec::new();
+    for file in &files {
         let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         for d in varde_cli::check(&src).err().unwrap_or_default() {
-            reports.push_str(&d.report(file, &src, lang));
-            reports.push('\n');
+            if json {
+                let (line, column) = varde_syntax::line_col(&src, d.span.start);
+                found.push(varde_cli::json::Json::Obj(vec![
+                    ("file".into(), varde_cli::json::Json::Str(file.clone())),
+                    ("line".into(), varde_cli::json::Json::Num(line as f64)),
+                    ("column".into(), varde_cli::json::Json::Num(column as f64)),
+                    (
+                        "code".into(),
+                        varde_cli::json::Json::Str(d.code().to_string()),
+                    ),
+                    ("message".into(), varde_cli::json::Json::Str(d.text(lang))),
+                ]));
+            } else {
+                reports.push_str(&d.report(file, &src, lang));
+                reports.push('\n');
+            }
         }
+    }
+    if json {
+        println!("{}", varde_cli::json::Json::Arr(found.clone()).write());
+        // The array is the report; the exit code says whether it is empty.
+        return if found.is_empty() {
+            Ok(())
+        } else {
+            Err(String::new())
+        };
     }
     if reports.is_empty() {
         Ok(())
@@ -294,8 +326,9 @@ fn fmt(args: &[&str], lang: Lang) -> Result<(), String> {
     if files.is_empty() {
         return Err(USAGE.to_string());
     }
+    let files = varde_cli::expand_sources(&files)?;
     let mut problems = String::new();
-    for file in files {
+    for file in &files {
         let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         match varde_syntax::fmt::format(&src, keywords) {
             Err(errors) => {
