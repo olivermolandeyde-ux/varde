@@ -58,3 +58,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D162 (V11.8): Sequence<Element> sjekkes for krav og `for` virker over brukertyper og typeparametre; speilet i Varde; planta feil fanget
 - D163 (V11.9): lekkasje på feilveien når try dekker hele kallet rettet (try_depth); speilet i Varde; planta feil fanget
 - D164 (V11.10): oppgaver ingen refererer til avbrytes ved neste await (Avbrutt, defer kjører); speilet i Varde; planta feil fanget
+- D165 (V11.11): kompilator-ABI-en gir full rapport (kildelinje, markør, forslag), engelsk og norsk; alle feilfiler lik Rust

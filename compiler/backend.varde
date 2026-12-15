@@ -13,26 +13,160 @@ enum Kompileringsresultat {
     feil(String)
 }
 
-// One diagnostic as a line of text: `line:column: error[CODE]: message`,
-// the position counted in characters from 1 (Rust's `Diagnostic::render`
-// with the code added, D131).
-fn diagnostic_line(file: SourceFile, start: Int, code: String, message: String) -> String {
-    let (line, col) = line_col(file, start)
-    "\(line):\(col): error[\(code)]: \(message)"
-}
+// The file name in a report: the ABI is given only a source text (D165).
+const REPORT_FILE = "<input>"
 
-fn parse_error_lines(file: SourceFile, errors: [ParseError]) -> [String] {
-    var out: [String] = []
-    for e in errors {
-        out.leggTil(diagnostic_line(file, e.start, e.code, message_text(e.code, "en", e.args)))
+// One diagnostic as Rust's `Diagnostic::report` writes it (D165): code and
+// message, the position, the source line with a marker under the problem,
+// and the suggested fix. Very long lines are cut to a window of 60
+// characters each side of the problem, a tab is shown as a space, other
+// control characters as `?`, so that every character keeps one column.
+fn diagnostic_report(file: SourceFile, start: Int, end: Int, code: String, message: String, suggestion: Suggestion?, lang: String) -> String {
+    let (line, col) = line_col(file, start)
+    let bytes = file.text.bytes
+    var at = start
+    if at > bytes.antall {
+        at = bytes.antall
+    }
+    var line_start = at
+    while line_start > 0 && bytes[line_start - 1] != 10 {
+        line_start -= 1
+    }
+    var line_end = at
+    while line_end < bytes.antall && bytes[line_end] != 10 {
+        line_end += 1
+    }
+    // Where each character of the line starts.
+    var starts: [Int] = []
+    var i = line_start
+    while i < line_end {
+        let byte = bytes[i] as Int
+        if (byte & 0xC0) != 0x80 {
+            starts.leggTil(i)
+        }
+        i += 1
+    }
+    var first = col - 1 - 60
+    if first < 0 {
+        first = 0
+    }
+    var last = col - 1 + 60
+    if last > starts.antall {
+        last = starts.antall
+    }
+    var shown: [UInt8] = []
+    if first > 0 {
+        shown = ellipsis_bytes()
+    }
+    var c = first
+    while c < last {
+        let from = starts[c]
+        var to = line_end
+        if c + 1 < starts.antall {
+            to = starts[c + 1]
+        }
+        let lead = bytes[from] as Int
+        if lead == 9 {
+            shown.leggTil(32)
+        } else if lead < 32 || lead == 127 {
+            shown.leggTil(63)
+        } else if lead == 0xC2 && to - from == 2 && (bytes[from + 1] as Int) < 0xA0 {
+            shown.leggTil(63)
+        } else {
+            var j = from
+            while j < to {
+                shown.leggTil(bytes[j])
+                j += 1
+            }
+        }
+        c += 1
+    }
+    if last < starts.antall {
+        for b in ellipsis_bytes() {
+            shown.leggTil(b)
+        }
+    }
+    var marker_col = col - first
+    if first > 0 {
+        marker_col += 1
+    }
+    var stop = end
+    if stop < at {
+        stop = at
+    }
+    if stop > line_end {
+        stop = line_end
+    }
+    var width = 0
+    var k = at
+    while k < stop {
+        if ((bytes[k] as Int) & 0xC0) != 0x80 {
+            width += 1
+        }
+        k += 1
+    }
+    if width < 1 {
+        width = 1
+    }
+    if width > 60 {
+        width = 60
+    }
+    let norwegian = is_norwegian(lang)
+    let label = if norwegian { "feil" } else { "error" }
+    let help = if norwegian { "forslag" } else { "help" }
+    let gutter = spaces("\(line)".bytes.antall)
+    var out = "\(label)[\(code)]: \(message)\n\(gutter)--> \(REPORT_FILE):\(line):\(col)\n\(gutter) |\n\(line) | \(bytes_string(shown))\n\(gutter) | \(spaces(marker_col - 1))\(carets(width))\n"
+    if let s = suggestion {
+        let text = trim_newlines(s.replacement)
+        let empty = s.start == s.end
+        var advice = ""
+        if norwegian {
+            if empty {
+                advice = "sett inn `\(text)`"
+            } else if s.replacement.bytes.antall == 0 {
+                advice = "fjern dette"
+            } else {
+                advice = "skriv `\(text)` i stedet"
+            }
+        } else {
+            if empty {
+                advice = "insert `\(text)`"
+            } else if s.replacement.bytes.antall == 0 {
+                advice = "remove this"
+            } else {
+                advice = "write `\(text)` instead"
+            }
+        }
+        out += "\(gutter) = \(help): \(advice)\n"
     }
     out
 }
 
-fn type_error_lines(file: SourceFile, errors: [TypeError]) -> [String] {
+fn ellipsis_bytes() -> [UInt8] {
+    [0xE2, 0x80, 0xA6]
+}
+
+// The text without the line breaks at its end.
+fn trim_newlines(text: String) -> String {
+    var bytes = text.bytes
+    while bytes.antall > 0 && bytes[bytes.antall - 1] == 10 {
+        bytes = bytes_slice(bytes, 0, bytes.antall - 1)
+    }
+    bytes_string(bytes)
+}
+
+fn parse_error_reports(file: SourceFile, errors: [ParseError], lang: String) -> [String] {
     var out: [String] = []
     for e in errors {
-        out.leggTil(diagnostic_line(file, e.start, e.code, message_text(e.code, "en", e.args)))
+        out.leggTil(diagnostic_report(file, e.start, e.end, e.code, message_text(e.code, lang, e.args), e.suggestion, lang))
+    }
+    out
+}
+
+fn type_error_reports(file: SourceFile, errors: [TypeError], lang: String) -> [String] {
+    var out: [String] = []
+    for e in errors {
+        out.leggTil(diagnostic_report(file, e.start, e.end, e.code, message_text(e.code, lang, e.args), e.suggestion, lang))
     }
     out
 }
@@ -47,33 +181,46 @@ fn compile_source(source: String) -> Kompileringsresultat {
     compile_unit_source(source, nil)
 }
 
+// `compile_unit_source`, with the diagnostics in `lang` (`"en"` or `"no"`).
+fn compile_source_lang(source: String, lang: String) -> Kompileringsresultat {
+    compile_unit_source_lang(source, nil, lang)
+}
+
 // Rust's `compile_unit`: the same, for one named unit of the file (an `app`,
 // a `tjeneste`, a `kompilator` or `main`); without a name, the only one.
 fn compile_unit_source(source: String, unit: String?) -> Kompileringsresultat {
+    compile_unit_source_lang(source, unit, "en")
+}
+
+fn compile_unit_source_lang(source: String, unit: String?, lang: String) -> Kompileringsresultat {
     let file = SourceFile(path: "", text: source, line_starts: line_starts_of(source))
     let parsed = parse_source(source)
     if !parsed.errors.erTom {
-        return Kompileringsresultat.feil(joined_lines(parse_error_lines(file, parsed.errors)))
+        return Kompileringsresultat.feil(joined_lines(parse_error_reports(file, parsed.errors, lang)))
     }
     let library = std_source()
     let std = parse_source(library)
     if !std.errors.erTom {
-        return Kompileringsresultat.feil("1:1: error[E0000]: internal compiler error: the standard library does not parse")
+        return Kompileringsresultat.feil(diagnostic_report(file, 0, 0, "E0000", "internal compiler error: the standard library does not parse", nil, lang))
     }
     let checked = check_program(std.ast, parsed.ast)
     let split = split_errors(checked.env.errors)
     if !split.library.erTom {
         let e = split.library[0]
         let text = "internal compiler error in the standard library: " + message_text(e.code, "en", e.args)
-        return Kompileringsresultat.feil(diagnostic_line(file, 0, "E0000", text))
+        return Kompileringsresultat.feil(diagnostic_report(file, 0, 0, "E0000", text, nil, lang))
     }
     if !split.user.erTom {
-        return Kompileringsresultat.feil(joined_lines(type_error_lines(file, split.user)))
+        return Kompileringsresultat.feil(joined_lines(type_error_reports(file, split.user, lang)))
     }
     let out = lower_unit(checked.env, checked.table, true, unit)
     if let e = out.error {
-        let (code, _) = lookup_full(e.message)
-        return Kompileringsresultat.feil(diagnostic_line(file, e.span.start, code, e.message))
+        let (code, args) = lookup_full(e.message)
+        var message = e.message
+        if is_norwegian(lang) {
+            message = message_text(code, lang, args)
+        }
+        return Kompileringsresultat.feil(diagnostic_report(file, e.span.start, e.span.end, code, message, nil, lang))
     }
     Kompileringsresultat.ok(encode_module(out.module))
 }

@@ -52,7 +52,7 @@ selv, med samme eksporter som over (`varde_input_ptr`, `varde_input_capacity`,
 `varde_compile`, `varde_result_ptr/len`, `varde_error_ptr/len`, `varde_live`).
 Forskjeller fra Rust-modulen: den importerer bare `tindr.log_write` (ingen
 WASI, ingen `random_get`); feiltekstene er én linje per feil
-(`linje:kolonne: error[KODE]: melding`, engelsk, D131); modulen kompilerer
+(Rusts `report`: kode og melding, `<input>:linje:kolonne`, kildelinjen med markør og forslag, engelsk, D165); modulen kompilerer
 filer med én enhet (eller ingen), og en fil med flere enheter gir E0295 siden
 ABI-en ikke har et enhetsnavn. Den er ca. 240 ganger tregere enn Rust-modulen
 (1,8 s mot ca. 430 s for kompilatorens egen kilde på `varde-wasm`). Rust-modulen

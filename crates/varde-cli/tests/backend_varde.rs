@@ -22,7 +22,7 @@ use lex_dump::source_literal;
 use std::path::{Path, PathBuf};
 use varde_wasm::{Host, Instance, Memory, Trap, Value};
 
-use backend_driver::{diagnostic_lines, module_bytes, run_in_parts, rust_text};
+use backend_driver::{diagnostic_lines, module_bytes, run_in_parts, run_in_parts_lang, rust_text};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -183,6 +183,78 @@ fn varde_compiler_reports_not_yet() {
         .count();
     println!("{errors} of {total} sources rejected, all equal to Rust");
     assert!(errors >= 300, "only {errors} sources were rejected");
+}
+
+/// D165: the reports are written in Norwegian too (`feil[KODE]`, `forslag`),
+/// equal to Rust's for every source of the negative corpora.
+#[test]
+fn varde_compiler_reports_in_norwegian() {
+    let mut cases: Vec<(String, String)> = Vec::new();
+    for (n, src) in REJECTED {
+        cases.push((format!("rejected/{n}"), src.to_string()));
+    }
+    for dir in ["tests/check/err", "tests/parse/err"] {
+        let mut paths: Vec<PathBuf> = std::fs::read_dir(root().join(dir))
+            .expect("corpus")
+            .map(|e| e.expect("entry").path())
+            .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+            .collect();
+        paths.sort();
+        for path in paths {
+            let name = path.file_stem().unwrap().to_string_lossy().into_owned();
+            let src = std::fs::read_to_string(&path).expect("source");
+            cases.push((format!("{dir}/{name}"), src));
+        }
+    }
+    let total = cases.len();
+    let printed = run_in_parts_lang("backno", cases, varde_syntax::Lang::Norwegian);
+    assert_eq!(printed.len(), total);
+    let errors: Vec<_> = printed
+        .iter()
+        .filter(|(_, t)| t.starts_with("ERROR"))
+        .collect();
+    assert!(
+        errors.len() >= 300,
+        "only {} sources were rejected",
+        errors.len()
+    );
+    assert!(
+        errors.iter().all(|(_, t)| t.contains("feil[E")),
+        "a Norwegian report must say `feil`"
+    );
+    assert!(
+        errors.iter().any(|(_, t)| t.contains("forslag:")),
+        "some report must carry a suggestion"
+    );
+}
+
+/// D165: long lines, tabs, control characters and wide characters keep one
+/// column per character in the marker line, as in Rust.
+#[test]
+fn report_windows_long_lines_and_odd_characters() {
+    let long = format!(
+        "fn main() {{\n    let x: Int = \"{}\"\n}}\n",
+        "å".repeat(150)
+    );
+    let tab = "fn main() {\n\tlet x: Int = \"a\"\n}\n".to_string();
+    let ctl = "fn main() {\n    let x: Int = \"a\u{1}\u{85}\"\n}\n".to_string();
+    let unknown = "fn main() {\n    let a = 1 ¤ 2\n}\n".to_string();
+    let cases = vec![
+        ("long".to_string(), long),
+        ("tab".to_string(), tab),
+        ("control".to_string(), ctl),
+        ("unknown".to_string(), unknown),
+    ];
+    for lang in [varde_syntax::Lang::English, varde_syntax::Lang::Norwegian] {
+        let printed = run_in_parts_lang("backodd", cases.clone(), lang);
+        assert_eq!(printed.len(), cases.len());
+        assert!(
+            printed.iter().all(|(_, t)| t.starts_with("ERROR")),
+            "{printed:?}"
+        );
+        let long = &printed[0].1;
+        assert!(long.contains('…'), "the long line is cut: {long}");
+    }
 }
 
 // ---- the unit and the V9 memory ABI -----------------------------------

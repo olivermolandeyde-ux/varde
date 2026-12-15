@@ -27,15 +27,22 @@ pub fn wasm_lines(bytes: &[u8]) -> String {
     out
 }
 
-/// The diagnostics as the compiler writes them: `line:col: error[code]:
-/// message`, one per line.
+/// The diagnostics as the compiler writes them (D165): the full report of
+/// each one, as `Diagnostic::report` makes it, in English, with the file
+/// name the ABI uses. The reports are joined with a line break.
 pub fn diagnostic_lines(src: &str, errors: &[varde_syntax::Diagnostic]) -> String {
+    diagnostic_reports(src, errors, varde_syntax::Lang::English)
+}
+
+/// `diagnostic_lines` in a language.
+pub fn diagnostic_reports(
+    src: &str,
+    errors: &[varde_syntax::Diagnostic],
+    lang: varde_syntax::Lang,
+) -> String {
     errors
         .iter()
-        .map(|d| {
-            let (line, col) = varde_syntax::line_col(src, d.span.start);
-            format!("{line}:{col}: error[{}]: {}", d.code(), d.message)
-        })
+        .map(|d| d.report("<input>", src, lang))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -48,12 +55,17 @@ pub fn rust_text(src: &str) -> String {
 
 /// `rust_text` for one named unit of the file.
 pub fn rust_text_unit(src: &str, unit: Option<&str>) -> String {
+    rust_text_in(src, unit, varde_syntax::Lang::English)
+}
+
+/// `rust_text_unit` with the diagnostics in a language.
+pub fn rust_text_in(src: &str, unit: Option<&str>, lang: varde_syntax::Lang) -> String {
     let src = src.to_string();
     let unit = unit.map(str::to_string);
     corpus::big_stack(
         move || match varde_cli::compile_unit(&src, unit.as_deref()) {
             Ok(wasm) => wasm_lines(&wasm),
-            Err(errors) => format!("ERROR {}\n", diagnostic_lines(&src, &errors)),
+            Err(errors) => format!("ERROR {}\n", diagnostic_reports(&src, &errors, lang)),
         },
     )
 }
@@ -70,18 +82,32 @@ pub const PRINT_WASM: &str = "fn print_wasm(bytes: [UInt8]) {\n    var at = 0\n 
 
 /// The driver: one function per source.
 pub fn driver(cases: &[(String, String)]) -> (String, String) {
+    driver_in(cases, varde_syntax::Lang::English)
+}
+
+/// `driver`, asking for the diagnostics in a language: the Norwegian ones go
+/// through `compile_unit_source_lang`.
+pub fn driver_in(cases: &[(String, String)], lang: varde_syntax::Lang) -> (String, String) {
+    let norwegian = lang == varde_syntax::Lang::Norwegian;
     let mut main = format!("// SPDX-License-Identifier: LicenseRef-VTL-1.0\n{PRINT_WASM}");
     let mut calls = String::new();
     let mut expected = String::new();
     for (i, (name, src)) in cases.iter().enumerate() {
         let (_, unit) = split_unit(name);
         let unit_arg = unit.map_or("nil".to_string(), |u| format!("\"{u}\""));
+        let call = if norwegian {
+            format!(
+                "compile_unit_source_lang({}, {unit_arg}, \"no\")",
+                source_literal(src)
+            )
+        } else {
+            format!("compile_unit_source({}, {unit_arg})", source_literal(src))
+        };
         main.push_str(&format!(
-            "fn case{i}() {{\n    print(\"FILE {name}\")\n    match compile_unit_source({}, {unit_arg}) {{\n        .ok(bytes) => print_wasm(bytes)\n        .feil(text) => print(\"ERROR \\(text)\")\n    }}\n}}\n\n",
-            source_literal(src)
+            "fn case{i}() {{\n    print(\"FILE {name}\")\n    match {call} {{\n        .ok(bytes) => print_wasm(bytes)\n        .feil(text) => print(\"ERROR \\(text)\")\n    }}\n}}\n\n"
         ));
         calls.push_str(&format!("    case{i}()\n"));
-        expected.push_str(&format!("FILE {name}\n{}", rust_text_unit(src, unit)));
+        expected.push_str(&format!("FILE {name}\n{}", rust_text_in(src, unit, lang)));
     }
     main.push_str("fn main() {\n");
     main.push_str(&calls);
@@ -151,6 +177,32 @@ pub fn run_parts_with(
     allow_pending: bool,
     any_pending: bool,
 ) -> (Vec<(String, String)>, Vec<String>) {
+    run_parts_lang(
+        tag,
+        cases,
+        allow_pending,
+        any_pending,
+        varde_syntax::Lang::English,
+    )
+}
+
+/// `run_in_parts` with the diagnostics in a language.
+pub fn run_in_parts_lang(
+    tag: &str,
+    cases: Vec<(String, String)>,
+    lang: varde_syntax::Lang,
+) -> Vec<(String, String)> {
+    run_parts_lang(tag, cases, false, false, lang).0
+}
+
+/// `run_parts_with` with the diagnostics in a language.
+pub fn run_parts_lang(
+    tag: &str,
+    cases: Vec<(String, String)>,
+    allow_pending: bool,
+    any_pending: bool,
+    lang: varde_syntax::Lang,
+) -> (Vec<(String, String)>, Vec<String>) {
     let chunk = cases.len().div_ceil(PARTS).max(1);
     let handles: Vec<_> = cases
         .chunks(chunk)
@@ -159,7 +211,7 @@ pub fn run_parts_with(
             let part = part.to_vec();
             let tag = format!("{tag}{p}");
             std::thread::spawn(move || {
-                let (main, expected) = driver(&part);
+                let (main, expected) = driver_in(&part, lang);
                 let actual = varde_driver::run(&tag, &main, FUEL);
                 let a = split_cases(&actual);
                 let e = split_cases(&expected);

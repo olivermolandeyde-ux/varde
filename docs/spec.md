@@ -122,7 +122,7 @@ The notation is EBNF: `[ x ]` is optional, `{ x }` is zero or more, `|` separate
     restart        = "restart" expr ;                (* a compile-time constant, §10 *)
     compiler_decl  = ( "compiler" | "kompilator" ) ident "{" { member sep } "}" ;
 
-A compiler unit (V10.1) is a module with the compiler ABI: it holds ordinary members and must define `fn kompilere(kilde: String)` returning `Kompileringsresultat` (or the older `[UInt8]`, which is still accepted; D78, D141). `compiler`, `kompilator` and the other unit words are contextual: they are names everywhere else.
+A compiler unit (V10.1) is a module with the compiler ABI: it holds ordinary members and must define `fn kompilere(kilde: String)` returning `Kompileringsresultat` (or the older `[UInt8]`, which is still accepted; D78, D141). The diagnostics of a failed compilation (status 1) are the compiler's full reports, one after the other: the code and message, `<input>:line:column`, the source line with a marker under the problem, and the suggested fix, in English (D165). The Varde compiler's `compile_source_lang` gives the same in Norwegian (`feil`, `forslag`). `compiler`, `kompilator` and the other unit words are contextual: they are names everywhere else.
 
 ### 3.5 Statements
 

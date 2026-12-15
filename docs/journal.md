@@ -2505,4 +2505,6 @@ Ingen test er fjernet eller svekket.
 
 **D164 (V11.10).** Avbrytelse av oppgaver: ventelister eier ikke lenger oppgavene, `task_drop` kjører en startet og ventende oppgave en gang til i avbrutt-modus (`await` kaster `Avbrutt`, `defer` kjører), rotoppgaver (UI-hendelser, tjenestens pump) holdes i live til de er ferdige. Speilet i Varde; seks nye tester i `cancel.rs`; planta feil fanget. Alle eksisterende tester (workspace) uendret grønne.
 
+**D165 (V11.11).** `diagnostic_report` i Varde er en port av `Diagnostic::report` (vindu, tab og kontrolltegn, markør, forslag), engelsk og norsk. Alle feilfilene (over 600 kilder) gir lik tekst som Rust i begge språk; bootstrap-kjeden sammenligner nå rapportene.
+
 STATUS: CONTINUE
