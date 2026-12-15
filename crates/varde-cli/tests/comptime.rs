@@ -162,6 +162,13 @@ fn a_failing_comptime_is_a_compile_error() {
     // A number that does not fit its type is a failed check, not an overflow of Int.
     let narrow = "fn smal(a: Int8) -> Int8 { a + 100 }\nfn main() {\n    print(\"\\(comptime smal(100))\")\n}\n";
     assert!(errors(narrow)[0].starts_with("'comptime' code failed a check"));
+    // A float that does not fit an `Int` (too large, or NaN) is a failed check too.
+    let big = "fn t(x: Float) -> Int { x.somInt() }\nfn main() { print(\"\\(comptime t(9223372036854775807.0))\") }\n";
+    let nan = "fn t(x: Float) -> Int { x.somInt() }\nfn z(a: Float, b: Float) -> Int { t(x: a / b) }\nfn main() { print(\"\\(comptime z(a: 0.0, b: 0.0))\") }\n";
+    let fits = "fn t(x: Float) -> Int { x.somInt() }\nfn main() { print(\"\\(comptime t(9223372036854774784.0))\") }\n";
+    assert!(errors(big)[0].starts_with("'comptime' code failed a check"));
+    assert!(errors(nan)[0].starts_with("'comptime' code failed a check"));
+    assert!(varde_cli::compile_module(fits, false).is_ok());
     let thrown = "enum E: Error {\n    x\n}\nfn feil() throws -> Int { throw E.x }\nfn lag() throws -> Int { comptime (try feil()) }\nfn main() {\n    print(\"\\(try? lag())\")\n}\n";
     assert_eq!(
         errors(thrown),
