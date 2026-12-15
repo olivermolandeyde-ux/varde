@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// rule: protocols
+// error: 'Ord' does not conform to 'Sequence<Int>', which 'S' requires here
+// at: 8:14
+struct Ord: Sequence<String> {
+    var i: Int = 0
+    mut fn neste() -> String? { nil }
+}
+fn sum<S: Sequence<Int>>(s: S) -> Int { 0 }
+fn main() {
+    let o = Ord()
+    print("\(sum(s: o))")
+}

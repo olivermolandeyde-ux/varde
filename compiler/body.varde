@@ -997,11 +997,14 @@ class Body {
         TY_ERROR
     }
 
-    // The element of a user type or a generic parameter that conforms to
-    // `Sequence<Element>` (D162).
-    fn sequence_element(s: Int) -> Int? {
-        guard let seq = self.env.known.get("Sequence") else {
-            return nil
+    // The arguments of each way `s` conforms to the protocol `p`
+    // (`Sequence<Int>` gives `[Int]`), as seen from `s`: a user type or a
+    // generic parameter by its declared conformances, an array, dictionary,
+    // string or range as a `Sequence` of its element (D162).
+    fn conformance_args(s: Int, p: Int) -> [[Int]] {
+        var seq = -1
+        if let k = self.env.known.get("Sequence") {
+            seq = k
         }
         var conforms: [Int] = []
         var map = empty_subst()
@@ -1012,13 +1015,38 @@ class Body {
                         conforms = info.bounds
                     }
                     _ => {
-                        return nil
+                        return []
                     }
                 }
             }
+            .array(e) => {
+                if p == seq {
+                    return [[e]]
+                }
+                return []
+            }
+            .dict(k, v) => {
+                if p == seq {
+                    return [[self.env.types.tuple([k, v])]]
+                }
+                return []
+            }
+            .prim(q) => {
+                if q == PRIM_STRING && p == seq {
+                    return [[prim_ty(PRIM_CHAR)]]
+                }
+                return []
+            }
             .named(d, args) => {
+                var is_range = false
+                if let range = self.env.known.get("Range") {
+                    is_range = range == d
+                }
+                if is_range && p == seq {
+                    return [[args[0]]]
+                }
                 guard let info = self.env.ty_info(d) else {
-                    return nil
+                    return []
                 }
                 var g = 0
                 while g < info.generics.antall && g < args.antall {
@@ -1028,17 +1056,36 @@ class Body {
                 conforms = info.conforms
             }
             _ => {
-                return nil
+                return []
             }
         }
+        var found: [[Int]] = []
         for c in conforms {
             match self.env.types.get(c) {
-                .named(p, pargs) => {
-                    if p == seq && pargs.antall == 1 {
-                        return self.env.types.subst(pargs[0], map)
+                .named(q, pargs) => {
+                    if q == p {
+                        var items: [Int] = []
+                        for a in pargs {
+                            items.leggTil(self.env.types.subst(a, map))
+                        }
+                        found.leggTil(items)
                     }
                 }
                 _ => {}
+            }
+        }
+        found
+    }
+
+    // The element of a user type or a generic parameter that conforms to
+    // `Sequence<Element>` (D162).
+    fn sequence_element(s: Int) -> Int? {
+        guard let seq = self.env.known.get("Sequence") else {
+            return nil
+        }
+        for a in self.conformance_args(s, seq) {
+            if a.antall == 1 {
+                return a[0]
             }
         }
         nil

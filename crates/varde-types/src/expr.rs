@@ -1774,11 +1774,37 @@ impl Body<'_, '_> {
                 continue;
             }
             for b in bounds {
-                let Ty::Named(p, _) = self.env.types.get(b).clone() else {
+                let Ty::Named(p, bargs) = self.env.types.get(b).clone() else {
                     continue;
                 };
-                if !self.conforms(arg, p) {
-                    let (x, y) = (self.show(arg), self.env.name_of(p));
+                let mut ok = self.conforms(arg, p);
+                let mut y = self.env.name_of(p);
+                // `Sequence<Int>` also needs the arguments to be the same.
+                if ok && !bargs.is_empty() {
+                    let want: Vec<TyId> = bargs
+                        .iter()
+                        .map(|a| {
+                            let a = self.env.types.subst(*a, subst);
+                            self.resolve(a)
+                        })
+                        .collect();
+                    let given = self.conformance_args(arg, p);
+                    if !given.is_empty() && !want.iter().any(|t| self.env.types.has_vars(*t)) {
+                        ok = given.iter().any(|g| {
+                            g.len() == want.len()
+                                && g.iter().zip(&want).all(|(a, b)| {
+                                    let a = self.resolve(*a);
+                                    a == *b
+                                })
+                        });
+                        if !ok {
+                            let shown: Vec<String> = want.iter().map(|t| self.show(*t)).collect();
+                            y = format!("{y}<{}>", shown.join(", "));
+                        }
+                    }
+                }
+                if !ok {
+                    let x = self.show(arg);
                     let g_name = self.env.name_of(*g);
                     self.error(
                         span,

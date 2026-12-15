@@ -1295,10 +1295,49 @@ extend Body {
             }
             for b in bounds {
                 match self.env.types.get(b) {
-                    .named(p, _) => {
-                        if !self.conforms(arg, p) {
+                    .named(p, bargs) => {
+                        var ok = self.conforms(arg, p)
+                        var y = self.env.name_of(p)
+                        // `Sequence<Int>` also needs the arguments to be the same.
+                        if ok && bargs.antall > 0 {
+                            var want: [Int] = []
+                            var has_var = false
+                            for a in bargs {
+                                let t = self.resolve(self.env.types.subst(a, subst))
+                                want.leggTil(t)
+                                if self.env.types.has_vars(t) {
+                                    has_var = true
+                                }
+                            }
+                            let given = self.conformance_args(arg, p)
+                            if given.antall > 0 && !has_var {
+                                ok = false
+                                for gv in given {
+                                    if gv.antall == want.antall {
+                                        var same = true
+                                        var k = 0
+                                        while k < gv.antall {
+                                            if self.resolve(gv[k]) != want[k] {
+                                                same = false
+                                            }
+                                            k += 1
+                                        }
+                                        if same {
+                                            ok = true
+                                        }
+                                    }
+                                }
+                                if !ok {
+                                    var shown: [String] = []
+                                    for t in want {
+                                        shown.leggTil(self.show(t))
+                                    }
+                                    y = y + "<" + shown.sammen(skille: ", ") + ">"
+                                }
+                            }
+                        }
+                        if !ok {
                             let x = self.show(arg)
-                            let y = self.env.name_of(p)
                             self.error(span, "E1087", [x, y, self.env.name_of(g)])
                         }
                     }

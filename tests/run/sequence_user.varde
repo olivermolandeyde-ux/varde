@@ -110,4 +110,8 @@ fn main() {
         total += x
     }
     print("\(total)")
+    // The arguments of the bound are met by a generic type, an array and a range.
+    print("\(sum(s: Stabel(elementer: [1, 2, 3])))")
+    print("\(sum(s: [4, 5]))")
+    print("\(sum(s: 1...3))")
 }

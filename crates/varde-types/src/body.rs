@@ -713,32 +713,61 @@ impl<'e, 'a> Body<'e, 'a> {
         }
     }
 
-    /// The element of a user type or a generic parameter that conforms to
-    /// `Sequence<Element>` (D162).
-    fn sequence_element(&mut self, s: TyId) -> Option<TyId> {
-        let seq = *self.env.known.get("Sequence")?;
+    /// The arguments of each way `s` conforms to the protocol `p`
+    /// (`Sequence<Int>` gives `[Int]`), as seen from `s`: a user type or a
+    /// generic parameter by its declared conformances, an array, dictionary,
+    /// string or range as a `Sequence` of its element (D162).
+    pub fn conformance_args(&mut self, s: TyId, p: DeclId) -> Vec<Vec<TyId>> {
+        let seq = self.env.known.get("Sequence").copied();
         let (conforms, map): (Vec<TyId>, HashMap<DeclId, TyId>) =
             match self.env.types.get(s).clone() {
                 Ty::Param(g) => match self.env.decl(g) {
                     Decl::Generic { bounds, .. } => (bounds.clone(), HashMap::new()),
-                    _ => return None,
+                    _ => return vec![],
                 },
+                Ty::Array(e) if Some(p) == seq => return vec![vec![e]],
+                Ty::Dict(k, v) if Some(p) == seq => {
+                    return vec![vec![self.env.types.tuple(vec![k, v])]];
+                }
+                Ty::Prim(Prim::String) if Some(p) == seq => {
+                    return vec![vec![Types::prim(Prim::Char)]];
+                }
+                Ty::Named(d, args) if Some(&d) == self.env.known.get("Range") && Some(p) == seq => {
+                    return vec![vec![args[0]]];
+                }
                 Ty::Named(d, args) => {
-                    let info = self.env.ty_info(d)?;
+                    let Some(info) = self.env.ty_info(d) else {
+                        return vec![];
+                    };
                     let map = info.generics.iter().copied().zip(args).collect();
                     (info.conforms.clone(), map)
                 }
-                _ => return None,
+                _ => return vec![],
             };
+        let mut found = vec![];
         for c in conforms {
-            if let Ty::Named(p, pargs) = self.env.types.get(c).clone()
-                && p == seq
-                && pargs.len() == 1
+            if let Ty::Named(q, pargs) = self.env.types.get(c).clone()
+                && q == p
             {
-                return Some(self.env.types.subst(pargs[0], &map));
+                found.push(
+                    pargs
+                        .iter()
+                        .map(|a| self.env.types.subst(*a, &map))
+                        .collect(),
+                );
             }
         }
-        None
+        found
+    }
+
+    /// The element of a user type or a generic parameter that conforms to
+    /// `Sequence<Element>` (D162).
+    fn sequence_element(&mut self, s: TyId) -> Option<TyId> {
+        let seq = *self.env.known.get("Sequence")?;
+        self.conformance_args(s, seq)
+            .into_iter()
+            .find(|a| a.len() == 1)
+            .map(|a| a[0])
     }
 
     fn element_type(&mut self, s: TyId, span: Span) -> TyId {

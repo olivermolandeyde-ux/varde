@@ -106,6 +106,41 @@ fn compile_time_and_run_time_agree() {
     assert_eq!(run(PROGRAM), run(&runtime));
 }
 
+/// A float written as text goes through `nearest` (ties to even) in the
+/// runtime library; some of these values are exact halves after scaling by 1e14,
+/// where rounding half away from zero would give another digit (the first
+/// four are exact halves among the 15-digit values).
+#[test]
+fn float_text_in_the_interpreter_rounds_ties_to_even() {
+    let values = [
+        "1.000000000000045",
+        "1.000000000000065",
+        "1.000000000000085",
+        "1.000000000000105",
+        "5e-15",
+        "1.5e-14",
+        "2.5e-14",
+    ];
+    let src = format!(
+        "fn tegn(x: Float) -> String {{ \"\\(x)\" }}\nfn lengde(x: Float) -> Int {{ tegn(x).antall }}\nfn main() {{\n{}}}\n",
+        values
+            .iter()
+            .map(|v| format!("    print(\"\\(comptime lengde({v})) \\(tegn({v}))\")\n"))
+            .collect::<String>()
+    );
+    let run = |src: &str| {
+        let wasm = varde_cli::compile(src).unwrap_or_else(|e| panic!("{e:?}"));
+        varde_host_mock::run(&wasm).expect("runs").log
+    };
+    let at_compile_time = run(&src);
+    let at_run_time = run(&src.replace("comptime ", ""));
+    assert_eq!(at_compile_time, at_run_time);
+    let m = module(&src);
+    let mut found = false;
+    calls_to(&m, main_of(&m), "lengde", &mut found);
+    assert!(!found, "main still calls lengde");
+}
+
 /// Where a program would trap, the compiler stops and says where.
 #[test]
 fn a_failing_comptime_is_a_compile_error() {

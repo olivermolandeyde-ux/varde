@@ -257,6 +257,8 @@ fn areal(form: Form) -> Float {
 
 **Protocols.** A protocol lists required functions and may give default bodies. Types conform in their declaration (`struct A: P`) or in an `extend` block. A type that conforms must have every required function without a default, with the same signature (parameter types, result, `async`, `blocking`, `throws`, `mut` and `static`), including the requirements of protocols the protocol conforms to. `extend [Int] { ... }` adds functions to `[Int]` only, not to every array.
 
+**`Sequence<Element>`** is the protocol behind `for x in s`. A type conforms with `struct Teller: Sequence<Int>` and gives the next element in `mut fn neste() -> Int?` (the name is `neste` in English mode too), which returns `nil` at the end; `for` walks a copy, so the value itself is not used up. A generic function may require it (`fn sum<S: Sequence<Int>>(s: S)`): the argument's element type must then be `Int`, not only any `Sequence`. Arrays, dictionaries, ranges and strings are sequences of their elements.
+
 **Default values** of parameters are evaluated where the call is made, so they may not block, await, throw or use `self`.
 
 **Arguments.** Arguments are positional. Any argument may also be written with its parameter name (`Kolonne(avstand: .m)`); the name must match and the order is unchanged. Parameters with default values may be left out; once one is skipped, later arguments must be named.
@@ -328,7 +330,7 @@ app Notater {
     vis {
         Kolonne {
             Tekst(tekst)
-            Knapp("Last") { last() }
+            Knapp("Last") { await last() }
         }
     }
 
@@ -357,7 +359,7 @@ Because of this rule, a function with no handle parameters that does not call `p
 
 **Async.** `async fn` may suspend. Calling one requires `await` and an async context. Async contexts are: the body of an `async fn`, a `message` handler, and event closures in a view (the closure of a `Knapp`, for example, may `await`). Suspension points are exactly the `await` expressions; between them a task runs without interruption.
 
-**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled: it stops at its next `await`, its `defer` blocks run, and nothing after that point executes. A host operation already in flight runs to completion on the host and its result is dropped. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
+**Tasks.** `spawn { ... }` starts a child task and returns a `Task<T>` whose result can be awaited. A task that is no longer referenced is cancelled: it stops at its next `await`, its `defer` blocks run, and nothing after that point executes. (A `catch` or a `try?` around the `await` still catches the cancellation, so code after it can run; see `docs/STUBS.md`.) A host operation already in flight runs to completion on the host and its result is dropped. Scheduling is cooperative and single-threaded inside one app or service; parallelism comes from running several services.
 
 **Blocking.** A function that may wait without suspending (a synchronous read, a sleep, a long computation) must be declared `blocking fn`. The rule:
 

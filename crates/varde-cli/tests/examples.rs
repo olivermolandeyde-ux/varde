@@ -95,6 +95,16 @@ fn spec_snippets_parse() {
                 d.render("snippet", &src)
             );
         }
+        // Each block is a whole program: it also has to pass the checker.
+        if let Err(e) = varde_cli::check(&src) {
+            panic!(
+                "docs/spec.md, block starting at line {line} does not type-check:\n{}",
+                e.iter()
+                    .map(|d| d.render("snippet", &src))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+        }
     }
 }
 

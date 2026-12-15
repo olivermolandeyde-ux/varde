@@ -560,7 +560,7 @@ fn varde_lowering_matches_rust_not_yet() {
 /// V11.13 (D167): programs where `comptime` runs the code in the IR
 /// interpreter. The Varde lowering must fold the same values as Rust, and
 /// where the code fails, give the same error at the same place.
-const COMPTIME: [(&str, &str); 12] = [
+const COMPTIME: [(&str, &str); 16] = [
     (
         "ints_and_widths",
         r#"fn blandet(n: Int) -> Int {
@@ -685,7 +685,7 @@ fn main() {
         r#"fn sum(n: Int) -> Int { if n == 0 { 0 } else { n + sum(n - 1) } }
 
 fn main() {
-    print("\\(comptime sum(240))")
+    print("\(comptime sum(240))")
 }
 "#,
     ),
@@ -697,7 +697,51 @@ fn main() {
 }
 
 fn main() {
-    print("\\(comptime hent(5))")
+    print("\(comptime hent(5))")
+}
+"#,
+    ),
+    (
+        "depth_248",
+        r#"fn sum(n: Int) -> Int { if n == 0 { 0 } else { n + sum(n - 1) } }
+
+fn main() {
+    print("\(comptime sum(248))")
+}
+"#,
+    ),
+    (
+        "depth_249",
+        r#"fn sum(n: Int) -> Int { if n == 0 { 0 } else { n + sum(n - 1) } }
+
+fn main() {
+    print("\(comptime sum(249))")
+}
+"#,
+    ),
+    (
+        "steps_250000",
+        r#"fn sum() -> Int {
+    var s = 0
+    for i in 0..<250000 { s += i }
+    s
+}
+
+fn main() {
+    print("\(comptime sum())")
+}
+"#,
+    ),
+    (
+        "steps_400000",
+        r#"fn sum() -> Int {
+    var s = 0
+    for i in 0..<400000 { s += i }
+    s
+}
+
+fn main() {
+    print("\(comptime sum())")
 }
 "#,
     ),
@@ -712,7 +756,7 @@ fn feil() throws -> Int { throw E.x }
 fn lag() throws -> Int { comptime (try feil()) }
 
 fn main() {
-    print("\\(try? lag())")
+    print("\(try? lag())")
 }
 "#,
     ),
