@@ -19,7 +19,7 @@ pub use decode::{
     Module, TableType, decode,
 };
 pub use instr::{BlockType, Instr, LoadOp, MemArg, NumOp, StoreOp};
-pub use interp::{Host, Instance, LoadError, Memory, NoHost, Trap, Value, read_str};
+pub use interp::{Host, Instance, LoadError, Memory, NoHost, Profile, Trap, Value, read_str};
 pub use reader::Reader;
 pub use validate::{At, Invalid, InvalidKind, validate};
 

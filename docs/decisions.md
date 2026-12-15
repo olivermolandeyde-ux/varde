@@ -299,6 +299,11 @@ To steder i Rust-parseren kaster en verdi som allerede er bygd. I arenaen ligger
 - **Hodet til en closure.** `closure_head` kan bygge typer (`(x: Int) -> T`) og så finne ut at det ikke var et hode; Rust kaster da resultatet, også en feil, og leser fra `{` på nytt. Varde tar `mark` før hodet og ruller tilbake til den (§5.6) når hodet ikke brukes. Dette er ikke en gjenopprettingsgrense (P1–P3), men samme mekanisme.
 - **`is_keyword_hint`** sjekker koden (E0122 eller E0123) i stedet for meldingsteksten. Det er de eneste to meldingene som begynner med «unknown word» eller inneholder «is a Norwegian keyword» i katalogen.
 
+## D175 – Profiler: tellere i motoren, ikke prøvetaking (V12.7)
+Spørsmål: hvordan måler `varde profile` hvor tiden går?
+Alternativer: (a) prøvetaking av kallstakken med jevne mellomrom, (b) tellere i WASM-motoren (`varde-wasm`) for kall og instruksjoner per funksjon, (c) omskrive programmet med tellere.
+Valg: **(b)**. Én instruksjon er ett steg i tolken (samme enhet som drivstoff), så tallene er eksakte og like på alle maskiner og kjøringer; (a) gir støy, (c) endrer koden som måles. `Instance::enable_profile` slår det på; trinnet vurderer dybden på kallstakken (dypere = kall, grunnere = retur), så kall og retur trenger ingen egne kroker. Totalt per funksjon regnes fra det ytterste kallet (rekursjon telles én gang). Programmet bygges som i `--debug` (uten optimalisering, D174), så tallene gjelder den ikke-optimaliserte koden. Kjøretidens funksjoner samles i én rad. Haugbruk per funksjon er ikke med: kjøretiden vet ikke hvem som ba om en blokk. Vertskall (som `print`) regnes som den kallende funksjonens egne instruksjoner.
+
 ## D174 – Feilsøkingsinfo: funksjonsnivå, uten optimalisering (V12.6)
 Spørsmål: hvordan vet en debugger eller profiler hvilken WASM-funksjon som er hvilken Varde-funksjon?
 Alternativer: (a) WASM `name`-seksjon, (b) en egen tekstseksjon `varde.debug`, (c) linjetabell per instruksjon.

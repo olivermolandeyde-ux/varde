@@ -10,6 +10,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.
        varde [--lang en|no] check <file.varde>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
+       varde [--lang en|no] profile <file.varde> [--top N]
        varde [--lang en|no] lsp
        varde bootstrap [-o <dir>]   (from the repository root: stage1, stage2 and stage3 of the compiler)
 
@@ -80,6 +81,11 @@ fn main() -> ExitCode {
             unit,
         ),
         ["pkg", file, "-o", out] => pkg(file, Path::new(out), lang, unit),
+        ["profile", file] => profile(file, None, lang),
+        ["profile", file, "--top", n] => match n.parse() {
+            Ok(n) => profile(file, Some(n), lang),
+            Err(_) => Err(USAGE.to_string()),
+        },
         ["lsp"] => varde_cli::lsp::serve_stdio(lang),
         ["bootstrap"] => bootstrap(Path::new("target/bootstrap")),
         ["bootstrap", "-o", out] => bootstrap(Path::new(out)),
@@ -149,6 +155,18 @@ fn build(
         compile_file(file, lang, unit)?
     };
     std::fs::write(out, wasm).map_err(|e| format!("{}: {e}", out.display()))
+}
+
+fn profile(file: &str, top: Option<usize>, lang: Lang) -> Result<(), String> {
+    let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
+    let report = varde_cli::profile::run(&src).map_err(|errors| {
+        let reports: Vec<String> = errors.iter().map(|d| d.report(file, &src, lang)).collect();
+        reports.join("\n")
+    })?;
+    // What the program printed goes first, as `varde run` would show it.
+    print!("{}", report.log);
+    print!("{}", varde_cli::profile::render(&report, lang, top));
+    Ok(())
 }
 
 fn run(file: &str, lang: Lang, unit: Option<&str>) -> Result<(), String> {

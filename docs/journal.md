@@ -2533,4 +2533,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.6 (D174).** `varde build --debug` skriver seksjonen `varde.debug` (WASM-indeks, navn, fil, linje, kolonne, parameternavn per Varde-funksjon) og bygger uten optimalisereren. `varde_cli::debuginfo::read` leser den. Tester: riktige navn, linjer og parametre og at indeksen peker på en funksjon med riktig antall parametre, ingen seksjon uten flagget, og samme utdata fra alle programmene i `examples/` og `tests/run`. Planta feil (indeks uten importer) fanget. Ny felt `Module.debug` måtte føres inn i to testbyggere.
 
+**V12.7 (D175).** `varde profile fil.varde [--top N]` (norsk og engelsk tabell): kall, egne og totale instruksjoner per Varde-funksjon og én rad for kjøretiden. Tellerne ligger i `varde-wasm` (`Profile`) og drives av dybden på kallstakken. Tester: eksakte kallantall (inkludert rekursjon), at `main` totalt = alle instruksjoner, at ingen total overstiger summen, lik tabell ved to kjøringer, trap gir fortsatt tall, og kommandoen. Planta feil (rekursjon telt flere ganger) fanget.
+
 STATUS: CONTINUE

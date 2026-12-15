@@ -39,11 +39,28 @@ pub fn run_with_fuel(wasm: &[u8], fuel: u64) -> Result<Output, String> {
 /// `run`, also giving what was logged before a trap (the first part).
 pub fn run_logged(wasm: &[u8], fuel: u64) -> (String, Result<Output, String>) {
     let mut log = String::new();
-    let result = run_inner(wasm, fuel, &mut log);
+    let result = run_inner(wasm, fuel, &mut log, None);
     (log, result)
 }
 
-fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String> {
+/// `run_logged`, also counting calls and instructions per function
+/// (`varde profile`, V12.7). The counts are given even after a trap.
+pub fn run_profiled(
+    wasm: &[u8],
+    fuel: u64,
+) -> (String, Result<Output, String>, Option<varde_wasm::Profile>) {
+    let mut log = String::new();
+    let mut profile = None;
+    let result = run_inner(wasm, fuel, &mut log, Some(&mut profile));
+    (log, result, profile)
+}
+
+fn run_inner(
+    wasm: &[u8],
+    fuel: u64,
+    log: &mut String,
+    mut profile: Option<&mut Option<varde_wasm::Profile>>,
+) -> Result<Output, String> {
     let mut instance = Instance::load(wasm, fuel).map_err(|e| match e {
         LoadError::Decode(e) => format!("invalid module: {e:?}"),
         LoadError::Invalid(e) => format!("invalid module: {e}"),
@@ -54,7 +71,14 @@ fn run_inner(wasm: &[u8], fuel: u64, log: &mut String) -> Result<Output, String>
         return Err(format!("no '{ENTRY}' export (this is an app or a service)"));
     }
     let mut host = MainHost::default();
-    if let Err(t) = instance.invoke(&mut host, ENTRY, &[]) {
+    if profile.is_some() {
+        instance.enable_profile();
+    }
+    let ran = instance.invoke(&mut host, ENTRY, &[]);
+    if let Some(slot) = profile {
+        *slot = instance.take_profile();
+    }
+    if let Err(t) = ran {
         log.push_str(&host.log);
         return Err(format!("trap: {t}"));
     }

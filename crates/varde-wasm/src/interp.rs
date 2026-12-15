@@ -324,6 +324,70 @@ struct Frame {
 }
 
 /// A loaded module, ready to run.
+/// What a profiled run counted, per function index (V12.7). One instruction
+/// is one step of the interpreter, the same unit as fuel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Profile {
+    /// Times each function was entered.
+    pub calls: Vec<u64>,
+    /// Instructions run in the function itself.
+    pub self_instr: Vec<u64>,
+    /// Instructions run in the function and what it called. A recursive
+    /// function is counted once, from its outermost call.
+    pub total_instr: Vec<u64>,
+    /// All instructions run.
+    pub instructions: u64,
+    /// Open calls: function and the instruction count at its entry.
+    open: Vec<(u32, u64)>,
+    /// Open calls of each function.
+    depth: Vec<u32>,
+}
+
+impl Profile {
+    fn new(functions: usize) -> Self {
+        Profile {
+            calls: vec![0; functions],
+            self_instr: vec![0; functions],
+            total_instr: vec![0; functions],
+            instructions: 0,
+            open: Vec::new(),
+            depth: vec![0; functions],
+        }
+    }
+
+    /// Called before each instruction with the running function and the
+    /// number of frames: a deeper stack means a call, a shallower one that
+    /// calls returned.
+    fn step(&mut self, func: u32, frames: usize) {
+        while self.open.len() > frames {
+            self.leave();
+        }
+        if self.open.len() < frames {
+            self.calls[func as usize] += 1;
+            self.depth[func as usize] += 1;
+            self.open.push((func, self.instructions));
+        }
+        self.self_instr[func as usize] += 1;
+        self.instructions += 1;
+    }
+
+    fn leave(&mut self) {
+        if let Some((func, entry)) = self.open.pop() {
+            let f = func as usize;
+            self.depth[f] -= 1;
+            if self.depth[f] == 0 {
+                self.total_instr[f] += self.instructions - entry;
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        while !self.open.is_empty() {
+            self.leave();
+        }
+    }
+}
+
 pub struct Instance<'m> {
     module: Module<'m>,
     /// The bytes this instance was decoded from; empty when it was built
@@ -343,6 +407,8 @@ pub struct Instance<'m> {
     frames: Vec<Frame>,
     /// Where the last instruction ran, for error messages and debugging.
     pos: (u32, usize),
+    /// Counts for `varde profile`; off unless asked for.
+    profile: Option<Profile>,
     /// The end of the module's data segments: heap objects start here.
     data_end: usize,
     /// The module bytes, when this instance owns them (`from_owned`).
@@ -451,9 +517,24 @@ impl<'m> Instance<'m> {
             ctrl: Vec::new(),
             frames: Vec::new(),
             pos: (0, 0),
+            profile: None,
             data_end,
             owned,
         })
+    }
+
+    /// Starts counting calls and instructions per function (V12.7).
+    pub fn enable_profile(&mut self) {
+        let functions = self.func_types.len();
+        self.profile = Some(Profile::new(functions));
+    }
+
+    /// Stops counting and returns what was counted; calls still open (a
+    /// trap, an app waiting) are closed at the last instruction.
+    pub fn take_profile(&mut self) -> Option<Profile> {
+        let mut profile = self.profile.take()?;
+        profile.finish();
+        Some(profile)
     }
 
     /// The bytes this instance was decoded from (empty for `from_module`).
@@ -594,6 +675,10 @@ impl<'m> Instance<'m> {
         self.stack.clear();
         self.ctrl.clear();
         self.frames.clear();
+        // A new invocation starts with no calls open.
+        if let Some(profile) = self.profile.as_mut() {
+            profile.finish();
+        }
         self.push_frame(func, args)?;
 
         let mut fuel = self.fuel;
@@ -625,6 +710,9 @@ impl<'m> Instance<'m> {
             let body = &bodies[b];
             let ip = frame.ip;
             self.pos = (frame.func, ip);
+            if let Some(profile) = self.profile.as_mut() {
+                profile.step(frame.func, self.frames.len());
+            }
             let Some(ins) = body.instrs.get(ip) else {
                 break Err(Trap::Unreachable);
             };
