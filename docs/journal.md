@@ -2525,4 +2525,6 @@ Ingen test er fjernet eller svekket.
 
 **V12.2.** LSP: `textDocument/references` (med `includeDeclaration`) og `documentHighlight`, med samme navneoppslag som `rename` (en skyggende lokal er en annen deklarasjon). Fant og rettet at markøren på første bokstav i et navn ikke fant ordet (`word_at`), og at en parameter ikke ble funnet fra sin egen deklarasjon (`resolve_site`); det forbedrer også hover, definisjon og rename. Planta feil (ingen sjekk av deklarasjonen) fanget.
 
+**V12.3.** LSP: `textDocument/formatting` gir én redigering over hele filen med samme tekst som `varde fmt` (ingen redigering hvis filen allerede er formatert eller har syntaksfeil). Testen kjører alle 85 filer i `examples/` og `tests/run`. `rangeFormatting` ble ikke laget: formatteren arbeider på hele filer, og en delvis formatering ville gi en annen tekst enn `varde fmt` (planen er rettet). Planta feil (avkortet tekst) fanget.
+
 STATUS: CONTINUE

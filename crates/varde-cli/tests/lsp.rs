@@ -673,3 +673,83 @@ fn references_are_exactly_the_places_rename_edits() {
     assert_eq!(refs.len(), 2);
     assert_eq!(refs, renamed);
 }
+
+#[test]
+fn formatting_returns_what_varde_fmt_writes() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut files = Vec::new();
+    for dir in ["examples", "tests/run"] {
+        let mut names: Vec<_> = std::fs::read_dir(root.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .filter(|p| p.extension().is_some_and(|e| e == "varde"))
+            .collect();
+        names.sort();
+        files.extend(names);
+    }
+    assert!(files.len() >= 80, "only {} files", files.len());
+    let mut messages = vec![request(
+        1,
+        "initialize",
+        Json::Obj(vec![("processId".into(), Json::Null)]),
+    )];
+    let mut texts = Vec::new();
+    for (i, path) in files.iter().enumerate() {
+        let text = std::fs::read_to_string(path).unwrap();
+        messages.push(if i == 0 {
+            open(&text)
+        } else {
+            change(&text, i as i64 + 1)
+        });
+        messages.push(request(
+            100 + i as i64,
+            "textDocument/formatting",
+            doc_params(),
+        ));
+        texts.push(text);
+    }
+    // A file with a syntax error gets no edit, not a damaged file.
+    let broken = "fn main( {\n";
+    messages.push(change(broken, 1000));
+    messages.push(request(2000, "textDocument/formatting", doc_params()));
+    // A file that is not formatted gets one edit over the whole text.
+    let messy = "fn   main( ) {   print( \"x\" )  }\n";
+    messages.push(change(messy, 1001));
+    messages.push(request(2001, "textDocument/formatting", doc_params()));
+    messages.extend(shutdown());
+    let replies = run(messages);
+    assert_eq!(
+        response(&replies, 1)
+            .get("capabilities")
+            .and_then(|c| c.get("documentFormattingProvider"))
+            .and_then(Json::as_bool),
+        Some(true)
+    );
+    for (i, text) in texts.iter().enumerate() {
+        let edits = response(&replies, 100 + i as i64).arr().expect("edits");
+        let expected = varde_syntax::fmt::format(text, varde_syntax::fmt::Keywords::Keep)
+            .expect("the corpus formats");
+        if expected == *text {
+            assert!(edits.is_empty(), "{}: needless edit", files[i].display());
+        } else {
+            assert_eq!(edits.len(), 1, "{}", files[i].display());
+            assert_eq!(
+                edits[0].get("newText").and_then(Json::str),
+                Some(expected.as_str()),
+                "{}",
+                files[i].display()
+            );
+        }
+    }
+    assert!(response(&replies, 2000).arr().unwrap().is_empty());
+    let edits = response(&replies, 2001).arr().unwrap();
+    assert_eq!(edits.len(), 1);
+    let want = varde_syntax::fmt::format(messy, varde_syntax::fmt::Keywords::Keep).unwrap();
+    assert_eq!(
+        edits[0].get("newText").and_then(Json::str),
+        Some(want.as_str())
+    );
+    let end = edits[0].get("range").and_then(|r| r.get("end")).unwrap();
+    assert_eq!(end.get("line").and_then(Json::int), Some(1));
+    assert_eq!(end.get("character").and_then(Json::int), Some(0));
+}

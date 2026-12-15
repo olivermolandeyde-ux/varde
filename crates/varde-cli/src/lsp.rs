@@ -139,6 +139,10 @@ impl Server {
                 id.unwrap_or(Json::Null),
                 self.references(params, false),
             )],
+            "textDocument/formatting" => vec![ok_response(
+                id.unwrap_or(Json::Null),
+                self.formatting(params),
+            )],
             "workspace/symbol" => vec![ok_response(
                 id.unwrap_or(Json::Null),
                 self.workspace_symbols(params),
@@ -408,6 +412,36 @@ impl Server {
         Json::Arr(found)
     }
 
+    /// The whole file as `varde fmt` would write it, as one edit; no edit
+    /// when it is formatted already or does not parse.
+    fn formatting(&self, params: Option<&Json>) -> Json {
+        let Some(document) = params
+            .and_then(|p| p.get("textDocument"))
+            .and_then(|d| d.get("uri"))
+            .and_then(Json::str)
+            .and_then(|uri| self.documents.get(uri))
+        else {
+            return Json::Arr(Vec::new());
+        };
+        let src = &document.text;
+        match varde_syntax::fmt::format(src, varde_syntax::fmt::Keywords::Keep) {
+            Ok(out) if out != *src => Json::Arr(vec![Json::Obj(vec![
+                (
+                    "range".into(),
+                    range_json(
+                        src,
+                        Span {
+                            start: 0,
+                            end: src.len(),
+                        },
+                    ),
+                ),
+                ("newText".into(), Json::from(out)),
+            ])]),
+            _ => Json::Arr(Vec::new()),
+        }
+    }
+
     /// The outline of one file: declarations with their members as children.
     fn document_symbols(&self, params: Option<&Json>) -> Json {
         let Some(document) = params
@@ -655,6 +689,7 @@ fn capabilities() -> Json {
                 ("documentSymbolProvider".into(), Json::Bool(true)),
                 ("workspaceSymbolProvider".into(), Json::Bool(true)),
                 ("referencesProvider".into(), Json::Bool(true)),
+                ("documentFormattingProvider".into(), Json::Bool(true)),
                 ("documentHighlightProvider".into(), Json::Bool(true)),
                 (
                     "renameProvider".into(),
