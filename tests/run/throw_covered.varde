@@ -92,6 +92,44 @@ fn u8(i: Int) -> Int { (try? three(a: "a\(i)", b: s(n: 1), c: "c\(i)")) ?? -1 }
 fn u9(i: Int) throws -> Int { two(a: "x\(i)", b: (if i == 0 { try s(n: 1) } else { "q" })) }
 fn v1(i: Int) throws -> Int { two(a: "x\(i)", b: (match i { 0 => try s(n: 1), _ => "q" })) }
 
+// A compound assignment keeps the old value in its place while the operand
+// is computed: when the operand throws, the place releases it, once.
+fn w1(i: Int) throws -> Int {
+    var t = "x\(i)"
+    t += try s(n: 1)
+    return t.antall
+}
+fn w2(i: Int) throws -> Int {
+    var p = Par(a: "x\(i)", b: "y")
+    p.a += try s(n: 1)
+    return p.a.antall
+}
+fn w3(i: Int) throws -> Int {
+    var t = "x\(i)"
+    t += "a\(try f(n: 1))"
+    return t.antall
+}
+fn w4(i: Int) throws -> Int {
+    let c = Cl()
+    c.n += try s(n: 1)
+    return c.n.antall + i
+}
+fn w5(i: Int) throws -> Int {
+    var a = ["x\(i)", "y"]
+    a[0] += try s(n: 1)
+    return a.antall
+}
+fn w6(i: Int) throws -> Int {
+    var n = i
+    n += try f(n: 1)
+    return n
+}
+fn w7(i: Int) throws -> Int {
+    var w = W(l: ["a\(i)"], d: [:])
+    w.l[0] += try s(n: 1)
+    return w.l.antall
+}
+
 fn main() {
     do { print("\(try t1(i: 0))") } catch { print("t1 error") }
     do { print("\(try t2(i: 0))") } catch { print("t2 error") }
@@ -111,5 +149,12 @@ fn main() {
     do { print("\(try u7(i: 0))") } catch { print("u7 error") }
     do { print("\(try u9(i: 0))") } catch { print("u9 error") }
     do { print("\(try v1(i: 0))") } catch { print("v1 error") }
+    do { print("\(try w1(i: 0))") } catch { print("w1 error") }
+    do { print("\(try w2(i: 0))") } catch { print("w2 error") }
+    do { print("\(try w3(i: 0))") } catch { print("w3 error") }
+    do { print("\(try w4(i: 0))") } catch { print("w4 error") }
+    do { print("\(try w5(i: 0))") } catch { print("w5 error") }
+    do { print("\(try w6(i: 0))") } catch { print("w6 error") }
+    do { print("\(try w7(i: 0))") } catch { print("w7 error") }
     print("u8 \(u8(i: 0))")
 }

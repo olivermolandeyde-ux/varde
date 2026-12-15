@@ -270,6 +270,19 @@ extend Lowerer {
         }
     }
 
+    // Whether `take` makes a copy (a retained reference) of the value: a
+    // field of a shared class instance, or a weak one.
+    mut fn take_copies(p: Place) -> Bool {
+        match p {
+            .field(_, _, unique, sl) => {
+                return !unique || sl.is_weak
+            }
+            _ => {
+                return false
+            }
+        }
+    }
+
     // Moves the value out of the place, leaving it to be `put` back. A field
     // of a shared class instance cannot be moved: it is copied.
     mut fn take(f: Fx, p: Place) {
@@ -437,6 +450,27 @@ extend Lowerer {
         if let b = bin {
             self.take(f, pl)
             let held = self.hold(f, ty, self.may_throw(f, value))
+            // The place still owns the old value unless `take` copied it;
+            // only a copy is released by the error path (else the value
+            // is released twice).
+            if held >= 0 && !self.take_copies(pl) {
+                var i = f.temps.antall - 1
+                while i >= 0 {
+                    if f.temps[i] == held {
+                        var rest: [Int] = []
+                        var j = 0
+                        while j < f.temps.antall {
+                            if j != i {
+                                rest.leggTil(f.temps[j])
+                            }
+                            j += 1
+                        }
+                        f.temps = rest
+                        break
+                    }
+                    i -= 1
+                }
+            }
             let t = self.expr(f, value)
             self.coerce(f, t, ty, vspan)
             if held >= 0 {

@@ -2135,6 +2135,15 @@ impl<'a> Lowerer<'_, 'a> {
         if let Some(bin) = bin {
             self.take(f, &place);
             let held = self.hold(f, ty, self.may_throw(f, value));
+            // The place still owns the old value unless `take` copied it;
+            // only a copy is released by the error path (else the value
+            // is released twice).
+            if let Some(h) = held
+                && !Self::take_copies(&place)
+                && let Some(i) = f.temps.iter().rposition(|t| *t == h)
+            {
+                f.temps.remove(i);
+            }
             let t = self.expr(f, value);
             self.coerce(f, t, ty, value.span);
             if held.is_some() {
@@ -2540,6 +2549,12 @@ impl<'a> Lowerer<'_, 'a> {
         } else {
             self.put(f, p, v, false);
         }
+    }
+
+    /// Whether `take` makes a copy (a retained reference) of the value:
+    /// a field of a shared class instance, or a weak one.
+    fn take_copies(p: &Place<'a>) -> bool {
+        matches!(p, Place::Field { unique, slot, .. } if !*unique || slot.weak)
     }
 
     /// Moves the value out of the place, leaving it to be `put` back. A

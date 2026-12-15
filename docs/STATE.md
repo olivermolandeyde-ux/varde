@@ -2,6 +2,8 @@ STATUS: CONTINUE
 
 > **STÅENDE ORDRE FRA OLIVER (natt, etter V11.6):** Jobb selvstendig og ta alle beslutninger («the big boss») til Oliver skriver **VOKNET**. Følg `docs/ROADMAP.md` og `docs/milestones/v11.md` (V11.7 → V11.13, så fersk underagent-vurdering ≥ 5). Er V11 ferdig, ta «leksen»: ytelsesrestlisten (primes/nbody/spectral LICM og løkkerotasjon, AOT i CLI, ARM64-tider, `docs/milestones/v11-ytelse.md`). Chatten skal være minimal (bare «CI kjørt», «pushet v11» osv.). Når Oliver skriver **VOKNET**: gi en full rapport (norsk) over alt som er gjort siden denne meldingen (se `docs/logg-natt.md` og `docs/journal.md`). Stoppord «NÅ» gjelder fortsatt.
 
+> **UFERDIG ARBEID:** funn fra den tredje vurderingen (karakter 4/4/4/3/4/4). (1) Dobbel frigjøring ved `t += try f()` er rettet (lower.rs `assign`, `take_copies`; speilet i `compiler/lower_place.varde`; `w1`–`w7` i `tests/run/throw_covered.varde`; lower_varde, run_tests og backend_varde grønne; hele workspace og bootstrap gjenstår). (2) Ikke begynt: generiske protokollgrenser sammenligner ikke typeargumentene (`check_bounds` i `varde-types/src/expr.rs`, speil `compiler/expr_call.varde`), `try?` svelger `Avbrutt` (spec §8, STUBS), `\\(comptime` i to tilfeller i `lower_varde.rs` COMPTIME er tomme (rå streng), `F64Nearest`-mutant og Varde-grensetester, Sequence ikke i spec, foreldede tall i STATE. Vurderingen 3 er ikke ført i `docs/reports/v11.md`.
+
 
 **Ny her?** Les i denne rekkefølgen: `AGENTS.md` (reglene), denne fila (hvor vi er), `docs/ROADMAP.md` (hvor vi skal) og så milepælsplanen som står under «Oppgave». Historikken står i `docs/journal.md`, kjente hull i `docs/STUBS.md`.
 
