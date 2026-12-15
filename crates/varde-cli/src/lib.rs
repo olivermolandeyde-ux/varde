@@ -31,12 +31,11 @@ pub fn check(src: &str) -> Result<varde_syntax::File, Vec<Diagnostic>> {
     // the program is lowered (D167). Only those count here; any other
     // lowering failure is left to a build. A program without `comptime` is
     // not lowered at all.
-    if src.contains("comptime") {
-        if let Err(e) = varde_ir::lower::lower_unit(&mut checked, false, None) {
-            if varde_ir::lower::is_comptime_error(&e.message) {
-                return Err(vec![e]);
-            }
-        }
+    if src.contains("comptime")
+        && let Err(e) = varde_ir::lower::lower_unit(&mut checked, false, None)
+        && varde_ir::lower::is_comptime_error(&e.message)
+    {
+        return Err(vec![e]);
     }
     drop(checked);
     Ok(program)
