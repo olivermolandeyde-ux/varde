@@ -6,10 +6,16 @@ pub mod dap;
 pub mod debug;
 pub mod debuginfo;
 pub mod json;
+pub mod lockfile;
 pub mod lsp;
+pub mod manifest;
 pub mod package;
 pub mod pkg;
 pub mod profile;
+pub mod registry;
+pub mod resolve;
+pub mod semver;
+pub mod sha256;
 
 use varde_syntax::{Diagnostic, Span};
 
