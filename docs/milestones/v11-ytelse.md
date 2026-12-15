@@ -30,6 +30,7 @@ Raskere kompilator (`varde build` går fortsatt på Rust; Varde-kompilatoren er 
 
 ## Restliste (lekse til senere, ikke del av V11)
 - `primes`: eierskaps- og grensesjekk per tilordning i sil-løkka (ca. 32 instruksjoner per iterasjon; løfte sjekk og lengdelast ut av løkka krever løkkerotasjon og at den langsomme veien (kopi-ved-skriving) flyttes ut av løkka).
+- **Måling før LICM (15. des 2026, x86-64, `PERF_DUMP_DIR`, `spectral`):** den indre løkka i `multA` er 9–12 blokker per iterasjon, nesten alle overflytsjekker i `a(i:j:)` (`add`/`mul` med `Num(240)`-grenser) og én grensesjekk mot lengden. Det eneste som er løkke-invariant er lengdelasten (`Load` ved offset 16 av `v`) og konverteringen av den, altså 2–3 av ca. 45 instruksjoner (ca. 5–7 %). Resten er sjekker Varde har ved definisjon (heltall trapper ved overflyt); mot Rust med samme sjekker er forholdet 1,2–1,6 (`full-benchmark.md`). LICM av lengdelasten krever aliasanalyse mot `Call(15)` i den kalde banen og lagringer til samme tabell. Ikke gjort: forventet gevinst er liten mot risikoen i en ny løkkeanalyse som måtte bevises mot hele AOT-korpuset. Gjøres bare hvis Oliver ber om det.
 - `nbody`, `spectral`: løkke-invariante lastinger og typebasert aliasanalyse (som skiller felt fra tabellelementer).
 - AOT koblet inn i CLI-en med typet lowering (i dag brukes typet minne bare i perf-riggen og Varde-modulene).
 - ARM64-tidsmåling av de ti Varde-programmene (perf-riggen er bare x86-64).
