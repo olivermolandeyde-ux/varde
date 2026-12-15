@@ -5,6 +5,7 @@ pub mod bootstrap;
 pub mod dap;
 pub mod debug;
 pub mod debuginfo;
+pub mod deps;
 pub mod json;
 pub mod lockfile;
 pub mod lsp;

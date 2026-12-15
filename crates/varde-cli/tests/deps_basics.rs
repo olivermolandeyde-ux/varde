@@ -73,7 +73,7 @@ fn req(text: &str) -> Requirement {
 #[test]
 fn versions_parse_print_and_sort() {
     assert_eq!(v("1.2.3").to_string(), "1.2.3");
-    let mut all = vec![v("1.10.0"), v("1.2.0"), v("0.9.9"), v("1.2.10"), v("1.2.9")];
+    let mut all = [v("1.10.0"), v("1.2.0"), v("0.9.9"), v("1.2.10"), v("1.2.9")];
     all.sort();
     let shown: Vec<String> = all.iter().map(|x| x.to_string()).collect();
     assert_eq!(shown, ["0.9.9", "1.2.0", "1.2.9", "1.2.10", "1.10.0"]);

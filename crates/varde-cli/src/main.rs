@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: LicenseRef-VTL-1.0
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use varde_syntax::Lang;
 use varde_syntax::fmt::Keywords;
@@ -10,6 +10,12 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.
        varde [--lang en|no] check [--json] <file.varde or folder>...
        varde [--lang en|no] fmt [--check] [--norsk | --english] <file.varde or folder>...
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
+       varde [--lang en|no] install [dir]                              (resolve dependencies, write varde.pakker.lock)
+       varde [--lang en|no] update [name...]                           (let locked packages move to newer versions)
+       varde [--lang en|no] add <name> [requirement | --path dir]      (put a dependency in varde.pkg)
+       varde [--lang en|no] tree [dir]
+       varde [--lang en|no] publish [dir] --register <dir>
+       (build and run take --register <dir> and --locked for packages with a varde.pkg)
        varde [--lang en|no] profile <file.varde> [--top N]
        varde [--lang en|no] dap                                        (debug adapter protocol on stdio)
        varde [--lang en|no] debug <file.varde> [--script <file>]   (commands from the file, or from stdin)
@@ -46,6 +52,23 @@ fn main() -> ExitCode {
         args.drain(at..at + 2);
     }
     let unit = unit.as_deref();
+    // `--register DIR` and `--locked` are for packages with dependencies.
+    let mut register: Option<String> = None;
+    if let Some(at) = args.iter().position(|a| a == "--register") {
+        register = args.get(at + 1).cloned();
+        if register.is_none() {
+            eprintln!("{USAGE}");
+            return ExitCode::FAILURE;
+        }
+        args.drain(at..at + 2);
+    }
+    let locked = args.iter().any(|a| a == "--locked");
+    args.retain(|a| a != "--locked");
+    let opts = varde_cli::deps::Options {
+        locked,
+        ..Default::default()
+    }
+    .with_register(register.as_deref());
     // `--debug` adds the `varde.debug` section (function names and places).
     let debug = args.iter().any(|a| a == "--debug");
     if debug {
@@ -64,15 +87,29 @@ fn main() -> ExitCode {
     }
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let result = match args.as_slice() {
-        ["build", file] => build(
-            file,
-            &Path::new(file).with_extension("wasm"),
+        ["build", file] => build(file, &default_out(file), lang, unit, debug, &opts),
+        ["build", file, "-o", out] => build(file, Path::new(out), lang, unit, debug, &opts),
+        ["run", file] => run(file, lang, unit, &opts),
+        ["install"] => install(".", lang, &opts, None),
+        ["install", dir] => install(dir, lang, &opts, None),
+        ["update", names @ ..] => install(".", lang, &opts, Some(names)),
+        ["tree"] => tree(".", lang, &opts),
+        ["tree", dir] => tree(dir, lang, &opts),
+        ["add", name, "--path", dir] => add(
+            name,
+            varde_cli::deps::Add::Path((*dir).to_string()),
             lang,
-            unit,
-            debug,
+            &opts,
         ),
-        ["build", file, "-o", out] => build(file, Path::new(out), lang, unit, debug),
-        ["run", file] => run(file, lang, unit),
+        ["add", name] => add(name, varde_cli::deps::Add::Requirement(None), lang, &opts),
+        ["add", name, req] => add(
+            name,
+            varde_cli::deps::Add::Requirement(Some((*req).to_string())),
+            lang,
+            &opts,
+        ),
+        ["publish"] => publish(".", &opts),
+        ["publish", dir] => publish(dir, &opts),
         ["check", rest @ ..] if !rest.is_empty() => check(rest, lang),
         ["fmt", rest @ ..] => fmt(rest, lang),
         ["pkg", file] if check_only => pkg_check(file, lang, unit),
@@ -130,12 +167,55 @@ fn bootstrap(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn compile_file(file: &str, lang: Lang, unit: Option<&str>) -> Result<Vec<u8>, String> {
+fn compile_file(
+    file: &str,
+    lang: Lang,
+    unit: Option<&str>,
+    opts: &varde_cli::deps::Options,
+) -> Result<Vec<u8>, String> {
+    if Path::new(file).is_dir() {
+        return compile_package(file, lang, unit, opts);
+    }
     let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
     varde_cli::compile_unit(&src, unit).map_err(|errors| {
         let reports: Vec<String> = errors.iter().map(|d| d.report(file, &src, lang)).collect();
         reports.join("\n")
     })
+}
+
+/// Where `build` writes when `-o` is not given: next to a file, and inside
+/// a folder under the package's name.
+fn default_out(file: &str) -> PathBuf {
+    let path = Path::new(file);
+    if !path.is_dir() {
+        return path.with_extension("wasm");
+    }
+    let name = std::fs::read_to_string(path.join("varde.pkg"))
+        .ok()
+        .and_then(|text| varde_cli::manifest::parse(&text).ok())
+        .map(|m| m.name)
+        .or_else(|| {
+            std::fs::canonicalize(path)
+                .ok()
+                .and_then(|p| p.file_name().map(|n| n.to_string_lossy().to_string()))
+        })
+        .unwrap_or_else(|| "package".to_string());
+    path.join(format!("{name}.wasm"))
+}
+
+/// A folder: with a `varde.pkg` it is built with its dependencies (V13).
+fn compile_package(
+    dir: &str,
+    lang: Lang,
+    unit: Option<&str>,
+    opts: &varde_cli::deps::Options,
+) -> Result<Vec<u8>, String> {
+    let root = Path::new(dir);
+    if varde_cli::deps::has_manifest(root) {
+        varde_cli::deps::compile(root, unit, opts, lang).map_err(|errors| errors.join("\n"))
+    } else {
+        varde_cli::package::compile(root, unit).map_err(|errors| errors.join("\n"))
+    }
 }
 
 fn build(
@@ -144,12 +224,13 @@ fn build(
     lang: Lang,
     unit: Option<&str>,
     debug: bool,
+    opts: &varde_cli::deps::Options,
 ) -> Result<(), String> {
     let wasm = if Path::new(file).is_dir() {
         if debug {
             return Err("--debug builds one file, not a package directory".to_string());
         }
-        varde_cli::package::compile(Path::new(file), unit).map_err(|errors| errors.join("\n"))?
+        compile_package(file, lang, unit, opts)?
     } else if debug {
         let src = std::fs::read_to_string(file).map_err(|e| format!("{file}: {e}"))?;
         varde_cli::compile_debug(&src, unit).map_err(|errors| {
@@ -157,7 +238,7 @@ fn build(
             reports.join("\n")
         })?
     } else {
-        compile_file(file, lang, unit)?
+        compile_file(file, lang, unit, opts)?
     };
     std::fs::write(out, wasm).map_err(|e| format!("{}: {e}", out.display()))
 }
@@ -202,12 +283,63 @@ fn profile(file: &str, top: Option<usize>, lang: Lang) -> Result<(), String> {
     Ok(())
 }
 
-fn run(file: &str, lang: Lang, unit: Option<&str>) -> Result<(), String> {
-    let wasm = compile_file(file, lang, unit)?;
+fn run(
+    file: &str,
+    lang: Lang,
+    unit: Option<&str>,
+    opts: &varde_cli::deps::Options,
+) -> Result<(), String> {
+    let wasm = compile_file(file, lang, unit, opts)?;
     // What the program printed before a trap is part of the story.
     let (before_trap, result) = varde_host_mock::run_logged(&wasm, varde_host_mock::FUEL);
     print!("{before_trap}");
     print!("{}", result?.log);
+    Ok(())
+}
+
+/// `varde install [dir]` and `varde update [names]`: resolve, check the
+/// checksums and write `varde.pakker.lock`.
+fn install(
+    dir: &str,
+    lang: Lang,
+    opts: &varde_cli::deps::Options,
+    update: Option<&[&str]>,
+) -> Result<(), String> {
+    let mut opts = opts.clone();
+    opts.update = update.map(|names| names.iter().map(|n| n.to_string()).collect());
+    let (resolution, _) =
+        varde_cli::deps::install(Path::new(dir), &opts).map_err(|m| m.text(lang))?;
+    for line in varde_cli::deps::describe(&resolution) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+fn tree(dir: &str, lang: Lang, opts: &varde_cli::deps::Options) -> Result<(), String> {
+    let (resolution, _) =
+        varde_cli::deps::install(Path::new(dir), opts).map_err(|m| m.text(lang))?;
+    print!("{}", varde_cli::deps::tree(&resolution));
+    Ok(())
+}
+
+fn add(
+    name: &str,
+    what: varde_cli::deps::Add,
+    lang: Lang,
+    opts: &varde_cli::deps::Options,
+) -> Result<(), String> {
+    let line = varde_cli::deps::add(Path::new("."), name, &what, opts).map_err(|m| m.text(lang))?;
+    println!("{line}");
+    Ok(())
+}
+
+fn publish(dir: &str, opts: &varde_cli::deps::Options) -> Result<(), String> {
+    let register = opts
+        .register
+        .as_deref()
+        .ok_or("publish needs a register: --register DIR or VARDE_REGISTER")?;
+    let p = varde_cli::registry::publish(register, Path::new(dir))?;
+    println!("{} {} {}", p.name, p.version, p.checksum);
     Ok(())
 }
 

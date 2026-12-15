@@ -31,6 +31,23 @@ pub struct PackageSource {
 /// returns one source string. The path order is sorted, so the result does
 /// not depend on filesystem enumeration order.
 pub fn load(root: &Path) -> Result<PackageSource, String> {
+    let package_name = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("package")
+        .to_string();
+    load_named(root, &package_name, &BTreeMap::new())
+}
+
+/// Like `load`, for a package with a name from its manifest and with
+/// `externals`: the packages it depends on, each with its module names. An
+/// import of `dep` or `dep.module` is then allowed (V13.6); it is not an edge
+/// of this package's own graph.
+pub fn load_named(
+    root: &Path,
+    package_name: &str,
+    externals: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> Result<PackageSource, String> {
     let mut paths = Vec::new();
     collect(root, &mut paths)?;
     paths.sort();
@@ -41,11 +58,6 @@ pub fn load(root: &Path) -> Result<PackageSource, String> {
         ));
     }
 
-    let package_name = root
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("package")
-        .to_string();
     let mut modules: BTreeMap<String, (PathBuf, String)> = BTreeMap::new();
     for path in &paths {
         let name = path
@@ -67,10 +79,23 @@ pub fn load(root: &Path) -> Result<PackageSource, String> {
         }
         for import in &ast.imports {
             let parts: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
+            if is_external(&parts, &paths, externals) {
+                continue;
+            }
             let dep = match parts.as_slice() {
                 ["tindr", ..] | ["varde", ..] => continue,
                 [module] => *module,
                 [first, module] if *first == package_name => *module,
+                [dep, module]
+                    if *dep != package_name
+                        && externals.contains_key(*dep)
+                        && !externals[*dep].contains(*module) =>
+                {
+                    return Err(format!(
+                        "{}: the package '{dep}' has no module '{module}'",
+                        path.display()
+                    ));
+                }
                 _ => {
                     return Err(format!(
                         "{}: external package import '{}' is not supported by the V10.1 package foundation",
@@ -100,6 +125,9 @@ pub fn load(root: &Path) -> Result<PackageSource, String> {
         let mut edges = Vec::new();
         for import in &ast.imports {
             let parts: Vec<&str> = import.path.iter().map(|i| i.name.as_str()).collect();
+            if is_external(&parts, &paths, externals) {
+                continue;
+            }
             let dep = match parts.as_slice() {
                 ["tindr", ..] | ["varde", ..] => continue,
                 [module] => *module,
@@ -144,6 +172,25 @@ pub fn load(root: &Path) -> Result<PackageSource, String> {
     })
 }
 
+/// Whether an import names a declared dependency (`dep` or `dep.module`)
+/// rather than a module of this package.
+fn is_external(
+    parts: &[&str],
+    paths: &[PathBuf],
+    externals: &BTreeMap<String, std::collections::BTreeSet<String>>,
+) -> bool {
+    let local = |name: &str| {
+        paths
+            .iter()
+            .any(|p| p.file_stem().and_then(|n| n.to_str()) == Some(name))
+    };
+    match parts {
+        [dep] => externals.contains_key(*dep) && !local(dep),
+        [dep, module] => externals.get(*dep).is_some_and(|m| m.contains(*module)),
+        _ => false,
+    }
+}
+
 /// Compiles a package to one module. `unit` selects an app, service,
 /// compiler or `main` declaration, as with a single file.
 pub fn compile(root: &Path, unit: Option<&str>) -> Result<Vec<u8>, Vec<String>> {
@@ -153,8 +200,22 @@ pub fn compile(root: &Path, unit: Option<&str>) -> Result<Vec<u8>, Vec<String>> 
 }
 
 impl PackageSource {
+    /// Puts the files of `other` after this package's own, keeping each file's
+    /// place for diagnostics (V13.6).
+    pub fn append(&mut self, other: PackageSource) {
+        let offset = self.source.len();
+        for part in other.parts {
+            self.parts.push(Part {
+                path: part.path,
+                start: part.start + offset,
+            });
+        }
+        self.source.push_str(&other.source);
+        self.files.extend(other.files);
+    }
+
     /// Formats a diagnostic against the file and line it came from.
-    fn render(&self, d: &Diagnostic) -> String {
+    pub fn render(&self, d: &Diagnostic) -> String {
         let at = d.span.start.min(self.source.len());
         let part = self
             .parts

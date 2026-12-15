@@ -11,6 +11,7 @@ Ingen `todo!()` eller `unimplemented!()` finnes i koden (clippy nekter dem). Det
 | `varde debug` (V12.8, D176) stopper bare på funksjonsnivå, viser lokale som rå verdier (parametre med navn, andre som `lokal N`) og har ingen linjebrytepunkt inne i en funksjon | `varde-wasm`, `varde-cli` | V12 |
 | `varde check` og LSP viser bare `comptime`-feil fra lowering, ikke andre lowering-feil (for eksempel E0294) (V12.5, D173) | `varde-cli` | V13 |
 | VS Code-utvidelsen (V12.10, D178) er ikke kjørt i VS Code, ikke pakket eller publisert; bare filer, manifest og kommandoer testes | `editors/vscode` | V12 |
+| Pakkebehandleren (V13, D179): bare et mappe-register (ingen nettverk, ingen signering), ett felles navnerom (ingen to versjoner av samme pakke, ingen like toppnivånavn), `varde.pkg` finnes ikke i Varde-kompilatoren | `varde-cli` | V14 |
 | Et kall til en `comptime fn` utenfor et `comptime`-uttrykk avvises ikke (den kjører som en vanlig funksjon). `comptime`-feilene E0310–E0315 gis også av `varde check` og LSP-en (V12.5, D173); i en funksjon som ingen kaller, gis de ikke (D167) | `varde-types`, `varde-ir` | etter V11 |
 | `async fn main` gir E0294 med dårlig plassering (1:1, ikke på `main`); feilen er riktig, men teksten peker ikke på funksjonen (funnet av vurderingen av V11) | `varde-types`, `compiler/types*.varde` | etter V11 |
 | `catch` og `try?` rundt en `await` kan svelge `Avbrutt` (D164): en avbrutt oppgave med en `catch` eller `try?` rundt `await` kan fortsette (spec §8 sier det) | `varde-ir/src/lower_async.rs` | etter V11 |

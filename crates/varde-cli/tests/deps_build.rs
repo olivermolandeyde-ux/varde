@@ -1,0 +1,384 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+//! V13.6–V13.7: building with dependencies, and the package commands.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("varde-deps-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn write(dir: &Path, file: &str, text: &str) {
+    let path = dir.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+fn manifest(dir: &Path, name: &str, version: &str, deps: &str) {
+    let mut text = format!("navn = \"{name}\"\nversjon = \"{version}\"\n");
+    if !deps.is_empty() {
+        text.push_str(&format!("\n[avhengigheter]\n{deps}\n"));
+    }
+    write(dir, "varde.pkg", &text);
+}
+
+fn varde(dir: &Path, args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_varde"))
+        .args(args)
+        .current_dir(dir)
+        .env_remove("VARDE_REGISTER")
+        .output()
+        .unwrap()
+}
+
+fn out(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).to_string()
+}
+
+fn err(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stderr).to_string()
+}
+
+/// A register with `tid` 1.0.0 and 1.1.0 and `kalender` 1.0.0 (needs tid ^1.0).
+fn register(root: &Path) -> PathBuf {
+    let reg = root.join("reg");
+    for (version, body) in [
+        ("1.0.0", "fn dobbel(x: Int) -> Int { x * 2 }\n"),
+        (
+            "1.1.0",
+            "fn dobbel(x: Int) -> Int { x * 2 }\nfn tredobbel(x: Int) -> Int { x * 3 }\n",
+        ),
+    ] {
+        let src = root.join(format!("tid-{version}"));
+        manifest(&src, "tid", version, "");
+        write(&src, "tid.varde", body);
+        publish(&src, &reg);
+    }
+    let src = root.join("kalender-src");
+    manifest(&src, "kalender", "1.0.0", "tid = \"^1.0\"");
+    write(
+        &src,
+        "kalender.varde",
+        "import tid\nfn dagerIUke() -> Int { dobbel(3) + 1 }\n",
+    );
+    publish(&src, &reg);
+    reg
+}
+
+fn publish(src: &Path, reg: &Path) {
+    let o = varde(src, &["publish", "--register", reg.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+}
+
+fn app(root: &Path, main: &str, deps: &str) -> PathBuf {
+    let dir = root.join("app");
+    let _ = std::fs::remove_dir_all(&dir);
+    manifest(&dir, "app", "0.1.0", deps);
+    write(&dir, "main.varde", main);
+    dir
+}
+
+#[test]
+fn a_program_runs_with_two_levels_of_dependencies() {
+    let root = temp("run");
+    let reg = register(&root);
+    let dir = app(
+        &root,
+        "import kalender\nimport tid.tid\nfn main() {\n    print(\"\\(dagerIUke()) \\(dobbel(21))\")\n}\n",
+        "kalender = \"^1.0\"\ntid = \"^1.0\"",
+    );
+    let o = varde(&dir, &["run", ".", "--register", reg.to_str().unwrap()]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "7 42\n");
+    // The lock file now exists and lists both packages.
+    let lock = std::fs::read_to_string(dir.join("varde.pakker.lock")).unwrap();
+    assert!(lock.contains("pakke kalender 1.0.0 register "), "{lock}");
+    assert!(lock.contains("pakke tid 1.1.0 register "), "{lock}");
+    // With the lock in place the register can be given by the environment.
+    let again = Command::new(env!("CARGO_BIN_EXE_varde"))
+        .args(["run", "."])
+        .current_dir(&dir)
+        .env("VARDE_REGISTER", &reg)
+        .output()
+        .unwrap();
+    assert_eq!(out(&again), "7 42\n");
+    // `build` writes the module.
+    let b = varde(
+        &dir,
+        &[
+            "build",
+            ".",
+            "-o",
+            "app.wasm",
+            "--register",
+            reg.to_str().unwrap(),
+        ],
+    );
+    assert!(b.status.success(), "{}", err(&b));
+    assert!(
+        std::fs::read(dir.join("app.wasm"))
+            .unwrap()
+            .starts_with(b"\0asm")
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_dependency_that_is_not_declared_cannot_be_imported() {
+    let root = temp("undeclared");
+    let reg = register(&root);
+    // `kalender` is declared, `tid` is not: the import of `tid` is refused.
+    let dir = app(
+        &root,
+        "import tid\nfn main() {\n    print(\"\\(dobbel(1))\")\n}\n",
+        "kalender = \"^1.0\"",
+    );
+    let o = varde(&dir, &["run", ".", "--register", reg.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("tid"), "{}", err(&o));
+    // A module a package does not have.
+    let dir = app(
+        &root,
+        "import tid.finnesikke\nfn main() {}\n",
+        "tid = \"^1.0\"",
+    );
+    let o = varde(&dir, &["run", ".", "--register", reg.to_str().unwrap()]);
+    assert!(
+        err(&o).contains("has no module 'finnesikke'"),
+        "{}",
+        err(&o)
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_dependency_cannot_ask_for_rights() {
+    let root = temp("rights");
+    let reg = root.join("reg");
+    for (name, body) in [
+        ("snill", "fn hei() -> Int { 1 }\n"),
+        ("app_dep", "app Ond {\n    uses logg: Log\n}\n"),
+        ("tjenesten", "service Tjen {\n}\n"),
+    ] {
+        let src = root.join(format!("{name}-src"));
+        manifest(&src, name, "1.0.0", "");
+        write(&src, "a.varde", body);
+        publish(&src, &reg);
+    }
+    for name in ["app_dep", "tjenesten"] {
+        let dir = app(&root, "fn main() {}\n", &format!("{name} = \"^1.0\""));
+        let o = varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()]);
+        assert!(!o.status.success(), "{name}");
+        assert!(
+            err(&o).contains("only the root package may"),
+            "{name}: {}",
+            err(&o)
+        );
+    }
+    // A harmless dependency is fine.
+    let dir = app(&root, "fn main() {}\n", "snill = \"^1.0\"");
+    assert!(
+        varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()])
+            .status
+            .success()
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn two_packages_with_the_same_name_of_a_function_are_refused() {
+    let root = temp("clash");
+    let reg = root.join("reg");
+    for (name, body) in [
+        ("en", "fn felles() -> Int { 1 }\n"),
+        ("to", "fn felles() -> Int { 2 }\n"),
+    ] {
+        let src = root.join(format!("{name}-src"));
+        manifest(&src, name, "1.0.0", "");
+        write(&src, "a.varde", body);
+        publish(&src, &reg);
+    }
+    let dir = app(&root, "fn main() {}\n", "en = \"^1.0\"\nto = \"^1.0\"");
+    let o = varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains("'felles' is declared in both 'en' and 'to'"),
+        "{e}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_type_error_in_a_dependency_names_its_file() {
+    let root = temp("typeerr");
+    let reg = root.join("reg");
+    let src = root.join("daarlig-src");
+    manifest(&src, "daarlig", "1.0.0", "");
+    write(
+        &src,
+        "d.varde",
+        "fn tull() -> Int {\n    \"ikke et tall\"\n}\n",
+    );
+    publish(&src, &reg);
+    let dir = app(&root, "fn main() {}\n", "daarlig = \"^1.0\"");
+    let o = varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(e.contains("daarlig/1.0.0/d.varde:2:"), "{e}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn install_update_locked_and_tampering() {
+    let root = temp("lock");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    let dir = app(
+        &root,
+        "import tid\nfn main() {\n    print(\"\\(dobbel(4))\")\n}\n",
+        "tid = \"^1.0\"",
+    );
+    // Locking at 1.0.0 by publishing 1.1.0 only afterwards: start from a fresh register view.
+    let o = varde(&dir, &["install", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(out(&o).contains("tid 1.1.0 (register)"), "{}", out(&o));
+    assert!(out(&o).contains("app 0.1.0 (root)"), "{}", out(&o));
+    let locked = varde(&dir, &["build", ".", "--locked", "--register", r]);
+    assert!(locked.status.success(), "{}", err(&locked));
+
+    // A newer version does not move the build; `update` does.
+    let src = root.join("tid-1.2.0");
+    manifest(&src, "tid", "1.2.0", "");
+    write(&src, "tid.varde", "fn dobbel(x: Int) -> Int { x + x }\n");
+    publish(&src, &reg);
+    let o = varde(&dir, &["install", "--register", r]);
+    assert!(out(&o).contains("tid 1.1.0"), "{}", out(&o));
+    let o = varde(&dir, &["update", "tid", "--register", r]);
+    assert!(out(&o).contains("tid 1.2.0"), "{}", out(&o));
+    assert!(
+        std::fs::read_to_string(dir.join("varde.pakker.lock"))
+            .unwrap()
+            .contains("tid 1.2.0")
+    );
+
+    // --locked refuses a manifest that no longer matches the lock.
+    manifest(&dir, "app", "0.1.0", "tid = \"=1.0.0\"");
+    let o = varde(&dir, &["build", ".", "--locked", "--register", r]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("is out of date"), "{}", err(&o));
+    // Norwegian.
+    let o = varde(
+        &dir,
+        &["--lang", "no", "build", ".", "--locked", "--register", r],
+    );
+    assert!(err(&o).contains("er utdatert"), "{}", err(&o));
+    manifest(&dir, "app", "0.1.0", "tid = \"^1.0\"");
+
+    // A file changed in the register under the same version stops the build.
+    std::fs::write(
+        reg.join("tid/1.2.0/tid.varde"),
+        "fn dobbel(x: Int) -> Int { 0 }\n",
+    )
+    .unwrap();
+    let o = varde(&dir, &["build", ".", "--register", r]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("does not match its checksum"),
+        "{}",
+        err(&o)
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn add_edits_the_manifest_and_keeps_it_when_the_add_fails() {
+    let root = temp("add");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    let dir = app(&root, "fn main() {}\n", "");
+    write(
+        &dir,
+        "varde.pkg",
+        "# min pakke\nnavn = \"app\"\nversjon = \"0.1.0\"\n",
+    );
+    let o = varde(&dir, &["add", "tid", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    let text = std::fs::read_to_string(dir.join("varde.pkg")).unwrap();
+    assert!(text.starts_with("# min pakke\n"), "{text}");
+    assert!(text.contains("[avhengigheter]\ntid = \"^1.1.0\""), "{text}");
+    let o = varde(&dir, &["add", "kalender", "^1.0", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert!(
+        std::fs::read_to_string(dir.join("varde.pkg"))
+            .unwrap()
+            .contains("kalender = \"^1.0\"")
+    );
+    // Already there; unknown package; a path.
+    assert!(err(&varde(&dir, &["add", "tid", "--register", r])).contains("already a dependency"));
+    let before = std::fs::read_to_string(dir.join("varde.pkg")).unwrap();
+    let o = varde(&dir, &["add", "finnesikke", "--register", r]);
+    assert!(err(&o).contains("not in the register"), "{}", err(&o));
+    let o = varde(&dir, &["add", "finnes", "^3.0", "--register", r]);
+    assert!(!o.status.success());
+    assert_eq!(
+        std::fs::read_to_string(dir.join("varde.pkg")).unwrap(),
+        before
+    );
+    let local = root.join("lokal");
+    manifest(&local, "lokal", "0.2.0", "");
+    write(&local, "l.varde", "fn lokalt() -> Int { 5 }\n");
+    let o = varde(
+        &dir,
+        &["add", "lokal", "--path", "../lokal", "--register", r],
+    );
+    assert!(o.status.success(), "{}", err(&o));
+    let tree = varde(&dir, &["tree", "--register", r]);
+    let shown = out(&tree);
+    assert!(
+        shown.contains("app 0.1.0\n  kalender 1.0.0\n  lokal 0.2.0\n  tid 1.1.0\n"),
+        "{shown}"
+    );
+    assert!(
+        shown.contains("kalender 1.0.0 [register]\n  tid 1.1.0\n"),
+        "{shown}"
+    );
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_path_dependency_edited_in_place_is_noticed_until_update() {
+    let root = temp("inplace");
+    let dir = app(
+        &root,
+        "import lokal\nfn main() {\n    print(\"\\(femten())\")\n}\n",
+        "lokal = { sti = \"../lokal\" }",
+    );
+    let local = root.join("lokal");
+    manifest(&local, "lokal", "0.2.0", "");
+    write(&local, "l.varde", "fn femten() -> Int { 15 }\n");
+    let o = varde(&dir, &["run", "."]);
+    assert_eq!(out(&o), "15\n", "{}", err(&o));
+    write(&local, "l.varde", "fn femten() -> Int { 16 }\n");
+    let o = varde(&dir, &["run", "."]);
+    assert!(!o.status.success());
+    assert!(
+        err(&o).contains("lokal 0.2.0 has changed since it was locked"),
+        "{}",
+        err(&o)
+    );
+    assert!(err(&o).contains("varde update lokal"), "{}", err(&o));
+    let o = varde(&dir, &["--lang", "no", "run", "."]);
+    assert!(
+        err(&o).contains("er endret siden den ble låst"),
+        "{}",
+        err(&o)
+    );
+    // `update` accepts the change and the build runs again.
+    assert!(varde(&dir, &["update", "lokal"]).status.success());
+    assert_eq!(out(&varde(&dir, &["run", "."])), "16\n");
+    std::fs::remove_dir_all(&root).ok();
+}

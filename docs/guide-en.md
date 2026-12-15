@@ -283,6 +283,29 @@ overflow, an index out of range, a thrown error) and code that runs more than
 10 000 000 steps stop the compilation (E0310–E0315). A `comptime` of a `String`
 or a list gives the same result, but it is computed where it is used (see `docs/spec.md` §13).
 
+## Packages with dependencies
+
+A package is a folder with a `varde.pkg` and `.varde` files. The manifest names the package and what it needs:
+
+```text
+navn = "app"
+versjon = "0.1.0"
+
+[avhengigheter]
+kalender = "^1.0"
+tid = { sti = "../tid" }
+```
+
+(`name`, `version`, `[dependencies]` and `path` mean the same.) A requirement is `^1.2` (the same major version, at least 1.2.0), `~1.2` (the same minor version), `=1.2.3`, `>=1.2` or `*`; a bare `1.2.3` means `^1.2.3`. A path points at another package folder.
+
+Packages from a register come from a **register**, which is a folder `<register>/<name>/<version>/`: `varde publish --register DIR` copies a package there (a version is never replaced), and `--register DIR` or the environment variable `VARDE_REGISTER` names it for `build`, `run`, `install`, `update`, `add` and `tree`.
+
+`varde install` picks, for every name, the highest version that fits all requirements, and writes `varde.pakker.lock` (name, version, where from, SHA-256 of the files). Later builds keep the locked versions while they fit; `varde update [name]` lets them move; `--locked` makes a build fail when the lock file would change. A package whose files changed under the same version is refused (use `varde update name` when the change is intended). All packages share one namespace, so a name has one version: two requirements that no version satisfies together are an error that names both, and two packages declaring the same top-level name are an error too.
+
+In code, `import kalender` or `import kalender.modul` brings in a declared dependency. A dependency may not declare an `app`, a service or a compiler unit: only the program itself gets rights (handles). `varde add name [requirement | --path dir]` edits `varde.pkg` (comments stay) and resolves; `varde tree` shows who depends on what.
+
+The register is a plain folder; there is no network registry, and the checksum shows that the content is the same, not who made it.
+
 ## Tools
 
 - `varde build file.varde [-o out.wasm] [--unit Navn]`
@@ -293,6 +316,7 @@ or a list gives the same result, but it is computed where it is used (see `docs/
 - `varde profile file.varde [--top N]` – calls and instructions per function
 - `varde debug file.varde [--script file]` – debugger: break, run, continue, step, next, finish, bt, locals
 - `varde pkg file.varde [-o out.tindrapp] [--check]`
+- `varde install [dir]`, `varde update [name...]`, `varde add name [requirement | --path dir]`, `varde tree [dir]`, `varde publish [dir] --register DIR` – packages with dependencies (see above)
 - `varde lsp` – language server (completion, go to definition, references, rename, outline, workspace symbols, formatting, signature help, semantic tokens, diagnostics including `comptime` errors)
 - `varde dap` – Debug Adapter Protocol server for editors; the VS Code extension in `editors/vscode/` starts `lsp` and `dap`
 

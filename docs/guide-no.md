@@ -284,6 +284,29 @@ utenfor, en kastet feil) og kode som kjører mer enn 10 000 000 steg stopper
 kompileringen (E0310–E0315). Et `comptime` av en `String` eller en liste gir
 samme resultat, men regnes ut der det brukes (se `docs/spec.md` §13).
 
+## Pakker med avhengigheter
+
+En pakke er en mappe med `varde.pkg` og `.varde`-filer. Manifestet gir pakken navn og sier hva den trenger:
+
+```text
+navn = "app"
+versjon = "0.1.0"
+
+[avhengigheter]
+kalender = "^1.0"
+tid = { sti = "../tid" }
+```
+
+(`name`, `version`, `[dependencies]` og `path` betyr det samme.) Et krav er `^1.2` (samme hovedversjon, minst 1.2.0), `~1.2` (samme minorversjon), `=1.2.3`, `>=1.2` eller `*`; et bart `1.2.3` betyr `^1.2.3`. En sti peker på en annen pakkemappe.
+
+Pakker med versjonskrav hentes fra et **register**, som er en mappe `<register>/<navn>/<versjon>/`: `varde publish --register MAPPE` kopierer en pakke dit (en versjon erstattes aldri), og `--register MAPPE` eller miljøvariabelen `VARDE_REGISTER` peker på det for `build`, `run`, `install`, `update`, `add` og `tree`.
+
+`varde install` velger for hvert navn den høyeste versjonen som oppfyller alle krav, og skriver `varde.pakker.lock` (navn, versjon, kilde, SHA-256 av filene). Senere bygg beholder de låste versjonene så lenge de passer; `varde update [navn]` lar dem flytte seg; `--locked` får et bygg til å feile hvis låsefilen ville endret seg. En pakke der filene er endret under samme versjon avvises (bruk `varde update navn` når endringen er ment). Alle pakker deler ett navnerom, så et navn har én versjon: to krav som ingen versjon oppfyller sammen er en feil som nevner begge, og to pakker som deklarerer samme navn på toppnivå er også en feil.
+
+I koden henter `import kalender` eller `import kalender.modul` inn en deklarert avhengighet. En avhengighet kan ikke deklarere `app`, tjeneste eller kompilatorenhet: bare selve programmet får rettigheter (håndtak). `varde add navn [krav | --path mappe]` endrer `varde.pkg` (kommentarer blir stående) og løser avhengighetene; `varde tree` viser hvem som avhenger av hva.
+
+Registeret er en vanlig mappe; det finnes ikke noe nettverksregister, og sjekksummen viser at innholdet er det samme, ikke hvem som laget det.
+
 ## Verktøy
 
 - `varde build fil.varde [-o ut.wasm] [--unit Navn]`
@@ -294,6 +317,7 @@ samme resultat, men regnes ut der det brukes (se `docs/spec.md` §13).
 - `varde profile fil.varde [--top N]` – kall og instruksjoner per funksjon
 - `varde debug fil.varde [--script fil]` – debugger: break/bryt, run/kjør, continue/fortsett, step/steg, next/neste, finish/ut, bt/spor, locals/lokale
 - `varde pkg fil.varde [-o ut.tindrapp] [--check]`
+- `varde install [mappe]`, `varde update [navn...]`, `varde add navn [krav | --path mappe]`, `varde tree [mappe]`, `varde publish [mappe] --register MAPPE` – pakker med avhengigheter (se over)
 - `varde lsp` – språkserver (fullføring, gå til definisjon, referanser, omdøping, oversikt, symbolsøk, formatering, signaturhjelp, semantiske tokens, feil også fra `comptime`)
 - `varde dap` – Debug Adapter Protocol-server for editorer; VS Code-utvidelsen i `editors/vscode/` starter `lsp` og `dap`
 
