@@ -114,3 +114,15 @@ fn the_build_command_takes_the_flag() {
     assert!(!bad.status.success());
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// Columns count characters (not bytes) from the start of the line.
+#[test]
+fn a_column_after_non_ascii_text_counts_characters() {
+    let src =
+        "struct Å { fn lengde() -> Int { 1 } }\nfn main() {\n    print(\"\\(Å().lengde())\")\n}\n";
+    let wasm = varde_cli::compile_debug(src, None).unwrap();
+    let entries = debuginfo::read(&wasm).expect("a debug section");
+    let lengde = entries.iter().find(|e| e.name == "lengde").unwrap();
+    // "struct Å { fn " is 14 characters and 15 bytes.
+    assert_eq!((lengde.line, lengde.column), (1, 15));
+}

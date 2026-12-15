@@ -12,7 +12,7 @@ usage: varde [--lang en|no] build <file.varde> [--unit NAME] [--debug] [-o <out.
        varde [--lang en|no] pkg <file.varde> [--unit NAME] [-o <out.tindrapp>] [--check]
        varde [--lang en|no] profile <file.varde> [--top N]
        varde [--lang en|no] dap                                        (debug adapter protocol on stdio)
-       varde [--lang en|no] debug <file.varde> [--script <commands>]   (commands on stdin otherwise)
+       varde [--lang en|no] debug <file.varde> [--script <file>]   (commands from the file, or from stdin)
        varde [--lang en|no] lsp
        varde bootstrap [-o <dir>]   (from the repository root: stage1, stage2 and stage3 of the compiler)
 
@@ -220,6 +220,9 @@ fn check(args: &[&str], lang: Lang) -> Result<(), String> {
         return Err(USAGE.to_string());
     }
     let files = varde_cli::expand_sources(&paths)?;
+    if files.is_empty() {
+        eprintln!("no .varde files found");
+    }
     let mut reports = String::new();
     let mut found = Vec::new();
     for file in &files {

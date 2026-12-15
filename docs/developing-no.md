@@ -16,7 +16,7 @@ Språket selv beskrives i `docs/guide-no.md` og `docs/spec.md`.
 | `crates/varde-aot` | WASM → x86-64/ARM64 (`no_std` + `alloc`) |
 | `crates/varde-rt` | kontraktskonstanter og kjøretidslayoutet Tindr er avhengig av |
 | `crates/varde-host-mock` | deterministisk vert: tekst-UI, midlertidige filer, falskt nett, tjenester |
-| `crates/varde-cli` | `varde build/run/check/fmt/pkg/lsp`, JSON, pakker |
+| `crates/varde-cli` | `varde build/run/check/fmt/pkg/lsp/dap/debug/profile`, JSON, pakker |
 | `crates/varde-selfhost` | kompilatoren bygget for `wasm32-wasip1`, med et minne-ABI |
 | `std/` | standardbiblioteket, skrevet i Varde |
 | `api/*.vapi` | vertsfunksjoner en Varde-app kan kalle (kontrakten) |

@@ -17,7 +17,7 @@ contract. The language itself is described in `docs/guide-en.md` and
 | `crates/varde-aot` | WASM → x86-64/ARM64 (`no_std` + `alloc`) |
 | `crates/varde-rt` | contract constants and the runtime layout Tindr relies on |
 | `crates/varde-host-mock` | deterministic host: text UI, temp files, fake network, services |
-| `crates/varde-cli` | `varde build/run/check/fmt/pkg/lsp`, JSON, packages |
+| `crates/varde-cli` | `varde build/run/check/fmt/pkg/lsp/dap/debug/profile`, JSON, packages |
 | `crates/varde-selfhost` | the compiler compiled to `wasm32-wasip1`, with a memory ABI |
 | `std/` | the standard library, written in Varde |
 | `api/*.vapi` | host functions a Varde app may call (contract) |

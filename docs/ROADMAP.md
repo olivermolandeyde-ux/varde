@@ -47,7 +47,7 @@ bestemte krav:
 ## Hvor er vi nå?
 
 Kort fortalt: V0–V11 er levert (dokumentasjonen i V11 er ikke vurdert til 5, se `docs/reports/v11.md`). Varde 1.0 er tagget som `v9`, og `v10` (Varde kompilerer
-seg selv) er tagget. Nå begynner **V12**, utviklerverktøy. Den nøyaktige statusen og den neste
+seg selv) er tagget. V12 (utviklerverktøy) er levert; neste er V13. Den nøyaktige statusen og den neste
 oppgaven står alltid i `docs/STATE.md`. Dette dokumentet oppdateres bare når en
 milepæl er ferdig eller planen endres.
 
@@ -196,8 +196,8 @@ hver post har automatiske tester, og fersk underagent har vurdert hver kategori
 
 ## V12 – Utviklerverktøy
 
-**Status: planlagt mål.** En første versjon av flere verktøy finnes allerede fra V8
-(skrevet i Rust).
+**Status: levert** (`docs/milestones/v12.md`, `docs/reports/v12.md`, D172–D178). Verktøyene er
+skrevet i Rust; VS Code-utvidelsen er ikke kjørt i VS Code.
 
 **Hva er dette?** Verktøyene en utvikler bruker hver dag:
 - **LSP (språkserver):** gjør at kodeeditorer forstår Varde-kode og hjelper mens man
@@ -215,7 +215,7 @@ gode verktøy tar det lengre tid å finne og rette feil.
 
 **Hva skal vi oppnå?** At det er raskt og trygt å skrive, lese og rette Varde-kode.
 
-**Hvordan vet vi at det er ferdig?** Ikke bestemt. Skrives i `docs/milestones/v12.md`.
+**Hvordan vet vi at det er ferdig?** Kriteriene og testene står i `docs/milestones/v12.md`.
 
 **Hva kommer etterpå?** V13, pakkeøkosystem.
 

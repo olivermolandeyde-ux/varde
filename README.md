@@ -83,7 +83,8 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | V0–V9 | foundation, spec, syntax, types, codegen, standard library and UI, own WASM engine, AOT for x86-64 and ARM64, tooling (LSP, packages, hot reload), "Varde 1.0" | done; Varde 1.0 is `v9` (the tags `v0`…`v9` exist in the original clone, only `v10` has been pushed to this GitHub repository) |
 | V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` pushed to origin; report in docs/reports/v10.md) |
 | V11 | a mature language: correct number parsing and printing, `==` on tuples and arrays, Unicode case, general dictionary keys, generic protocols, task cancellation, language version marker, `comptime` run by the compiler | done on branch `v10` (report in docs/reports/v11.md) |
-| V12–V15 | developer tools, package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md); V12 is next |
+| V12 | developer tools: language server (symbols, references, formatting, signature help, semantic tokens, comptime errors), debug info, profiler, debugger, debug adapter, VS Code extension, `check`/`fmt` on folders | done on branch `v10` (report in docs/reports/v12.md; the VS Code extension has not been run in VS Code) |
+| V13–V15 | package ecosystem, advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): the
 compiler is written in Varde (`compiler/*.varde`, 52 files, about 38 000 lines):
@@ -141,7 +142,7 @@ All decisions are in [docs/decisions.md](docs/decisions.md).
 | AOT backend | `varde-aot` | `no_std` + `alloc`. Has an x86-64 and an ARM64 code generator, a shared register allocator, and a prologue/frame optimiser. See [docs/developing-en.md](docs/developing-en.md). |
 | Runtime layout | `varde-rt` | `no_std`. The constants and memory layout that Tindr relies on. |
 | Host contract and mock | `api/*.vapi`, `docs/tindr-api.md`, `varde-host-mock` | The host functions an app may call. The mock host draws UI as a text tree and keeps files in a temporary directory; all tests use it. |
-| Driver | `varde-cli` | The `varde` command: `build`, `run`, `check`, `fmt`, `pkg`, `lsp`. Also the language server, packages (`.tindrapp`) and the hot-reload protocol. |
+| Driver | `varde-cli` | The `varde` command: `build` (`--debug`), `run`, `check`, `fmt`, `pkg`, `lsp`, `dap`, `debug`, `profile`. Also the language server, packages (`.tindrapp`) and the hot-reload protocol. |
 | Self-hosting (V9) | `varde-selfhost` | The Rust compiler built for `wasm32-wasip1` and run on Varde's own engine (`just selfhost`). |
 | Self-hosting (V10) | `compiler/*.varde`, `selfhost/unit.varde` | The compiler written in Varde: lexer, parser, type checker, lowering, optimiser and WebAssembly encoder, plus the `VardeKompilator` unit. Module-for-module equal to the Rust compiler; builds itself in `just bootstrap` (stage1 = stage2 = stage3). |
 
