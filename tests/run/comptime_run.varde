@@ -1,0 +1,67 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// comptime runs at compile time (D167): the values below are computed by the compiler.
+fn fakultet(n: Int) -> Int {
+    if n <= 1 { 1 } else { n * fakultet(n - 1) }
+}
+
+fn fib(n: Int) -> Int {
+    var a = 0
+    var b = 1
+    for _ in 0..<n {
+        let t = a + b
+        a = b
+        b = t
+    }
+    a
+}
+
+fn kollatz(start: Int) -> Int {
+    var n = start
+    var steg = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        steg += 1
+    }
+    steg
+}
+
+fn kvadratsum(n: Int) -> Int {
+    var tall: [Int] = []
+    for i in 0..<n {
+        tall.leggTil(i * i)
+    }
+    var s = 0
+    for x in tall {
+        s += x
+    }
+    s
+}
+
+fn lengde(a: String, b: String) -> Int {
+    (a + " " + b).antall
+}
+
+fn hypotenus(a: Float, b: Float) -> Float {
+    (a * a + b * b).sqrt()
+}
+
+fn er_primtall(n: Int) -> Bool {
+    if n < 2 { return false }
+    var d = 2
+    while d * d <= n {
+        if n % d == 0 { return false }
+        d += 1
+    }
+    true
+}
+
+fn smal(x: Int) -> UInt8 {
+    UInt8(x % 256)
+}
+
+fn main() {
+    print("\(comptime fakultet(20)) \(comptime fib(50)) \(comptime kollatz(27))")
+    print("\(comptime kvadratsum(100)) \(comptime lengde("hei", "verden"))")
+    print("\(comptime hypotenus(3.0, 4.0)) \(comptime er_primtall(7919)) \(comptime er_primtall(7917))")
+    print("\(comptime smal(1000)) \(comptime (fakultet(5) > 100))")
+}

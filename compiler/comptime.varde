@@ -1,0 +1,976 @@
+// SPDX-License-Identifier: LicenseRef-VTL-1.0
+// V11.13 (D167): compile-time evaluation, ported from
+// `crates/varde-ir/src/comptime.rs`. An interpreter for the IR: it runs the
+// function made for a `comptime` expression on the module's initial memory
+// and globals, and gives back the constant the function returned.
+//
+// Every value is an `Int`: an `i32` sign-extended, an `f64` as its bits.
+// Steps and calls are counted exactly as in Rust, so both compilers stop at
+// the same place.
+
+const CT_STEP_LIMIT = 10000000
+const CT_DEPTH_LIMIT = 100
+const CT_MAX_PAGES = 1024
+const CT_PAGE = 65536
+
+// What running a function came to.
+const CT_VALUE = 0
+const CT_TRAP = 1
+const CT_TOO_LONG = 2
+const CT_UNSUPPORTED = 3
+
+// How an instruction list ended: a number of 0 or more is a branch out of
+// that many more enclosing blocks.
+const FLOW_NEXT = -1
+const FLOW_RETURN = -2
+const FLOW_STOP = -3
+
+class CtResult {
+    var kind: Int
+    var value: Instr = Instr.nop
+    var text: String = ""
+}
+
+fn ct_float(v: Int) -> Float {
+    float_from_bits(bits_u64(v))
+}
+
+fn ct_bits(x: Float) -> Int {
+    u64_bits(float_to_bits(x))
+}
+
+fn ct_truth(b: Bool) -> Int {
+    if b {
+        return 1
+    }
+    0
+}
+
+fn ct_ends_with(text: String, suffix: String) -> Bool {
+    let a = text.bytes
+    let b = suffix.bytes
+    if b.antall > a.antall {
+        return false
+    }
+    var k = 0
+    while k < b.antall {
+        if a[a.antall - b.antall + k] != b[k] {
+            return false
+        }
+        k += 1
+    }
+    true
+}
+
+// `x` as a number whose fraction is cut off; the sign of a zero is kept.
+fn ct_trunc(x: Float) -> Float {
+    if x != x || x == 0.0 {
+        return x
+    }
+    var a = x
+    if x < 0.0 {
+        a = -x
+    }
+    if a >= 4503599627370496.0 {
+        return x
+    }
+    let t = a.somInt().somFloat()
+    if x < 0.0 {
+        return -t
+    }
+    t
+}
+
+fn ct_floor(x: Float) -> Float {
+    let t = ct_trunc(x)
+    if t > x {
+        return t - 1.0
+    }
+    t
+}
+
+fn ct_ceil(x: Float) -> Float {
+    let t = ct_trunc(x)
+    if t < x {
+        return t + 1.0
+    }
+    t
+}
+
+// Halves go to the even neighbour.
+fn ct_nearest(x: Float) -> Float {
+    if x != x {
+        return x
+    }
+    let t = ct_trunc(x)
+    if t == x {
+        return x
+    }
+    var d = x - t
+    var step = 1.0
+    if x < 0.0 {
+        d = -d
+        step = -1.0
+    }
+    if d < 0.5 {
+        return t
+    }
+    if d > 0.5 {
+        return t + step
+    }
+    var a = t
+    if t < 0.0 {
+        a = -t
+    }
+    if a.somInt() % 2 == 0 {
+        return t
+    }
+    t + step
+}
+
+class CtMachine {
+    var m: IrModule
+    // The global that holds the error being thrown.
+    var err: Int
+    var mem: [UInt8] = []
+    var globals: [Int] = []
+    var stack: [Int] = []
+    // The locals of every open call, one after the other; `base` is where
+    // the running call's start.
+    var locals: [Int] = []
+    var base: Int = 0
+    var steps: Int = 0
+    var depth: Int = 0
+    var stopped: Bool = false
+    var out_kind: Int = 0
+    var out_text: String = ""
+    // The function a trap happened in.
+    var current: String = ""
+
+    mut fn start() {
+        let size = self.m.memory_pages * CT_PAGE
+        var i = 0
+        while i < size {
+            self.mem.leggTil(UInt8(0))
+            i += 1
+        }
+        let at = 16
+        if at + self.m.data.antall <= size {
+            var k = 0
+            while k < self.m.data.antall {
+                self.mem[at + k] = self.m.data[k]
+                k += 1
+            }
+        }
+        for g in self.m.globals {
+            match g.init {
+                .i32Const(v) => { self.globals.leggTil(v) }
+                .i64Const(v) => { self.globals.leggTil(v) }
+                .f64Const(b) => { self.globals.leggTil(u64_bits(b)) }
+                _ => { self.globals.leggTil(0) }
+            }
+        }
+    }
+
+    // Runs a function of no parameters and one result.
+    mut fn run(f: Int) -> CtResult {
+        self.steps = 0
+        self.depth = 0
+        self.stopped = false
+        self.stack = []
+        self.locals = []
+        self.base = 0
+        // The error register: a function that throws leaves it set.
+        self.globals[self.err] = 0
+        let _ = self.call(f)
+        if self.stopped {
+            let r = CtResult(kind: self.out_kind)
+            r.text = self.out_text
+            return r
+        }
+        let func = self.m.funcs[f]
+        let v = self.pop()
+        if self.globals[self.err] != 0 {
+            let r = CtResult(kind: CT_TRAP)
+            r.text = "an error was thrown"
+            return r
+        }
+        let r = CtResult(kind: CT_VALUE)
+        if func.results.antall == 0 {
+            r.kind = CT_UNSUPPORTED
+            return r
+        }
+        match func.results[0] {
+            .i32 => { r.value = Instr.i32Const(wrap_i32(v)) }
+            .i64 => { r.value = Instr.i64Const(v) }
+            .f64 => { r.value = Instr.f64Const(bits_u64(v)) }
+        }
+        r
+    }
+
+    mut fn halt(kind: Int, text: String) -> Int {
+        if !self.stopped {
+            self.stopped = true
+            self.out_kind = kind
+            self.out_text = text
+        }
+        FLOW_STOP
+    }
+
+    mut fn trap(why: String) -> Int {
+        // The runtime's checked arithmetic traps with `unreachable`.
+        var text = why
+        if why == "unreachable" && ct_ends_with(self.current, "_ovf") {
+            text = "integer overflow"
+        }
+        self.halt(CT_TRAP, text)
+    }
+
+    mut fn pop() -> Int {
+        let n = self.stack.antall - 1
+        if n < 0 {
+            return 0
+        }
+        let v = self.stack[n]
+        let _ = self.stack.fjernSiste()
+        v
+    }
+
+    mut fn cut_stack(n: Int) {
+        while self.stack.antall > n {
+            let _ = self.stack.fjernSiste()
+        }
+    }
+
+    mut fn call(id: Int) -> Int {
+        if self.depth >= CT_DEPTH_LIMIT {
+            return self.halt(CT_TOO_LONG, "")
+        }
+        if id < 0 || id >= self.m.funcs.antall {
+            return self.trap("undefined function")
+        }
+        let func = self.m.funcs[id]
+        var at = self.stack.antall - func.params.antall
+        if at < 0 {
+            at = 0
+        }
+        let outer_base = self.base
+        let outer_len = self.locals.antall
+        var k = at
+        while k < self.stack.antall {
+            self.locals.leggTil(self.stack[k])
+            k += 1
+        }
+        self.cut_stack(at)
+        var n = func.params.antall + func.locals.antall
+        while self.locals.antall < outer_len + n {
+            self.locals.leggTil(0)
+        }
+        self.base = outer_len
+        let base = self.stack.antall
+        let outer = self.current
+        self.current = func.name
+        self.depth += 1
+        let flow = self.exec(func.body)
+        self.depth -= 1
+        self.current = outer
+        self.base = outer_base
+        while self.locals.antall > outer_len {
+            let _ = self.locals.fjernSiste()
+        }
+        if flow == FLOW_STOP {
+            return flow
+        }
+        // The results are the top of the stack; drop what is under them.
+        let keep = func.results.antall
+        let top = self.stack.antall
+        if top > base + keep {
+            var kept: [Int] = []
+            var j = top - keep
+            while j < top {
+                kept.leggTil(self.stack[j])
+                j += 1
+            }
+            self.cut_stack(base)
+            for v in kept {
+                self.stack.leggTil(v)
+            }
+        }
+        FLOW_NEXT
+    }
+
+    // A block, loop or `if` arm: the result stays, the rest goes.
+    mut fn block(bt: BlockType, body: [Instr], is_loop: Bool) -> Int {
+        let base = self.stack.antall
+        while true {
+            let flow = self.exec(body)
+            if flow == FLOW_NEXT {
+                return FLOW_NEXT
+            }
+            if flow == 0 {
+                if is_loop {
+                    self.cut_stack(base)
+                } else {
+                    self.unwind(bt, base)
+                    return FLOW_NEXT
+                }
+            } else if flow > 0 {
+                return flow - 1
+            } else {
+                return flow
+            }
+        }
+        FLOW_NEXT
+    }
+
+    mut fn unwind(bt: BlockType, base: Int) {
+        match bt {
+            .empty => { self.cut_stack(base) }
+            .value(_) => {
+                let v = self.pop()
+                self.cut_stack(base)
+                self.stack.leggTil(v)
+            }
+        }
+    }
+
+    mut fn exec(body: [Instr]) -> Int {
+        for i in body {
+            self.steps += 1
+            if self.steps > CT_STEP_LIMIT {
+                return self.halt(CT_TOO_LONG, "")
+            }
+            let flow = self.instr(i)
+            if flow != FLOW_NEXT {
+                return flow
+            }
+        }
+        FLOW_NEXT
+    }
+
+    // The address of an access of `size` bytes, or -1 when it is outside.
+    mut fn address(offset: Int, size: Int) -> Int {
+        let at = u32_of(self.pop()) + offset
+        if at + size <= self.mem.antall {
+            return at
+        }
+        -1
+    }
+
+    mut fn instr(i: Instr) -> Int {
+        match i {
+            .unreachable => { return self.trap("unreachable") }
+            .nop => {}
+            .block(bt, body) => { return self.block(bt, body, false) }
+            .loop_(bt, body) => { return self.block(bt, body, true) }
+            .if_(bt, then, els) => {
+                let c = self.pop()
+                if wrap_i32(c) != 0 {
+                    return self.block(bt, then, false)
+                }
+                return self.block(bt, els, false)
+            }
+            .br(n) => { return n }
+            .brIf(n) => {
+                if wrap_i32(self.pop()) != 0 {
+                    return n
+                }
+            }
+            .return_ => { return FLOW_RETURN }
+            .call(f) => { return self.call(f) }
+            .callImport(_) => { return self.halt(CT_UNSUPPORTED, "") }
+            .callIndirect(_, _) => {
+                let at = u32_of(self.pop())
+                if at >= self.m.table.antall {
+                    return self.trap("undefined element")
+                }
+                return self.call(self.m.table[at])
+            }
+            .drop => {
+                let _ = self.pop()
+            }
+            .select => {
+                let c = self.pop()
+                let b = self.pop()
+                let a = self.pop()
+                if wrap_i32(c) != 0 {
+                    self.stack.leggTil(a)
+                } else {
+                    self.stack.leggTil(b)
+                }
+            }
+            .localGet(n) => { self.stack.leggTil(self.locals[self.base + n]) }
+            .localSet(n) => {
+                let v = self.pop()
+                self.locals[self.base + n] = v
+            }
+            .localTee(n) => {
+                var v = 0
+                if self.stack.antall > 0 {
+                    v = self.stack[self.stack.antall - 1]
+                }
+                self.locals[self.base + n] = v
+            }
+            .globalGet(g) => { self.stack.leggTil(self.globals[g]) }
+            .globalSet(g) => {
+                let v = self.pop()
+                self.globals[g] = v
+            }
+            .load(mem, offset) => { return self.load(mem, offset) }
+            .store(mem, offset) => { return self.store(mem, offset) }
+            .memorySize => { self.stack.leggTil(self.mem.antall / CT_PAGE) }
+            .memoryGrow => {
+                let by = u32_of(self.pop())
+                let have = self.mem.antall / CT_PAGE
+                if have + by > CT_MAX_PAGES {
+                    self.stack.leggTil(-1)
+                } else {
+                    var k = 0
+                    while k < by * CT_PAGE {
+                        self.mem.leggTil(UInt8(0))
+                        k += 1
+                    }
+                    self.stack.leggTil(have)
+                }
+            }
+            .memoryCopy => {
+                let len = u32_of(self.pop())
+                let src = u32_of(self.pop())
+                let dst = u32_of(self.pop())
+                if src + len > self.mem.antall || dst + len > self.mem.antall {
+                    return self.trap("out of bounds memory access")
+                }
+                // As `memmove`: the direction depends on the overlap.
+                if dst <= src {
+                    var k = 0
+                    while k < len {
+                        self.mem[dst + k] = self.mem[src + k]
+                        k += 1
+                    }
+                } else {
+                    var k = len - 1
+                    while k >= 0 {
+                        self.mem[dst + k] = self.mem[src + k]
+                        k -= 1
+                    }
+                }
+            }
+            .i32Const(v) => { self.stack.leggTil(v) }
+            .i64Const(v) => { self.stack.leggTil(v) }
+            .f64Const(b) => { self.stack.leggTil(ct_bits(float_from_bits(b))) }
+            .op(o) => { return self.op(o) }
+        }
+        FLOW_NEXT
+    }
+
+    mut fn load(mem: Mem, offset: Int) -> Int {
+        var size = 8
+        match mem {
+            .i32 => { size = 4 }
+            .i64 => { size = 8 }
+            .f64 => { size = 8 }
+            .i32u8 => { size = 1 }
+            .i32store8 => { size = 1 }
+        }
+        let at = self.address(offset, size)
+        if at < 0 {
+            return self.trap("out of bounds memory access")
+        }
+        var u = UInt64(0)
+        var k = size - 1
+        while k >= 0 {
+            u = (u << UInt64(8)) | UInt64(self.mem[at + k])
+            k -= 1
+        }
+        var v = u64_bits(u)
+        if size == 4 {
+            v = wrap_i32(v)
+        }
+        self.stack.leggTil(v)
+        FLOW_NEXT
+    }
+
+    mut fn store(mem: Mem, offset: Int) -> Int {
+        let v = self.pop()
+        var size = 8
+        match mem {
+            .i32 => { size = 4 }
+            .i64 => { size = 8 }
+            .f64 => { size = 8 }
+            .i32u8 => { size = 1 }
+            .i32store8 => { size = 1 }
+        }
+        let at = self.address(offset, size)
+        if at < 0 {
+            return self.trap("out of bounds memory access")
+        }
+        let u = bits_u64(v)
+        var k = 0
+        while k < size {
+            self.mem[at + k] = UInt8(Int((u >> UInt64(8 * k)) & UInt64(255)))
+            k += 1
+        }
+        FLOW_NEXT
+    }
+
+    mut fn op(o: Op) -> Int {
+        match o {
+            .i32Eqz => {
+                let a = self.pop()
+                self.stack.leggTil(ct_truth(wrap_i32(a) == 0))
+            }
+            .i64Eqz => {
+                let a = self.pop()
+                self.stack.leggTil(ct_truth(a == 0))
+            }
+            .i32Eq => { self.cmp32(o) }
+            .i32Ne => { self.cmp32(o) }
+            .i32LtS => { self.cmp32(o) }
+            .i32LtU => { self.cmp32(o) }
+            .i32GtS => { self.cmp32(o) }
+            .i32GtU => { self.cmp32(o) }
+            .i32LeS => { self.cmp32(o) }
+            .i32LeU => { self.cmp32(o) }
+            .i32GeS => { self.cmp32(o) }
+            .i32GeU => { self.cmp32(o) }
+            .i64Eq => { self.cmp64(o) }
+            .i64Ne => { self.cmp64(o) }
+            .i64LtS => { self.cmp64(o) }
+            .i64LtU => { self.cmp64(o) }
+            .i64GtS => { self.cmp64(o) }
+            .i64GtU => { self.cmp64(o) }
+            .i64LeS => { self.cmp64(o) }
+            .i64LeU => { self.cmp64(o) }
+            .i64GeS => { self.cmp64(o) }
+            .i64GeU => { self.cmp64(o) }
+            .f64Eq => { self.cmpf(o) }
+            .f64Ne => { self.cmpf(o) }
+            .f64Lt => { self.cmpf(o) }
+            .f64Gt => { self.cmpf(o) }
+            .f64Le => { self.cmpf(o) }
+            .f64Ge => { self.cmpf(o) }
+            .i32Add => { self.arith32(o) }
+            .i32Sub => { self.arith32(o) }
+            .i32Mul => { self.arith32(o) }
+            .i32And => { self.arith32(o) }
+            .i32Or => { self.arith32(o) }
+            .i32Xor => { self.arith32(o) }
+            .i32Shl => { self.arith32(o) }
+            .i32ShrU => { self.arith32(o) }
+            .i32ShrS => { self.arith32(o) }
+            .i32DivU => { return self.div32(o) }
+            .i32RemU => { return self.div32(o) }
+            .i64Add => { self.arith64(o) }
+            .i64Sub => { self.arith64(o) }
+            .i64Mul => { self.arith64(o) }
+            .i64And => { self.arith64(o) }
+            .i64Or => { self.arith64(o) }
+            .i64Xor => { self.arith64(o) }
+            .i64Shl => { self.arith64(o) }
+            .i64ShrS => { self.arith64(o) }
+            .i64ShrU => { self.arith64(o) }
+            .i64DivS => { return self.div64(o) }
+            .i64RemS => { return self.div64(o) }
+            .i64DivU => { return self.div64(o) }
+            .i64RemU => { return self.div64(o) }
+            .f64Abs => { self.unaryf(o) }
+            .f64Neg => { self.unaryf(o) }
+            .f64Ceil => { self.unaryf(o) }
+            .f64Floor => { self.unaryf(o) }
+            .f64Trunc => { self.unaryf(o) }
+            .f64Nearest => { self.unaryf(o) }
+            .f64Sqrt => { self.unaryf(o) }
+            .f64Add => { self.arithf(o) }
+            .f64Sub => { self.arithf(o) }
+            .f64Mul => { self.arithf(o) }
+            .f64Div => { self.arithf(o) }
+            .i32WrapI64 => {
+                let a = self.pop()
+                self.stack.leggTil(wrap_i32(a))
+            }
+            .i64ExtendI32S => {
+                let a = self.pop()
+                self.stack.leggTil(wrap_i32(a))
+            }
+            .i64ExtendI32U => {
+                let a = self.pop()
+                self.stack.leggTil(u32_of(a))
+            }
+            .i64TruncF64S => {
+                let a = ct_float(self.pop())
+                if a != a || a >= 9223372036854775808.0 || a < -9223372036854775808.0 {
+                    return self.trap("invalid conversion to integer")
+                }
+                self.stack.leggTil(a.somInt())
+            }
+            .f64ConvertI64S => {
+                let a = self.pop()
+                self.stack.leggTil(ct_bits(a.somFloat()))
+            }
+            .f64ConvertI64U => {
+                let a = self.pop()
+                if a >= 0 {
+                    self.stack.leggTil(ct_bits(a.somFloat()))
+                } else {
+                    // Above 2^63: halve with the last bit kept, so the
+                    // rounding is the right one, and double again.
+                    let u = bits_u64(a)
+                    let half = (u >> UInt64(1)) | (u & UInt64(1))
+                    self.stack.leggTil(ct_bits(Int(half).somFloat() * 2.0))
+                }
+            }
+            .f32DemoteF64 => { return self.halt(CT_UNSUPPORTED, "") }
+            .f64PromoteF32 => { return self.halt(CT_UNSUPPORTED, "") }
+            .i64ReinterpretF64 => {}
+            .f64ReinterpretI64 => {}
+            .i64Extend8S => {
+                let a = self.pop() & 255
+                if a >= 128 {
+                    self.stack.leggTil(a - 256)
+                } else {
+                    self.stack.leggTil(a)
+                }
+            }
+            .i64Extend16S => {
+                let a = self.pop() & 65535
+                if a >= 32768 {
+                    self.stack.leggTil(a - 65536)
+                } else {
+                    self.stack.leggTil(a)
+                }
+            }
+            .i64Extend32S => {
+                let a = self.pop()
+                self.stack.leggTil(wrap_i32(a))
+            }
+        }
+        FLOW_NEXT
+    }
+
+    mut fn cmp32(o: Op) {
+        let b = wrap_i32(self.pop())
+        let a = wrap_i32(self.pop())
+        var r = false
+        match o {
+            .i32Eq => { r = a == b }
+            .i32Ne => { r = a != b }
+            .i32LtS => { r = a < b }
+            .i32LtU => { r = u32_of(a) < u32_of(b) }
+            .i32GtS => { r = a > b }
+            .i32GtU => { r = u32_of(a) > u32_of(b) }
+            .i32LeS => { r = a <= b }
+            .i32LeU => { r = u32_of(a) <= u32_of(b) }
+            .i32GeS => { r = a >= b }
+            _ => { r = u32_of(a) >= u32_of(b) }
+        }
+        self.stack.leggTil(ct_truth(r))
+    }
+
+    mut fn cmp64(o: Op) {
+        let b = self.pop()
+        let a = self.pop()
+        var r = false
+        match o {
+            .i64Eq => { r = a == b }
+            .i64Ne => { r = a != b }
+            .i64LtS => { r = a < b }
+            .i64LtU => { r = bits_u64(a) < bits_u64(b) }
+            .i64GtS => { r = a > b }
+            .i64GtU => { r = bits_u64(a) > bits_u64(b) }
+            .i64LeS => { r = a <= b }
+            .i64LeU => { r = bits_u64(a) <= bits_u64(b) }
+            .i64GeS => { r = a >= b }
+            _ => { r = bits_u64(a) >= bits_u64(b) }
+        }
+        self.stack.leggTil(ct_truth(r))
+    }
+
+    mut fn cmpf(o: Op) {
+        let b = ct_float(self.pop())
+        let a = ct_float(self.pop())
+        var r = false
+        match o {
+            .f64Eq => { r = a == b }
+            .f64Ne => { r = a != b }
+            .f64Lt => { r = a < b }
+            .f64Gt => { r = a > b }
+            .f64Le => { r = a <= b }
+            _ => { r = a >= b }
+        }
+        self.stack.leggTil(ct_truth(r))
+    }
+
+    mut fn arith32(o: Op) {
+        let b = wrap_i32(self.pop())
+        let a = wrap_i32(self.pop())
+        let sh = b & 31
+        var r = 0
+        match o {
+            .i32Add => { r = wrap32(a + b) }
+            .i32Sub => { r = wrap32(a - b) }
+            .i32Mul => { r = wrap32(a * b) }
+            .i32And => { r = a & b }
+            .i32Or => { r = a | b }
+            .i32Xor => { r = a ^ b }
+            .i32Shl => { r = wrap32(a << sh) }
+            .i32ShrU => { r = wrap32(u32_of(a) >> sh) }
+            _ => { r = a >> sh }
+        }
+        self.stack.leggTil(r)
+    }
+
+    mut fn div32(o: Op) -> Int {
+        let b = u32_of(self.pop())
+        let a = u32_of(self.pop())
+        if b == 0 {
+            return self.trap("integer divide by zero")
+        }
+        if o == Op.i32DivU {
+            self.stack.leggTil(wrap32(a / b))
+        } else {
+            self.stack.leggTil(wrap32(a % b))
+        }
+        FLOW_NEXT
+    }
+
+    mut fn arith64(o: Op) {
+        let b = self.pop()
+        let a = self.pop()
+        let sh = b & 63
+        var r = 0
+        match o {
+            .i64Add => { r = a.omsluttPluss(b) }
+            .i64Sub => { r = wrap_sub64(a, b) }
+            .i64Mul => { r = a.omsluttGange(b) }
+            .i64And => { r = a & b }
+            .i64Or => { r = a | b }
+            .i64Xor => { r = a ^ b }
+            .i64Shl => { r = u64_bits(bits_u64(a) << UInt64(sh)) }
+            .i64ShrS => { r = a >> sh }
+            _ => { r = u64_bits(bits_u64(a) >> UInt64(sh)) }
+        }
+        self.stack.leggTil(r)
+    }
+
+    mut fn div64(o: Op) -> Int {
+        let b = self.pop()
+        let a = self.pop()
+        if b == 0 {
+            return self.trap("integer divide by zero")
+        }
+        if o == Op.i64DivS {
+            if a == INT_MIN && b == -1 {
+                return self.trap("integer overflow")
+            }
+            self.stack.leggTil(a / b)
+        } else if o == Op.i64RemS {
+            if b == -1 {
+                self.stack.leggTil(0)
+            } else {
+                self.stack.leggTil(a % b)
+            }
+        } else if o == Op.i64DivU {
+            self.stack.leggTil(u64_bits(bits_u64(a) / bits_u64(b)))
+        } else {
+            self.stack.leggTil(u64_bits(bits_u64(a) % bits_u64(b)))
+        }
+        FLOW_NEXT
+    }
+
+    mut fn unaryf(o: Op) {
+        let a = ct_float(self.pop())
+        var r = 0.0
+        match o {
+            .f64Abs => {
+                if a < 0.0 || (a == 0.0 && 1.0 / a < 0.0) {
+                    r = -a
+                } else {
+                    r = a
+                }
+            }
+            .f64Neg => { r = -a }
+            .f64Ceil => { r = ct_ceil(a) }
+            .f64Floor => { r = ct_floor(a) }
+            .f64Trunc => { r = ct_trunc(a) }
+            .f64Nearest => { r = ct_nearest(a) }
+            _ => { r = a.sqrt() }
+        }
+        self.stack.leggTil(ct_bits(r))
+    }
+
+    mut fn arithf(o: Op) {
+        let b = ct_float(self.pop())
+        let a = ct_float(self.pop())
+        var r = 0.0
+        match o {
+            .f64Add => { r = a + b }
+            .f64Sub => { r = a - b }
+            .f64Mul => { r = a * b }
+            _ => { r = a / b }
+        }
+        self.stack.leggTil(ct_bits(r))
+    }
+}
+
+// The number held by an `i32` value kept sign-extended.
+fn wrap_i32(v: Int) -> Int {
+    wrap32(v)
+}
+
+// Runs the `comptime` functions of a lowered module and puts their values
+// where they are called (Rust's `run_comptimes`). The first one that fails
+// gives the error.
+extend Lowerer {
+    mut fn run_comptimes() -> LowerError? {
+        if self.comptime_funcs.erTom {
+            return nil
+        }
+        var found: [Int] = []
+        var values: [Instr] = []
+        let machine = CtMachine(m: self.m, err: self.err)
+        machine.start()
+        var k = 0
+        while k < self.comptime_funcs.antall {
+            let id = self.comptime_funcs[k]
+            let span = self.comptime_spans[k]
+            let r = machine.run(id)
+            if r.kind == CT_VALUE {
+                found.leggTil(id)
+                values.leggTil(r.value)
+            } else if r.kind == CT_TRAP {
+                return LowerError(span: span, message: comptime_failed(r.text))
+            } else if r.kind == CT_TOO_LONG {
+                return LowerError(span: span, message: COMPTIME_TOO_LONG)
+            }
+            k += 1
+        }
+        var i = 0
+        while i < self.m.funcs.antall {
+            self.m.funcs[i].body = replace_calls(self.m.funcs[i].body, found, values)
+            i += 1
+        }
+        nil
+    }
+}
+
+fn comptime_failed(why: String) -> String {
+    "'comptime' code failed when the compiler ran it: \(why)"
+}
+
+// The instructions with every call of a function in `ids` replaced by the
+// matching constant.
+fn replace_calls(body: [Instr], ids: [Int], values: [Instr]) -> [Instr] {
+    var out: [Instr] = []
+    for i in body {
+        match i {
+            .block(bt, b) => { out.leggTil(Instr.block(bt, replace_calls(b, ids, values))) }
+            .loop_(bt, b) => { out.leggTil(Instr.loop_(bt, replace_calls(b, ids, values))) }
+            .if_(bt, t, e) => { out.leggTil(Instr.if_(bt, replace_calls(t, ids, values), replace_calls(e, ids, values))) }
+            .call(f) => {
+                var at = -1
+                var k = 0
+                while k < ids.antall {
+                    if ids[k] == f {
+                        at = k
+                        break
+                    }
+                    k += 1
+                }
+                if at >= 0 {
+                    out.leggTil(values[at])
+                } else {
+                    out.leggTil(i)
+                }
+            }
+            _ => { out.leggTil(i) }
+        }
+    }
+    out
+}
+
+// Whether the instructions read or write a local below `known`: one that
+// was there before the `comptime` expression began.
+fn uses_local_below(body: [Instr], known: Int) -> Bool {
+    for i in body {
+        match i {
+            .localGet(n) => {
+                if n < known {
+                    return true
+                }
+            }
+            .localSet(n) => {
+                if n < known {
+                    return true
+                }
+            }
+            .localTee(n) => {
+                if n < known {
+                    return true
+                }
+            }
+            .block(_, b) => {
+                if uses_local_below(b, known) {
+                    return true
+                }
+            }
+            .loop_(_, b) => {
+                if uses_local_below(b, known) {
+                    return true
+                }
+            }
+            .if_(_, t, e) => {
+                if uses_local_below(t, known) || uses_local_below(e, known) {
+                    return true
+                }
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+extend Lowerer {
+    // `comptime expr` (D167): see Rust's `comptime` in `lower.rs`.
+    mut fn comptime_expr(f: Fx, inner: ExprId, ty: Int, span: Span) -> Int {
+        let repr = self.repr(ty)
+        if repr == Repr.void || repr == Repr.ptr {
+            return self.expr(f, inner)
+        }
+        var result = ValType.i32
+        if repr == Repr.i64 {
+            result = ValType.i64
+        } else if repr == Repr.f64 {
+            result = ValType.f64
+        }
+        let known = f.b.params.antall + f.b.locals.antall
+        let handlers = f.handlers
+        let loops = f.loops
+        let temps = f.temps
+        f.handlers = []
+        f.loops = []
+        f.temps = []
+        let _ = f.b.open()
+        let _ = self.expr(f, inner)
+        let body = f.b.close()
+        f.handlers = handlers
+        f.loops = loops
+        f.temps = temps
+        if uses_local_below(body, known) {
+            self.failed = LowerError(span: span, message: COMPTIME_LOCAL)
+            f.b.i64(0)
+            return ty
+        }
+        var locals: [ValType] = []
+        for t in f.b.params {
+            locals.leggTil(t)
+        }
+        for t in f.b.locals {
+            locals.leggTil(t)
+        }
+        let id = self.m.add_func(IrFunc(name: "comptime", params: [], results: [result], locals: locals, body: body, export: nil))
+        self.comptime_funcs.leggTil(id)
+        self.comptime_spans.leggTil(span)
+        f.b.call(id)
+        ty
+    }
+}

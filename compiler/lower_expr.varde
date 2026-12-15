@@ -487,14 +487,13 @@ extend Lowerer {
                 self.wrap_range(f, ty)
                 ty
             }
-            // Comptime values are computed when used (docs/STUBS.md).
+            .comptimeOp => { return self.comptime_expr(f, inner, ty, span) }
             .awaitOp => {
                 if f.async_ctx != nil {
                     return self.await_expr(f, span, inner, ty)
                 }
                 self.expr(f, inner)
             }
-            .comptimeOp => self.expr(f, inner),
             // The calls inside check the register themselves.
             .tryOp => {
                 f.try_depth += 1

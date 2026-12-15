@@ -68,6 +68,10 @@ fn lower_unit(env: Env, table: SpanInts, optimize: Bool, unit: String?) -> Lower
         m.funcs[main_fn].export = ENTRY_NAME
     }
     l.rt.finish(m)
+    if let e = l.run_comptimes() {
+        out.error = e
+        return out
+    }
     if optimize {
         optimize_module(m, FoldChecked(add: l.rt.add_ovf, sub: l.rt.sub_ovf, mul: l.rt.mul_ovf))
     }

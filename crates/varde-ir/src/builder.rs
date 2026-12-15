@@ -35,6 +35,11 @@ impl FuncBuilder {
         (self.params.len() + self.locals.len() - 1) as u32
     }
 
+    /// Parameters and locals so far, in index order.
+    pub fn local_types(&self) -> Vec<ValType> {
+        self.params.iter().chain(&self.locals).copied().collect()
+    }
+
     pub fn local_type(&self, index: u32) -> ValType {
         let i = index as usize;
         if i < self.params.len() {

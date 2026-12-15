@@ -66,6 +66,26 @@ impl Repr {
 /// Message E0294.
 pub const NOT_YET: &str = "this is valid Varde, but the compiler cannot generate code for it yet";
 
+/// Messages E0310-E0312 (D167).
+pub const COMPTIME_TOO_LONG: &str = "'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion?";
+pub const COMPTIME_LOCAL: &str =
+    "'comptime' code cannot use local variables or parameters; it runs before the program does";
+
+fn comptime_failed(why: &str) -> String {
+    format!("'comptime' code failed when the compiler ran it: {why}")
+}
+
+/// Whether the instructions read or write a local below `known`: one that
+/// was there before the `comptime` expression began.
+fn uses_local_below(body: &[Instr], known: u32) -> bool {
+    body.iter().any(|i| match i {
+        Instr::LocalGet(n) | Instr::LocalSet(n) | Instr::LocalTee(n) => *n < known,
+        Instr::Block(_, b) | Instr::Loop(_, b) => uses_local_below(b, known),
+        Instr::If(_, t, e) => uses_local_below(t, known) || uses_local_below(e, known),
+        _ => false,
+    })
+}
+
 /// Lowers the checked program to an optimised IR module whose export
 /// `main` runs it.
 pub fn lower(checked: &mut Checked<'_>) -> Result<Module, Diagnostic> {
@@ -130,6 +150,7 @@ pub fn lower_unit(
         proto_texts: Vec::new(),
         handler_count: 0,
         generation: None,
+        comptimes: Vec::new(),
     };
     let target = l.pick_target(unit)?;
     let main_fn = match target {
@@ -170,6 +191,7 @@ pub fn lower_unit(
         f.export = Some(varde_rt::ENTRY.to_string());
     }
     l.rt.finish(&mut l.m);
+    l.run_comptimes()?;
     if optimize {
         let checked = crate::opt::Checked {
             add: l.rt.add_ovf,
@@ -253,6 +275,9 @@ struct Lowerer<'c, 'a> {
     /// numbers carry it, so an event queued in an older picture is ignored
     /// instead of reaching another handler that took its table index.
     generation: Option<crate::ir::GlobalId>,
+    /// The functions made for `comptime` expressions, run when the module
+    /// is whole (D167): the function and the expression's span.
+    comptimes: Vec<(FuncId, Span)>,
 }
 
 /// Where a thrown error goes from here.
@@ -769,6 +794,73 @@ impl<'a> Lowerer<'_, 'a> {
             .copied()
             .unwrap_or(Types::ERROR);
         self.concrete(t, &f.subst)
+    }
+
+    /// `comptime expr` (D167). A number, `Bool` or `Char` becomes a function
+    /// of its own that `run_comptimes` runs once the module is whole; the
+    /// call is replaced by the value. Other types are still computed where
+    /// they are used (docs/STUBS.md).
+    fn comptime_expr(&mut self, f: &mut Fx<'a>, inner: &'a Expr, ty: TyId, span: Span) -> TyId {
+        let Some(result) = self.repr(ty).val().filter(|_| self.repr(ty) != Repr::Ptr) else {
+            return self.expr(f, inner);
+        };
+        let known = f.b.local_types().len() as u32;
+        let (handlers, loops, temps) = (
+            std::mem::take(&mut f.handlers),
+            std::mem::take(&mut f.loops),
+            std::mem::take(&mut f.temps),
+        );
+        f.b.open();
+        self.expr(f, inner);
+        let body = f.b.close();
+        f.handlers = handlers;
+        f.loops = loops;
+        f.temps = temps;
+        if uses_local_below(&body, known) {
+            self.failed = Some(Diagnostic::new(span, COMPTIME_LOCAL));
+            f.b.i64(0);
+            return ty;
+        }
+        let func = Func {
+            name: "comptime".to_string(),
+            params: Vec::new(),
+            results: vec![result],
+            locals: f.b.local_types(),
+            body,
+            export: None,
+        };
+        let id = self.m.add_func(func);
+        self.comptimes.push((id, span));
+        f.b.call(id);
+        ty
+    }
+
+    /// Runs the `comptime` functions and puts their values where they are
+    /// called. The first one that fails ends the compilation.
+    fn run_comptimes(&mut self) -> Result<(), Diagnostic> {
+        if self.comptimes.is_empty() {
+            return Ok(());
+        }
+        let mut values = Vec::new();
+        {
+            let mut machine = crate::comptime::Machine::new(&self.m, self.err);
+            for (id, span) in &self.comptimes {
+                match machine.run(*id) {
+                    crate::comptime::Outcome::Value(c) => values.push((*id, c)),
+                    crate::comptime::Outcome::Trap(why) => {
+                        return Err(Diagnostic::new(*span, comptime_failed(&why)));
+                    }
+                    crate::comptime::Outcome::TooLong => {
+                        return Err(Diagnostic::new(*span, COMPTIME_TOO_LONG));
+                    }
+                    crate::comptime::Outcome::Unsupported => {}
+                }
+            }
+        }
+        for func in &mut self.m.funcs {
+            crate::comptime::replace_calls(&mut func.body, &values);
+        }
+        Ok(())
     }
 
     fn string_literal(&mut self, s: &str) -> u32 {
@@ -5143,7 +5235,8 @@ impl<'a> Lowerer<'_, 'a> {
             // Async code runs to completion until V5 connects the host, and
             // comptime values are computed when used (docs/STUBS.md).
             UnOp::Await if f.async_ctx.is_some() => self.await_expr(f, span, inner, ty),
-            UnOp::Await | UnOp::Comptime => self.expr(f, inner),
+            UnOp::Comptime => self.comptime_expr(f, inner, ty, span),
+            UnOp::Await => self.expr(f, inner),
             // The calls inside check the register themselves.
             UnOp::Try => {
                 f.try_depth += 1;

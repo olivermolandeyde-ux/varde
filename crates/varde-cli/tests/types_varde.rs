@@ -67,10 +67,10 @@ fn type_catalogue_matches_rust_catalogue() {
     let later = later_entries();
     assert_eq!(
         all.len(),
-        198,
-        "44 lexer and parser entries and 154 later ones"
+        201,
+        "44 lexer and parser entries and 157 later ones"
     );
-    assert_eq!(later.len(), 154);
+    assert_eq!(later.len(), 157);
     let type_codes: Vec<&str> = later
         .iter()
         .map(|(c, _, _)| *c)

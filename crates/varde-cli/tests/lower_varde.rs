@@ -557,6 +557,156 @@ fn varde_lowering_matches_rust_not_yet() {
     assert_eq!(compared, total, "skipped: {skipped:#?}");
 }
 
+/// V11.13 (D167): programs where `comptime` runs the code in the IR
+/// interpreter. The Varde lowering must fold the same values as Rust, and
+/// where the code fails, give the same error at the same place.
+const COMPTIME: [(&str, &str); 9] = [
+    (
+        "ints_and_widths",
+        r#"fn blandet(n: Int) -> Int {
+    let a: UInt8 = 250
+    let b: Int32 = -7
+    let c: UInt32 = 4000000000
+    let d: UInt64 = 18446744073709551615
+    let e = Int(a) + Int(b) + Int(c / 3) + Int(d / 5 % 1000)
+    (e << 3) ^ (n >> 1) | (n & 6)
+}
+
+fn main() {
+    print("\(comptime blandet(77)) \(comptime blandet(-100))")
+}
+"#,
+    ),
+    (
+        "floats",
+        r#"fn flyt(x: Float) -> Float {
+    let a = (x * 1.5 - 0.25) / 3.0
+    a.sqrt() + a.avrundet() - (-x)
+}
+
+fn heltall(x: Float) -> Int {
+    (x * 100.0).somInt()
+}
+
+fn main() {
+    print("\(comptime flyt(7.5)) \(comptime heltall(2.675)) \(comptime (1.0 / 3.0 < 0.5))")
+    print("\(comptime flyt(0.0 - 0.5)) \(comptime (0.0 / 0.0 == 0.0 / 0.0))")
+}
+"#,
+    ),
+    (
+        "strings_and_arrays_inside",
+        r#"fn bygg(n: Int) -> Int {
+    var tekst = ""
+    var tall: [Int] = []
+    for i in 0..<n {
+        tekst += "ab\(i)"
+        tall.leggTil(i * 3)
+    }
+    var s = tekst.antall
+    for x in tall {
+        s += x
+    }
+    s
+}
+
+fn main() {
+    print("\(comptime bygg(40))")
+}
+"#,
+    ),
+    (
+        "recursion_and_loops",
+        r#"fn ack(m: Int, n: Int) -> Int {
+    if m == 0 { return n + 1 }
+    if n == 0 { return ack(m - 1, 1) }
+    ack(m - 1, ack(m, n - 1))
+}
+
+fn collatz(start: Int) -> Int {
+    var n = start
+    var steg = 0
+    while n != 1 {
+        if n % 2 == 0 { n = n / 2 } else { n = 3 * n + 1 }
+        steg += 1
+    }
+    steg
+}
+
+fn main() {
+    print("\(comptime ack(2, 3)) \(comptime collatz(27)) \(comptime (collatz(97) > 100))")
+}
+"#,
+    ),
+    (
+        "error_division_by_zero",
+        r#"fn dele(a: Int, b: Int) -> Int { a / b }
+
+fn main() {
+    if false {
+        print("\(comptime dele(1, 0))")
+    }
+}
+"#,
+    ),
+    (
+        "error_overflow",
+        r#"fn dobbel(a: Int) -> Int { a * 2 }
+
+fn main() {
+    print("\(comptime dobbel(9223372036854775807))")
+}
+"#,
+    ),
+    (
+        "error_endless_loop",
+        r#"fn lop() -> Int {
+    var i = 0
+    while true { i += 1 }
+    i
+}
+
+fn main() {
+    print("\(comptime lop())")
+}
+"#,
+    ),
+    (
+        "error_endless_recursion",
+        r#"fn evig(n: Int) -> Int { evig(n + 1) + 1 }
+
+fn main() {
+    print("\(comptime evig(0))")
+}
+"#,
+    ),
+    (
+        "error_local_variable",
+        r#"fn f(x: Int) -> Int { comptime x + 1 }
+
+fn main() {
+    print("\(f(1))")
+}
+"#,
+    ),
+];
+
+/// The lowering of `comptime` is the same in Varde and Rust, both the
+/// values it folds and its errors.
+#[test]
+fn varde_comptime_matches_rust() {
+    let mut cases = Vec::new();
+    for (n, src) in COMPTIME.iter() {
+        if let Err(e) = checks(src) {
+            panic!("{n} must pass the checker: {e}");
+        }
+        cases.push((format!("comptime/{n}"), src.to_string()));
+    }
+    let total = cases.len();
+    let (compared, skipped) = run_in_parts("lowcomptime", cases);
+    assert_eq!(compared, total, "skipped: {skipped:#?}");
+}
+
 /// Programs made to exercise each rewrite of the optimiser: constants of
 /// every kind, shifts, unsigned operations, floats, checked arithmetic that
 /// must keep its trap, branches on constants, blocks that disappear, small
@@ -648,7 +798,7 @@ fn varde_optimizer_matches_rust() {
 fn varde_lowering_matches_rust_on_run() {
     let cases = run_corpus();
     let total = cases.len();
-    assert_eq!(total, 60, "the corpus of tests/run changed size");
+    assert_eq!(total, 61, "the corpus of tests/run changed size");
     let (compared, skipped) = run_in_parts("lowrun", cases);
     println!("compared {compared} of {total}");
     assert_eq!(

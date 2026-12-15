@@ -2,6 +2,7 @@
 //! Intermediate representation between the checked AST and code generation.
 
 pub mod builder;
+pub mod comptime;
 pub mod ir;
 pub mod lower;
 pub mod opt;

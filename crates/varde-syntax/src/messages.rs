@@ -298,6 +298,21 @@ const CATALOGUE: &[(&str, &str, &str)] = &[
         "services are not compiled yet",
         "tjenester kompileres ikke ennå",
     ),
+    (
+        "E0310",
+        "'comptime' code failed when the compiler ran it: {}",
+        "'comptime'-kode feilet da kompilatoren kjørte den: {}",
+    ),
+    (
+        "E0311",
+        "'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion?",
+        "'comptime'-kode kjørte mer enn 10000000 steg eller kalte seg selv mer enn 100 ganger i dybden; er det en uendelig løkke eller uendelig rekursjon?",
+    ),
+    (
+        "E0312",
+        "'comptime' code cannot use local variables or parameters; it runs before the program does",
+        "'comptime'-kode kan ikke bruke lokale variabler eller parametere; den kjører før programmet gjør det",
+    ),
     // Type checker (V3)
     (
         "E1000",

@@ -534,7 +534,7 @@ fn trygg(størrelse: Int) -> String {
 
 `comptime expr` evaluates `expr` during compilation and inserts the result as a constant. `const` initialisers are always evaluated at compile time. A constant used before its own declaration needs a written type. There are no macros.
 
-Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
+Any function may be called at compile time as long as it, and everything it calls, takes no handles (§7), does not call `print` or `spawn`, and is not `async` or `blocking`; the compiler runs it in an interpreter with a step limit. A `comptime` expression of a number type, `Bool` or `Char` is run by the compiler, and its value is put where the expression was. If the code traps (division by zero, overflow, an index out of range), the compilation fails with E0310; if it runs more than 10 000 000 instructions or nests calls more than 100 deep, with E0311. The expression runs before the program does, so it cannot use local variables or parameters of the code around it (E0312). A `comptime` expression of any other type (a `String`, a collection, a struct) is still computed where it is used, with the same result. A `comptime fn` may *only* be called at compile time and may take types as values, which is how code is generated from data.
 
 ```varde
 fn fakultet(n: Int) -> Int {
@@ -657,6 +657,9 @@ All codes (`E0100` stands for every other message of the form "expected …"):
 | E0301 | file uses declarations that are not supported yet | fila bruker deklarasjoner som ikke er støttet ennå |
 | E0302 | statement is not supported yet | setningen er ikke støttet ennå |
 | E0303 | no 'main' function | ingen 'main'-funksjon |
+| E0310 | 'comptime' code failed when the compiler ran it: … | 'comptime'-kode feilet da kompilatoren kjørte den: … |
+| E0311 | 'comptime' code ran for more than 10000000 steps or called itself more than 100 deep; is there an endless loop or endless recursion? | 'comptime'-kode kjørte mer enn 10000000 steg eller kalte seg selv mer enn 100 ganger i dybden; er det en uendelig løkke eller uendelig rekursjon? |
+| E0312 | 'comptime' code cannot use local variables or parameters; it runs before the program does | 'comptime'-kode kan ikke bruke lokale variabler eller parametere; den kjører før programmet gjør det |
 | E0401 | expected a version number like 0.2 | forventet et versjonsnummer som 0.2 |
 | E0402 | expected a line break before this declaration | forventet linjeskift før denne deklarasjonen |
 | E0403 | handle '…' is declared twice | håndtaket '…' er deklarert to ganger |

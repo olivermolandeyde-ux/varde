@@ -60,3 +60,4 @@ Oliver sover. Oppdrag: ferdigstill V10 (V10.8), deretter ytelsesarbeid (benchmar
 - D164 (V11.10): oppgaver ingen refererer til avbrytes ved neste await (Avbrutt, defer kjører); speilet i Varde; planta feil fanget
 - D165 (V11.11): kompilator-ABI-en gir full rapport (kildelinje, markør, forslag), engelsk og norsk; alle feilfiler lik Rust
 - D166 (V11.12): språkversjon i #-direktivet (#versjon 11, E0015 for ukjent); speilet i Varde
+- D167 (V11.13): comptime kjøres ved kompilering av en IR-tolk (Rust og Varde); E0310-E0312; planta feil fanget
