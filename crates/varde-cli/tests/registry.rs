@@ -252,3 +252,61 @@ fn a_register_package_may_not_point_at_a_folder_by_path() {
     assert!(e.norwegian.contains("med sti"), "{}", e.norwegian);
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn a_version_folder_must_hold_what_its_path_says_and_not_be_a_link() {
+    let root = temp("mismatch");
+    let register = root.join("register");
+    let src = root.join("src");
+    package(&src, "dato", "1.0.0", "fn dag() -> Int { 1 }\n");
+    registry::publish(&register, &src).unwrap();
+    // 1.0.0 copied under the name of 1.5.0: the checksum is right, the identity is not.
+    std::fs::create_dir_all(register.join("dato/1.5.0")).unwrap();
+    std::fs::remove_dir_all(register.join("dato/1.5.0")).unwrap();
+    let status = std::process::Command::new("cp")
+        .arg("-r")
+        .arg(register.join("dato/1.0.0"))
+        .arg(register.join("dato/1.5.0"))
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let e = registry::fetch(&register, "dato", v("1.5.0")).unwrap_err();
+    assert!(e.english.contains("holds dato 1.0.0"), "{}", e.english);
+    assert!(
+        e.norwegian.contains("inneholder dato 1.0.0"),
+        "{}",
+        e.norwegian
+    );
+    // Hidden folders in a version folder are not part of it.
+    std::fs::create_dir_all(register.join("dato/1.0.0/.skjult")).unwrap();
+    std::fs::write(register.join("dato/1.0.0/.skjult/x.varde"), "fn x() {}\n").unwrap();
+    assert!(registry::fetch(&register, "dato", v("1.0.0")).is_ok());
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(register.join("dato/1.0.0"), register.join("dato/1.2.0"))
+            .unwrap();
+        let found = registry::versions(&register, "dato").unwrap();
+        assert!(!found.contains(&v("1.2.0")), "{found:?}");
+        assert!(registry::fetch(&register, "dato", v("1.2.0")).is_err());
+    }
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn a_register_inside_the_package_is_refused() {
+    let root = temp("inside");
+    let src = root.join("src");
+    package(&src, "dato", "1.0.0", "fn dag() -> Int { 1 }\n");
+    for register in [src.join("reg"), src.join("a/b/reg")] {
+        let e = registry::publish(&register, &src).unwrap_err();
+        assert!(e.english.contains("is inside the package"), "{}", e.english);
+        assert!(
+            e.norwegian.contains("ligger inne i pakken"),
+            "{}",
+            e.norwegian
+        );
+        assert!(!register.exists(), "nothing may be created");
+    }
+    assert!(registry::publish(&root.join("reg"), &src).is_ok());
+    std::fs::remove_dir_all(&root).ok();
+}

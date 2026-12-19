@@ -477,3 +477,98 @@ fn tree_only_looks_and_a_dependency_cannot_take_a_standard_library_name() {
     }
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn a_package_without_dependencies_builds_with_locked() {
+    let root = temp("locked-none");
+    let dir = app(&root, "fn main() {\n    print(\"hei\")\n}\n", "");
+    let o = varde(&dir, &["run", "--locked", "."]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "hei\n");
+    assert!(!dir.join("varde.pakker.lock").exists());
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn update_without_names_moves_every_package() {
+    let root = temp("update-all");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    let dir = app(&root, "fn main() {}\n", "tid = \"^1.0\"");
+    // Lock `tid` at 1.0.0 by hand, then let 1.1.0 be the highest.
+    let lock = std::fs::read_to_string({
+        assert!(varde(&dir, &["install", "--register", r]).status.success());
+        dir.join("varde.pakker.lock")
+    })
+    .unwrap();
+    let old = lock.replace("tid 1.1.0", "tid 1.0.0");
+    assert_ne!(old, lock);
+    // The sum of 1.0.0 is in the register's own file.
+    let sum = std::fs::read_to_string(reg.join("tid/1.0.0/SHA256")).unwrap();
+    let line = old
+        .lines()
+        .find(|l| l.contains("tid 1.0.0"))
+        .unwrap()
+        .to_string();
+    let fixed = format!("pakke tid 1.0.0 register {}\n", sum.trim());
+    std::fs::write(
+        dir.join("varde.pakker.lock"),
+        old.replace(&line, fixed.trim_end()),
+    )
+    .unwrap();
+    // `install` keeps it, `update` with no names moves it.
+    assert!(varde(&dir, &["install", "--register", r]).status.success());
+    let kept = std::fs::read_to_string(dir.join("varde.pakker.lock")).unwrap();
+    assert!(kept.contains("tid 1.0.0"), "{kept}");
+    assert!(varde(&dir, &["update", "--register", r]).status.success());
+    let moved = std::fs::read_to_string(dir.join("varde.pakker.lock")).unwrap();
+    assert!(moved.contains("tid 1.1.0"), "{moved}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn constants_and_types_clash_between_packages_and_a_dependency_may_not_hold_a_compiler_unit() {
+    let root = temp("clash2");
+    let reg = root.join("reg");
+    for (name, body) in [
+        (
+            "en",
+            "const FELLES = 1\nstruct Punkt {\n    let x: Int\n}\n",
+        ),
+        (
+            "to",
+            "const FELLES = 2\nstruct Punkt {\n    let y: Int\n}\n",
+        ),
+    ] {
+        let src = root.join(format!("{name}-src"));
+        manifest(&src, name, "1.0.0", "");
+        write(&src, "a.varde", body);
+        publish(&src, &reg);
+    }
+    let dir = app(&root, "fn main() {}\n", "en = \"^1.0\"\nto = \"^1.0\"");
+    let o = varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()]);
+    assert!(!o.status.success());
+    let e = err(&o);
+    assert!(
+        e.contains("'FELLES' is declared in both 'en' and 'to'"),
+        "{e}"
+    );
+    assert!(
+        e.contains("'Punkt' is declared in both 'en' and 'to'"),
+        "{e}"
+    );
+    // A compiler unit in a dependency gets the same refusal as an app.
+    let src = root.join("kompilator-src");
+    manifest(&src, "kk", "1.0.0", "");
+    write(
+        &src,
+        "k.varde",
+        "compiler K {\n    fn kompilere(kilde: String) -> [UInt8] {\n        return []\n    }\n}\n",
+    );
+    publish(&src, &reg);
+    let dir = app(&root, "fn main() {}\n", "kk = \"^1.0\"");
+    let o = varde(&dir, &["build", ".", "--register", reg.to_str().unwrap()]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("declares the compiler 'K'"), "{}", err(&o));
+    std::fs::remove_dir_all(&root).ok();
+}

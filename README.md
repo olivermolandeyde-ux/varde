@@ -84,7 +84,7 @@ The authoritative sources are [docs/STATE.md](docs/STATE.md) (current state),
 | V10 | the compiler itself written in Varde (full self-hosting) | implemented on branch `v10` (V10 done, tag `v10` pushed to origin; report in docs/reports/v10.md) |
 | V11 | a mature language: correct number parsing and printing, `==` on tuples and arrays, Unicode case, general dictionary keys, generic protocols, task cancellation, language version marker, `comptime` run by the compiler | done on branch `v10` (report in docs/reports/v11.md) |
 | V12 | developer tools: language server (symbols, references, formatting, signature help, semantic tokens, comptime errors), debug info, profiler, debugger, debug adapter, VS Code extension, `check`/`fmt` on folders | done on branch `v10` (report in docs/reports/v12.md; the VS Code extension has not been run in VS Code) |
-| V13 | package manager: `varde.pkg`, dependencies with semantic versions, a directory register with SHA-256 checksums, the lock file `varde.pakker.lock`, `install`/`update`/`add`/`tree`/`publish` | done on branch `v10` (report in docs/reports/v13.md; the register is a folder, there is no network register) |
+| V13 | package manager: `varde.pkg`, dependencies with semantic versions, a directory register with SHA-256 checksums, the lock file `varde.pakker.lock`, `install`/`update`/`add`/`tree`/`publish` | implemented on branch `v10`; second grading round fixed, final grading pending (report in docs/reports/v13.md; the register is a folder, there is no network register) |
 | V14–V15 | advanced features and Varde IDE 1.0, production readiness | planned, see [docs/ROADMAP.md](docs/ROADMAP.md) |
 
 V10 detail, from [docs/milestones/v10.md](docs/milestones/v10.md): the

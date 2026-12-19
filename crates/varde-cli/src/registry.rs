@@ -163,6 +163,24 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, Message> {
             ),
         ));
     }
+    // A register inside the package would be copied into the package.
+    let resolved = |p: &Path| p.canonicalize().or_else(|_| std::path::absolute(p));
+    if let (Ok(reg), Ok(pkg)) = (resolved(register), resolved(dir))
+        && reg.starts_with(&pkg)
+    {
+        return Err(message(
+            format!(
+                "the register {} is inside the package {}; publish from another folder or use a register outside it",
+                register.display(),
+                dir.display()
+            ),
+            format!(
+                "registeret {} ligger inne i pakken {}; publiser fra en annen mappe eller bruk et register utenfor",
+                register.display(),
+                dir.display()
+            ),
+        ));
+    }
     let target = entry(register, &m.name, m.version);
     if target.exists() {
         return Err(message(
@@ -196,6 +214,11 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, Message> {
     })
 }
 
+/// A folder that is a folder itself, not a link to one.
+fn real_dir(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_dir())
+}
+
 /// The versions of `name` in the register, sorted (none when the name is
 /// unknown). A register folder that does not exist is an error, so that a
 /// misspelt path is not taken for an empty register.
@@ -215,7 +238,7 @@ pub fn versions(register: &Path, name: &str) -> Result<Vec<Version>, Message> {
     };
     let mut found: Vec<Version> = read
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        .filter(|e| real_dir(&e.path()))
         .filter_map(|e| Version::parse(&e.file_name().to_string_lossy()).ok())
         .collect();
     found.sort();
@@ -227,7 +250,7 @@ pub fn versions(register: &Path, name: &str) -> Result<Vec<Version>, Message> {
 /// a folder by path.
 pub fn fetch(register: &Path, name: &str, version: Version) -> Result<Loaded, Message> {
     let dir = entry(register, name, version);
-    if !manifest::valid_name(name) || !dir.is_dir() {
+    if !manifest::valid_name(name) || !real_dir(&dir) {
         return Err(message(
             format!("{name} {version} is not in the register"),
             format!("{name} {version} finnes ikke i registeret"),

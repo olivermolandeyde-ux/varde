@@ -187,3 +187,12 @@ fn a_file_changed_under_the_same_version_is_refused() {
     assert!(lock.check_unchanged(&bumped).is_ok());
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn a_checksum_must_be_exactly_64_hex_digits() {
+    for len in [1, 3, 63, 65] {
+        let text = format!("pakke tid 1.0.0 register {}\n", "a".repeat(len));
+        assert!(Lock::parse(&text).is_err(), "{len} digits were accepted");
+    }
+    assert!(Lock::parse(&format!("pakke tid 1.0.0 register {}\n", "a".repeat(64))).is_ok());
+}

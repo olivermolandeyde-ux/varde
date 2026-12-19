@@ -71,6 +71,8 @@ pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Mes
     let lock = Lock::of(&resolution);
     if options.locked {
         match &existing {
+            // A package without dependencies has no lock file to demand.
+            None if lock.entries.is_empty() => {}
             None => {
                 return Err(Message {
                     english: format!("there is no {}; run `varde install` first", lockfile::FILE),

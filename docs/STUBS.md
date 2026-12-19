@@ -81,7 +81,7 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 - **Ytelse, ikke riktighet:** flyttall går via rammen med to skrapregistre (D50); hver operasjon koster to `movsd` ekstra. En allokator med SSE-registre er optimalisering for senere
 
 ## V8 – verktøy
-- **`varde pkg` pakker én fil.** `import` fra en annen pakke kompileres ikke ennå, så manifestet beskriver én enhet og `varde.lock` har ingen avhengighetsgraf. `varde pkg --check` sammenligner låsefilen med en ny bygging (kilde, manifest og modul), så en utdatert låsefil avvises; selve grafen er utsatt til V9 (D65).
+- **`varde pkg` pakker én fil** (`varde pkg` er uendret; avhengigheter for `build`/`run` kom i V13, D179). `import` fra en annen pakke kompileres ikke ennå, så manifestet beskriver én enhet og `varde.lock` har ingen avhengighetsgraf. `varde pkg --check` sammenligner låsefilen med en ny bygging (kilde, manifest og modul), så en utdatert låsefil avvises; selve grafen er utsatt til V9 (D65).
 - **Hot reload eier modulbyttene.** `App` bruker `Instance::from_owned`, som holder en `Box<[u8]>` så lenge instansen lever. `Box::leak` er borte, og `ownership::repeated_reloads_do_not_grow_the_heap` måler at 50 reloads ikke vokser heapen. `unsafe` står i én funksjon i `varde-wasm` med en skriftlig invariant (blokken flytter seg ikke, er privat og slippes sist).
 - **Hot reload krever lik datalayout og lik closure-tabell.** `App::reload` avviser en modul der data-segmentene slutter på et annet offset, der antallet globale verdier er ulikt, der minnet har en annen størrelse, eller der antallet funksjoner eller tabellengden er endret. En lengre tekststreng eller en ny hendelses-closure gir dermed avslag; appen må startes på nytt. Å migrere tilstanden til en ny layout er ikke gjort.
 - **Closure-identitet er et fingeravtrykk per tabellplass (V8.3, D67–D68).** Hver plass har `layout`, `code` og `transient` i `varde.closures`, også plasser med funksjonsverdier og drop-funksjoner. `code` er en kanonisk koding av signatur, resultater, locals og instruksjoner, og følger direkte kall; det er ikke `Debug`. Metadata har versjon 1, og verten krever én oppføring per tabellplass. Reload sammenligner alle ikke-transiente plasser og avviser bytte, fjerning, tilføying og endret kropp.
@@ -101,7 +101,7 @@ Begge backends koder hele MVP-instruksjonssettet korpuset bruker: heltall, flytt
 - **4 MiB kildegrense** i inputbufferen. Større filer avvises med status 2. Grensen er valgt for å holde modulminnet lite; den kan heves hvis Tindr trenger det.
 - **`random_get` er en WASI-import** som Rusts `HashMap` kaller. Testverten gir deterministiske bytes; en vert som ikke implementerer den, får en felle. Ingen annen WASI-funksjon kalles i denne løypa.
 - **Bootstrap (historie).** I V9 er kompilatoren Rust og kompilerer ikke sin egen kilde; V9 beviser bare at den kjører på `varde-wasm` og bygger Varde-korpuset byte-identisk. Det er overtatt av V10: Varde-kompilatoren bygger seg selv i V10.7 (`just bootstrap`, D140).
-- **Pakkeavhengigheter mangler fortsatt.** D65-modellen er ikke implementert; `varde pkg` pakker én fil uten avhengighetsgraf.
+- **Pakkeavhengigheter (erstattet av V13, D179: se linjen over om pakkebehandleren).** D65-modellen er ikke implementert; `varde pkg` pakker én fil uten avhengighetsgraf.
 - **Diagnostikk fra modulen er engelsk.** Norsk velges i CLI-en med `--lang no`/`VARDE_LANG=no`; modulens ABI har ingen språkparameter.
 
 ## V10 – full selvhosting (delvis implementert)
