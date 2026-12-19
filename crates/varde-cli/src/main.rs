@@ -55,7 +55,7 @@ fn main() -> ExitCode {
     // `--register DIR` and `--locked` are for packages with dependencies.
     let mut register: Option<String> = None;
     if let Some(at) = args.iter().position(|a| a == "--register") {
-        register = args.get(at + 1).cloned();
+        register = args.get(at + 1).filter(|v| !v.starts_with("--")).cloned();
         if register.is_none() {
             eprintln!("{USAGE}");
             return ExitCode::FAILURE;

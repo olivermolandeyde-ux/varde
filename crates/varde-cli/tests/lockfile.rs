@@ -196,3 +196,12 @@ fn a_checksum_must_be_exactly_64_hex_digits() {
     }
     assert!(Lock::parse(&format!("pakke tid 1.0.0 register {}\n", "a".repeat(64))).is_ok());
 }
+
+#[test]
+fn a_lock_line_must_start_with_the_word_pakke() {
+    let sum = "a".repeat(64);
+    for word in ["tull", "package", "Pakke"] {
+        let text = format!("{word} tid 1.0.0 register {sum}\n");
+        assert!(Lock::parse(&text).is_err(), "{word}");
+    }
+}

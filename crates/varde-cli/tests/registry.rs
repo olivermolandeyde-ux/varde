@@ -310,3 +310,39 @@ fn a_register_inside_the_package_is_refused() {
     assert!(registry::publish(&root.join("reg"), &src).is_ok());
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn odd_files_in_a_package_and_a_leftover_from_a_failed_publish() {
+    let root = temp("odd");
+    let register = root.join("register");
+    let src = root.join("src");
+    package(&src, "dato", "1.0.0", "fn dag() -> Int { 1 }\n");
+    // A `varde.pkg` deeper down is not the package's manifest.
+    std::fs::create_dir_all(src.join("dyp")).unwrap();
+    std::fs::write(src.join("dyp/varde.pkg"), "navn = \"x\"\n").unwrap();
+    let files = registry::read_files(&src).unwrap();
+    assert!(files.iter().all(|(p, _)| p != "dyp/varde.pkg"), "{files:?}");
+    #[cfg(unix)]
+    {
+        // A carriage return in a name is refused like a line feed.
+        std::fs::write(src.join("a\rb.varde"), "fn x() {}\n").unwrap();
+        let e = registry::read_files(&src).unwrap_err();
+        assert!(e.english.contains("line break"), "{}", e.english);
+        std::fs::remove_file(src.join("a\rb.varde")).unwrap();
+        // A link to the package's own folder does not slip the register inside it.
+        let link = root.join("srclink");
+        std::os::unix::fs::symlink(&src, &link).unwrap();
+        let e = registry::publish(&link.join("reg"), &src).unwrap_err();
+        assert!(e.english.contains("is inside the package"), "{}", e.english);
+        assert!(!src.join("reg").exists());
+    }
+    // A half-written folder from an earlier failed publish is replaced.
+    let stale = register.join("dato/.new-1.0.0");
+    std::fs::create_dir_all(&stale).unwrap();
+    std::fs::write(stale.join("spor.varde"), "fn spor() {}\n").unwrap();
+    registry::publish(&register, &src).unwrap();
+    let loaded = registry::fetch(&register, "dato", v("1.0.0")).unwrap();
+    assert!(loaded.files.iter().all(|(p, _)| p != "spor.varde"));
+    assert!(!register.join("dato/.new-1.0.0").exists());
+    std::fs::remove_dir_all(&root).ok();
+}

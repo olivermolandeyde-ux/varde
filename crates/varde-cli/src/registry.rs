@@ -164,7 +164,7 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, Message> {
         ));
     }
     // A register inside the package would be copied into the package.
-    let resolved = |p: &Path| p.canonicalize().or_else(|_| std::path::absolute(p));
+    let resolved = resolve_existing;
     if let (Ok(reg), Ok(pkg)) = (resolved(register), resolved(dir))
         && reg.starts_with(&pkg)
     {
@@ -212,6 +212,28 @@ pub fn publish(register: &Path, dir: &Path) -> Result<Published, Message> {
         version: m.version,
         checksum: package.checksum,
     })
+}
+
+/// The path with every link resolved as far as it exists; the part that does
+/// not exist yet is appended as written.
+fn resolve_existing(path: &Path) -> std::io::Result<PathBuf> {
+    let absolute = std::path::absolute(path)?;
+    let mut rest: Vec<std::ffi::OsString> = Vec::new();
+    let mut head = absolute.as_path();
+    loop {
+        if let Ok(real) = head.canonicalize() {
+            let mut out = real;
+            out.extend(rest.iter().rev());
+            return Ok(out);
+        }
+        match (head.file_name(), head.parent()) {
+            (Some(name), Some(parent)) => {
+                rest.push(name.to_owned());
+                head = parent;
+            }
+            _ => return Ok(absolute),
+        }
+    }
 }
 
 /// A folder that is a folder itself, not a link to one.

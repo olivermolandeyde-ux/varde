@@ -60,6 +60,21 @@ pub fn install(root: &Path, options: &Options) -> Result<(Resolution, Lock), Mes
         None => known.clone(),
         Some(names) if names.is_empty() => Lock::default(),
         Some(names) => {
+            if let Some(unknown) = names
+                .iter()
+                .find(|n| !known.entries.iter().any(|e| &e.name == *n))
+            {
+                return Err(Message {
+                    english: format!(
+                        "'{unknown}' is not in {}; nothing to update",
+                        lockfile::FILE
+                    ),
+                    norwegian: format!(
+                        "'{unknown}' står ikke i {}; ingenting å oppdatere",
+                        lockfile::FILE
+                    ),
+                });
+            }
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             known.without(&names)
         }

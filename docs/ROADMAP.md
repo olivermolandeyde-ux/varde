@@ -236,7 +236,7 @@ pakkene man trenger, i riktig versjon.
 - En pakkebehandler.
 - Avhengigheter: en pakke kan bruke andre pakker.
 - Versjonering: man vet nøyaktig hvilken versjon som brukes, og oppgraderinger er trygge.
-- Etter hvert et register, altså et felles sted der Varde-pakker publiseres og hentes.
+- Et register (levert som en mappe i V13; et nettverksregister er ikke bygd), altså et felles sted der Varde-pakker publiseres og hentes.
 
 **Hvorfor trenger Varde det?** Uten pakker må alle skrive alt selv. Et økosystem gjør
 at folk kan bygge på hverandres arbeid.

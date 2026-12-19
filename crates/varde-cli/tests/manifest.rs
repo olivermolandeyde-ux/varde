@@ -182,3 +182,34 @@ fn a_hash_inside_quotes_is_text_and_a_backslash_path_is_refused() {
     .unwrap_err();
     assert_eq!(e.line, 4);
 }
+
+#[test]
+fn odd_manifests_are_refused_with_the_line() {
+    let head = "navn = \"a\"\nversjon = \"1.0.0\"\n";
+    for (text, line) in [
+        (
+            "navn = \"a\"\nversjon = \"1.0.0\"\nversjon = \"1.0.1\"\n".to_string(),
+            3,
+        ),
+        ("navn = \"a\" junk\nversjon = \"1.0.0\"\n".to_string(), 1),
+        (format!("{head}[avhengigheter]\nb = {{ sti = \"\" }}\n"), 4),
+        (format!("{head}[avhengigheter]\nb = \"1.0\" junk\n"), 4),
+        (
+            format!("{head}[avhengigheter]\nb = \"^1.0\"\nb = \"^2.0\"\n"),
+            5,
+        ),
+    ] {
+        let e = manifest::parse(&text).unwrap_err();
+        assert_eq!(e.line, line, "{text:?}: {}", e.english);
+    }
+    // Spaces around a requirement are not part of it.
+    let m = manifest::parse(&format!("{head}[avhengigheter]\nb = \" ^1.0 \"\n")).unwrap();
+    assert_eq!(
+        m.dependencies[0].source,
+        Source::Register(Requirement::parse("^1.0").unwrap())
+    );
+    assert_eq!(
+        Requirement::parse(" ^1.0 ").unwrap(),
+        Requirement::parse("^1.0").unwrap()
+    );
+}

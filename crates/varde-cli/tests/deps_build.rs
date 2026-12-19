@@ -572,3 +572,123 @@ fn constants_and_types_clash_between_packages_and_a_dependency_may_not_hold_a_co
     assert!(err(&o).contains("declares the compiler 'K'"), "{}", err(&o));
     std::fs::remove_dir_all(&root).ok();
 }
+
+#[test]
+fn only_the_root_may_hold_an_app_and_only_the_named_package_moves_on_update() {
+    let root = temp("rootapp");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    // The root declares an app and still depends on a package.
+    let dir = app(
+        &root,
+        "import tid\napp Min {\n    @tilstand var antall = 0\n    vis {\n        Tekst(\"\\(dobbel(antall))\")\n    }\n}\n",
+        "tid = \"^1.0\"\nkalender = \"^1.0\"",
+    );
+    assert!(varde(&dir, &["install", "--register", r]).status.success());
+    let o = varde(&dir, &["build", ".", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    // Lock both at their oldest tid, publish a newer kalender and tid, update only kalender.
+    let lock_path = dir.join("varde.pakker.lock");
+    let sum = |name: &str, version: &str| {
+        std::fs::read_to_string(reg.join(name).join(version).join("SHA256"))
+            .unwrap()
+            .trim()
+            .to_string()
+    };
+    let old = format!(
+        "pakke kalender 1.0.0 register {}\npakke tid 1.0.0 register {}\n",
+        sum("kalender", "1.0.0"),
+        sum("tid", "1.0.0")
+    );
+    std::fs::write(&lock_path, old).unwrap();
+    let src = root.join("kalender-2");
+    manifest(&src, "kalender", "1.0.1", "tid = \"^1.0\"");
+    write(
+        &src,
+        "kalender.varde",
+        "import tid\nfn dagerIUke() -> Int { dobbel(3) + 2 }\n",
+    );
+    publish(&src, &reg);
+    let o = varde(&dir, &["update", "kalender", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    let after = std::fs::read_to_string(&lock_path).unwrap();
+    assert!(after.contains("kalender 1.0.1"), "{after}");
+    assert!(after.contains("tid 1.0.0"), "tid must not move: {after}");
+    // An unknown name is an error in both languages and changes nothing.
+    let o = varde(&dir, &["update", "finnesikke", "--register", r]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("nothing to update"), "{}", err(&o));
+    let o = varde(
+        &dir,
+        &["--lang", "no", "update", "finnesikke", "--register", r],
+    );
+    assert!(err(&o).contains("ingenting å oppdatere"), "{}", err(&o));
+    assert_eq!(std::fs::read_to_string(&lock_path).unwrap(), after);
+    // `--register` needs a folder, not another option.
+    let o = varde(&dir, &["install", "--register", "--locked"]);
+    assert!(!o.status.success());
+    assert!(err(&o).contains("usage: varde"), "{}", err(&o));
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn add_creates_the_dependencies_header_and_tree_lists_the_root_first() {
+    let root = temp("addhead");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    let dir = app(&root, "fn main() {}\n", "");
+    let before = std::fs::read_to_string(dir.join("varde.pkg")).unwrap();
+    assert!(!before.contains("[avhengigheter]"));
+    let o = varde(&dir, &["add", "tid", "^1.0", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    let after = std::fs::read_to_string(dir.join("varde.pkg")).unwrap();
+    assert!(after.contains("[avhengigheter]\ntid = \"^1.0\""), "{after}");
+    let shown = out(&varde(&dir, &["tree", "--register", r]));
+    assert!(shown.starts_with("app 0.1.0\n"), "{shown}");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn modules_in_folders_and_local_names_that_shadow_a_dependency() {
+    let root = temp("modules");
+    let reg = register(&root);
+    let r = reg.to_str().unwrap();
+    // A dependency with a module in a subfolder is imported as `pakke.modul`.
+    let src = root.join("sub-src");
+    manifest(&src, "sub", "1.0.0", "");
+    write(&src, "mappe/inne.varde", "fn inne() -> Int { 9 }\n");
+    publish(&src, &reg);
+    let dir = app(
+        &root,
+        "import sub.inne\nfn main() {\n    print(\"\\(inne())\")\n}\n",
+        "sub = \"^1.0\"",
+    );
+    let o = varde(&dir, &["run", ".", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "9\n");
+    // A local module with the name of a dependency is the local module.
+    let dir = app(
+        &root,
+        "import tid\nfn main() {\n    print(\"\\(lokal())\")\n}\n",
+        "tid = \"^1.0\"",
+    );
+    write(&dir, "tid.varde", "fn lokal() -> Int { 77 }\n");
+    let o = varde(&dir, &["run", ".", "--register", r]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "77\n");
+    std::fs::remove_dir_all(&root).ok();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_source_file_is_not_compiled() {
+    let root = temp("linkfile");
+    let dir = app(&root, "fn main() {\n    print(\"hei\")\n}\n", "");
+    let hidden = root.join("skjult.varde");
+    std::fs::write(&hidden, "fn skjult() -> Int { 1 }\nfn main() {}\n").unwrap();
+    std::os::unix::fs::symlink(&hidden, dir.join("lenke.varde")).unwrap();
+    let o = varde(&dir, &["run", "."]);
+    assert!(o.status.success(), "{}", err(&o));
+    assert_eq!(out(&o), "hei\n");
+    std::fs::remove_dir_all(&root).ok();
+}
